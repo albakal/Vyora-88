@@ -44,7 +44,7 @@ abstract class FirestoreEmulatorTestBase {
             val newApp = FirebaseApp.initializeApp(
                 context,
                 FirebaseOptions.Builder()
-                    .setApplicationId("com.aistudio.vyora.kxpvqr")
+                    .setApplicationId("com.aistudio.vyora.vzqmxp")
                     .setProjectId(PROJECT_ID)
                     .setApiKey(EMULATOR_API_KEY)
                     .build()
@@ -126,6 +126,6 @@ abstract class FirestoreEmulatorTestBase {
         const val EMULATOR_API_KEY = "fake-api-key-for-emulator"
         const val DEFAULT_PASSWORD = "password123"
         const val AUTH_TIMEOUT_MS = 5000L
-        const val DEFAULT_NAMED_DB_ID = "(default)"
+        const val DEFAULT_NAMED_DB_ID = "ai-studio-android-vyora-09b7e2be-39f1-49bc-910d-92eb9b4daa3f"
     }
 }
