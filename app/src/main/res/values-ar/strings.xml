@@ -1,0 +1,205 @@
+<resources>
+    <string name="app_name">VYORA</string>
+
+    <!-- Auth -->
+    <string name="auth_tagline">أبدع. انطلق. تألق في كل لقطة.</string>
+    <string name="auth_subtitle">فيديوهات قصيرة فورية، بث مباشر تفاعلي، مراسلة لحظية، ومكافآت لصناع المحتوى.</string>
+    <string name="firebase_auth_ready">متصل بقاعدة بيانات Firebase وتسجيل الدخول عبر جوجل</string>
+    <string name="sign_in_google">المتابعة بحساب جوجل</string>
+    <string name="gmail_auth_hint">سجّل دخولك أو أنشئ حسابك فوراً بضغطة واحدة باستخدام حساب جوجل الخاص بك.</string>
+    <string name="firebase_client_id_missing">معرّف عميل جوجل مفقود من ملف google-services.json.</string>
+    <string name="firebase_google_signin_failed">تعذر إتمام تسجيل الدخول بحساب جوجل على Firebase. حاول مرة أخرى.</string>
+    <string name="firebase_no_google_account">لا يوجد حساب جوجل مسجل على هذا الهاتف. أضف حساب جوجل من إعدادات الجهاز.</string>
+    <string name="auth_signing_in">جاري تسجيل الدخول…</string>
+    <string name="auth_cancelled">تم إلغاء تسجيل الدخول. اضغط للمحاولة مجدداً.</string>
+
+    <!-- Navigation Tabs -->
+    <string name="nav_home">الرئيسية</string>
+    <string name="nav_friends">الأصدقاء</string>
+    <string name="nav_create">إضافة</string>
+    <string name="nav_messages">الرسائل</string>
+    <string name="nav_profile">الملف</string>
+
+    <!-- Feed & Discovery -->
+    <string name="tab_following">متابَعة</string>
+    <string name="tab_for_you">لك</string>
+    <string name="tab_live">مباشر</string>
+    <string name="search_hint">ابحث عن فيديو، حساب، أو #هاشتاج…</string>
+    <string name="discover_title">اكتشف والرائج</string>
+    <string name="trending_videos">الأكثر مشاهدة</string>
+    <string name="latest_videos">أحدث الفيديوهات</string>
+    <string name="trending_hashtags">الهاشتاجات الرائجة</string>
+    <string name="empty_feed_title">لا توجد فيديوهات بعد</string>
+    <string name="empty_feed_subtitle">كن أول مبدع! اضغط على (+) لتصوير أو رفع أول فيديو.</string>
+    <string name="follow">متابعة</string>
+    <string name="following_label">تتابعه</string>
+    <string name="requested_label">تم الطلب</string>
+    <string name="views_count">%1$s مشاهدة</string>
+    <string name="comments_title">التعليقات (%1$d)</string>
+    <string name="comment_hint">اكتب تعليقاً…</string>
+    <string name="send">إرسال</string>
+    <string name="share_video">مشاركة الفيديو</string>
+    <string name="report">إبلاغ</string>
+    <string name="block_user">حظر المستخدم</string>
+    <string name="unblock_user">إلغاء الحظر</string>
+
+    <!-- Create / Studio -->
+    <string name="studio_choose_mode">أنشئ محتوى على VYORA</string>
+    <string name="studio_record_video">تصوير فيديو بالكاميرا</string>
+    <string name="studio_pick_gallery">اختيار فيديو من المعرض</string>
+    <string name="studio_go_live">بدء بث مباشر LIVE</string>
+    <string name="studio_caption_hint">أضف وصفاً وهاشتاجات #…</string>
+    <string name="studio_select_sound">اختيار مقطع صوتي</string>
+    <string name="studio_original_sound">صوت أصلي</string>
+    <string name="studio_pick_cover">تحديد صورة غلاف</string>
+    <string name="studio_publish">نشر الفيديو</string>
+    <string name="studio_uploading">جاري الرفع %1$d%%…</string>
+    <string name="studio_duration_15">15 ث</string>
+    <string name="studio_duration_60">60 ث</string>
+    <string name="studio_duration_180">3 د</string>
+    <string name="studio_flip_camera">تبديل الكاميرا</string>
+    <string name="studio_pause_rec">إيقاف مؤقت</string>
+    <string name="studio_resume_rec">استكمال</string>
+    <string name="studio_stop_rec">إنهاء</string>
+    <string name="permission_camera_audio">مطلوب إذن الكاميرا والميكروفون لتصوير الفيديو أو بدء البث المباشر.</string>
+    <string name="grant_permissions">منح الأذونات</string>
+    <string name="camera_initializing_hint">الكاميرا قيد التهيئة أو غير متاحة. يمكنك اختيار فيديو من المعرض.</string>
+    <string name="recording_failed_error">تعذر تسجيل الفيديو (رمز %1$d). حاول مجدداً أو اختر من المعرض.</string>
+
+    <!-- Friends & Social -->
+    <string name="friends_feed">فيديوهات الأصدقاء</string>
+    <string name="suggestions_title">اقتراحات المتابعة</string>
+    <string name="follow_requests_title">طلبات المتابعة</string>
+    <string name="accept">قبول</string>
+    <string name="reject">رفض</string>
+    <string name="followers_label">متابعون</string>
+    <string name="likes_label">إعجابات</string>
+
+    <!-- Messages -->
+    <string name="messages_title">الرسائل</string>
+    <string name="new_chat">محادثة جديدة</string>
+    <string name="type_message">اكتب رسالتك…</string>
+    <string name="voice_note_hold">رسالة صوتية</string>
+    <string name="recording_voice">جاري تسجيل الصوت… اضغط للإرسال</string>
+    <string name="delete_chat">حذف المحادثة</string>
+    <string name="no_messages_yet">لا توجد محادثات بعد. ابدأ مراسلة أصدقائك الآن!</string>
+
+    <!-- Live -->
+    <string name="live_title_hint">عنوان البث المباشر…</string>
+    <string name="start_live_btn">بدء البث المباشر</string>
+    <string name="end_live_btn">إنهاء البث</string>
+    <string name="live_viewers">%1$d مشاهد</string>
+    <string name="agora_missing_warning">أضف AGORA_APP_ID في Secrets لتفعيل البث المرئي الجماعي. دردشة البث وإحصائياته متزامنة عبر Firebase.</string>
+    <string name="live_preview_local_note">معاينة الكاميرا المحلية تعمل. أضف AGORA_APP_ID في Secrets للبث المرئي المباشر للمشاهدين.</string>
+    <string name="retry">إعادة المحاولة</string>
+    <string name="no_live_streams">لا توجد جلسات بث مباشر حالياً.</string>
+
+    <!-- Profile, Wallet & Admin -->
+    <string name="edit_profile">تعديل الملف الشخصي</string>
+    <string name="change_profile_photo">تغيير الصورة الشخصية</string>
+    <string name="photo_selected">تم اختيار صورة جديدة</string>
+    <string name="username_label">اسم المستخدم</string>
+    <string name="display_name_label">الاسم الظاهر</string>
+    <string name="bio_label">النبذة التعريفية</string>
+    <string name="wallet_earnings">المحفظة والنقاط</string>
+    <string name="admin_dashboard">لوحة تحكم المدير</string>
+    <string name="notifications_title">الإشعارات</string>
+    <string name="mark_all_read">تحديد الكل كمقروء</string>
+    <string name="sounds_library">مكتبة الأصوات</string>
+    <string name="add_sound">إضافة صوت مرخص</string>
+    <string name="settings_title">الإعدادات والخصوصية</string>
+    <string name="private_account">حساب خاص</string>
+    <string name="language_label">اللغة</string>
+    <string name="theme_label">المظهر</string>
+    <string name="theme_dark">ليلي</string>
+    <string name="theme_light">نهاري</string>
+    <string name="theme_system">النظام</string>
+    <string name="sign_out">تسجيل الخروج</string>
+    <string name="tab_videos">فيديوهاتي</string>
+    <string name="tab_saved">المحفوظات</string>
+    <string name="tab_liked">الإعجابات</string>
+    <string name="save_changes">حفظ التغييرات</string>
+    <string name="delete_video">حذف الفيديو</string>
+    <string name="edit_caption">تعديل الوصف</string>
+    <string name="export_apk_section">حزمة التطبيق (APK)</string>
+    <string name="save_apk_button">حفظ APK</string>
+    <string name="share_apk_button">مشاركة APK</string>
+    <string name="apk_saved_success">تم حفظ ملف APK (%1$s م.ب)</string>
+    <string name="apk_export_failed">تعذر تصدير ملف APK</string>
+
+    <!-- Wallet -->
+    <string name="points_balance">النقاط</string>
+    <string name="usd_balance">الرصيد (دولار)</string>
+    <string name="request_withdrawal">طلب سحب</string>
+    <string name="min_withdrawal_note">الحد الأدنى للسحب: %1$.2f$</string>
+    <string name="transactions_history">سجل الأرباح</string>
+    <string name="firebase_ledger_title">السجل السحابي (Firebase)</string>
+    <string name="firebase_ledger_synced">متزامن • %1$d قيد مالي • %2$d فيديو</string>
+    <string name="firebase_ledger_checking">جاري فحص المزامنة مع Firebase…</string>
+    <string name="sync_now">مزامنة</string>
+
+    <!-- Admin -->
+    <string name="admin_overview">الإحصائيات</string>
+    <string name="admin_users">المستخدمون</string>
+    <string name="admin_reports">البلاغات</string>
+    <string name="admin_withdrawals">السحوبات</string>
+    <string name="admin_settings_tab">الإعدادات</string>
+    <string name="ban_user">حظر</string>
+    <string name="unban_user">تفعيل</string>
+    <string name="approve">موافقة</string>
+    <string name="dismiss">تجاهل</string>
+    <string name="remove_content">حذف الفيديو</string>
+    <string name="admin_earn_tab">اربح معنا</string>
+
+    <!-- Earn With Us Program -->
+    <string name="earn_program_title">اربح معنا – برنامج المكافآت</string>
+    <string name="earn_program_subtitle">انشر 10 فيديوهات وادعُ 10 أصدقاء واربح نقاط تعادل 1500 جنيه</string>
+    <string name="earn_open_cta">افتح برنامج المكافآت</string>
+    <string name="earn_reward_amount">المكافأة المستهدفة: %1$s جنيه</string>
+    <string name="earn_reward_points">تعادل %1$s نقطة</string>
+    <string name="earn_status_in_progress">قيد التنفيذ</string>
+    <string name="earn_status_under_review">قيد المراجعة</string>
+    <string name="earn_status_eligible">مستحقة</string>
+    <string name="earn_status_approved">تم اعتمادها</string>
+    <string name="earn_status_rejected">مرفوضة</string>
+    <string name="earn_paused_banner">برنامج اربح معنا متوقف مؤقتاً من قبل الإدارة حالياً.</string>
+    <string name="earn_personal_videos">الفيديوهات الشخصية</string>
+    <string name="earn_invited_friends">الأصدقاء المسجلون بدعوتك</string>
+    <string name="earn_completed_friends">الأصدقاء المكتملون</string>
+    <string name="earn_my_daily_usage">نشاطك اليومي (توقيت مصر)</string>
+    <string name="earn_invite_link_title">رابط الدعوة الخاص بك</string>
+    <string name="earn_copy_link">نسخ الرابط</string>
+    <string name="earn_share_invite">مشاركة الدعوة</string>
+    <string name="earn_link_copied">تم نسخ رابط الدعوة!</string>
+    <string name="earn_share_link_message">سجّل في تطبيق VYORA بالضغط على رابط الدعوة الخاص بي ليتم احتساب الدعوة تلقائياً: %1$s</string>
+    <string name="earn_auto_invite_ready">تم التقاط رابط الدعوة — سيتم تفعيله تلقائياً بعد تسجيل الدخول بجوجل.</string>
+    <string name="earn_auto_attribution_title">احتساب الدعوات تلقائياً</string>
+    <string name="earn_auto_link_hint">يتم ربط الصديق بحسابك تلقائياً بمجرد ضغطه على رابط الدعوة وفتح التطبيق.</string>
+    <string name="earn_redeemed_badge">تم ربط هذا الحساب تلقائياً عبر رابط الدعوة</string>
+    <string name="earn_friends_progress_title">متابعة الأصدقاء المدعوين (%1$d/%2$d)</string>
+    <string name="earn_no_friends_yet">لم يسجل أي صديق عبر رابطك بعد. شارك رابط الدعوة للبدء!</string>
+    <string name="earn_friend_days">الأيام المتتالية: %1$d من %2$d</string>
+    <string name="earn_friend_minutes">الاستخدام اليوم: %1$d من %2$d دقيقة</string>
+    <string name="earn_friend_videos">فيديوهات اليوم: %1$d من %2$d</string>
+    <string name="earn_friend_completed">مكتمل</string>
+    <string name="earn_friend_under_review">الجهاز قيد المراجعة</string>
+    <string name="earn_security_notice">حساب واحد مؤهل للمكافأة لكل هاتف. الأجهزة العائلية المشتركة تخضع لمراجعة الإدارة.</string>
+    <string name="earn_admin_enable_toggle">تفعيل برنامج اربح معنا</string>
+    <string name="earn_admin_suspicious_devices">الأجهزة المشبوهة / المشتركة</string>
+    <string name="earn_admin_approve_exception">اعتماد استثناء عائلي</string>
+    <string name="earn_admin_block_device">حظر الجهاز</string>
+    <string name="earn_admin_payout_logs">سجل اعتماد وصرف المكافآت</string>
+
+    <!-- Watch Earnings Wheel -->
+    <string name="watch_wheel_title">عجلة الربح من المشاهدات</string>
+    <string name="watch_wheel_desc">استمر في مشاهدة الفيديوهات! كل %2$d ثانية من المشاهدة الفعلية تكتمل العجلة وتُضاف +%1$d نقطة مباشرة إلى محفظتك.</string>
+    <string name="watch_wheel_today_cycles">دورات العجلة المكتملة اليوم</string>
+    <string name="watch_wheel_max_short">مكتمل</string>
+    <string name="watch_wheel_admin_title">عجلة الربح أثناء التصفح</string>
+    <string name="watch_wheel_admin_toggle">تشغيل عجلة الربح للمستخدمين</string>
+    <string name="watch_wheel_admin_cycle_sec">مدة الدورة (بالثواني)</string>
+    <string name="watch_wheel_admin_points">النقاط لكل دورة</string>
+    <string name="watch_wheel_admin_daily_cap">الحد الأقصى للدورات يومياً</string>
+    <string name="watch_wheel_admin_save">حفظ إعدادات العجلة</string>
+    <string name="watch_wheel_reward_toast">مبروك! اكتملت عجلة المشاهدة وتمت إضافة +%1$d نقطة لمحفظتك.</string>
+</resources>

@@ -1,0 +1,205 @@
+<resources>
+    <string name="app_name">VYORA</string>
+
+    <!-- Auth -->
+    <string name="auth_tagline">Create. Stream. Shine in Motion.</string>
+    <string name="auth_subtitle">Real-time short videos, interactive live rooms, instant chat, and creator rewards.</string>
+    <string name="firebase_auth_ready">Connected to Firebase Cloud &amp; Google Sign-In</string>
+    <string name="sign_in_google">Continue with Google</string>
+    <string name="gmail_auth_hint">Sign in or create your creator account in one tap using your Google account.</string>
+    <string name="firebase_client_id_missing">Google Web Client ID is missing from google-services.json.</string>
+    <string name="firebase_google_signin_failed">Unable to complete Google Sign-In with Firebase. Please try again.</string>
+    <string name="firebase_no_google_account">No Google account found on this device. Please add a Google account in Settings.</string>
+    <string name="auth_signing_in">Signing in…</string>
+    <string name="auth_cancelled">Sign-in was cancelled. Tap to try again.</string>
+
+    <!-- Navigation Tabs -->
+    <string name="nav_home">Home</string>
+    <string name="nav_friends">Friends</string>
+    <string name="nav_create">Create</string>
+    <string name="nav_messages">Messages</string>
+    <string name="nav_profile">Profile</string>
+
+    <!-- Feed & Discovery -->
+    <string name="tab_following">Following</string>
+    <string name="tab_for_you">For You</string>
+    <string name="tab_live">LIVE</string>
+    <string name="search_hint">Search videos, creators, #hashtags…</string>
+    <string name="discover_title">Discover &amp; Trends</string>
+    <string name="trending_videos">Most Viewed</string>
+    <string name="latest_videos">Newest Videos</string>
+    <string name="trending_hashtags">Trending Hashtags</string>
+    <string name="empty_feed_title">No videos yet</string>
+    <string name="empty_feed_subtitle">Be the first creator! Tap + to record or upload a video.</string>
+    <string name="follow">Follow</string>
+    <string name="following_label">Following</string>
+    <string name="requested_label">Requested</string>
+    <string name="views_count">%1$s views</string>
+    <string name="comments_title">Comments (%1$d)</string>
+    <string name="comment_hint">Add a comment…</string>
+    <string name="send">Send</string>
+    <string name="share_video">Share Video</string>
+    <string name="report">Report</string>
+    <string name="block_user">Block User</string>
+    <string name="unblock_user">Unblock User</string>
+
+    <!-- Create / Studio -->
+    <string name="studio_choose_mode">Create on VYORA</string>
+    <string name="studio_record_video">Record Video</string>
+    <string name="studio_pick_gallery">Upload from Gallery</string>
+    <string name="studio_go_live">Go LIVE</string>
+    <string name="studio_caption_hint">Write a caption and #hashtags…</string>
+    <string name="studio_select_sound">Select Sound</string>
+    <string name="studio_original_sound">Original Sound</string>
+    <string name="studio_pick_cover">Pick Cover Image</string>
+    <string name="studio_publish">Publish Video</string>
+    <string name="studio_uploading">Uploading %1$d%%…</string>
+    <string name="studio_duration_15">15s</string>
+    <string name="studio_duration_60">60s</string>
+    <string name="studio_duration_180">3m</string>
+    <string name="studio_flip_camera">Flip Camera</string>
+    <string name="studio_pause_rec">Pause</string>
+    <string name="studio_resume_rec">Resume</string>
+    <string name="studio_stop_rec">Finish</string>
+    <string name="permission_camera_audio">Camera &amp; Microphone permissions are required to record videos or go live.</string>
+    <string name="grant_permissions">Grant Permissions</string>
+    <string name="camera_initializing_hint">Camera is initializing or unavailable. You can pick a video from gallery.</string>
+    <string name="recording_failed_error">Recording failed (code %1$d). Please try again or pick from gallery.</string>
+
+    <!-- Friends & Social -->
+    <string name="friends_feed">Friends Feed</string>
+    <string name="suggestions_title">Suggested Creators</string>
+    <string name="follow_requests_title">Follow Requests</string>
+    <string name="accept">Accept</string>
+    <string name="reject">Decline</string>
+    <string name="followers_label">Followers</string>
+    <string name="likes_label">Likes</string>
+
+    <!-- Messages -->
+    <string name="messages_title">Messages</string>
+    <string name="new_chat">New Chat</string>
+    <string name="type_message">Type a message…</string>
+    <string name="voice_note_hold">Voice Note</string>
+    <string name="recording_voice">Recording audio… Tap to send</string>
+    <string name="delete_chat">Delete Conversation</string>
+    <string name="no_messages_yet">No conversations yet. Start chatting with friends!</string>
+
+    <!-- Live -->
+    <string name="live_title_hint">Live stream title…</string>
+    <string name="start_live_btn">Start Live Broadcast</string>
+    <string name="end_live_btn">End Broadcast</string>
+    <string name="live_viewers">%1$d watching</string>
+    <string name="agora_missing_warning">Configure AGORA_APP_ID in Secrets to enable multi-viewer live streaming. Live chat &amp; stats are active.</string>
+    <string name="live_preview_local_note">Local camera preview is active. Configure AGORA_APP_ID in Secrets to broadcast video to viewers.</string>
+    <string name="retry">Retry</string>
+    <string name="no_live_streams">No active live streams right now.</string>
+
+    <!-- Profile, Wallet & Admin -->
+    <string name="edit_profile">Edit Profile</string>
+    <string name="change_profile_photo">Change Profile Photo</string>
+    <string name="photo_selected">New photo selected</string>
+    <string name="username_label">Username</string>
+    <string name="display_name_label">Display Name</string>
+    <string name="bio_label">Bio</string>
+    <string name="wallet_earnings">Wallet &amp; Points</string>
+    <string name="admin_dashboard">Admin Dashboard</string>
+    <string name="notifications_title">Notifications</string>
+    <string name="mark_all_read">Mark all read</string>
+    <string name="sounds_library">Sounds Library</string>
+    <string name="add_sound">Add Licensed Sound</string>
+    <string name="settings_title">Settings &amp; Privacy</string>
+    <string name="private_account">Private Account</string>
+    <string name="language_label">Language</string>
+    <string name="theme_label">Appearance</string>
+    <string name="theme_dark">Dark</string>
+    <string name="theme_light">Light</string>
+    <string name="theme_system">System</string>
+    <string name="sign_out">Sign Out</string>
+    <string name="tab_videos">Videos</string>
+    <string name="tab_saved">Saved</string>
+    <string name="tab_liked">Liked</string>
+    <string name="save_changes">Save Changes</string>
+    <string name="delete_video">Delete Video</string>
+    <string name="edit_caption">Edit Caption</string>
+    <string name="export_apk_section">App Package (APK)</string>
+    <string name="save_apk_button">Save APK</string>
+    <string name="share_apk_button">Share APK</string>
+    <string name="apk_saved_success">APK saved (%1$s MB)</string>
+    <string name="apk_export_failed">Unable to export APK</string>
+
+    <!-- Wallet -->
+    <string name="points_balance">Points</string>
+    <string name="usd_balance">Balance (USD)</string>
+    <string name="request_withdrawal">Request Withdrawal</string>
+    <string name="min_withdrawal_note">Minimum withdrawal: $%1$.2f</string>
+    <string name="transactions_history">Earnings History</string>
+    <string name="firebase_ledger_title">Firebase Cloud Ledger</string>
+    <string name="firebase_ledger_synced">Synced • %1$d entries • %2$d videos</string>
+    <string name="firebase_ledger_checking">Checking Firebase cloud sync…</string>
+    <string name="sync_now">Sync</string>
+
+    <!-- Admin -->
+    <string name="admin_overview">Overview</string>
+    <string name="admin_users">Users</string>
+    <string name="admin_reports">Reports</string>
+    <string name="admin_withdrawals">Withdrawals</string>
+    <string name="admin_settings_tab">Config</string>
+    <string name="ban_user">Ban</string>
+    <string name="unban_user">Activate</string>
+    <string name="approve">Approve</string>
+    <string name="dismiss">Dismiss</string>
+    <string name="remove_content">Remove Video</string>
+    <string name="admin_earn_tab">Earn With Us</string>
+
+    <!-- Earn With Us Program -->
+    <string name="earn_program_title">Earn With Us</string>
+    <string name="earn_program_subtitle">Invite 10 friends &amp; publish 10 videos to earn 1,500 EGP</string>
+    <string name="earn_open_cta">Open Rewards Program</string>
+    <string name="earn_reward_amount">Target Reward: %1$s EGP</string>
+    <string name="earn_reward_points">≈ %1$s Points</string>
+    <string name="earn_status_in_progress">In Progress</string>
+    <string name="earn_status_under_review">Under Review</string>
+    <string name="earn_status_eligible">Eligible for Payout</string>
+    <string name="earn_status_approved">Approved &amp; Credited</string>
+    <string name="earn_status_rejected">Rejected</string>
+    <string name="earn_paused_banner">The Earn With Us program is currently paused by administration.</string>
+    <string name="earn_personal_videos">Personal Videos</string>
+    <string name="earn_invited_friends">Invited Friends</string>
+    <string name="earn_completed_friends">Completed Friends</string>
+    <string name="earn_my_daily_usage">My Today Active Usage</string>
+    <string name="earn_invite_link_title">Your Direct Invite Link</string>
+    <string name="earn_copy_link">Copy Link</string>
+    <string name="earn_share_invite">Share Invite</string>
+    <string name="earn_link_copied">Invite link copied!</string>
+    <string name="earn_share_link_message">Join VYORA via my invite link so your invite is linked automatically: %1$s</string>
+    <string name="earn_auto_invite_ready">Invite link detected — it will be linked automatically after Google Sign-In.</string>
+    <string name="earn_auto_attribution_title">Automatic Invite Attribution</string>
+    <string name="earn_auto_link_hint">Friends are linked automatically when they tap your invite link and open the app.</string>
+    <string name="earn_redeemed_badge">Invite link activated automatically for this account</string>
+    <string name="earn_friends_progress_title">Invited Friends Progress (%1$d/%2$d)</string>
+    <string name="earn_no_friends_yet">No friends joined with your invite link yet. Share your link to start!</string>
+    <string name="earn_friend_days">Days: %1$d / %2$d</string>
+    <string name="earn_friend_minutes">Today Usage: %1$d / %2$d min</string>
+    <string name="earn_friend_videos">Today Videos: %1$d / %2$d</string>
+    <string name="earn_friend_completed">Completed</string>
+    <string name="earn_friend_under_review">Device Under Review</string>
+    <string name="earn_security_notice">One eligible account per phone. Shared family phones can be reviewed by admins.</string>
+    <string name="earn_admin_enable_toggle">Enable Earn With Us Program</string>
+    <string name="earn_admin_suspicious_devices">Suspicious / Shared Devices</string>
+    <string name="earn_admin_approve_exception">Approve Family Exception</string>
+    <string name="earn_admin_block_device">Block Device</string>
+    <string name="earn_admin_payout_logs">Payout &amp; Review History</string>
+
+    <!-- Watch Earnings Wheel -->
+    <string name="watch_wheel_title">Watch Earnings Wheel</string>
+    <string name="watch_wheel_desc">Keep watching videos on the feed! Every %2$d seconds of active playback fills the wheel and adds +%1$d points to your wallet.</string>
+    <string name="watch_wheel_today_cycles">Today\'s Completed Spins</string>
+    <string name="watch_wheel_max_short">MAX</string>
+    <string name="watch_wheel_admin_title">Watch Earnings Wheel (While Browsing)</string>
+    <string name="watch_wheel_admin_toggle">Enable Watch Wheel on Home Feed</string>
+    <string name="watch_wheel_admin_cycle_sec">Cycle Duration (seconds)</string>
+    <string name="watch_wheel_admin_points">Points Per Cycle</string>
+    <string name="watch_wheel_admin_daily_cap">Daily Max Cycles</string>
+    <string name="watch_wheel_admin_save">Save Watch Wheel Config</string>
+    <string name="watch_wheel_reward_toast">Watch wheel complete! +%1$d points added to your wallet.</string>
+</resources>
