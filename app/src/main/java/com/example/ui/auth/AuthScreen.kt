@@ -34,6 +34,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -60,6 +61,7 @@ import com.example.R
 import com.example.ui.components.ApkExportControls
 import com.example.ui.theme.ElectricViolet
 import com.example.ui.theme.EmeraldLive
+import com.example.ui.theme.LocalVyoraResources
 import com.example.ui.theme.NeonCyan
 import com.example.ui.theme.PulseMagenta
 import com.example.ui.theme.vString
@@ -75,6 +77,7 @@ fun AuthScreen(
     onClearExternalError: () -> Unit = {}
 ) {
     val context = LocalContext.current
+    val appResources = LocalVyoraResources.current
     val scope = rememberCoroutineScope()
     val credentialManager = remember(context) { CredentialManager.create(context) }
 
@@ -255,9 +258,13 @@ fun AuthScreen(
                                     isLoading = false
                                     errorMessage = msg
                                 },
-                                onAuthCancelled = {
+                                onAuthCancelled = { detail ->
                                     isLoading = false
-                                    errorMessage = context.getString(R.string.auth_cancelled)
+                                    errorMessage = if (detail.isNullOrBlank()) {
+                                        appResources.getString(R.string.auth_cancelled)
+                                    } else {
+                                        appResources.getString(R.string.auth_cancelled_detail, detail)
+                                    }
                                 },
                                 scope = scope
                             )
@@ -303,6 +310,46 @@ fun AuthScreen(
                                 color = Color.White
                             )
                         }
+                    }
+
+                    OutlinedButton(
+                        onClick = {
+                            isLoading = true
+                            errorMessage = null
+                            onClearExternalError()
+                            onGoogleBrowserSignInClicked(
+                                context = context,
+                                onAuthSuccess = {
+                                    isLoading = false
+                                    onAuthSuccess()
+                                },
+                                onAuthError = { msg ->
+                                    isLoading = false
+                                    errorMessage = msg
+                                },
+                                scope = scope
+                            )
+                        },
+                        enabled = !effectiveLoading,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("google_browser_sign_in_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Language,
+                            contentDescription = null,
+                            tint = NeonCyan,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = vString(R.string.sign_in_google_browser),
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            color = NeonCyan
+                        )
                     }
 
                     Text(

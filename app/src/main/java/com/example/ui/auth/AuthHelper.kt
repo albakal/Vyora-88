@@ -2,6 +2,8 @@ package com.example.ui.auth
 
 import android.app.Activity
 import android.content.Context
+import android.content.ContextWrapper
+import android.content.MutableContextWrapper
 import android.util.Log
 import androidx.credentials.ClearCredentialStateRequest
 import androidx.credentials.CredentialManager
@@ -18,6 +20,7 @@ import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential.Co
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.auth.GoogleAuthProvider
+import com.google.firebase.auth.OAuthProvider
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.NonCancellable
@@ -27,6 +30,33 @@ import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
+
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
+}
+
+private fun Context.credentialUiContext(): Context {
+    val activity = findActivity() ?: return this
+    return MutableContextWrapper(activity)
+}
+
+private fun isTechnicalPlayServicesCancellation(message: String?): Boolean {
+    if (message.isNullOrBlank()) return false
+    val lower = message.lowercase()
+    return lower.contains("28436") ||
+        lower.contains("28444") ||
+        lower.contains("16:") ||
+        lower.contains("developer") ||
+        lower.contains("reauth") ||
+        lower.contains("sync") ||
+        lower.contains("cannot find") ||
+        lower.contains("blocked") ||
+        lower.contains("timeout") ||
+        lower.contains("internal") ||
+        lower.contains("network")
+}
 
 fun observeFirebaseAuthUser(auth: FirebaseAuth = FirebaseAuth.getInstance()): Flow<FirebaseUser?> = callbackFlow {
     val listener = FirebaseAuth.AuthStateListener { firebaseAuth ->
@@ -59,8 +89,7 @@ fun attemptAutoGoogleSignIn(
 
     scope.launch {
         try {
-            val activityContext = (context as? Activity) ?: context
-            val result = credentialManager.getCredential(activityContext, request)
+            val result = credentialManager.getCredential(context.credentialUiContext(), request)
             val credential = result.credential
             if (credential is CustomCredential && credential.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
                 val idToken = GoogleIdTokenCredential.createFrom(credential.data).idToken
@@ -77,12 +106,31 @@ fun attemptAutoGoogleSignIn(
     }
 }
 
+private suspend fun signInWithCredentialManagerOption(
+    uiContext: Context,
+    credentialManager: CredentialManager,
+    option: androidx.credentials.CredentialOption
+): Boolean {
+    val request = GetCredentialRequest.Builder()
+        .addCredentialOption(option)
+        .build()
+    val result = credentialManager.getCredential(uiContext, request)
+    val credential = result.credential
+    if (credential is CustomCredential && credential.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
+        val idToken = GoogleIdTokenCredential.createFrom(credential.data).idToken
+        val firebaseCred = GoogleAuthProvider.getCredential(idToken, null)
+        FirebaseAuth.getInstance().signInWithCredential(firebaseCred).await()
+        return true
+    }
+    return false
+}
+
 fun onGoogleSignInClicked(
     context: Context,
     credentialManager: CredentialManager,
     onAuthSuccess: () -> Unit,
     onAuthError: (String) -> Unit,
-    onAuthCancelled: () -> Unit,
+    onAuthCancelled: (String?) -> Unit,
     scope: CoroutineScope
 ) {
     val serverClientId = context.getString(R.string.default_web_client_id).trim()
@@ -91,40 +139,117 @@ fun onGoogleSignInClicked(
         return
     }
 
-    val signInOption = GetSignInWithGoogleOption.Builder(serverClientId = serverClientId)
-        .build()
-    val request = GetCredentialRequest.Builder()
-        .addCredentialOption(signInOption)
-        .build()
+    val uiContext = context.credentialUiContext()
+    val signInOption = GetSignInWithGoogleOption.Builder(serverClientId = serverClientId).build()
 
     scope.launch {
         try {
-            val activityContext = (context as? Activity) ?: context
-            val result = credentialManager.getCredential(activityContext, request)
-            val credential = result.credential
-            if (credential is CustomCredential && credential.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
-                val idToken = GoogleIdTokenCredential.createFrom(credential.data).idToken
-                val firebaseCred = GoogleAuthProvider.getCredential(idToken, null)
-                FirebaseAuth.getInstance().signInWithCredential(firebaseCred).await()
+            if (signInWithCredentialManagerOption(uiContext, credentialManager, signInOption)) {
                 onAuthSuccess()
             } else {
                 onAuthError(context.getString(R.string.firebase_google_signin_failed))
             }
         } catch (e: GetCredentialCancellationException) {
             Log.w("Auth", "Google Sign-In cancelled: ${e.message}", e)
-            onAuthCancelled()
+            if (isTechnicalPlayServicesCancellation(e.message)) {
+                // Play Services returned a technical error wrapped as cancellation (e.g. 28436/28444).
+                // Automatically try Web Google OAuth fallback.
+                val activity = context.findActivity()
+                if (activity != null) {
+                    launchBrowserGoogleSignIn(activity, context, onAuthSuccess, onAuthError)
+                } else {
+                    onAuthCancelled(e.message)
+                }
+            } else {
+                onAuthCancelled(e.message)
+            }
         } catch (e: NoCredentialException) {
-            Log.w("Auth", "No Google account available on device: ${e.message}", e)
-            onAuthError(context.getString(R.string.firebase_no_google_account))
+            Log.w("Auth", "SignInWithGoogle NoCredential, retrying GetGoogleIdOption: ${e.message}")
+            try {
+                val fallbackOption = GetGoogleIdOption.Builder()
+                    .setFilterByAuthorizedAccounts(false)
+                    .setServerClientId(serverClientId)
+                    .setAutoSelectEnabled(false)
+                    .build()
+                if (signInWithCredentialManagerOption(uiContext, credentialManager, fallbackOption)) {
+                    onAuthSuccess()
+                } else {
+                    onAuthError(context.getString(R.string.firebase_google_signin_failed))
+                }
+            } catch (e2: NoCredentialException) {
+                Log.w("Auth", "No Google account via CredentialManager, trying browser OAuth: ${e2.message}")
+                val activity = context.findActivity()
+                if (activity != null) {
+                    launchBrowserGoogleSignIn(activity, context, onAuthSuccess, onAuthError)
+                } else {
+                    onAuthError(context.getString(R.string.firebase_no_google_account))
+                }
+            } catch (e2: GetCredentialCancellationException) {
+                onAuthCancelled(e2.message)
+            } catch (e2: CancellationException) {
+                throw e2
+            } catch (e2: Exception) {
+                Log.e("Auth", "Fallback GetGoogleIdOption failed: ${e2.message}", e2)
+                onAuthError(e2.localizedMessage ?: context.getString(R.string.firebase_google_signin_failed))
+            }
         } catch (e: GetCredentialException) {
             Log.e("Auth", "Credential Manager failed (${e.type}): ${e.message}", e)
-            onAuthError(e.localizedMessage ?: context.getString(R.string.firebase_google_signin_failed))
+            val activity = context.findActivity()
+            if (activity != null) {
+                launchBrowserGoogleSignIn(activity, context, onAuthSuccess, onAuthError)
+            } else {
+                onAuthError(e.localizedMessage ?: context.getString(R.string.firebase_google_signin_failed))
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             Log.e("Auth", "Firebase Google Sign-In failed", e)
             onAuthError(e.localizedMessage ?: context.getString(R.string.firebase_google_signin_failed))
         }
+    }
+}
+
+fun onGoogleBrowserSignInClicked(
+    context: Context,
+    onAuthSuccess: () -> Unit,
+    onAuthError: (String) -> Unit,
+    scope: CoroutineScope
+) {
+    val activity = context.findActivity()
+    if (activity == null) {
+        onAuthError(context.getString(R.string.firebase_google_signin_failed))
+        return
+    }
+    scope.launch {
+        launchBrowserGoogleSignIn(activity, context, onAuthSuccess, onAuthError)
+    }
+}
+
+private suspend fun launchBrowserGoogleSignIn(
+    activity: Activity,
+    context: Context,
+    onAuthSuccess: () -> Unit,
+    onAuthError: (String) -> Unit
+) {
+    val auth = FirebaseAuth.getInstance()
+    try {
+        val pendingTask = auth.pendingAuthResult
+        if (pendingTask != null) {
+            pendingTask.await()
+            onAuthSuccess()
+            return
+        }
+        val provider = OAuthProvider.newBuilder("google.com")
+            .setScopes(listOf("email", "profile"))
+            .addCustomParameter("prompt", "select_account")
+            .build()
+        auth.startActivityForSignInWithProvider(activity, provider).await()
+        onAuthSuccess()
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Log.e("Auth", "Browser Google Sign-In failed: ${e.message}", e)
+        onAuthError(e.localizedMessage ?: context.getString(R.string.firebase_google_signin_failed))
     }
 }
 

@@ -170,8 +170,8 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            LaunchedEffect(currentUser) {
-                if (currentUser == null) {
+            LaunchedEffect(Unit) {
+                if (auth.currentUser == null) {
                     attemptAutoGoogleSignIn(
                         context = context,
                         credentialManager = credentialManager,
