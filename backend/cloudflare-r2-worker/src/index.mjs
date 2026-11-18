@@ -1,0 +1,410 @@
+import { HttpAuthError, verifyFirebaseIdToken } from "./firebaseAuth.mjs";
+import { createS3PresignedUrl, resolveS3Config } from "./sigv4.mjs";
+import {
+  assertQuotaBeforeUpload,
+  computeUsageSummary,
+  getMonthlyUsage,
+  recordClassBRead,
+  recordUploadConfirmed,
+  resolveQuotaConfig,
+} from "./quota.mjs";
+
+const ALLOWED_FOLDERS = {
+  videos: { maxBytes: 80 * 1024 * 1024, exts: new Set(["mp4", "mov", "webm"]), defaultMime: "video/mp4" },
+  thumbnails: { maxBytes: 5 * 1024 * 1024, exts: new Set(["jpg", "jpeg", "png", "webp"]), defaultMime: "image/jpeg" },
+  avatars: { maxBytes: 5 * 1024 * 1024, exts: new Set(["jpg", "jpeg", "png", "webp"]), defaultMime: "image/jpeg" },
+  chat_media: { maxBytes: 50 * 1024 * 1024, exts: new Set(["jpg", "jpeg", "png", "webp", "mp4", "m4a", "mp3"]), defaultMime: "application/octet-stream" },
+  sounds: { maxBytes: 15 * 1024 * 1024, exts: new Set(["m4a", "mp3", "aac", "ogg"]), defaultMime: "audio/mp4" },
+};
+
+function jsonResponse(status, data, extraHeaders = {}) {
+  return new Response(JSON.stringify(data), {
+    status,
+    headers: {
+      "Content-Type": "application/json; charset=utf-8",
+      "Cache-Control": "no-store",
+      "Access-Control-Allow-Origin": "*",
+      ...extraHeaders,
+    },
+  });
+}
+
+function buildPublicCdnUrl(env, requestUrl, objectKey) {
+  const configured = (env.CDN_BASE_URL || "").trim().replace(/\/+$/, "");
+  if (configured) {
+    return `${configured}/${objectKey}`;
+  }
+  const origin = `${requestUrl.protocol}//${requestUrl.host}`;
+  return `${origin}/cdn/${objectKey}`;
+}
+
+function validateSignRequest(body) {
+  if (!body || typeof body !== "object") {
+    return { error: "Invalid JSON payload" };
+  }
+  const folder = String(body.folder || "").trim();
+  const ext = String(body.extension || "").trim().toLowerCase().replace(/^\./, "");
+  const fileSizeBytes = Number(body.fileSizeBytes);
+
+  const rule = ALLOWED_FOLDERS[folder];
+  if (!rule) {
+    return { error: `Unsupported upload folder: ${folder}` };
+  }
+  if (!rule.exts.has(ext)) {
+    return { error: `Unsupported file extension .${ext} for ${folder}` };
+  }
+  if (!Number.isFinite(fileSizeBytes) || fileSizeBytes <= 0 || fileSizeBytes > rule.maxBytes) {
+    return {
+      error: `File size out of bounds for ${folder} (max ${Math.round(rule.maxBytes / (1024 * 1024))} MB)`,
+    };
+  }
+
+  const contentType = String(body.contentType || rule.defaultMime).trim().slice(0, 120) || rule.defaultMime;
+  return { folder, ext, fileSizeBytes: Math.floor(fileSizeBytes), contentType };
+}
+
+function parseByteRange(rangeHeader, totalSize) {
+  if (!rangeHeader || !rangeHeader.startsWith("bytes=")) return null;
+  const spec = rangeHeader.slice(6).split(",")[0].trim();
+  const [startStr, endStr] = spec.split("-");
+  let start = startStr === "" ? NaN : Number(startStr);
+  let end = endStr === "" ? NaN : Number(endStr);
+
+  if (Number.isNaN(start) && !Number.isNaN(end)) {
+    const suffixLen = end;
+    if (suffixLen <= 0) return null;
+    start = Math.max(0, totalSize - suffixLen);
+    end = totalSize - 1;
+  } else {
+    if (Number.isNaN(start) || start < 0 || start >= totalSize) return null;
+    if (Number.isNaN(end) || end >= totalSize) end = totalSize - 1;
+    if (end < start) return null;
+  }
+  return { offset: start, length: end - start + 1, end };
+}
+
+function buildCdnHeadersFromUpstream(upstreamHeaders, fallbackMime = "application/octet-stream") {
+  const headers = new Headers();
+  const copyKeys = ["content-type", "content-length", "content-range", "etag", "last-modified"];
+  for (const key of copyKeys) {
+    const val = upstreamHeaders.get(key);
+    if (val) headers.set(key, val);
+  }
+  if (!headers.has("Content-Type")) {
+    headers.set("Content-Type", fallbackMime);
+  }
+  headers.set("Accept-Ranges", "bytes");
+  headers.set("Cache-Control", "public, max-age=31536000, immutable");
+  headers.set("Access-Control-Allow-Origin", "*");
+  headers.set("Access-Control-Expose-Headers", "Content-Length, Content-Range, Accept-Ranges, ETag");
+  return headers;
+}
+
+export function createWorkerHandler(deps = {}) {
+  const fetcher = deps.fetcher || fetch;
+
+  return {
+    async fetch(request, env, ctx) {
+      const url = new URL(request.url);
+      const clockNow = deps.nowMs ? new Date(deps.nowMs) : new Date();
+      const s3 = resolveS3Config(env);
+
+      if (request.method === "OPTIONS") {
+        return new Response(null, {
+          status: 204,
+          headers: {
+            "Access-Control-Allow-Origin": "*",
+            "Access-Control-Allow-Methods": "GET, POST, HEAD, OPTIONS",
+            "Access-Control-Allow-Headers": "Authorization, Content-Type, Range",
+          },
+        });
+      }
+
+      if (request.method === "GET" && url.pathname === "/health") {
+        return jsonResponse(200, {
+          ok: true,
+          service: "vyora-b2-signer",
+          provider: s3.provider,
+          freeTierOnly: true,
+          privateBucket: true,
+          firebaseProjectId: env.FIREBASE_PROJECT_ID || "",
+        });
+      }
+
+      // Edge-cached CDN proxy for Private Backblaze B2 (or S3/R2) with full HTTP 206 Range support
+      if ((request.method === "GET" || request.method === "HEAD") && url.pathname.startsWith("/cdn/")) {
+        const objectKey = decodeURIComponent(url.pathname.slice(5));
+        if (!objectKey || objectKey.includes("..")) {
+          return jsonResponse(400, { error: "Invalid object key" });
+        }
+
+        const rangeHeader = request.headers.get("range");
+        const cache = typeof caches !== "undefined" && caches.default ? caches.default : null;
+
+        // 1) Serve directly from Cloudflare Edge Cache when available (0 B2 transactions / 0 egress)
+        if (cache && request.method === "GET" && !rangeHeader) {
+          const cached = await cache.match(request);
+          if (cached) {
+            return cached;
+          }
+        }
+
+        // 2) Optional R2 binding fallback if ever configured
+        if (env.MEDIA_BUCKET && !s3.endpointHost) {
+          const headObj = await env.MEDIA_BUCKET.head(objectKey);
+          if (!headObj) {
+            return jsonResponse(404, { error: "Media object not found" });
+          }
+          const headers = new Headers();
+          if (typeof headObj.writeHttpMetadata === "function") headObj.writeHttpMetadata(headers);
+          if (!headers.get("Content-Type") && headObj.httpMetadata?.contentType) {
+            headers.set("Content-Type", headObj.httpMetadata.contentType);
+          }
+          headers.set("Accept-Ranges", "bytes");
+          headers.set("Cache-Control", "public, max-age=31536000, immutable");
+          headers.set("Access-Control-Allow-Origin", "*");
+          if (headObj.httpEtag) headers.set("ETag", headObj.httpEtag);
+          if (request.method === "HEAD") {
+            headers.set("Content-Length", String(headObj.size));
+            return new Response(null, { status: 200, headers });
+          }
+          const parsedRange = parseByteRange(rangeHeader, headObj.size);
+          if (rangeHeader && !parsedRange) {
+            headers.set("Content-Range", `bytes */${headObj.size}`);
+            return new Response(null, { status: 416, headers });
+          }
+          const r2Obj = parsedRange
+            ? await env.MEDIA_BUCKET.get(objectKey, { range: { offset: parsedRange.offset, length: parsedRange.length } })
+            : await env.MEDIA_BUCKET.get(objectKey);
+          if (!r2Obj) return jsonResponse(404, { error: "Media object not found" });
+          if (parsedRange) {
+            headers.set("Content-Range", `bytes ${parsedRange.offset}-${parsedRange.end}/${headObj.size}`);
+            headers.set("Content-Length", String(parsedRange.length));
+            return new Response(r2Obj.body, { status: 206, headers });
+          }
+          headers.set("Content-Length", String(headObj.size));
+          return new Response(r2Obj.body, { status: 200, headers });
+        }
+
+        // 3) Stream securely from Private Backblaze B2 S3 using short-lived SigV4 Presigned URL
+        if (!s3.endpointHost || !s3.accessKeyId || !s3.secretAccessKey) {
+          return jsonResponse(503, { error: "Backblaze B2 credentials are not configured on Worker." });
+        }
+
+        const cdnSignTtl = Number(env.CDN_SIGN_TTL_SECONDS || 120);
+        const signedReadUrl = await createS3PresignedUrl({
+          method: request.method,
+          endpointHost: s3.endpointHost,
+          region: s3.region,
+          accessKeyId: s3.accessKeyId,
+          secretAccessKey: s3.secretAccessKey,
+          bucketName: s3.bucketName,
+          objectKey,
+          expiresInSec: cdnSignTtl,
+          now: clockNow,
+        });
+
+        const upstreamHeaders = {};
+        if (rangeHeader && request.method === "GET") {
+          upstreamHeaders.Range = rangeHeader;
+        }
+
+        const upstreamResp = await fetcher(signedReadUrl, {
+          method: request.method,
+          headers: upstreamHeaders,
+        });
+
+        if (upstreamResp.status === 404 || upstreamResp.status === 403) {
+          return jsonResponse(404, { error: "Media object not found" });
+        }
+        if (upstreamResp.status === 416) {
+          const headers = new Headers({
+            "Content-Range": upstreamResp.headers.get("content-range") || "bytes */*",
+            "Access-Control-Allow-Origin": "*",
+          });
+          return new Response(null, { status: 416, headers });
+        }
+
+        if (ctx && typeof ctx.waitUntil === "function") {
+          ctx.waitUntil(recordClassBRead({ kv: env.USAGE_KV, now: clockNow }));
+        } else {
+          await recordClassBRead({ kv: env.USAGE_KV, now: clockNow, batchSize: 1 });
+        }
+
+        const responseHeaders = buildCdnHeadersFromUpstream(upstreamResp.headers);
+        const outResp = new Response(request.method === "HEAD" ? null : upstreamResp.body, {
+          status: upstreamResp.status,
+          headers: responseHeaders,
+        });
+
+        if (cache && request.method === "GET" && upstreamResp.status === 200 && !rangeHeader) {
+          const cacheCopy = outResp.clone();
+          if (ctx && typeof ctx.waitUntil === "function") {
+            ctx.waitUntil(cache.put(request, cacheCopy));
+          } else {
+            await cache.put(request, cacheCopy);
+          }
+        }
+
+        return outResp;
+      }
+
+      // All upload/usage routes require a valid Firebase Auth ID token
+      let authUser;
+      try {
+        authUser = await verifyFirebaseIdToken(
+          request.headers.get("Authorization"),
+          env.FIREBASE_PROJECT_ID,
+          {
+            fetcher,
+            verifySignatureOverride: deps.verifySignatureOverride,
+            nowMs: deps.nowMs,
+          }
+        );
+      } catch (err) {
+        const status = err instanceof HttpAuthError ? err.status : 401;
+        return jsonResponse(status, { code: "UNAUTHORIZED", error: err.message });
+      }
+
+      if (request.method === "GET" && url.pathname === "/v1/usage") {
+        const cfg = resolveQuotaConfig(env);
+        const monthly = await getMonthlyUsage(env.USAGE_KV, clockNow);
+        return jsonResponse(200, { ok: true, usage: computeUsageSummary(monthly, cfg) });
+      }
+
+      if (request.method === "POST" && url.pathname === "/v1/uploads/sign") {
+        let body;
+        try {
+          body = await request.json();
+        } catch {
+          return jsonResponse(400, { code: "INVALID_JSON", error: "Invalid JSON body" });
+        }
+
+        const validated = validateSignRequest(body);
+        if (validated.error) {
+          return jsonResponse(400, { code: "VALIDATION_ERROR", error: validated.error });
+        }
+
+        const quotaCheck = await assertQuotaBeforeUpload({
+          kv: env.USAGE_KV,
+          uid: authUser.uid,
+          incomingBytes: validated.fileSizeBytes,
+          env,
+          ctx,
+          fetcher,
+          now: clockNow,
+        });
+
+        if (!quotaCheck.allowed) {
+          return jsonResponse(429, {
+            code: "QUOTA_GUARDRAIL_REACHED",
+            error:
+              quotaCheck.reason === "USER_DAILY_LIMIT_REACHED"
+                ? "Daily upload limit reached for this account"
+                : "Monthly free-tier storage guardrail (95%) reached; uploads temporarily paused to prevent charges.",
+            usage: quotaCheck.summary,
+          });
+        }
+
+        const fileId = crypto.randomUUID();
+        const objectKey = `${validated.folder}/${authUser.uid}/${fileId}.${validated.ext}`;
+        const expiresInSec = Number(env.PRESIGN_TTL_SECONDS || 300);
+
+        const uploadUrl = await createS3PresignedUrl({
+          method: "PUT",
+          endpointHost: s3.endpointHost,
+          region: s3.region,
+          accessKeyId: s3.accessKeyId,
+          secretAccessKey: s3.secretAccessKey,
+          bucketName: s3.bucketName,
+          objectKey,
+          expiresInSec,
+          now: clockNow,
+        });
+
+        const cdnUrl = buildPublicCdnUrl(env, url, objectKey);
+
+        return jsonResponse(200, {
+          ok: true,
+          provider: s3.provider,
+          objectKey,
+          uploadUrl,
+          cdnUrl,
+          expiresInSec,
+          requiredHeaders: {
+            "Content-Type": validated.contentType,
+          },
+          usage: quotaCheck.summary,
+        });
+      }
+
+      if (request.method === "POST" && url.pathname === "/v1/uploads/confirm") {
+        let body;
+        try {
+          body = await request.json();
+        } catch {
+          return jsonResponse(400, { code: "INVALID_JSON", error: "Invalid JSON body" });
+        }
+
+        const objectKey = String(body.objectKey || "").trim();
+        const folder = objectKey.split("/")[0];
+        const keyOwner = objectKey.split("/")[1];
+        if (!ALLOWED_FOLDERS[folder] || keyOwner !== authUser.uid || objectKey.includes("..")) {
+          return jsonResponse(403, { code: "FORBIDDEN_KEY", error: "Object key does not belong to caller" });
+        }
+
+        let confirmedBytes = Math.max(0, Math.floor(Number(body.fileSizeBytes) || 0));
+
+        if (env.MEDIA_BUCKET && !s3.endpointHost) {
+          const headObj = await env.MEDIA_BUCKET.head(objectKey);
+          if (!headObj) {
+            return jsonResponse(404, { code: "OBJECT_MISSING", error: "Uploaded object not found in storage" });
+          }
+          confirmedBytes = headObj.size;
+        } else if (env.VERIFY_UPLOAD_VIA_HEAD === "true" && s3.endpointHost && s3.accessKeyId && s3.secretAccessKey) {
+          const signedHeadUrl = await createS3PresignedUrl({
+            method: "HEAD",
+            endpointHost: s3.endpointHost,
+            region: s3.region,
+            accessKeyId: s3.accessKeyId,
+            secretAccessKey: s3.secretAccessKey,
+            bucketName: s3.bucketName,
+            objectKey,
+            expiresInSec: 60,
+            now: clockNow,
+          });
+          const headResp = await fetcher(signedHeadUrl, { method: "HEAD" });
+          if (!headResp.ok) {
+            return jsonResponse(404, { code: "OBJECT_MISSING", error: "Uploaded object not found in Backblaze B2" });
+          }
+          const lenHeader = Number(headResp.headers.get("content-length"));
+          if (Number.isFinite(lenHeader) && lenHeader > 0) {
+            confirmedBytes = lenHeader;
+          }
+        }
+
+        const usage = await recordUploadConfirmed({
+          kv: env.USAGE_KV,
+          uid: authUser.uid,
+          objectKey,
+          confirmedBytes,
+          env,
+          ctx,
+          fetcher,
+          now: clockNow,
+        });
+
+        return jsonResponse(200, {
+          ok: true,
+          objectKey,
+          cdnUrl: buildPublicCdnUrl(env, url, objectKey),
+          usage,
+        });
+      }
+
+      return jsonResponse(404, { code: "NOT_FOUND", error: "Route not found" });
+    },
+  };
+}
+
+export default createWorkerHandler();

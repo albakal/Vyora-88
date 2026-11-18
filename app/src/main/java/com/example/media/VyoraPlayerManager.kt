@@ -40,6 +40,7 @@ class VyoraPlayerPool(private val context: Context) {
     private val appContext = context.applicationContext
     private val cache = VyoraMediaCache.getCache(appContext)
     private val httpFactory = DefaultHttpDataSource.Factory()
+        .setUserAgent("VYORA-Android/1.0")
         .setAllowCrossProtocolRedirects(true)
         .setConnectTimeoutMs(10_000)
         .setReadTimeoutMs(15_000)

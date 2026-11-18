@@ -260,8 +260,11 @@ class VyoraFirestoreRulesTest : FirestoreEmulatorTestBase() {
                 pointsPerCycle = 5L,
                 dailyCapCycles = 60L
             ).getOrThrow()
+            adminWalletRepo.updateR2SignerBaseUrl("https://vyora-r2-signer.example.workers.dev").getOrThrow()
             adminEarnRepo.adminUpdateConfig(EarnProgramConfig(isEnabled = true)).getOrThrow()
         }
+        val insecureResult = adminWalletRepo.updateR2SignerBaseUrl("http://insecure.workers.dev")
+        assertTrue(insecureResult.isFailure)
     }
 
     @Test

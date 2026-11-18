@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.res.Configuration
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.model.AdminSettings
+import com.example.data.remote.StorageMediaRepository
 import com.example.ui.feed.WatchWheelLogic
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -146,5 +147,62 @@ class WatchWheelAndUploadTest {
         assertEquals("تشغيل عجلة الربح للمستخدمين", arRes.getString(R.string.watch_wheel_admin_toggle))
         assertEquals("Watch Earnings Wheel", enRes.getString(R.string.watch_wheel_title))
         assertEquals("Enable Watch Wheel on Home Feed", enRes.getString(R.string.watch_wheel_admin_toggle))
+    }
+
+    @Test
+    fun `cloudflare R2 signed upload ticket and quota summary parse accurately`() {
+        val ticketJson = """
+            {
+              "ok": true,
+              "objectKey": "videos/uid123/clip.mp4",
+              "uploadUrl": "https://acct.r2.cloudflarestorage.com/vyora-media/videos/uid123/clip.mp4?X-Amz-Algorithm=AWS4-HMAC-SHA256",
+              "cdnUrl": "https://cdn.vyora.example/videos/uid123/clip.mp4",
+              "expiresInSec": 300,
+              "requiredHeaders": { "Content-Type": "video/mp4" }
+            }
+        """.trimIndent()
+        val ticket = StorageMediaRepository.parseSignedUploadResponse(ticketJson, "video/mp4")
+        assertEquals("videos/uid123/clip.mp4", ticket.objectKey)
+        assertTrue(ticket.uploadUrl.startsWith("https://"))
+        assertEquals("https://cdn.vyora.example/videos/uid123/clip.mp4", ticket.cdnUrl)
+        assertEquals(300, ticket.expiresInSec)
+
+        val quotaJson = """
+            {
+              "ok": true,
+              "usage": {
+                "monthKey": "2026-11",
+                "storageBytes": 104857600,
+                "storageLimitBytes": 9500000000,
+                "freeTierStorageBytes": 10000000000,
+                "classAOps": 240,
+                "classALimit": 950000,
+                "classBOps": 4200,
+                "classBLimit": 9500000,
+                "uploadsCount": 42,
+                "usagePercent": 1.05,
+                "alertLevel": "ok",
+                "uploadsBlocked": false
+              }
+            }
+        """.trimIndent()
+        val quota = StorageMediaRepository.parseQuotaSummaryResponse(quotaJson)
+        assertEquals("2026-11", quota.monthKey)
+        assertEquals(104857600L, quota.storageBytes)
+        assertEquals(240L, quota.classAOps)
+        assertEquals(4200L, quota.classBOps)
+        assertEquals("ok", quota.alertLevel)
+        assertFalse(quota.uploadsBlocked)
+
+        val err429 = StorageMediaRepository.parseWorkerErrorMessage(
+            429,
+            """{"code":"QUOTA_GUARDRAIL_REACHED","error":"95% free-tier cap reached"}"""
+        )
+        assertTrue(err429.contains("QUOTA_GUARDRAIL_REACHED"))
+
+        assertEquals(
+            "https://vyora-r2.workers.dev",
+            StorageMediaRepository.normalizeSignerBaseUrl("  https://vyora-r2.workers.dev/  ")
+        )
     }
 }

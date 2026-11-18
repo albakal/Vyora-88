@@ -13,7 +13,7 @@ android {
   compileSdk { version = release(36) { minorApiLevel = 1 } }
 
   defaultConfig {
-    applicationId = "com.aistudio.vyora.vzqmxp"
+    applicationId = "com.aistudio.vyora.m9x7kp"
     minSdk = 26
     targetSdk = 36
     versionCode = 1
@@ -110,11 +110,11 @@ dependencies {
   implementation(libs.androidx.credentials.play.services)
   implementation(libs.googleid)
 
-  // Firebase (Auth, Firestore, Storage)
+  // Firebase (Auth, Firestore) — Media uses Cloudflare R2 via Signed URLs
   implementation(platform(libs.firebase.bom))
   implementation(libs.firebase.auth)
   implementation(libs.firebase.firestore)
-  implementation(libs.firebase.storage)
+  // implementation(libs.firebase.storage)
   implementation(libs.kotlinx.coroutines.play.services)
 
   // Media3 ExoPlayer for progressive video streaming & preloading
@@ -133,7 +133,7 @@ dependencies {
   implementation(libs.kotlinx.coroutines.core)
   // implementation(libs.logging.interceptor)
   // implementation(libs.moshi.kotlin)
-  // implementation(libs.okhttp)
+  implementation(libs.okhttp)
   // implementation(libs.play.services.location)
   // implementation(libs.retrofit)
   testImplementation(libs.androidx.compose.ui.test.junit4)

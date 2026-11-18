@@ -250,6 +250,7 @@ service cloud.firestore {
              data.watchWheelCycleSec is int && data.watchWheelCycleSec >= 10 && data.watchWheelCycleSec <= 180 &&
              data.watchWheelPointsPerCycle is int && data.watchWheelPointsPerCycle >= 1 && data.watchWheelPointsPerCycle <= 500 &&
              data.watchWheelDailyCapCycles is int && data.watchWheelDailyCapCycles >= 1 && data.watchWheelDailyCapCycles <= 500 &&
+             (!('r2SignerBaseUrl' in data) || data.r2SignerBaseUrl == null || (data.r2SignerBaseUrl is string && data.r2SignerBaseUrl.size() <= 500 && (data.r2SignerBaseUrl == '' || data.r2SignerBaseUrl.matches('^https://.*')))) &&
              (!('updatedBy' in data) || data.updatedBy == null || (data.updatedBy is string && data.updatedBy.size() <= 128));
     }
 

@@ -44,7 +44,7 @@ abstract class FirestoreEmulatorTestBase {
             val newApp = FirebaseApp.initializeApp(
                 context,
                 FirebaseOptions.Builder()
-                    .setApplicationId("com.aistudio.vyora.vzqmxp")
+                    .setApplicationId("com.aistudio.vyora.m9x7kp")
                     .setProjectId(PROJECT_ID)
                     .setApiKey(EMULATOR_API_KEY)
                     .build()

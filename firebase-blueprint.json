@@ -309,7 +309,7 @@
     },
     "AdminSettings": {
       "title": "AdminSettings",
-      "description": "Global platform configuration including watch wheel controls.",
+      "description": "Global platform configuration including watch wheel and Cloudflare R2 signer endpoint controls.",
       "type": "object",
       "properties": {
         "pointValueUsd": { "type": "number" },
@@ -320,6 +320,7 @@
         "watchWheelCycleSec": { "type": "integer" },
         "watchWheelPointsPerCycle": { "type": "integer" },
         "watchWheelDailyCapCycles": { "type": "integer" },
+        "r2SignerBaseUrl": { "type": "string" },
         "updatedBy": { "type": "string" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },

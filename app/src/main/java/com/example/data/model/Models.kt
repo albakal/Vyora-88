@@ -230,6 +230,7 @@ data class AdminSettings(
     val watchWheelCycleSec: Long = 30L,
     val watchWheelPointsPerCycle: Long = 5L,
     val watchWheelDailyCapCycles: Long = 60L,
+    val r2SignerBaseUrl: String = "",
     val updatedBy: String = "",
     @ServerTimestamp val updatedAt: Timestamp? = null
 )

@@ -102,6 +102,21 @@ test("Email spoofing test: unverified admin email is rejected on admin actions",
   const realAdmin = dbFor(
     testEnv.authenticatedContext("admin_1", { email: ADMIN_EMAIL, email_verified: true })
   );
+  await assertFails(
+    realAdmin.collection("admin_settings").doc("global").set({
+      pointValueUsd: 0.01,
+      minWithdrawalUsd: 10.0,
+      rewardsEnabled: true,
+      maxVideoDurationSec: 180,
+      watchWheelEnabled: true,
+      watchWheelCycleSec: 30,
+      watchWheelPointsPerCycle: 5,
+      watchWheelDailyCapCycles: 60,
+      r2SignerBaseUrl: "http://insecure.workers.dev",
+      updatedBy: "admin_1",
+      updatedAt: pastTimestamp(),
+    })
+  );
   await assertSucceeds(
     realAdmin.collection("admin_settings").doc("global").set({
       pointValueUsd: 0.01,
@@ -112,6 +127,7 @@ test("Email spoofing test: unverified admin email is rejected on admin actions",
       watchWheelCycleSec: 30,
       watchWheelPointsPerCycle: 5,
       watchWheelDailyCapCycles: 60,
+      r2SignerBaseUrl: "https://vyora-r2-signer.example.workers.dev",
       updatedBy: "admin_1",
       updatedAt: pastTimestamp(),
     })

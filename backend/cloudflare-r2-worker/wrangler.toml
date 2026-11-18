@@ -1,0 +1,40 @@
+name = "vyora-b2-signer"
+main = "src/index.mjs"
+compatibility_date = "2025-02-01"
+
+[vars]
+# Firebase project allowed to issue ID tokens for upload requests
+FIREBASE_PROJECT_ID = "tikto-514706-13d4b"
+
+# Backblaze B2 Free Tier (No credit card required for Private buckets)
+B2_BUCKET = "vyora-media"
+B2_REGION = "eu-central-003"
+B2_S3_ENDPOINT = "s3.eu-central-003.backblazeb2.com"
+VERIFY_UPLOAD_VIA_HEAD = "true"
+
+# Leave CDN_BASE_URL empty when using a Private Backblaze B2 bucket so the Worker
+# serves edge-cached media & HTTP Range (206) streaming via https://<worker>/cdn/...
+CDN_BASE_URL = ""
+
+# Hard Free-Tier Guardrails (95% hard stop prevents exceeding 10 GB free storage)
+MAX_STORAGE_BYTES = "10000000000"
+MAX_CLASS_A_OPS_MONTHLY = "1000000"
+MAX_CLASS_B_OPS_MONTHLY = "10000000"
+SOFT_WARN_RATIO = "0.70"
+CRITICAL_WARN_RATIO = "0.85"
+HARD_CAP_RATIO = "0.95"
+USER_DAILY_MAX_BYTES = "262144000"
+USER_DAILY_MAX_UPLOADS = "30"
+PRESIGN_TTL_SECONDS = "300"
+CDN_SIGN_TTL_SECONDS = "120"
+
+# Bind your free KV namespace for real-time quota counters & deduplicated webhook alerts
+# Create with: npx wrangler kv namespace create USAGE_KV
+# [[kv_namespaces]]
+# binding = "USAGE_KV"
+# id = "REPLACE_WITH_YOUR_KV_NAMESPACE_ID"
+
+# Store sensitive Backblaze B2 credentials strictly as Cloudflare Worker Secrets (NEVER in git or Android):
+# npx wrangler secret put B2_KEY_ID
+# npx wrangler secret put B2_APPLICATION_KEY
+# npx wrangler secret put ALERT_WEBHOOK_URL

@@ -23,8 +23,10 @@ import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.CloudQueue
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.LiveTv
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Stars
 import androidx.compose.material3.AlertDialog
@@ -35,6 +37,7 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -92,6 +95,9 @@ fun AdminDashboardScreen(
     val adminRoles by viewModel.adminRoles.collectAsStateWithLifecycle()
     val liveStreams by viewModel.adminLiveStreams.collectAsStateWithLifecycle()
     val settings by viewModel.adminSettings.collectAsStateWithLifecycle()
+    val r2Quota by viewModel.r2QuotaSummary.collectAsStateWithLifecycle()
+    val r2UsageError by viewModel.r2UsageError.collectAsStateWithLifecycle()
+    val isLoadingR2 by viewModel.isLoadingR2Usage.collectAsStateWithLifecycle()
 
     var selectedTab by remember { mutableIntStateOf(0) }
     var userSearch by remember { mutableStateOf("") }
@@ -221,6 +227,87 @@ fun AdminDashboardScreen(
                                         },
                                         modifier = Modifier.testTag("admin_overview_watch_wheel_switch")
                                     )
+                                }
+                            }
+                        }
+
+                        item {
+                            Card(
+                                shape = MaterialTheme.shapes.large,
+                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+                            ) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(16.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                                            Icon(Icons.Filled.CloudQueue, contentDescription = null, tint = NeonCyan)
+                                            Spacer(modifier = Modifier.width(8.dp))
+                                            Text(
+                                                text = vString(R.string.r2_admin_monitor_title),
+                                                style = MaterialTheme.typography.titleMedium,
+                                                fontWeight = FontWeight.Bold,
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                        IconButton(
+                                            onClick = { viewModel.refreshR2Usage() },
+                                            enabled = !isLoadingR2,
+                                            modifier = Modifier.testTag("admin_refresh_r2_usage_button")
+                                        ) {
+                                            Icon(Icons.Filled.Refresh, contentDescription = vString(R.string.r2_admin_refresh_usage))
+                                        }
+                                    }
+
+                                    val quota = r2Quota
+                                    if (quota != null) {
+                                        val usedMb = quota.storageBytes / (1024.0 * 1024.0)
+                                        val limitGb = quota.storageLimitBytes / 1_000_000_000.0
+                                        val alertTint = when (quota.alertLevel) {
+                                            "hard_cap", "critical" -> CrimsonError
+                                            "warning" -> AmberGold
+                                            else -> EmeraldLive
+                                        }
+                                        LinearProgressIndicator(
+                                            progress = { (quota.usagePercent.toFloat() / 100f).coerceIn(0f, 1f) },
+                                            color = alertTint,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(8.dp)
+                                        )
+                                        Text(
+                                            text = String.format(
+                                                Locale.US,
+                                                "Storage: %.1f MB / %.1f GB cap (%.1f%% • %s)",
+                                                usedMb,
+                                                limitGb,
+                                                quota.usagePercent,
+                                                quota.alertLevel.uppercase(Locale.US)
+                                            ),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = alertTint,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                        Text(
+                                            text = "Class A: ${quota.classAOps}/${quota.classALimit} • Class B: ${quota.classBOps}/${quota.classBLimit} • \$0 Egress",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    } else {
+                                        Text(
+                                            text = r2UsageError ?: vString(R.string.r2_worker_not_configured),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -534,6 +621,7 @@ fun AdminDashboardScreen(
                     var watchWheelCycleSec by remember(settings.watchWheelCycleSec) { mutableStateOf(settings.watchWheelCycleSec.toString()) }
                     var watchWheelPoints by remember(settings.watchWheelPointsPerCycle) { mutableStateOf(settings.watchWheelPointsPerCycle.toString()) }
                     var watchWheelDailyCap by remember(settings.watchWheelDailyCapCycles) { mutableStateOf(settings.watchWheelDailyCapCycles.toString()) }
+                    var r2SignerUrl by remember(settings.r2SignerBaseUrl) { mutableStateOf(settings.r2SignerBaseUrl) }
 
                     var newAdminUid by remember { mutableStateOf("") }
                     var newAdminEmail by remember { mutableStateOf("") }
@@ -547,6 +635,7 @@ fun AdminDashboardScreen(
                         watchWheelCycleSec = settings.watchWheelCycleSec.toString()
                         watchWheelPoints = settings.watchWheelPointsPerCycle.toString()
                         watchWheelDailyCap = settings.watchWheelDailyCapCycles.toString()
+                        r2SignerUrl = settings.r2SignerBaseUrl
                     }
 
                     LazyColumn(
@@ -684,6 +773,40 @@ fun AdminDashboardScreen(
                                             .testTag("admin_save_watch_wheel_button")
                                     ) {
                                         Text(vString(R.string.watch_wheel_admin_save))
+                                    }
+                                }
+                            }
+                        }
+
+                        item {
+                            Card(
+                                shape = MaterialTheme.shapes.large,
+                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+                            ) {
+                                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    Text(
+                                        text = vString(R.string.r2_admin_monitor_title),
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    OutlinedTextField(
+                                        value = r2SignerUrl,
+                                        onValueChange = { r2SignerUrl = it },
+                                        label = { Text(vString(R.string.r2_admin_worker_url_label)) },
+                                        placeholder = { Text("https://vyora-r2-signer.your-subdomain.workers.dev") },
+                                        singleLine = true,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("admin_r2_worker_url_input")
+                                    )
+                                    Button(
+                                        onClick = { viewModel.adminUpdateR2SignerBaseUrl(r2SignerUrl) },
+                                        colors = ButtonDefaults.buttonColors(containerColor = NeonCyan, contentColor = Color.Black),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("admin_save_r2_url_button")
+                                    ) {
+                                        Text(vString(R.string.r2_admin_save_url))
                                     }
                                 }
                             }

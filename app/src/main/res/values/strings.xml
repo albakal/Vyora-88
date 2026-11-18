@@ -202,4 +202,12 @@
     <string name="watch_wheel_admin_daily_cap">Daily Max Cycles</string>
     <string name="watch_wheel_admin_save">Save Watch Wheel Config</string>
     <string name="watch_wheel_reward_toast">Watch wheel complete! +%1$d points added to your wallet.</string>
+
+    <!-- Cloudflare R2 Media & CDN -->
+    <string name="r2_signer_base_url" translatable="false"></string>
+    <string name="r2_worker_not_configured">Cloudflare R2 backend is not configured yet. Add the Worker URL in Admin Dashboard -> Config.</string>
+    <string name="r2_admin_monitor_title">Cloudflare R2 &amp; CDN Free Tier Monitor</string>
+    <string name="r2_admin_worker_url_label">R2 Signed URL Worker (https://...)</string>
+    <string name="r2_admin_save_url">Save R2 Endpoint</string>
+    <string name="r2_admin_refresh_usage">Refresh Quota</string>
 </resources>

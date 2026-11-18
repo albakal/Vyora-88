@@ -110,11 +110,9 @@ import com.example.ui.theme.VyoraTheme
 import com.example.ui.theme.vString
 import com.example.ui.wallet.NotificationsScreen
 import com.example.ui.wallet.WalletScreen
-import com.google.firebase.Firebase
 import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.FirebaseFirestore
-import com.google.firebase.storage.storage
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 
@@ -204,7 +202,6 @@ class MainActivity : ComponentActivity() {
                                     val dbId = appCtx.getString(R.string.firestore_database_id)
                                     val firestore = FirebaseFirestore.getInstance(dbId)
                                     val firebaseAuth = FirebaseAuth.getInstance()
-                                    val storage = Firebase.storage
                                     VyoraAppViewModel(
                                         currentUserId = user.uid,
                                         auth = firebaseAuth,
@@ -214,7 +211,7 @@ class MainActivity : ComponentActivity() {
                                         liveRepo = LiveRepository(firestore, firebaseAuth),
                                         notifRepo = NotificationRepository(firestore, firebaseAuth),
                                         walletAdminRepo = WalletAdminRepository(firestore, firebaseAuth),
-                                        storageRepo = StorageMediaRepository(appCtx, storage, firebaseAuth),
+                                        storageRepo = StorageMediaRepository(appCtx, firebaseAuth),
                                         backendRepo = FirebaseBackendRepository(firestore, firebaseAuth),
                                         earnRepo = EarnProgramRepository(firestore, firebaseAuth),
                                         deviceIntegrityHelper = DeviceIntegrityHelper(appCtx),

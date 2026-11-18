@@ -30,6 +30,7 @@ import com.example.data.remote.AgoraLiveSession
 import com.example.data.remote.EarnProgramRepository
 import com.example.data.remote.FirebaseBackendRepository
 import com.example.data.remote.FirebaseCloudSummary
+import com.example.data.remote.R2QuotaSummary
 import com.example.data.remote.StorageMediaRepository
 import com.example.data.remote.UploadStatus
 import com.example.data.repository.ChatRepository
@@ -114,6 +115,15 @@ class VyoraAppViewModel(
 
     private val _watchWheelState = MutableStateFlow(WatchWheelUiState())
     val watchWheelState: StateFlow<WatchWheelUiState> = _watchWheelState.asStateFlow()
+
+    private val _r2QuotaSummary = MutableStateFlow<R2QuotaSummary?>(null)
+    val r2QuotaSummary: StateFlow<R2QuotaSummary?> = _r2QuotaSummary.asStateFlow()
+
+    private val _r2UsageError = MutableStateFlow<String?>(null)
+    val r2UsageError: StateFlow<String?> = _r2UsageError.asStateFlow()
+
+    private val _isLoadingR2Usage = MutableStateFlow(false)
+    val isLoadingR2Usage: StateFlow<Boolean> = _isLoadingR2Usage.asStateFlow()
 
     private var cachedDeviceIntegrity: DeviceIntegrityInfo? = null
     private var heartbeatJob: Job? = null
@@ -247,11 +257,13 @@ class VyoraAppViewModel(
                 refreshWatchWheelStatus()
                 if (adminStatus) {
                     refreshAdminEarnOverview()
+                    refreshR2Usage()
                 }
             }
         }
         viewModelScope.launch {
             adminSettings.collect { cfg ->
+                runCatching { storageRepo.updateSignerBaseUrl(cfg.r2SignerBaseUrl) }
                 _watchWheelState.value = _watchWheelState.value.copy(
                     enabled = cfg.watchWheelEnabled,
                     cycleSec = cfg.watchWheelCycleSec,
@@ -970,6 +982,40 @@ class VyoraAppViewModel(
             }.onFailure { err ->
                 _toastMessage.value = err.localizedMessage ?: "تعذر تحديث إعدادات عجلة الربح"
             }
+        }
+    }
+
+    fun refreshR2Usage() {
+        viewModelScope.launch {
+            _isLoadingR2Usage.value = true
+            storageRepo.fetchR2UsageSummary()
+                .onSuccess { summary ->
+                    _r2QuotaSummary.value = summary
+                    _r2UsageError.value = null
+                }
+                .onFailure { err ->
+                    _r2UsageError.value = err.localizedMessage ?: "Unable to fetch R2 usage"
+                }
+            _isLoadingR2Usage.value = false
+        }
+    }
+
+    fun adminUpdateR2SignerBaseUrl(url: String) {
+        viewModelScope.launch {
+            walletAdminRepo.updateR2SignerBaseUrl(url)
+                .onSuccess {
+                    runCatching { storageRepo.updateSignerBaseUrl(url) }
+                    _toastMessage.value = "R2 endpoint saved"
+                    if (url.isNotBlank()) {
+                        refreshR2Usage()
+                    } else {
+                        _r2QuotaSummary.value = null
+                        _r2UsageError.value = null
+                    }
+                }
+                .onFailure { err ->
+                    _toastMessage.value = err.localizedMessage ?: "Invalid R2 Worker URL"
+                }
         }
     }
 

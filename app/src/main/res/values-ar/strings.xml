@@ -202,4 +202,11 @@
     <string name="watch_wheel_admin_daily_cap">الحد الأقصى للدورات يومياً</string>
     <string name="watch_wheel_admin_save">حفظ إعدادات العجلة</string>
     <string name="watch_wheel_reward_toast">مبروك! اكتملت عجلة المشاهدة وتمت إضافة +%1$d نقطة لمحفظتك.</string>
+
+    <!-- Cloudflare R2 Media & CDN -->
+    <string name="r2_worker_not_configured">لم يتم ربط خادم التوقيع Cloudflare R2 بعد. أضف رابط الـ Worker من لوحة المدير -> الإعدادات.</string>
+    <string name="r2_admin_monitor_title">مراقبة تخزين Cloudflare R2 والباقة المجانية</string>
+    <string name="r2_admin_worker_url_label">رابط خادم التوقيع (https://...)</string>
+    <string name="r2_admin_save_url">حفظ رابط R2</string>
+    <string name="r2_admin_refresh_usage">تحديث الاستهلاك</string>
 </resources>
