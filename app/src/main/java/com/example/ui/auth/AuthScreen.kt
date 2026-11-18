@@ -24,6 +24,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.MailOutline
 import androidx.compose.material3.Button
@@ -37,6 +38,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -49,9 +51,11 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -77,13 +81,17 @@ fun AuthScreen(
     onClearExternalError: () -> Unit = {}
 ) {
     val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
     val appResources = LocalVyoraResources.current
     val scope = rememberCoroutineScope()
     val credentialManager = remember(context) { CredentialManager.create(context) }
+    val appFingerprints = remember(context) { readAppSigningFingerprints(context) }
 
     var isLoading by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var apkStatusMessage by remember { mutableStateOf<String?>(null) }
+    var showFingerprintDetails by remember { mutableStateOf(false) }
+    var copiedNotice by remember { mutableStateOf<String?>(null) }
     val effectiveLoading = isLoading || externalLoading
     val visibleError = errorMessage ?: externalErrorMessage
 
@@ -374,10 +382,88 @@ fun AuthScreen(
                             )
                         }
                     }
+
+                    if (visibleError != null || showFingerprintDetails) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+                            shape = MaterialTheme.shapes.medium,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("auth_fingerprint_card")
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    text = vString(R.string.check_app_fingerprint),
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = NeonCyan,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = "Package: ${appFingerprints.packageName}\nSHA-1: ${appFingerprints.sha1}\nSHA-256: ${appFingerprints.sha256}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Text(
+                                    text = vString(R.string.fingerprint_mismatch_hint),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.secondary
+                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    OutlinedButton(
+                                        onClick = {
+                                            clipboard.setText(AnnotatedString(appFingerprints.sha1))
+                                            copiedNotice = appResources.getString(R.string.fingerprint_copied)
+                                        },
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .testTag("copy_sha1_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.ContentCopy,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text(vString(R.string.copy_sha1))
+                                    }
+                                    OutlinedButton(
+                                        onClick = {
+                                            clipboard.setText(AnnotatedString(appFingerprints.sha256))
+                                            copiedNotice = appResources.getString(R.string.fingerprint_copied)
+                                        },
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .testTag("copy_sha256_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.ContentCopy,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text(vString(R.string.copy_sha256))
+                                    }
+                                }
+                                if (copiedNotice != null) {
+                                    Text(
+                                        text = copiedNotice.orEmpty(),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = EmeraldLive
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
             }
 
-            Spacer(modifier = Modifier.height(20.dp))
+            Spacer(modifier = Modifier.height(16.dp))
 
             ApkExportControls(
                 onStatusMessage = { msg -> apkStatusMessage = msg },
@@ -385,8 +471,19 @@ fun AuthScreen(
                 shareButtonTag = "auth_share_apk_button"
             )
 
+            TextButton(
+                onClick = { showFingerprintDetails = !showFingerprintDetails },
+                modifier = Modifier.testTag("toggle_fingerprint_button")
+            ) {
+                Text(
+                    text = vString(R.string.check_app_fingerprint),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = NeonCyan
+                )
+            }
+
             if (apkStatusMessage != null) {
-                Spacer(modifier = Modifier.height(10.dp))
+                Spacer(modifier = Modifier.height(6.dp))
                 Text(
                     text = apkStatusMessage.orEmpty(),
                     style = MaterialTheme.typography.bodySmall,

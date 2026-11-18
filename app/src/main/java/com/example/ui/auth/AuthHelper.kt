@@ -4,7 +4,10 @@ import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.MutableContextWrapper
+import android.content.pm.PackageManager
+import android.os.Build
 import android.util.Log
+import java.security.MessageDigest
 import androidx.credentials.ClearCredentialStateRequest
 import androidx.credentials.CredentialManager
 import androidx.credentials.CustomCredential
@@ -30,6 +33,48 @@ import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
+
+data class AppSigningFingerprints(
+    val packageName: String,
+    val sha1: String,
+    val sha256: String
+)
+
+fun readAppSigningFingerprints(context: Context): AppSigningFingerprints {
+    val pkg = context.packageName
+    return try {
+        val pm = context.packageManager
+        @Suppress("DEPRECATION")
+        val signatures = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val info = pm.getPackageInfo(pkg, PackageManager.GET_SIGNING_CERTIFICATES)
+            val signingInfo = info.signingInfo
+            if (signingInfo?.hasMultipleSigners() == true) {
+                signingInfo.apkContentsSigners
+            } else {
+                signingInfo?.signingCertificateHistory
+            }
+        } else {
+            pm.getPackageInfo(pkg, PackageManager.GET_SIGNATURES).signatures
+        }
+        val certBytes = signatures?.firstOrNull()?.toByteArray()
+        if (certBytes == null) {
+            AppSigningFingerprints(pkg, "Unavailable", "Unavailable")
+        } else {
+            fun digestHex(alg: String): String =
+                MessageDigest.getInstance(alg)
+                    .digest(certBytes)
+                    .joinToString(":") { "%02X".format(it) }
+            AppSigningFingerprints(
+                packageName = pkg,
+                sha1 = digestHex("SHA-1"),
+                sha256 = digestHex("SHA-256")
+            )
+        }
+    } catch (e: Exception) {
+        Log.w("Auth", "Failed to read signing fingerprint: ${e.message}")
+        AppSigningFingerprints(pkg, "Unavailable", "Unavailable")
+    }
+}
 
 private tailrec fun Context.findActivity(): Activity? = when (this) {
     is Activity -> this

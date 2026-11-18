@@ -14,6 +14,11 @@
     <string name="auth_cancelled">Sign-in was cancelled. Tap to try again or use Browser Google Sign-In below.</string>
     <string name="auth_cancelled_detail">Sign-in could not complete (%1$s). Try Browser Google Sign-In below.</string>
     <string name="sign_in_google_browser">Sign in with Google (Browser)</string>
+    <string name="check_app_fingerprint">App Signing SHA-1 / SHA-256</string>
+    <string name="copy_sha1">Copy SHA-1</string>
+    <string name="copy_sha256">Copy SHA-256</string>
+    <string name="fingerprint_copied">Fingerprint copied to clipboard</string>
+    <string name="fingerprint_mismatch_hint">If this APK was exported with Release signing (Generate APK), add these exact fingerprints to Firebase Project Settings → Add fingerprint.</string>
 
     <!-- Navigation Tabs -->
     <string name="nav_home">Home</string>

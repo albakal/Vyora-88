@@ -14,6 +14,11 @@
     <string name="auth_cancelled">تم إلغاء تسجيل الدخول. حاول مجدداً أو استخدم الدخول عبر المتصفح بالأسفل.</string>
     <string name="auth_cancelled_detail">تعذر إكمال نافذة جوجل (%1$s). استخدم زر الدخول عبر المتصفح بالأسفل.</string>
     <string name="sign_in_google_browser">تسجيل الدخول بجوجل عبر المتصفح</string>
+    <string name="check_app_fingerprint">بصمة هذه النسخة (SHA-1 / SHA-256)</string>
+    <string name="copy_sha1">نسخ SHA-1</string>
+    <string name="copy_sha256">نسخ SHA-256</string>
+    <string name="fingerprint_copied">تم نسخ البصمة بنجاح</string>
+    <string name="fingerprint_mismatch_hint">إذا ثبّتَّ التطبيق عبر Generate APK (مفتاح Release)، أضف هذه البصمة الظاهرة هنا في Firebase ← إعدادات المشروع ← Add fingerprint.</string>
 
     <!-- Navigation Tabs -->
     <string name="nav_home">الرئيسية</string>
