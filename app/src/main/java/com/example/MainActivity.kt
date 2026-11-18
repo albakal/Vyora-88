@@ -111,6 +111,7 @@ import com.example.ui.theme.vString
 import com.example.ui.wallet.NotificationsScreen
 import com.example.ui.wallet.WalletScreen
 import com.google.firebase.Firebase
+import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.storage.storage
@@ -147,6 +148,9 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        if (FirebaseApp.getApps(this).isEmpty()) {
+            FirebaseApp.initializeApp(this)
+        }
         LocalNotificationHelper.ensureChannel(this)
         captureInviteReferralIntent(intent)
 

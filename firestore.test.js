@@ -8,7 +8,7 @@ const fs = require("node:fs");
 
 let testEnv;
 const PROJECT_ID = process.env.GCP_PROJECT || "demo-no-project";
-const DATABASE_ID = "ai-studio-android-vyora-09b7e2be-39f1-49bc-910d-92eb9b4daa3f";
+const DATABASE_ID = "(default)";
 const ALICE_UID = "alice_123";
 const BOB_UID = "bob_456";
 const ADMIN_EMAIL = "mahmoudomran324@gmail.com";
