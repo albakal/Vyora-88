@@ -309,7 +309,7 @@
     },
     "AdminSettings": {
       "title": "AdminSettings",
-      "description": "Global platform configuration including watch wheel and Cloudflare R2 signer endpoint controls.",
+      "description": "Global platform configuration including watch wheel and cardless media storage (Cloudinary or S3 Worker) controls.",
       "type": "object",
       "properties": {
         "pointValueUsd": { "type": "number" },
@@ -321,6 +321,9 @@
         "watchWheelPointsPerCycle": { "type": "integer" },
         "watchWheelDailyCapCycles": { "type": "integer" },
         "r2SignerBaseUrl": { "type": "string" },
+        "storageBackend": { "type": "string", "enum": ["", "auto", "cloudinary", "worker_s3"] },
+        "cloudinaryCloudName": { "type": "string" },
+        "cloudinaryUploadPreset": { "type": "string" },
         "updatedBy": { "type": "string" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },

@@ -105,9 +105,11 @@ export function createWorkerHandler(deps = {}) {
 
   return {
     async fetch(request, env, ctx) {
+      try {
       const url = new URL(request.url);
       const clockNow = deps.nowMs ? new Date(deps.nowMs) : new Date();
       const s3 = resolveS3Config(env);
+      const firebaseProjectId = (env.FIREBASE_PROJECT_ID || "tikto-514706-13d4b").trim();
 
       if (request.method === "OPTIONS") {
         return new Response(null, {
@@ -127,7 +129,9 @@ export function createWorkerHandler(deps = {}) {
           provider: s3.provider,
           freeTierOnly: true,
           privateBucket: true,
-          firebaseProjectId: env.FIREBASE_PROJECT_ID || "",
+          firebaseProjectId,
+          b2Configured: Boolean(s3.endpointHost && s3.accessKeyId && s3.secretAccessKey),
+          kvBound: Boolean(env.USAGE_KV),
         });
       }
 
@@ -195,6 +199,7 @@ export function createWorkerHandler(deps = {}) {
         const signedReadUrl = await createS3PresignedUrl({
           method: request.method,
           endpointHost: s3.endpointHost,
+          endpointBasePath: s3.endpointBasePath,
           region: s3.region,
           accessKeyId: s3.accessKeyId,
           secretAccessKey: s3.secretAccessKey,
@@ -254,7 +259,7 @@ export function createWorkerHandler(deps = {}) {
       try {
         authUser = await verifyFirebaseIdToken(
           request.headers.get("Authorization"),
-          env.FIREBASE_PROJECT_ID,
+          firebaseProjectId,
           {
             fetcher,
             verifySignatureOverride: deps.verifySignatureOverride,
@@ -306,6 +311,13 @@ export function createWorkerHandler(deps = {}) {
           });
         }
 
+        if (!s3.endpointHost || !s3.accessKeyId || !s3.secretAccessKey) {
+          return jsonResponse(503, {
+            code: "B2_SECRETS_MISSING",
+            error: "Missing Backblaze B2 Secrets (B2_KEY_ID / B2_APPLICATION_KEY) in Cloudflare Worker Settings.",
+          });
+        }
+
         const fileId = crypto.randomUUID();
         const objectKey = `${validated.folder}/${authUser.uid}/${fileId}.${validated.ext}`;
         const expiresInSec = Number(env.PRESIGN_TTL_SECONDS || 300);
@@ -313,6 +325,7 @@ export function createWorkerHandler(deps = {}) {
         const uploadUrl = await createS3PresignedUrl({
           method: "PUT",
           endpointHost: s3.endpointHost,
+          endpointBasePath: s3.endpointBasePath,
           region: s3.region,
           accessKeyId: s3.accessKeyId,
           secretAccessKey: s3.secretAccessKey,
@@ -365,6 +378,7 @@ export function createWorkerHandler(deps = {}) {
           const signedHeadUrl = await createS3PresignedUrl({
             method: "HEAD",
             endpointHost: s3.endpointHost,
+            endpointBasePath: s3.endpointBasePath,
             region: s3.region,
             accessKeyId: s3.accessKeyId,
             secretAccessKey: s3.secretAccessKey,
@@ -403,6 +417,12 @@ export function createWorkerHandler(deps = {}) {
       }
 
       return jsonResponse(404, { code: "NOT_FOUND", error: "Route not found" });
+      } catch (err) {
+        return jsonResponse(500, {
+          code: "WORKER_INTERNAL_ERROR",
+          error: err?.message || "Unexpected Worker error",
+        });
+      }
     },
   };
 }

@@ -35,6 +35,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -267,8 +268,18 @@ fun AdminDashboardScreen(
                                         }
                                     }
 
+                                    val isCloudinaryActive = settings.cloudinaryCloudName.isNotBlank() &&
+                                        settings.cloudinaryUploadPreset.isNotBlank() &&
+                                        (settings.storageBackend == "cloudinary" || settings.r2SignerBaseUrl.isBlank())
                                     val quota = r2Quota
-                                    if (quota != null) {
+                                    if (isCloudinaryActive) {
+                                        Text(
+                                            text = vString(R.string.cloudinary_active_summary, settings.cloudinaryCloudName),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = EmeraldLive,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                    } else if (quota != null) {
                                         val usedMb = quota.storageBytes / (1024.0 * 1024.0)
                                         val limitGb = quota.storageLimitBytes / 1_000_000_000.0
                                         val alertTint = when (quota.alertLevel) {
@@ -622,6 +633,14 @@ fun AdminDashboardScreen(
                     var watchWheelPoints by remember(settings.watchWheelPointsPerCycle) { mutableStateOf(settings.watchWheelPointsPerCycle.toString()) }
                     var watchWheelDailyCap by remember(settings.watchWheelDailyCapCycles) { mutableStateOf(settings.watchWheelDailyCapCycles.toString()) }
                     var r2SignerUrl by remember(settings.r2SignerBaseUrl) { mutableStateOf(settings.r2SignerBaseUrl) }
+                    var cloudinaryCloudName by remember(settings.cloudinaryCloudName) { mutableStateOf(settings.cloudinaryCloudName) }
+                    var cloudinaryPreset by remember(settings.cloudinaryUploadPreset) { mutableStateOf(settings.cloudinaryUploadPreset) }
+                    var selectedStorageTab by remember(settings.storageBackend, settings.r2SignerBaseUrl) {
+                        mutableStateOf(
+                            if (settings.storageBackend == "worker_s3" && settings.cloudinaryCloudName.isBlank()) "worker_s3"
+                            else "cloudinary"
+                        )
+                    }
 
                     var newAdminUid by remember { mutableStateOf("") }
                     var newAdminEmail by remember { mutableStateOf("") }
@@ -636,6 +655,9 @@ fun AdminDashboardScreen(
                         watchWheelPoints = settings.watchWheelPointsPerCycle.toString()
                         watchWheelDailyCap = settings.watchWheelDailyCapCycles.toString()
                         r2SignerUrl = settings.r2SignerBaseUrl
+                        cloudinaryCloudName = settings.cloudinaryCloudName
+                        cloudinaryPreset = settings.cloudinaryUploadPreset
+                        selectedStorageTab = if (settings.storageBackend == "worker_s3") "worker_s3" else "cloudinary"
                     }
 
                     LazyColumn(
@@ -789,24 +811,78 @@ fun AdminDashboardScreen(
                                         style = MaterialTheme.typography.titleMedium,
                                         fontWeight = FontWeight.Bold
                                     )
-                                    OutlinedTextField(
-                                        value = r2SignerUrl,
-                                        onValueChange = { r2SignerUrl = it },
-                                        label = { Text(vString(R.string.r2_admin_worker_url_label)) },
-                                        placeholder = { Text("https://vyora-r2-signer.your-subdomain.workers.dev") },
-                                        singleLine = true,
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .testTag("admin_r2_worker_url_input")
-                                    )
-                                    Button(
-                                        onClick = { viewModel.adminUpdateR2SignerBaseUrl(r2SignerUrl) },
-                                        colors = ButtonDefaults.buttonColors(containerColor = NeonCyan, contentColor = Color.Black),
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .testTag("admin_save_r2_url_button")
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                                     ) {
-                                        Text(vString(R.string.r2_admin_save_url))
+                                        FilterChip(
+                                            selected = selectedStorageTab == "cloudinary",
+                                            onClick = { selectedStorageTab = "cloudinary" },
+                                            label = { Text(vString(R.string.storage_mode_cloudinary), maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        FilterChip(
+                                            selected = selectedStorageTab == "worker_s3",
+                                            onClick = { selectedStorageTab = "worker_s3" },
+                                            label = { Text(vString(R.string.storage_mode_worker_s3), maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                    }
+                                    if (selectedStorageTab == "cloudinary") {
+                                        Text(
+                                            text = vString(R.string.cloudinary_setup_hint),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                        OutlinedTextField(
+                                            value = cloudinaryCloudName,
+                                            onValueChange = { cloudinaryCloudName = it },
+                                            label = { Text(vString(R.string.cloudinary_cloud_name_label)) },
+                                            placeholder = { Text("dxyz123abc") },
+                                            singleLine = true,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .testTag("admin_cloudinary_cloud_name_input")
+                                        )
+                                        OutlinedTextField(
+                                            value = cloudinaryPreset,
+                                            onValueChange = { cloudinaryPreset = it },
+                                            label = { Text(vString(R.string.cloudinary_upload_preset_label)) },
+                                            placeholder = { Text("vyora_unsigned") },
+                                            singleLine = true,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .testTag("admin_cloudinary_preset_input")
+                                        )
+                                        Button(
+                                            onClick = { viewModel.adminUpdateCloudinaryConfig(cloudinaryCloudName, cloudinaryPreset) },
+                                            colors = ButtonDefaults.buttonColors(containerColor = EmeraldLive, contentColor = Color.Black),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .testTag("admin_save_cloudinary_button")
+                                        ) {
+                                            Text(vString(R.string.cloudinary_save_button))
+                                        }
+                                    } else {
+                                        OutlinedTextField(
+                                            value = r2SignerUrl,
+                                            onValueChange = { r2SignerUrl = it },
+                                            label = { Text(vString(R.string.r2_admin_worker_url_label)) },
+                                            placeholder = { Text("https://vyora-b2-signer.your-subdomain.workers.dev") },
+                                            singleLine = true,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .testTag("admin_r2_worker_url_input")
+                                        )
+                                        Button(
+                                            onClick = { viewModel.adminUpdateR2SignerBaseUrl(r2SignerUrl) },
+                                            colors = ButtonDefaults.buttonColors(containerColor = NeonCyan, contentColor = Color.Black),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .testTag("admin_save_r2_url_button")
+                                        ) {
+                                            Text(vString(R.string.r2_admin_save_url))
+                                        }
                                     }
                                 }
                             }

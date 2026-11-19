@@ -231,6 +231,9 @@ data class AdminSettings(
     val watchWheelPointsPerCycle: Long = 5L,
     val watchWheelDailyCapCycles: Long = 60L,
     val r2SignerBaseUrl: String = "",
+    val storageBackend: String = "",
+    val cloudinaryCloudName: String = "",
+    val cloudinaryUploadPreset: String = "",
     val updatedBy: String = "",
     @ServerTimestamp val updatedAt: Timestamp? = null
 )

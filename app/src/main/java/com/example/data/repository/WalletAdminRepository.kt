@@ -296,6 +296,9 @@ class WalletAdminRepository(
                 "watchWheelPointsPerCycle" to current.watchWheelPointsPerCycle.coerceIn(1L, 500L),
                 "watchWheelDailyCapCycles" to current.watchWheelDailyCapCycles.coerceIn(1L, 500L),
                 "r2SignerBaseUrl" to current.r2SignerBaseUrl,
+                "storageBackend" to current.storageBackend,
+                "cloudinaryCloudName" to current.cloudinaryCloudName,
+                "cloudinaryUploadPreset" to current.cloudinaryUploadPreset,
                 "updatedBy" to adminUid,
                 "updatedAt" to FieldValue.serverTimestamp()
             )
@@ -329,6 +332,9 @@ class WalletAdminRepository(
                 "watchWheelPointsPerCycle" to pointsPerCycle.coerceIn(1L, 500L),
                 "watchWheelDailyCapCycles" to dailyCapCycles.coerceIn(1L, 500L),
                 "r2SignerBaseUrl" to current.r2SignerBaseUrl,
+                "storageBackend" to current.storageBackend,
+                "cloudinaryCloudName" to current.cloudinaryCloudName,
+                "cloudinaryUploadPreset" to current.cloudinaryUploadPreset,
                 "updatedBy" to adminUid,
                 "updatedAt" to FieldValue.serverTimestamp()
             )
@@ -343,7 +349,7 @@ class WalletAdminRepository(
         val adminUid = requireUid()
         val normalized = rawUrl.trim().trimEnd('/').take(500)
         require(normalized.isEmpty() || normalized.startsWith("https://")) {
-            "R2 Worker URL must start with https://"
+            "Signer Worker URL must start with https://"
         }
         val settingsRef = db.collection("admin_settings").document("global")
         val current = runCatching {
@@ -361,6 +367,55 @@ class WalletAdminRepository(
                 "watchWheelPointsPerCycle" to current.watchWheelPointsPerCycle.coerceIn(1L, 500L),
                 "watchWheelDailyCapCycles" to current.watchWheelDailyCapCycles.coerceIn(1L, 500L),
                 "r2SignerBaseUrl" to normalized,
+                "storageBackend" to if (normalized.isNotBlank()) "worker_s3" else current.storageBackend,
+                "cloudinaryCloudName" to current.cloudinaryCloudName,
+                "cloudinaryUploadPreset" to current.cloudinaryUploadPreset,
+                "updatedBy" to adminUid,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+        ).await()
+        Unit
+    }.onFailure { err ->
+        if (err is CancellationException) throw err
+        FirestoreErrorHandler.handleFirestoreError(err as Exception, OperationType.WRITE, "admin_settings/global", auth)
+    }
+
+    suspend fun updateCloudinaryConfig(
+        rawCloudName: String,
+        rawUploadPreset: String
+    ): Result<Unit> = runCatching {
+        val adminUid = requireUid()
+        val cleanCloud = rawCloudName.trim().take(120)
+        val cleanPreset = rawUploadPreset.trim().take(120)
+        require(cleanCloud.matches(Regex("^[a-zA-Z0-9_\\-]*$"))) {
+            "Cloud Name may contain letters, digits, _ and - only"
+        }
+        require(cleanPreset.matches(Regex("^[a-zA-Z0-9_\\-]*$"))) {
+            "Upload Preset may contain letters, digits, _ and - only"
+        }
+        require(cleanCloud.isNotEmpty() && cleanPreset.isNotEmpty()) {
+            "Enter both Cloudinary Cloud Name and Unsigned Upload Preset"
+        }
+
+        val settingsRef = db.collection("admin_settings").document("global")
+        val current = runCatching {
+            settingsRef.get().await().toObject(AdminSettings::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+        }.getOrNull() ?: AdminSettings(id = "global")
+
+        settingsRef.set(
+            mapOf(
+                "pointValueUsd" to current.pointValueUsd.coerceAtLeast(0.0001),
+                "minWithdrawalUsd" to current.minWithdrawalUsd.coerceAtLeast(1.0),
+                "rewardsEnabled" to current.rewardsEnabled,
+                "maxVideoDurationSec" to current.maxVideoDurationSec.coerceIn(15L, 300L),
+                "watchWheelEnabled" to current.watchWheelEnabled,
+                "watchWheelCycleSec" to current.watchWheelCycleSec.coerceIn(10L, 180L),
+                "watchWheelPointsPerCycle" to current.watchWheelPointsPerCycle.coerceIn(1L, 500L),
+                "watchWheelDailyCapCycles" to current.watchWheelDailyCapCycles.coerceIn(1L, 500L),
+                "r2SignerBaseUrl" to current.r2SignerBaseUrl,
+                "storageBackend" to "cloudinary",
+                "cloudinaryCloudName" to cleanCloud,
+                "cloudinaryUploadPreset" to cleanPreset,
                 "updatedBy" to adminUid,
                 "updatedAt" to FieldValue.serverTimestamp()
             )

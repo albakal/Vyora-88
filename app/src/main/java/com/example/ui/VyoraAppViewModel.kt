@@ -263,7 +263,14 @@ class VyoraAppViewModel(
         }
         viewModelScope.launch {
             adminSettings.collect { cfg ->
-                runCatching { storageRepo.updateSignerBaseUrl(cfg.r2SignerBaseUrl) }
+                runCatching {
+                    storageRepo.updateStorageConfig(
+                        backend = cfg.storageBackend,
+                        workerUrl = cfg.r2SignerBaseUrl,
+                        cloudName = cfg.cloudinaryCloudName,
+                        uploadPreset = cfg.cloudinaryUploadPreset
+                    )
+                }
                 _watchWheelState.value = _watchWheelState.value.copy(
                     enabled = cfg.watchWheelEnabled,
                     cycleSec = cfg.watchWheelCycleSec,
@@ -987,6 +994,14 @@ class VyoraAppViewModel(
 
     fun refreshR2Usage() {
         viewModelScope.launch {
+            val cfg = adminSettings.value
+            val usingCloudinaryOnly = (cfg.storageBackend == "cloudinary" || cfg.r2SignerBaseUrl.isBlank()) &&
+                cfg.cloudinaryCloudName.isNotBlank() && cfg.cloudinaryUploadPreset.isNotBlank()
+            if (usingCloudinaryOnly) {
+                _r2UsageError.value = null
+                _isLoadingR2Usage.value = false
+                return@launch
+            }
             _isLoadingR2Usage.value = true
             storageRepo.fetchR2UsageSummary()
                 .onSuccess { summary ->
@@ -994,7 +1009,7 @@ class VyoraAppViewModel(
                     _r2UsageError.value = null
                 }
                 .onFailure { err ->
-                    _r2UsageError.value = err.localizedMessage ?: "Unable to fetch R2 usage"
+                    _r2UsageError.value = err.localizedMessage ?: "Unable to fetch storage usage"
                 }
             _isLoadingR2Usage.value = false
         }
@@ -1005,7 +1020,7 @@ class VyoraAppViewModel(
             walletAdminRepo.updateR2SignerBaseUrl(url)
                 .onSuccess {
                     runCatching { storageRepo.updateSignerBaseUrl(url) }
-                    _toastMessage.value = "R2 endpoint saved"
+                    _toastMessage.value = "S3 Worker endpoint saved"
                     if (url.isNotBlank()) {
                         refreshR2Usage()
                     } else {
@@ -1014,7 +1029,29 @@ class VyoraAppViewModel(
                     }
                 }
                 .onFailure { err ->
-                    _toastMessage.value = err.localizedMessage ?: "Invalid R2 Worker URL"
+                    _toastMessage.value = err.localizedMessage ?: "Invalid S3 Worker URL"
+                }
+        }
+    }
+
+    fun adminUpdateCloudinaryConfig(cloudName: String, uploadPreset: String) {
+        viewModelScope.launch {
+            walletAdminRepo.updateCloudinaryConfig(cloudName, uploadPreset)
+                .onSuccess {
+                    val cfg = adminSettings.value
+                    runCatching {
+                        storageRepo.updateStorageConfig(
+                            backend = "cloudinary",
+                            workerUrl = cfg.r2SignerBaseUrl,
+                            cloudName = cloudName.trim(),
+                            uploadPreset = uploadPreset.trim()
+                        )
+                    }
+                    _r2UsageError.value = null
+                    _toastMessage.value = "Cloudinary activated (Free, No Card)"
+                }
+                .onFailure { err ->
+                    _toastMessage.value = err.localizedMessage ?: "Invalid Cloudinary configuration"
                 }
         }
     }

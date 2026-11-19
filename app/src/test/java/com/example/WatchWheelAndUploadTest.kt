@@ -200,9 +200,52 @@ class WatchWheelAndUploadTest {
         )
         assertTrue(err429.contains("QUOTA_GUARDRAIL_REACHED"))
 
+        val err500Html = StorageMediaRepository.parseWorkerErrorMessage(500, "<html>Error 1101</html>")
+        assertTrue(err500Html.contains("500"))
+        assertFalse(err500Html.contains("R2 backend error"))
+
         assertEquals(
             "https://vyora-r2.workers.dev",
             StorageMediaRepository.normalizeSignerBaseUrl("  https://vyora-r2.workers.dev/  ")
         )
+    }
+
+    @Test
+    fun `cloudinary response parsing and cardless backend resolution work properly`() {
+        val sampleJson = """
+            {
+              "secure_url": "https://res.cloudinary.com/demo_vyora/video/upload/v1760000/vyora/videos/u1/clip.mp4",
+              "public_id": "vyora/videos/u1/clip",
+              "resource_type": "video"
+            }
+        """.trimIndent()
+        val parsed = StorageMediaRepository.parseCloudinaryUploadResponse(sampleJson, "demo_vyora")
+        assertEquals(
+            "https://res.cloudinary.com/demo_vyora/video/upload/v1760000/vyora/videos/u1/clip.mp4",
+            parsed.secureUrl
+        )
+        assertEquals("vyora/videos/u1/clip", parsed.publicId)
+        assertEquals(
+            "https://res.cloudinary.com/demo_vyora/video/upload/so_0/vyora/videos/u1/clip.jpg",
+            parsed.derivedPosterUrl
+        )
+
+        val errJson = """{"error":{"message":"Upload preset not found"}}"""
+        val parsedErr = StorageMediaRepository.parseCloudinaryErrorMessage(400, errJson)
+        assertTrue(parsedErr.contains("Upload preset not found"))
+
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val repo = StorageMediaRepository(ctx)
+        repo.updateStorageConfig(
+            backend = "cloudinary",
+            workerUrl = "https://vyora-b2-signer.workers.dev",
+            cloudName = "demo_vyora",
+            uploadPreset = "vyora_unsigned"
+        )
+        val active = repo.resolveActiveBackend()
+        assertTrue(active is com.example.data.remote.ActiveMediaBackend.Cloudinary)
+        val cloudCfg = active as com.example.data.remote.ActiveMediaBackend.Cloudinary
+        assertEquals("demo_vyora", cloudCfg.cloudName)
+        assertEquals("vyora_unsigned", cloudCfg.uploadPreset)
     }
 }

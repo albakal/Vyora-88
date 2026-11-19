@@ -210,11 +210,20 @@
     <string name="watch_wheel_admin_save">Save Watch Wheel Config</string>
     <string name="watch_wheel_reward_toast">Watch wheel complete! +%1$d points added to your wallet.</string>
 
-    <!-- Cloudflare R2 Media & CDN -->
+    <!-- Cardless Media Storage & CDN -->
     <string name="r2_signer_base_url" translatable="false"></string>
-    <string name="r2_worker_not_configured">Cloudflare R2 backend is not configured yet. Add the Worker URL in Admin Dashboard -> Config.</string>
-    <string name="r2_admin_monitor_title">Cloudflare R2 &amp; CDN Free Tier Monitor</string>
-    <string name="r2_admin_worker_url_label">R2 Signed URL Worker (https://...)</string>
-    <string name="r2_admin_save_url">Save R2 Endpoint</string>
+    <string name="cloudinary_cloud_name_default" translatable="false"></string>
+    <string name="cloudinary_upload_preset_default" translatable="false"></string>
+    <string name="r2_worker_not_configured">Media storage is not configured yet. Open Admin Dashboard -> Config and connect free Cloudinary (no card required) or an S3 Signer Worker.</string>
+    <string name="r2_admin_monitor_title">Video &amp; Media Storage (Cardless Free Tier)</string>
+    <string name="r2_admin_worker_url_label">S3 Signer Worker URL (https://...)</string>
+    <string name="r2_admin_save_url">Save S3 Worker URL</string>
     <string name="r2_admin_refresh_usage">Refresh Quota</string>
+    <string name="storage_mode_cloudinary">Cloudinary Free (No Card)</string>
+    <string name="storage_mode_worker_s3">S3 Worker (B2 / Supabase)</string>
+    <string name="cloudinary_cloud_name_label">Cloudinary Cloud Name</string>
+    <string name="cloudinary_upload_preset_label">Unsigned Upload Preset</string>
+    <string name="cloudinary_save_button">Save &amp; Activate Cloudinary</string>
+    <string name="cloudinary_setup_hint">100% free (25 GB credits/month, up to 100 MB per video) with zero credit card needed. Create an Unsigned Upload Preset in Cloudinary Settings -> Upload.</string>
+    <string name="cloudinary_active_summary">Cloudinary Active (%1$s) • Free tier without credit card • Direct MP4 CDN streaming ready</string>
 </resources>

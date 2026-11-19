@@ -45,9 +45,19 @@ function encodePathSegments(path) {
 export function resolveS3Config(env = {}) {
   const bucketName = (env.B2_BUCKET || env.S3_BUCKET || env.R2_BUCKET || "vyora-media").trim();
 
-  let endpointHost = (env.B2_S3_ENDPOINT || env.S3_ENDPOINT || "").trim()
-    .replace(/^https?:\/\//i, "")
-    .replace(/\/+$/, "");
+  const rawEndpoint = (env.B2_S3_ENDPOINT || env.S3_ENDPOINT || "").trim();
+  let endpointHost = "";
+  let endpointBasePath = "";
+  if (rawEndpoint) {
+    const normalized = /^https?:\/\//i.test(rawEndpoint) ? rawEndpoint : `https://${rawEndpoint}`;
+    try {
+      const parsedUrl = new URL(normalized);
+      endpointHost = parsedUrl.host;
+      endpointBasePath = parsedUrl.pathname.replace(/\/+$/, "");
+    } catch {
+      endpointHost = rawEndpoint.replace(/^https?:\/\//i, "").replace(/\/+$/, "");
+    }
+  }
 
   let region = (env.B2_REGION || env.S3_REGION || "").trim();
 
@@ -57,6 +67,10 @@ export function resolveS3Config(env = {}) {
   if (!endpointHost && env.R2_ACCOUNT_ID) {
     endpointHost = `${env.R2_ACCOUNT_ID.trim()}.r2.cloudflarestorage.com`;
     region = region || "auto";
+  }
+  if (!endpointHost && !env.MEDIA_BUCKET) {
+    region = region || "eu-central-003";
+    endpointHost = `s3.${region}.backblazeb2.com`;
   }
 
   if (!region && endpointHost) {
@@ -88,7 +102,8 @@ export function resolveS3Config(env = {}) {
     provider,
     bucketName,
     endpointHost,
-    region: region || "us-west-004",
+    endpointBasePath,
+    region: region || "eu-central-003",
     accessKeyId,
     secretAccessKey,
   };
@@ -101,6 +116,7 @@ export function resolveS3Config(env = {}) {
 export async function createS3PresignedUrl({
   method = "PUT",
   endpointHost,
+  endpointBasePath = "",
   region = "us-west-004",
   accessKeyId,
   secretAccessKey,
@@ -120,7 +136,8 @@ export async function createS3PresignedUrl({
   const dateStamp = iso.slice(0, 8);
   const service = "s3";
 
-  const canonicalUri = `/${encodeRfc3986(bucketName)}/${encodePathSegments(objectKey)}`;
+  const cleanBasePath = endpointBasePath ? `/${endpointBasePath.replace(/^\/+|\/+$/g, "")}` : "";
+  const canonicalUri = `${cleanBasePath}/${encodeRfc3986(bucketName)}/${encodePathSegments(objectKey)}`;
   const credentialScope = `${dateStamp}/${region}/${service}/aws4_request`;
 
   const queryParams = [

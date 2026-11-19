@@ -128,6 +128,24 @@ test("Email spoofing test: unverified admin email is rejected on admin actions",
       watchWheelPointsPerCycle: 5,
       watchWheelDailyCapCycles: 60,
       r2SignerBaseUrl: "https://vyora-r2-signer.example.workers.dev",
+      storageBackend: "cloudinary",
+      cloudinaryCloudName: "demo_vyora_cloud",
+      cloudinaryUploadPreset: "vyora_unsigned",
+      updatedBy: "admin_1",
+      updatedAt: pastTimestamp(),
+    })
+  );
+  await assertFails(
+    realAdmin.collection("admin_settings").doc("global").set({
+      pointValueUsd: 0.01,
+      minWithdrawalUsd: 10.0,
+      rewardsEnabled: true,
+      maxVideoDurationSec: 180,
+      watchWheelEnabled: true,
+      watchWheelCycleSec: 30,
+      watchWheelPointsPerCycle: 5,
+      watchWheelDailyCapCycles: 60,
+      storageBackend: "invalid_backend",
       updatedBy: "admin_1",
       updatedAt: pastTimestamp(),
     })

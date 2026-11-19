@@ -210,10 +210,17 @@
     <string name="watch_wheel_admin_save">حفظ إعدادات العجلة</string>
     <string name="watch_wheel_reward_toast">مبروك! اكتملت عجلة المشاهدة وتمت إضافة +%1$d نقطة لمحفظتك.</string>
 
-    <!-- Cloudflare R2 Media & CDN -->
-    <string name="r2_worker_not_configured">لم يتم ربط خادم التوقيع Cloudflare R2 بعد. أضف رابط الـ Worker من لوحة المدير -> الإعدادات.</string>
-    <string name="r2_admin_monitor_title">مراقبة تخزين Cloudflare R2 والباقة المجانية</string>
-    <string name="r2_admin_worker_url_label">رابط خادم التوقيع (https://...)</string>
-    <string name="r2_admin_save_url">حفظ رابط R2</string>
+    <!-- Cardless Media Storage & CDN -->
+    <string name="r2_worker_not_configured">لم يتم ربط وحدة تخزين الفيديوهات بعد. افتح لوحة المدير -> الإعدادات واربط Cloudinary مجاناً (بدون بطاقة بنكية) أو خادم التوقيع S3.</string>
+    <string name="r2_admin_monitor_title">تخزين الفيديوهات والوسائط (مجاني بدون بطاقة)</string>
+    <string name="r2_admin_worker_url_label">رابط خادم التوقيع S3 (https://...)</string>
+    <string name="r2_admin_save_url">حفظ رابط خادم S3</string>
     <string name="r2_admin_refresh_usage">تحديث الاستهلاك</string>
+    <string name="storage_mode_cloudinary">Cloudinary مجاني (بدون بطاقة)</string>
+    <string name="storage_mode_worker_s3">خادم S3 (B2 / Supabase)</string>
+    <string name="cloudinary_cloud_name_label">اسم السحابة (Cloud Name)</string>
+    <string name="cloudinary_upload_preset_label">كود الرفع المباشر (Upload Preset)</string>
+    <string name="cloudinary_save_button">حفظ وتفعيل Cloudinary</string>
+    <string name="cloudinary_setup_hint">مجاني 100% بدون أي بطاقة بنكية (25 جيجا شهرياً، حتى 100 ميجا للفيديو). أنشئ Upload Preset من نوع Unsigned في إعدادات Cloudinary.</string>
+    <string name="cloudinary_active_summary">يعمل عبر Cloudinary (%1$s) • خطة مجانية بدون بطاقة • جاهز لرفع وتشغيل الفيديوهات</string>
 </resources>

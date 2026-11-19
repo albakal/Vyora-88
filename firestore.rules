@@ -251,6 +251,9 @@ service cloud.firestore {
              data.watchWheelPointsPerCycle is int && data.watchWheelPointsPerCycle >= 1 && data.watchWheelPointsPerCycle <= 500 &&
              data.watchWheelDailyCapCycles is int && data.watchWheelDailyCapCycles >= 1 && data.watchWheelDailyCapCycles <= 500 &&
              (!('r2SignerBaseUrl' in data) || data.r2SignerBaseUrl == null || (data.r2SignerBaseUrl is string && data.r2SignerBaseUrl.size() <= 500 && (data.r2SignerBaseUrl == '' || data.r2SignerBaseUrl.matches('^https://.*')))) &&
+             (!('storageBackend' in data) || data.storageBackend == null || (data.storageBackend is string && data.storageBackend in ['', 'auto', 'cloudinary', 'worker_s3'])) &&
+             (!('cloudinaryCloudName' in data) || data.cloudinaryCloudName == null || (data.cloudinaryCloudName is string && data.cloudinaryCloudName.size() <= 120 && data.cloudinaryCloudName.matches('^[a-zA-Z0-9_\\-]*$'))) &&
+             (!('cloudinaryUploadPreset' in data) || data.cloudinaryUploadPreset == null || (data.cloudinaryUploadPreset is string && data.cloudinaryUploadPreset.size() <= 120 && data.cloudinaryUploadPreset.matches('^[a-zA-Z0-9_\\-]*$'))) &&
              (!('updatedBy' in data) || data.updatedBy == null || (data.updatedBy is string && data.updatedBy.size() <= 128));
     }
 

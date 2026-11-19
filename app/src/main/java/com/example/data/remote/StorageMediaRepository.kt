@@ -14,12 +14,13 @@ import com.google.firebase.auth.FirebaseAuth
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
+import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody
@@ -66,6 +67,17 @@ data class R2QuotaSummary(
     val uploadsBlocked: Boolean = false
 )
 
+data class CloudinaryUploadResult(
+    val secureUrl: String,
+    val publicId: String,
+    val derivedPosterUrl: String = ""
+)
+
+sealed interface ActiveMediaBackend {
+    data class Cloudinary(val cloudName: String, val uploadPreset: String) : ActiveMediaBackend
+    data class WorkerS3(val baseUrl: String) : ActiveMediaBackend
+}
+
 class StorageMediaRepository(
     private val appContext: Context,
     private val auth: FirebaseAuth = FirebaseAuth.getInstance(),
@@ -74,8 +86,29 @@ class StorageMediaRepository(
     @Volatile
     private var dynamicBaseUrl: String = ""
 
+    @Volatile
+    private var dynamicBackendMode: String = ""
+
+    @Volatile
+    private var dynamicCloudName: String = ""
+
+    @Volatile
+    private var dynamicUploadPreset: String = ""
+
     fun updateSignerBaseUrl(rawUrl: String) {
         dynamicBaseUrl = normalizeSignerBaseUrl(rawUrl)
+    }
+
+    fun updateStorageConfig(
+        backend: String,
+        workerUrl: String,
+        cloudName: String,
+        uploadPreset: String
+    ) {
+        dynamicBackendMode = backend.trim().lowercase()
+        dynamicBaseUrl = normalizeSignerBaseUrl(workerUrl)
+        dynamicCloudName = cloudName.trim()
+        dynamicUploadPreset = uploadPreset.trim()
     }
 
     fun resolveSignerBaseUrl(): String {
@@ -86,126 +119,231 @@ class StorageMediaRepository(
         throw IllegalStateException(appContext.getString(R.string.r2_worker_not_configured))
     }
 
+    fun resolveActiveBackend(): ActiveMediaBackend {
+        val cloudName = dynamicCloudName.ifBlank {
+            runCatching { appContext.getString(R.string.cloudinary_cloud_name_default).trim() }.getOrDefault("")
+        }
+        val uploadPreset = dynamicUploadPreset.ifBlank {
+            runCatching { appContext.getString(R.string.cloudinary_upload_preset_default).trim() }.getOrDefault("")
+        }
+        val workerUrl = dynamicBaseUrl.ifBlank {
+            normalizeSignerBaseUrl(runCatching { appContext.getString(R.string.r2_signer_base_url) }.getOrDefault(""))
+        }
+
+        val hasCloudinary = cloudName.isNotEmpty() && uploadPreset.isNotEmpty()
+        val hasWorker = workerUrl.isNotEmpty()
+
+        return when (dynamicBackendMode) {
+            "cloudinary" -> {
+                if (hasCloudinary) ActiveMediaBackend.Cloudinary(cloudName, uploadPreset)
+                else if (hasWorker) ActiveMediaBackend.WorkerS3(workerUrl)
+                else throw IllegalStateException(appContext.getString(R.string.r2_worker_not_configured))
+            }
+            "worker_s3" -> {
+                if (hasWorker) ActiveMediaBackend.WorkerS3(workerUrl)
+                else if (hasCloudinary) ActiveMediaBackend.Cloudinary(cloudName, uploadPreset)
+                else throw IllegalStateException(appContext.getString(R.string.r2_worker_not_configured))
+            }
+            else -> {
+                when {
+                    hasCloudinary -> ActiveMediaBackend.Cloudinary(cloudName, uploadPreset)
+                    hasWorker -> ActiveMediaBackend.WorkerS3(workerUrl)
+                    else -> throw IllegalStateException(appContext.getString(R.string.r2_worker_not_configured))
+                }
+            }
+        }
+    }
+
     fun uploadVideoWithThumbnail(
         context: Context,
         userId: String,
         videoUri: Uri,
         customCoverUri: Uri? = null
-    ): Flow<UploadStatus> = flow {
-        resolveOwnerUid(userId)
-        emit(UploadStatus.Progress(5))
+    ): Flow<UploadStatus> = channelFlow {
+        try {
+            val ownerUid = resolveOwnerUid(userId)
+            send(UploadStatus.Progress(5))
 
-        val (contentHash, measuredSize) = runCatching {
-            context.contentResolver.openInputStream(videoUri)?.use { stream ->
-                EarnLogic.computeStreamSha256AndSize(stream)
+            val (contentHash, measuredSize) = runCatching {
+                context.contentResolver.openInputStream(videoUri)?.use { stream ->
+                    EarnLogic.computeStreamSha256AndSize(stream)
+                }
+            }.getOrNull() ?: ("" to -1L)
+
+            if (measuredSize <= 0L) {
+                send(UploadStatus.Failed("تعذر قراءة ملف الفيديو المختار"))
+                return@channelFlow
             }
-        }.getOrNull() ?: ("" to -1L)
 
-        if (measuredSize <= 0L) {
-            emit(UploadStatus.Failed("تعذر قراءة ملف الفيديو المختار"))
-            return@flow
-        }
+            val contentType = context.contentResolver.getType(videoUri) ?: "video/mp4"
+            val ext = guessVideoExtension(contentType)
+            val backend = resolveActiveBackend()
 
-        val baseUrl = resolveSignerBaseUrl()
-        val idToken = requireFirebaseIdToken()
-        val contentType = context.contentResolver.getType(videoUri) ?: "video/mp4"
-        val ext = guessVideoExtension(contentType)
+            when (backend) {
+                is ActiveMediaBackend.Cloudinary -> {
+                    if (measuredSize > CLOUDINARY_MAX_VIDEO_BYTES) {
+                        send(
+                            UploadStatus.Failed(
+                                "حجم الفيديو يتجاوز حد الباقة المجانية في Cloudinary (100 ميجابايت). يرجى قص أو ضغط الفيديو والمحاولة مجدداً."
+                            )
+                        )
+                        return@channelFlow
+                    }
 
-        emit(UploadStatus.Progress(10))
-        val videoTicket = requestSignedUpload(
-            baseUrl = baseUrl,
-            idToken = idToken,
-            folder = "videos",
-            extension = ext,
-            contentType = contentType,
-            fileSizeBytes = measuredSize
-        )
+                    send(UploadStatus.Progress(10))
+                    var lastSentPct = 10
+                    val videoRes = uploadUriToCloudinary(
+                        context = context,
+                        uri = videoUri,
+                        cloudName = backend.cloudName,
+                        uploadPreset = backend.uploadPreset,
+                        resourceType = "video",
+                        folder = "vyora/videos/$ownerUid",
+                        fileName = "video_${System.currentTimeMillis()}.$ext",
+                        contentType = contentType,
+                        totalBytes = measuredSize,
+                        onProgress = { written, total ->
+                            val pct = (12 + ((written * 68L) / total.coerceAtLeast(1L))).toInt().coerceIn(12, 80)
+                            if (pct >= lastSentPct + 4) {
+                                lastSentPct = pct
+                                trySend(UploadStatus.Progress(pct))
+                            }
+                        }
+                    )
 
-        var lastPercent = 12
-        emit(UploadStatus.Progress(lastPercent))
-        putUriStreamToPresignedUrl(
-            context = context,
-            uri = videoUri,
-            uploadUrl = videoTicket.uploadUrl,
-            contentType = videoTicket.contentType,
-            totalBytes = measuredSize,
-            onProgress = { written, total ->
-                val pct = (12 + ((written * 68L) / total.coerceAtLeast(1L))).toInt().coerceIn(12, 80)
-                if (pct >= lastPercent + 4) {
-                    lastPercent = pct
+                    send(UploadStatus.Progress(84))
+                    val thumbBytes = if (customCoverUri != null) {
+                        readUriBytes(context, customCoverUri)?.let {
+                            encodeCompressedImageBytes(it, maxEdgePx = 720) ?: it
+                        }
+                    } else {
+                        extractVideoFrameBytes(context, videoUri)
+                    }
+
+                    val thumbUrl = if (thumbBytes != null && thumbBytes.isNotEmpty()) {
+                        runCatching {
+                            uploadBytesToCloudinary(
+                                bytes = thumbBytes,
+                                cloudName = backend.cloudName,
+                                uploadPreset = backend.uploadPreset,
+                                resourceType = "image",
+                                folder = "vyora/thumbnails/$ownerUid",
+                                fileName = "thumb_${System.currentTimeMillis()}.jpg",
+                                contentType = "image/jpeg"
+                            ).secureUrl
+                        }.getOrDefault(videoRes.derivedPosterUrl)
+                    } else {
+                        videoRes.derivedPosterUrl
+                    }
+
+                    send(UploadStatus.Progress(100))
+                    send(
+                        UploadStatus.Completed(
+                            downloadUrl = videoRes.secureUrl,
+                            thumbnailUrl = thumbUrl,
+                            contentHash = contentHash,
+                            fileSizeBytes = measuredSize.coerceAtLeast(0L)
+                        )
+                    )
+                }
+
+                is ActiveMediaBackend.WorkerS3 -> {
+                    val baseUrl = backend.baseUrl
+                    val idToken = requireFirebaseIdToken()
+
+                    send(UploadStatus.Progress(10))
+                    val videoTicket = requestSignedUpload(
+                        baseUrl = baseUrl,
+                        idToken = idToken,
+                        folder = "videos",
+                        extension = ext,
+                        contentType = contentType,
+                        fileSizeBytes = measuredSize
+                    )
+
+                    var lastSentPct = 12
+                    send(UploadStatus.Progress(lastSentPct))
+                    putUriStreamToPresignedUrl(
+                        context = context,
+                        uri = videoUri,
+                        uploadUrl = videoTicket.uploadUrl,
+                        contentType = videoTicket.contentType,
+                        totalBytes = measuredSize,
+                        onProgress = { written, total ->
+                            val pct = (12 + ((written * 68L) / total.coerceAtLeast(1L))).toInt().coerceIn(12, 80)
+                            if (pct >= lastSentPct + 4) {
+                                lastSentPct = pct
+                                trySend(UploadStatus.Progress(pct))
+                            }
+                        }
+                    )
+                    send(UploadStatus.Progress(82))
+
+                    confirmUpload(
+                        baseUrl = baseUrl,
+                        idToken = idToken,
+                        objectKey = videoTicket.objectKey,
+                        fileSizeBytes = measuredSize
+                    )
+                    send(UploadStatus.Progress(86))
+
+                    val thumbBytes = if (customCoverUri != null) {
+                        readUriBytes(context, customCoverUri)?.let {
+                            encodeCompressedImageBytes(it, maxEdgePx = 720) ?: it
+                        }
+                    } else {
+                        extractVideoFrameBytes(context, videoUri)
+                    }
+
+                    val thumbCdnUrl = if (thumbBytes != null && thumbBytes.isNotEmpty()) {
+                        runCatching {
+                            val thumbTicket = requestSignedUpload(
+                                baseUrl = baseUrl,
+                                idToken = idToken,
+                                folder = "thumbnails",
+                                extension = "jpg",
+                                contentType = "image/jpeg",
+                                fileSizeBytes = thumbBytes.size.toLong()
+                            )
+                            putBytesToPresignedUrl(
+                                bytes = thumbBytes,
+                                uploadUrl = thumbTicket.uploadUrl,
+                                contentType = "image/jpeg"
+                            )
+                            confirmUpload(
+                                baseUrl = baseUrl,
+                                idToken = idToken,
+                                objectKey = thumbTicket.objectKey,
+                                fileSizeBytes = thumbBytes.size.toLong()
+                            )
+                            thumbTicket.cdnUrl
+                        }.getOrDefault("")
+                    } else {
+                        ""
+                    }
+
+                    send(UploadStatus.Progress(100))
+                    send(
+                        UploadStatus.Completed(
+                            downloadUrl = videoTicket.cdnUrl,
+                            thumbnailUrl = thumbCdnUrl,
+                            contentHash = contentHash,
+                            fileSizeBytes = measuredSize.coerceAtLeast(0L)
+                        )
+                    )
                 }
             }
-        )
-        emit(UploadStatus.Progress(82))
-
-        confirmUpload(
-            baseUrl = baseUrl,
-            idToken = idToken,
-            objectKey = videoTicket.objectKey,
-            fileSizeBytes = measuredSize
-        )
-        emit(UploadStatus.Progress(86))
-
-        val thumbBytes = if (customCoverUri != null) {
-            readUriBytes(context, customCoverUri)?.let {
-                encodeCompressedImageBytes(it, maxEdgePx = 720) ?: it
-            }
-        } else {
-            extractVideoFrameBytes(context, videoUri)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(TAG, "Video upload failed", e)
+            send(UploadStatus.Failed(friendlyMediaError(e)))
         }
-
-        val thumbCdnUrl = if (thumbBytes != null && thumbBytes.isNotEmpty()) {
-            runCatching {
-                val thumbTicket = requestSignedUpload(
-                    baseUrl = baseUrl,
-                    idToken = idToken,
-                    folder = "thumbnails",
-                    extension = "jpg",
-                    contentType = "image/jpeg",
-                    fileSizeBytes = thumbBytes.size.toLong()
-                )
-                putBytesToPresignedUrl(
-                    bytes = thumbBytes,
-                    uploadUrl = thumbTicket.uploadUrl,
-                    contentType = "image/jpeg"
-                )
-                confirmUpload(
-                    baseUrl = baseUrl,
-                    idToken = idToken,
-                    objectKey = thumbTicket.objectKey,
-                    fileSizeBytes = thumbBytes.size.toLong()
-                )
-                thumbTicket.cdnUrl
-            }.getOrDefault("")
-        } else {
-            ""
-        }
-
-        emit(UploadStatus.Progress(100))
-        emit(
-            UploadStatus.Completed(
-                downloadUrl = videoTicket.cdnUrl,
-                thumbnailUrl = thumbCdnUrl,
-                contentHash = contentHash,
-                fileSizeBytes = measuredSize.coerceAtLeast(0L)
-            )
-        )
-    }.flowOn(Dispatchers.IO).let { upstream ->
-        flow {
-            try {
-                upstream.collect { emit(it) }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                Log.e(TAG, "Video upload via Cloudflare R2 failed", e)
-                emit(UploadStatus.Failed(friendlyR2Error(e)))
-            }
-        }
-    }
+    }.flowOn(Dispatchers.IO)
 
     suspend fun uploadImage(userId: String, folder: String, uri: Uri): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
-            resolveOwnerUid(userId)
+            val ownerUid = resolveOwnerUid(userId)
             val cleanFolder = folder.trim().trim('/')
             require(cleanFolder.isNotEmpty()) { "Invalid upload folder" }
 
@@ -218,22 +356,37 @@ class StorageMediaRepository(
             val ext = if (isJpeg) "jpg" else guessExtensionFromUri(appContext, uri)
             val mime = if (isJpeg) "image/jpeg" else (appContext.contentResolver.getType(uri) ?: "image/jpeg")
 
-            val baseUrl = resolveSignerBaseUrl()
-            val idToken = requireFirebaseIdToken()
-            val ticket = requestSignedUpload(
-                baseUrl = baseUrl,
-                idToken = idToken,
-                folder = cleanFolder,
-                extension = ext,
-                contentType = mime,
-                fileSizeBytes = payload.size.toLong()
-            )
-            putBytesToPresignedUrl(payload, ticket.uploadUrl, ticket.contentType)
-            confirmUpload(baseUrl, idToken, ticket.objectKey, payload.size.toLong())
-            ticket.cdnUrl
+            when (val backend = resolveActiveBackend()) {
+                is ActiveMediaBackend.Cloudinary -> {
+                    uploadBytesToCloudinary(
+                        bytes = payload,
+                        cloudName = backend.cloudName,
+                        uploadPreset = backend.uploadPreset,
+                        resourceType = "image",
+                        folder = "vyora/$cleanFolder/$ownerUid",
+                        fileName = "img_${System.currentTimeMillis()}.$ext",
+                        contentType = mime
+                    ).secureUrl
+                }
+                is ActiveMediaBackend.WorkerS3 -> {
+                    val baseUrl = backend.baseUrl
+                    val idToken = requireFirebaseIdToken()
+                    val ticket = requestSignedUpload(
+                        baseUrl = baseUrl,
+                        idToken = idToken,
+                        folder = cleanFolder,
+                        extension = ext,
+                        contentType = mime,
+                        fileSizeBytes = payload.size.toLong()
+                    )
+                    putBytesToPresignedUrl(payload, ticket.uploadUrl, ticket.contentType)
+                    confirmUpload(baseUrl, idToken, ticket.objectKey, payload.size.toLong())
+                    ticket.cdnUrl
+                }
+            }
         }.onFailure { err ->
             if (err is CancellationException) throw err
-            Log.e(TAG, "R2 image upload failed in $folder", err)
+            Log.e(TAG, "Image upload failed in $folder", err)
         }
     }
 
@@ -244,7 +397,7 @@ class StorageMediaRepository(
         extension: String
     ): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
-            resolveOwnerUid(userId)
+            val ownerUid = resolveOwnerUid(userId)
             val cleanFolder = folder.trim().trim('/')
             require(cleanFolder.isNotEmpty()) { "Invalid upload folder" }
 
@@ -254,29 +407,54 @@ class StorageMediaRepository(
             val cleanExt = extension.lowercase().trimStart('.')
             val mimeType = when (cleanExt) {
                 "mp4" -> "video/mp4"
+                "mov" -> "video/quicktime"
+                "webm" -> "video/webm"
                 "m4a" -> "audio/mp4"
                 "mp3" -> "audio/mpeg"
+                "aac" -> "audio/aac"
+                "ogg" -> "audio/ogg"
                 "png" -> "image/png"
                 "webp" -> "image/webp"
                 else -> "image/jpeg"
             }
 
-            val baseUrl = resolveSignerBaseUrl()
-            val idToken = requireFirebaseIdToken()
-            val ticket = requestSignedUpload(
-                baseUrl = baseUrl,
-                idToken = idToken,
-                folder = cleanFolder,
-                extension = cleanExt,
-                contentType = mimeType,
-                fileSizeBytes = bytes.size.toLong()
-            )
-            putBytesToPresignedUrl(bytes, ticket.uploadUrl, ticket.contentType)
-            confirmUpload(baseUrl, idToken, ticket.objectKey, bytes.size.toLong())
-            ticket.cdnUrl
+            when (val backend = resolveActiveBackend()) {
+                is ActiveMediaBackend.Cloudinary -> {
+                    // Cloudinary handles both video and audio under the "video" resource endpoint
+                    val resourceType = if (cleanExt in setOf("mp4", "mov", "webm", "m4a", "mp3", "aac", "ogg")) {
+                        "video"
+                    } else {
+                        "image"
+                    }
+                    uploadBytesToCloudinary(
+                        bytes = bytes,
+                        cloudName = backend.cloudName,
+                        uploadPreset = backend.uploadPreset,
+                        resourceType = resourceType,
+                        folder = "vyora/$cleanFolder/$ownerUid",
+                        fileName = "media_${System.currentTimeMillis()}.$cleanExt",
+                        contentType = mimeType
+                    ).secureUrl
+                }
+                is ActiveMediaBackend.WorkerS3 -> {
+                    val baseUrl = backend.baseUrl
+                    val idToken = requireFirebaseIdToken()
+                    val ticket = requestSignedUpload(
+                        baseUrl = baseUrl,
+                        idToken = idToken,
+                        folder = cleanFolder,
+                        extension = cleanExt,
+                        contentType = mimeType,
+                        fileSizeBytes = bytes.size.toLong()
+                    )
+                    putBytesToPresignedUrl(bytes, ticket.uploadUrl, ticket.contentType)
+                    confirmUpload(baseUrl, idToken, ticket.objectKey, bytes.size.toLong())
+                    ticket.cdnUrl
+                }
+            }
         }.onFailure { err ->
             if (err is CancellationException) throw err
-            Log.e(TAG, "R2 media upload failed in $folder", err)
+            Log.e(TAG, "Media upload failed in $folder", err)
         }
     }
 
@@ -296,6 +474,90 @@ class StorageMediaRepository(
                 }
                 parseQuotaSummaryResponse(raw)
             }
+        }
+    }
+
+    private fun uploadUriToCloudinary(
+        context: Context,
+        uri: Uri,
+        cloudName: String,
+        uploadPreset: String,
+        resourceType: String,
+        folder: String,
+        fileName: String,
+        contentType: String,
+        totalBytes: Long,
+        onProgress: (Long, Long) -> Unit
+    ): CloudinaryUploadResult {
+        val streamBody = object : RequestBody() {
+            override fun contentType() = contentType.toMediaTypeOrNull()
+            override fun contentLength(): Long = totalBytes
+            override fun writeTo(sink: BufferedSink) {
+                val input = context.contentResolver.openInputStream(uri)
+                    ?: throw IllegalStateException("تعذر فتح ملف الفيديو للرفع")
+                input.use { stream ->
+                    val buffer = ByteArray(32 * 1024)
+                    var written = 0L
+                    while (true) {
+                        val read = stream.read(buffer)
+                        if (read < 0) break
+                        sink.write(buffer, 0, read)
+                        written += read
+                        onProgress(written, totalBytes)
+                    }
+                }
+            }
+        }
+
+        val multipart = MultipartBody.Builder()
+            .setType(MultipartBody.FORM)
+            .addFormDataPart("upload_preset", uploadPreset)
+            .addFormDataPart("folder", folder)
+            .addFormDataPart("file", fileName, streamBody)
+            .build()
+
+        val req = Request.Builder()
+            .url("https://api.cloudinary.com/v1_1/$cloudName/$resourceType/upload")
+            .post(multipart)
+            .build()
+
+        httpClient.newCall(req).execute().use { resp ->
+            val raw = resp.body?.string().orEmpty()
+            if (!resp.isSuccessful) {
+                throw IllegalStateException(parseCloudinaryErrorMessage(resp.code, raw))
+            }
+            return parseCloudinaryUploadResponse(raw, cloudName)
+        }
+    }
+
+    private fun uploadBytesToCloudinary(
+        bytes: ByteArray,
+        cloudName: String,
+        uploadPreset: String,
+        resourceType: String,
+        folder: String,
+        fileName: String,
+        contentType: String
+    ): CloudinaryUploadResult {
+        val body = bytes.toRequestBody(contentType.toMediaTypeOrNull())
+        val multipart = MultipartBody.Builder()
+            .setType(MultipartBody.FORM)
+            .addFormDataPart("upload_preset", uploadPreset)
+            .addFormDataPart("folder", folder)
+            .addFormDataPart("file", fileName, body)
+            .build()
+
+        val req = Request.Builder()
+            .url("https://api.cloudinary.com/v1_1/$cloudName/$resourceType/upload")
+            .post(multipart)
+            .build()
+
+        httpClient.newCall(req).execute().use { resp ->
+            val raw = resp.body?.string().orEmpty()
+            if (!resp.isSuccessful) {
+                throw IllegalStateException(parseCloudinaryErrorMessage(resp.code, raw))
+            }
+            return parseCloudinaryUploadResponse(raw, cloudName)
         }
     }
 
@@ -349,7 +611,7 @@ class StorageMediaRepository(
         httpClient.newCall(req).execute().use { resp ->
             if (!resp.isSuccessful) {
                 val errBody = resp.body?.string().orEmpty()
-                throw IllegalStateException("R2 direct PUT failed (${resp.code}): ${errBody.take(180)}")
+                throw IllegalStateException("فشل رفع الملف لوحدة التخزين (${resp.code}): ${errBody.take(160)}")
             }
         }
     }
@@ -389,7 +651,7 @@ class StorageMediaRepository(
         httpClient.newCall(req).execute().use { resp ->
             if (!resp.isSuccessful) {
                 val errBody = resp.body?.string().orEmpty()
-                throw IllegalStateException("R2 direct video PUT failed (${resp.code}): ${errBody.take(180)}")
+                throw IllegalStateException("فشل رفع الفيديو لوحدة التخزين (${resp.code}): ${errBody.take(160)}")
             }
         }
     }
@@ -412,12 +674,12 @@ class StorageMediaRepository(
         httpClient.newCall(req).execute().use { resp ->
             if (!resp.isSuccessful) {
                 val raw = resp.body?.string().orEmpty()
-                Log.w(TAG, "R2 confirm warning (${resp.code}): $raw")
+                Log.w(TAG, "Upload confirm warning (${resp.code}): $raw")
             }
         }
     }
 
-    private fun friendlyR2Error(err: Exception): String {
+    private fun friendlyMediaError(err: Exception): String {
         val raw = err.localizedMessage.orEmpty()
         return when {
             raw.contains("QUOTA_GUARDRAIL_REACHED") || raw.contains("429") ->
@@ -425,7 +687,7 @@ class StorageMediaRepository(
             raw.contains("401") || raw.contains("UNAUTHORIZED") ->
                 "يرجى تسجيل الدخول مجدداً لتجديد تصريح الرفع الآمن"
             raw.isNotBlank() -> raw
-            else -> "تعذر رفع الملف عبر Cloudflare R2"
+            else -> "تعذر رفع الفيديو، تحقق من إعدادات التخزين المجاني في لوحة المدير"
         }
     }
 
@@ -479,19 +741,20 @@ class StorageMediaRepository(
 
     companion object {
         private const val TAG = "StorageMediaRepo"
+        private const val CLOUDINARY_MAX_VIDEO_BYTES = 100L * 1024L * 1024L
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
 
         fun defaultHttpClient(): OkHttpClient = OkHttpClient.Builder()
-            .connectTimeout(15, TimeUnit.SECONDS)
-            .readTimeout(90, TimeUnit.SECONDS)
-            .writeTimeout(120, TimeUnit.SECONDS)
+            .connectTimeout(20, TimeUnit.SECONDS)
+            .readTimeout(120, TimeUnit.SECONDS)
+            .writeTimeout(180, TimeUnit.SECONDS)
             .build()
 
         fun normalizeSignerBaseUrl(rawUrl: String): String {
             val clean = rawUrl.trim().trimEnd('/')
             if (clean.isEmpty()) return ""
             require(clean.startsWith("https://")) {
-                "R2 Signed URL backend must use https://"
+                "Media storage Worker URL must use https://"
             }
             return clean
         }
@@ -502,7 +765,7 @@ class StorageMediaRepository(
             val cdnUrl = json.optString("cdnUrl", "")
             val objectKey = json.optString("objectKey", "")
             require(uploadUrl.startsWith("https://") && cdnUrl.startsWith("https://") && objectKey.isNotBlank()) {
-                "Malformed R2 signed upload ticket"
+                "Malformed S3 signed upload ticket"
             }
             val headersObj = json.optJSONObject("requiredHeaders")
             val contentType = headersObj?.optString("Content-Type", fallbackMime).orEmpty().ifBlank { fallbackMime }
@@ -513,6 +776,38 @@ class StorageMediaRepository(
                 expiresInSec = json.optInt("expiresInSec", 300),
                 contentType = contentType
             )
+        }
+
+        fun parseCloudinaryUploadResponse(rawJson: String, cloudName: String): CloudinaryUploadResult {
+            val json = JSONObject(rawJson)
+            val secureUrl = json.optString("secure_url", "")
+            val publicId = json.optString("public_id", "")
+            val resourceType = json.optString("resource_type", "")
+            require(secureUrl.startsWith("https://") && publicId.isNotBlank()) {
+                "Malformed Cloudinary upload response"
+            }
+            val derivedPosterUrl = if (resourceType == "video" && cloudName.isNotBlank()) {
+                "https://res.cloudinary.com/$cloudName/video/upload/so_0/$publicId.jpg"
+            } else {
+                ""
+            }
+            return CloudinaryUploadResult(
+                secureUrl = secureUrl,
+                publicId = publicId,
+                derivedPosterUrl = derivedPosterUrl
+            )
+        }
+
+        fun parseCloudinaryErrorMessage(httpCode: Int, rawBody: String): String {
+            val root = runCatching { JSONObject(rawBody) }.getOrNull()
+            val nestedMsg = root?.optJSONObject("error")?.optString("message", "").orEmpty()
+            val flatMsg = root?.optString("message", "").orEmpty()
+            val detail = nestedMsg.ifBlank { flatMsg }
+            return if (detail.isNotBlank()) {
+                "خطأ Cloudinary ($httpCode): $detail"
+            } else {
+                "تعذر الرفع إلى Cloudinary (رمز $httpCode). تأكد من صحة Cloud Name وأن Upload Preset مضبوط على Unsigned."
+            }
         }
 
         fun parseQuotaSummaryResponse(rawJson: String): R2QuotaSummary {
@@ -542,8 +837,10 @@ class StorageMediaRepository(
             val error = parsed?.optString("error", "").orEmpty()
             return if (httpCode == 429 || code == "QUOTA_GUARDRAIL_REACHED") {
                 "QUOTA_GUARDRAIL_REACHED: ${error.ifBlank { "Free-tier quota reached (429)" }}"
+            } else if (error.isNotBlank()) {
+                error
             } else {
-                error.ifBlank { "R2 backend error ($httpCode)" }
+                "خادم التوقيع أعاد خطأ ($httpCode). تأكد من تحديث كود الـ Worker وإضافة مفاتيح التخزين في Secrets، أو استخدم Cloudinary المجاني بدون بطاقة من لوحة المدير ← الإعدادات."
             }
         }
 
