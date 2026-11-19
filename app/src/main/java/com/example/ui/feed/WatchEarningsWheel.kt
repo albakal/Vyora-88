@@ -73,8 +73,12 @@ import com.example.ui.theme.NeonCyan
 import com.example.ui.theme.PulseMagenta
 import com.example.ui.theme.vString
 
+import androidx.compose.material.icons.filled.Check
+
 data class WatchWheelUiState(
     val enabled: Boolean = true,
+    val currentVideoId: String = "",
+    val rewardedVideoIds: Set<String> = emptySet(),
     val elapsedMillis: Long = 0L,
     val cycleSec: Long = 30L,
     val pointsPerCycle: Long = 5L,
@@ -87,10 +91,16 @@ data class WatchWheelUiState(
 ) {
     val cycleMillis: Long get() = cycleSec.coerceIn(10L, 180L) * 1000L
     val dailyCapReached: Boolean get() = todayCycles >= dailyCapCycles.coerceAtLeast(1L)
+    val isCurrentVideoCompleted: Boolean
+        get() = currentVideoId.isNotBlank() && currentVideoId in rewardedVideoIds
     val progressFraction: Float
-        get() = WatchWheelLogic.computeProgress(elapsedMillis, cycleSec, dailyCapReached)
+        get() = WatchWheelLogic.computeProgress(
+            elapsedMillis = elapsedMillis,
+            cycleSec = cycleSec,
+            dailyCapReached = dailyCapReached || isCurrentVideoCompleted
+        )
     val remainingSec: Long
-        get() = WatchWheelLogic.computeRemainingSeconds(elapsedMillis, cycleSec)
+        get() = if (isCurrentVideoCompleted) 0L else WatchWheelLogic.computeRemainingSeconds(elapsedMillis, cycleSec)
 }
 
 object WatchWheelLogic {
@@ -108,10 +118,18 @@ object WatchWheelLogic {
         isScreenActive: Boolean,
         isVideoPlaying: Boolean,
         isClaiming: Boolean,
-        isDailyCapReached: Boolean
+        isDailyCapReached: Boolean,
+        isVideoAlreadyRewarded: Boolean = false
     ): TickOutcome {
         val safeCycleSec = cycleSec.coerceIn(10L, 180L)
         val cycleMillis = safeCycleSec * 1000L
+        if (isVideoAlreadyRewarded) {
+            return TickOutcome(
+                nextElapsedMillis = cycleMillis,
+                cycleCompleted = false,
+                completedWatchSeconds = 0L
+            )
+        }
         val safeElapsed = currentElapsedMillis.coerceIn(0L, cycleMillis)
         if (!isEnabled || !isScreenActive || !isVideoPlaying || isClaiming || isDailyCapReached || deltaMillis <= 0L) {
             return TickOutcome(
@@ -123,7 +141,7 @@ object WatchWheelLogic {
         val updated = safeElapsed + deltaMillis
         return if (updated >= cycleMillis) {
             TickOutcome(
-                nextElapsedMillis = 0L,
+                nextElapsedMillis = cycleMillis,
                 cycleCompleted = true,
                 completedWatchSeconds = safeCycleSec
             )
@@ -254,26 +272,28 @@ fun WatchEarningsWheelBadge(
                 }
             }
 
-            // Inner Coin Core
+            // Inner Coin Core (freezes when video reward is already earned or daily cap reached)
+            val stoppedOrDone = state.dailyCapReached || state.isCurrentVideoCompleted
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center
             ) {
                 Icon(
-                    imageVector = if (!state.isActivelyPlaying && !state.dailyCapReached) {
-                        Icons.Filled.Pause
-                    } else {
-                        Icons.Filled.MonetizationOn
+                    imageVector = when {
+                        state.isCurrentVideoCompleted -> Icons.Filled.Check
+                        !state.isActivelyPlaying && !state.dailyCapReached -> Icons.Filled.Pause
+                        else -> Icons.Filled.MonetizationOn
                     },
                     contentDescription = vString(R.string.watch_wheel_title),
-                    tint = if (state.dailyCapReached) EmeraldLive else AmberGold,
+                    tint = if (stoppedOrDone) EmeraldLive else AmberGold,
                     modifier = Modifier
                         .size(22.dp)
-                        .rotate(if (state.isActivelyPlaying && !state.dailyCapReached) coinGlowRotation else 0f)
+                        .rotate(if (state.isActivelyPlaying && !stoppedOrDone) coinGlowRotation else 0f)
                 )
                 Text(
                     text = when {
                         state.dailyCapReached -> vString(R.string.watch_wheel_max_short)
+                        state.isCurrentVideoCompleted -> vString(R.string.watch_wheel_video_done)
                         state.isClaiming -> "…"
                         else -> "${state.remainingSec}s"
                     },
@@ -404,11 +424,15 @@ fun WatchEarningsWheelDialog(
                     }
                 }
 
-                if (state.statusNotice.isNotBlank()) {
+                val notice = when {
+                    state.isCurrentVideoCompleted -> vString(R.string.watch_wheel_video_completed_note)
+                    else -> state.statusNotice
+                }
+                if (notice.isNotBlank()) {
                     Text(
-                        text = state.statusNotice,
+                        text = notice,
                         style = MaterialTheme.typography.labelMedium,
-                        color = if (state.dailyCapReached) EmeraldLive else PulseMagenta
+                        color = if (state.dailyCapReached || state.isCurrentVideoCompleted) EmeraldLive else PulseMagenta
                     )
                 }
             }

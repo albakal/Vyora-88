@@ -11,8 +11,8 @@
     <string name="firebase_google_signin_failed">Unable to complete Google Sign-In with Firebase. Please try again.</string>
     <string name="firebase_no_google_account">No Google account found on this device. Please add a Google account in Settings.</string>
     <string name="auth_signing_in">Signing in…</string>
-    <string name="auth_cancelled">Sign-in was cancelled. Tap to try again or use Browser Google Sign-In below.</string>
-    <string name="auth_cancelled_detail">Sign-in could not complete (%1$s). Try Browser Google Sign-In below.</string>
+    <string name="auth_cancelled">Sign-in was cancelled. Tap Continue with Google to try again.</string>
+    <string name="auth_cancelled_detail">Sign-in could not complete (%1$s). Please try again.</string>
     <string name="sign_in_google_browser">Sign in with Google (Browser)</string>
     <string name="check_app_fingerprint">App Signing SHA-1 / SHA-256</string>
     <string name="copy_sha1">Copy SHA-1</string>
@@ -44,8 +44,16 @@
     <string name="views_count">%1$s views</string>
     <string name="comments_title">Comments (%1$d)</string>
     <string name="comment_hint">Add a comment…</string>
+    <string name="comment_reply">Reply</string>
+    <string name="comment_replying_to">Replying to @%1$s</string>
+    <string name="comment_cancel_reply">Cancel reply</string>
     <string name="send">Send</string>
     <string name="share_video">Share Video</string>
+    <string name="share_or_download_title">Share &amp; Save</string>
+    <string name="download_video_watermark">Download Video (VYORA Watermark)</string>
+    <string name="downloading_watermark_progress">Adding VYORA watermark… %1$d%%</string>
+    <string name="watermark_saved_success">Saved to Movies/VYORA with VYORA watermark</string>
+    <string name="watermark_download_failed">Unable to download video: %1$s</string>
     <string name="report">Report</string>
     <string name="block_user">Block User</string>
     <string name="unblock_user">Unblock User</string>
@@ -96,8 +104,10 @@
     <string name="start_live_btn">Start Live Broadcast</string>
     <string name="end_live_btn">End Broadcast</string>
     <string name="live_viewers">%1$d watching</string>
-    <string name="agora_missing_warning">Configure AGORA_APP_ID in Secrets to enable multi-viewer live streaming. Live chat &amp; stats are active.</string>
-    <string name="live_preview_local_note">Local camera preview is active. Configure AGORA_APP_ID in Secrets to broadcast video to viewers.</string>
+    <string name="live_connecting">Connecting live audio &amp; video…</string>
+    <string name="live_connected">LIVE P2P Connected</string>
+    <string name="live_waiting_host">Waiting for broadcaster video stream…</string>
+    <string name="live_host_broadcasting">Broadcasting live camera &amp; microphone</string>
     <string name="retry">Retry</string>
     <string name="no_live_streams">No active live streams right now.</string>
 
@@ -177,8 +187,9 @@
     <string name="earn_invite_link_title">Your Direct Invite Link</string>
     <string name="earn_copy_link">Copy Link</string>
     <string name="earn_share_invite">Share Invite</string>
+    <string name="earn_open_download_page">Download Page</string>
     <string name="earn_link_copied">Invite link copied!</string>
-    <string name="earn_share_link_message">Join VYORA via my invite link so your invite is linked automatically: %1$s</string>
+    <string name="earn_share_link_message">Download VYORA and sign in via my invite link so we both link automatically: %1$s</string>
     <string name="earn_auto_invite_ready">Invite link detected — it will be linked automatically after Google Sign-In.</string>
     <string name="earn_auto_attribution_title">Automatic Invite Attribution</string>
     <string name="earn_auto_link_hint">Friends are linked automatically when they tap your invite link and open the app.</string>
@@ -202,6 +213,8 @@
     <string name="watch_wheel_desc">Keep watching videos on the feed! Every %2$d seconds of active playback fills the wheel and adds +%1$d points to your wallet.</string>
     <string name="watch_wheel_today_cycles">Today\'s Completed Spins</string>
     <string name="watch_wheel_max_short">MAX</string>
+    <string name="watch_wheel_video_done">Done</string>
+    <string name="watch_wheel_video_completed_note">Earned on this video! Swipe to the next video to spin again.</string>
     <string name="watch_wheel_admin_title">Watch Earnings Wheel (While Browsing)</string>
     <string name="watch_wheel_admin_toggle">Enable Watch Wheel on Home Feed</string>
     <string name="watch_wheel_admin_cycle_sec">Cycle Duration (seconds)</string>

@@ -29,9 +29,15 @@ object EarnLogic {
         return clean.length in 5..16
     }
 
-    fun buildReferralInviteUri(code: String): String {
+    @JvmOverloads
+    fun buildReferralInviteUri(code: String, baseUrl: String = ""): String {
         val clean = sanitizeReferralCode(code)
-        return "https://vyora.app/invite?ref=$clean"
+        val trimmedBase = baseUrl.trim().trimEnd('/')
+        return if (trimmedBase.startsWith("https://") || trimmedBase.startsWith("http://")) {
+            "$trimmedBase/invite?ref=$clean"
+        } else {
+            "https://vyora.app/invite?ref=$clean"
+        }
     }
 
     fun buildCustomSchemeInviteUri(code: String): String {
@@ -46,7 +52,7 @@ object EarnLogic {
         val path = uri.path.orEmpty()
         val isInviteUri = (scheme == "vyora" && host == "invite") ||
             ((scheme == "https" || scheme == "http") &&
-                (host == "vyora.app" || host == "www.vyora.app") &&
+                (host == "vyora.app" || host == "www.vyora.app" || host.endsWith(".workers.dev")) &&
                 path.startsWith("/invite"))
         if (!isInviteUri) return ""
 
@@ -61,6 +67,22 @@ object EarnLogic {
         if (!lastSegment.isNullOrBlank()) {
             val clean = sanitizeReferralCode(lastSegment)
             if (isValidReferralCodeFormat(clean)) return clean
+        }
+        return ""
+    }
+
+    fun extractReferralCodeFromClipboardText(rawText: String?): String {
+        val trimmed = rawText?.trim().orEmpty()
+        if (trimmed.isBlank()) return ""
+        val prefixMatch = Regex("vyora-invite:([A-Za-z0-9_-]{5,16})").find(trimmed)
+        if (prefixMatch != null) {
+            val clean = sanitizeReferralCode(prefixMatch.groupValues[1])
+            if (isValidReferralCodeFormat(clean)) return clean
+        }
+        val urlMatch = Regex("(vyora://invite[^\\s]+|https?://[^\\s]+/invite[^\\s]+)").find(trimmed)
+        if (urlMatch != null) {
+            val code = extractReferralCodeFromUri(Uri.parse(urlMatch.value))
+            if (code.isNotBlank()) return code
         }
         return ""
     }

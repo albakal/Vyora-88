@@ -124,11 +124,41 @@ class WatchWheelAndUploadTest {
             isScreenActive = true,
             isVideoPlaying = true,
             isClaiming = false,
-            isDailyCapReached = false
+            isDailyCapReached = false,
+            isVideoAlreadyRewarded = false
         )
         assertTrue(completed.cycleCompleted)
-        assertEquals(0L, completed.nextElapsedMillis)
+        assertEquals(30_000L, completed.nextElapsedMillis)
         assertEquals(30L, completed.completedWatchSeconds)
+        assertEquals(1f, WatchWheelLogic.computeProgress(completed.nextElapsedMillis, 30L, dailyCapReached = true), 0.001f)
+
+        val lockedSameVideo = WatchWheelLogic.advanceTick(
+            currentElapsedMillis = 30_000L,
+            deltaMillis = 1_000L,
+            cycleSec = 30L,
+            isEnabled = true,
+            isScreenActive = true,
+            isVideoPlaying = true,
+            isClaiming = false,
+            isDailyCapReached = false,
+            isVideoAlreadyRewarded = true
+        )
+        assertFalse(lockedSameVideo.cycleCompleted)
+        assertEquals(30_000L, lockedSameVideo.nextElapsedMillis)
+
+        val nextUnrewardedVideo = WatchWheelLogic.advanceTick(
+            currentElapsedMillis = 0L,
+            deltaMillis = 1_000L,
+            cycleSec = 30L,
+            isEnabled = true,
+            isScreenActive = true,
+            isVideoPlaying = true,
+            isClaiming = false,
+            isDailyCapReached = false,
+            isVideoAlreadyRewarded = false
+        )
+        assertFalse(nextUnrewardedVideo.cycleCompleted)
+        assertEquals(1_000L, nextUnrewardedVideo.nextElapsedMillis)
     }
 
     @Test

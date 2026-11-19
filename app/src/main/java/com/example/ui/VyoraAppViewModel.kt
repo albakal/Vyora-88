@@ -5,6 +5,7 @@ import android.net.Uri
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.R
 import com.example.data.model.AdminRole
 import com.example.data.model.AdminSettings
 import com.example.data.model.AppNotification
@@ -34,11 +35,16 @@ import com.example.data.remote.R2QuotaSummary
 import com.example.data.remote.StorageMediaRepository
 import com.example.data.remote.UploadStatus
 import com.example.data.repository.ChatRepository
+import com.example.data.repository.LivePeerSignaling
 import com.example.data.repository.LiveRepository
 import com.example.data.repository.NotificationRepository
 import com.example.data.repository.UserRepository
 import com.example.data.repository.VideoRepository
 import com.example.data.repository.WalletAdminRepository
+import com.example.earn.EarnLogic
+import com.example.live.IceCandidatePayload
+import com.example.media.LocalNotificationHelper
+import com.example.media.VideoWatermarkDownloader
 import com.example.security.DeviceIntegrityHelper
 import com.example.security.DeviceIntegrityInfo
 import com.example.ui.feed.WatchWheelLogic
@@ -48,11 +54,14 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
@@ -125,6 +134,13 @@ class VyoraAppViewModel(
     private val _isLoadingR2Usage = MutableStateFlow(false)
     val isLoadingR2Usage: StateFlow<Boolean> = _isLoadingR2Usage.asStateFlow()
 
+    private val _likedVideoIds = MutableStateFlow<Set<String>>(emptySet())
+    val likedVideoIds: StateFlow<Set<String>> = _likedVideoIds.asStateFlow()
+    private val likingInFlightIds = HashSet<String>()
+
+    private val _downloadProgress = MutableStateFlow<Int?>(null)
+    val downloadProgress: StateFlow<Int?> = _downloadProgress.asStateFlow()
+
     private var cachedDeviceIntegrity: DeviceIntegrityInfo? = null
     private var heartbeatJob: Job? = null
 
@@ -158,6 +174,19 @@ class VyoraAppViewModel(
     val bookmarkedIds: StateFlow<Set<String>> = videoRepo.observeBookmarkedIds(currentUserId)
         .catch { e -> if (e is CancellationException) throw e }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptySet())
+
+    val bookmarkedVideos: StateFlow<List<VideoPost>> = combine(bookmarkedIds, feedVideos) { ids, feedState ->
+        val feedList = (feedState as? UiState.Success)?.data ?: emptyList()
+        val fromFeed = feedList.filter { it.id in ids }
+        val missingIds = ids - fromFeed.map { it.id }.toSet()
+        if (missingIds.isEmpty()) {
+            fromFeed
+        } else {
+            val fetched = videoRepo.fetchVideosByIds(missingIds)
+            (fromFeed + fetched).distinctBy { it.id }
+        }
+    }.catch { e -> if (e is CancellationException) throw e }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
 
     val followRequests: StateFlow<List<FollowRequest>> = userRepo.observeIncomingFollowRequests(currentUserId)
         .catch { e -> if (e is CancellationException) throw e }
@@ -253,6 +282,17 @@ class VyoraAppViewModel(
                     applyIncomingReferralCode(pendingCode)
                 }
 
+                val todayDate = EarnLogic.cairoToday().toString()
+                val persistedRewarded = runCatching {
+                    val p = prefsRepo?.preferencesFlow?.first()
+                    if (p != null && p.rewardedWatchDate == todayDate) p.rewardedWatchVideoIds else emptySet()
+                }.getOrDefault(emptySet())
+                if (persistedRewarded.isNotEmpty()) {
+                    _watchWheelState.value = _watchWheelState.value.copy(
+                        rewardedVideoIds = _watchWheelState.value.rewardedVideoIds + persistedRewarded
+                    )
+                }
+
                 refreshEarnDashboard()
                 refreshWatchWheelStatus()
                 if (adminStatus) {
@@ -260,6 +300,23 @@ class VyoraAppViewModel(
                     refreshR2Usage()
                 }
             }
+        }
+        viewModelScope.launch {
+            feedVideos.collect { state ->
+                val list = (state as? UiState.Success)?.data ?: return@collect
+                if (list.isNotEmpty()) {
+                    val liked = videoRepo.fetchLikedVideoIds(list.map { it.id })
+                    _likedVideoIds.value = liked
+                }
+            }
+        }
+        viewModelScope.launch {
+            earnRepo.observeInvitedFriendsCount(currentUserId)
+                .distinctUntilChanged()
+                .collect {
+                    val device = resolveDeviceIntegrity()
+                    earnRepo.fetchDashboard(device).onSuccess { _earnDashboard.value = it }
+                }
         }
         viewModelScope.launch {
             adminSettings.collect { cfg ->
@@ -464,11 +521,40 @@ class VyoraAppViewModel(
 
     suspend fun isVideoLiked(videoId: String): Boolean = videoRepo.isVideoLikedByMe(videoId)
 
-    fun toggleLike(video: VideoPost) {
+    fun toggleLike(video: VideoPost, likeOnly: Boolean = false) {
         val actor = resolveCurrentProfile() ?: return
+        if (video.id in likingInFlightIds) return
+        val currentlyLiked = video.id in _likedVideoIds.value
+        if (likeOnly && currentlyLiked) return
+
+        likingInFlightIds.add(video.id)
+        val optimisticLiked = if (likeOnly) true else !currentlyLiked
+        _likedVideoIds.value = if (optimisticLiked) {
+            _likedVideoIds.value + video.id
+        } else {
+            _likedVideoIds.value - video.id
+        }
+
         viewModelScope.launch {
-            videoRepo.toggleLike(video, actor).onFailure {
-                _toastMessage.value = it.localizedMessage
+            try {
+                videoRepo.toggleLike(video, actor)
+                    .onSuccess { confirmedLiked ->
+                        _likedVideoIds.value = if (confirmedLiked) {
+                            _likedVideoIds.value + video.id
+                        } else {
+                            _likedVideoIds.value - video.id
+                        }
+                    }
+                    .onFailure { err ->
+                        _likedVideoIds.value = if (currentlyLiked) {
+                            _likedVideoIds.value + video.id
+                        } else {
+                            _likedVideoIds.value - video.id
+                        }
+                        _toastMessage.value = err.localizedMessage
+                    }
+            } finally {
+                likingInFlightIds.remove(video.id)
             }
         }
     }
@@ -481,8 +567,73 @@ class VyoraAppViewModel(
         }
     }
 
+    fun downloadWatermarkedVideo(context: Context, video: VideoPost) {
+        if (_downloadProgress.value != null) return
+        val appCtx = context.applicationContext
+        _downloadProgress.value = 1
+        viewModelScope.launch {
+            try {
+                VideoWatermarkDownloader.downloadWithWatermark(
+                    context = appCtx,
+                    video = video,
+                    onProgress = { pct -> _downloadProgress.value = pct }
+                ).onSuccess {
+                    val successMsg = appCtx.getString(R.string.watermark_saved_success)
+                    _toastMessage.value = successMsg
+                    LocalNotificationHelper.showNotification(
+                        context = appCtx,
+                        id = ("wm_${video.id}").hashCode(),
+                        title = "VYORA",
+                        body = successMsg
+                    )
+                }.onFailure { err ->
+                    _toastMessage.value = appCtx.getString(
+                        R.string.watermark_download_failed,
+                        err.localizedMessage ?: "Error"
+                    )
+                }
+            } finally {
+                _downloadProgress.value = null
+            }
+        }
+    }
+
     suspend fun fetchAgoraLiveSession(streamId: String): Result<AgoraLiveSession> =
         backendRepo.fetchAgoraLiveSession(streamId)
+
+    fun observeLivePeers(streamId: String): Flow<List<LivePeerSignaling>> =
+        liveRepo.observeAllPeers(streamId)
+
+    fun observeMyLivePeer(streamId: String): Flow<LivePeerSignaling?> =
+        liveRepo.observePeerSignaling(streamId, currentUserId)
+
+    suspend fun ensureLiveViewerSlot(streamId: String) {
+        val uname = resolveCurrentProfile()?.username ?: "viewer_${currentUserId.take(6)}"
+        liveRepo.ensureViewerPeerSlot(streamId, uname)
+    }
+
+    suspend fun publishLiveHostOffer(streamId: String, viewerId: String, offerSdp: String) {
+        liveRepo.publishHostOffer(streamId, viewerId, offerSdp)
+    }
+
+    suspend fun publishLiveViewerAnswer(streamId: String, viewerId: String, answerSdp: String) {
+        liveRepo.publishViewerAnswer(streamId, viewerId, answerSdp)
+    }
+
+    suspend fun appendLiveIceCandidate(
+        streamId: String,
+        viewerId: String,
+        fromHost: Boolean,
+        candidate: IceCandidatePayload
+    ) {
+        liveRepo.appendIceCandidate(streamId, viewerId, fromHost, candidate)
+    }
+
+    fun removeLivePeerSlot(streamId: String, viewerId: String) {
+        viewModelScope.launch {
+            liveRepo.removePeerSlot(streamId, viewerId)
+        }
+    }
 
     fun recordView(videoId: String) {
         viewModelScope.launch {
@@ -499,10 +650,15 @@ class VyoraAppViewModel(
         }
     }
 
-    fun addComment(video: VideoPost, text: String) {
+    fun addComment(
+        video: VideoPost,
+        text: String,
+        parentCommentId: String = "",
+        replyToUsername: String = ""
+    ) {
         val actor = resolveCurrentProfile() ?: return
         viewModelScope.launch {
-            videoRepo.addComment(video, actor, text).onFailure {
+            videoRepo.addComment(video, actor, text, parentCommentId, replyToUsername).onFailure {
                 _toastMessage.value = it.localizedMessage
             }
         }
@@ -906,25 +1062,45 @@ class VyoraAppViewModel(
         val current = _watchWheelState.value
         val settings = adminSettings.value
         val effectiveEnabled = settings.watchWheelEnabled && current.enabled
+        val cycleMillis = settings.watchWheelCycleSec.coerceIn(10L, 180L) * 1000L
+        val switchedVideo = videoId.isNotBlank() && videoId != current.currentVideoId
+        val isVideoAlreadyRewarded = videoId.isNotBlank() && videoId in current.rewardedVideoIds
+        val startElapsedMillis = when {
+            isVideoAlreadyRewarded -> cycleMillis
+            switchedVideo -> 0L
+            else -> current.elapsedMillis
+        }
+
         val outcome = WatchWheelLogic.advanceTick(
-            currentElapsedMillis = current.elapsedMillis,
+            currentElapsedMillis = startElapsedMillis,
             deltaMillis = deltaMillis,
             cycleSec = settings.watchWheelCycleSec,
             isEnabled = effectiveEnabled,
             isScreenActive = isScreenActive,
             isVideoPlaying = isVideoPlaying,
             isClaiming = current.isClaiming,
-            isDailyCapReached = current.dailyCapReached
+            isDailyCapReached = current.dailyCapReached,
+            isVideoAlreadyRewarded = isVideoAlreadyRewarded
         )
+        val updatedRewardedSet = if (outcome.cycleCompleted && videoId.isNotBlank()) {
+            current.rewardedVideoIds + videoId
+        } else {
+            current.rewardedVideoIds
+        }
         _watchWheelState.value = current.copy(
             enabled = effectiveEnabled,
+            currentVideoId = if (videoId.isNotBlank()) videoId else current.currentVideoId,
+            rewardedVideoIds = updatedRewardedSet,
             cycleSec = settings.watchWheelCycleSec,
             pointsPerCycle = settings.watchWheelPointsPerCycle,
             dailyCapCycles = settings.watchWheelDailyCapCycles,
             elapsedMillis = outcome.nextElapsedMillis,
-            isActivelyPlaying = effectiveEnabled && isScreenActive && isVideoPlaying
+            isActivelyPlaying = effectiveEnabled && isScreenActive && isVideoPlaying && !isVideoAlreadyRewarded && !outcome.cycleCompleted
         )
-        if (outcome.cycleCompleted) {
+        if (outcome.cycleCompleted && videoId.isNotBlank()) {
+            viewModelScope.launch {
+                prefsRepo?.addRewardedWatchVideo(EarnLogic.cairoToday().toString(), videoId)
+            }
             claimWatchWheelCycle(videoId, outcome.completedWatchSeconds)
         }
     }
@@ -937,6 +1113,7 @@ class VyoraAppViewModel(
                 .onSuccess { res ->
                     _watchWheelState.value = _watchWheelState.value.copy(
                         isClaiming = false,
+                        rewardedVideoIds = _watchWheelState.value.rewardedVideoIds + videoId,
                         todayCycles = res.todayCycles,
                         dailyCapCycles = res.dailyCapCycles,
                         lastAwardedPoints = if (res.awarded && res.pointsDelta > 0L) res.pointsDelta else null,

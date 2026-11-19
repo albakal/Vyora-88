@@ -126,7 +126,7 @@
     },
     "VideoComment": {
       "title": "VideoComment",
-      "description": "Comment under a video.",
+      "description": "Comment or reply under a video.",
       "type": "object",
       "properties": {
         "videoId": { "type": "string" },
@@ -134,6 +134,8 @@
         "username": { "type": "string" },
         "avatarUrl": { "type": "string" },
         "text": { "type": "string" },
+        "parentCommentId": { "type": "string" },
+        "replyToUsername": { "type": "string" },
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["videoId", "userId", "username", "text", "createdAt"]
@@ -244,6 +246,22 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["streamId", "userId", "username", "text", "createdAt"]
+    },
+    "LivePeerSignaling": {
+      "title": "LivePeerSignaling",
+      "description": "WebRTC SDP & ICE signaling document per viewer in a live room.",
+      "type": "object",
+      "properties": {
+        "viewerId": { "type": "string" },
+        "viewerUsername": { "type": "string" },
+        "status": { "type": "string", "enum": ["waiting", "offered", "connected", "closed"] },
+        "offerSdp": { "type": "string" },
+        "answerSdp": { "type": "string" },
+        "hostCandidates": { "type": "array" },
+        "viewerCandidates": { "type": "array" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["viewerId", "status"]
     },
     "ModerationReport": {
       "title": "ModerationReport",
@@ -503,6 +521,10 @@
     "/live_streams/{streamId}/comments/{commentId}": {
       "schema": { "$ref": "#/entities/LiveComment" },
       "description": "Live room comments."
+    },
+    "/live_streams/{streamId}/peers/{peerId}": {
+      "schema": { "$ref": "#/entities/LivePeerSignaling" },
+      "description": "WebRTC signaling slots between host and viewers."
     },
     "/reports/{reportId}": {
       "schema": { "$ref": "#/entities/ModerationReport" },

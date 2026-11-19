@@ -84,7 +84,6 @@ import com.example.media.formatCompactCount
 import com.example.ui.UiState
 import com.example.ui.VyoraAppViewModel
 import com.example.ui.auth.signOutVyora
-import com.example.ui.components.ApkExportControls
 import com.example.ui.components.VyoraAvatar
 import com.example.ui.components.VyoraEmptyState
 import com.example.ui.discover.DiscoverVideoTile
@@ -119,6 +118,7 @@ fun ProfileScreen(
     val isAdmin by viewModel.isAdmin.collectAsStateWithLifecycle()
     val followingIds by viewModel.followingIds.collectAsStateWithLifecycle()
     val bookmarkedIds by viewModel.bookmarkedIds.collectAsStateWithLifecycle()
+    val bookmarkedVideos by viewModel.bookmarkedVideos.collectAsStateWithLifecycle()
     val feedState by viewModel.feedVideos.collectAsStateWithLifecycle()
     val isUpdatingAvatar by viewModel.isUpdatingAvatar.collectAsStateWithLifecycle()
 
@@ -137,11 +137,13 @@ fun ProfileScreen(
     var editCaptionVideo by remember { mutableStateOf<VideoPost?>(null) }
     var selectedVideoDetail by remember { mutableStateOf<VideoPost?>(null) }
 
-    val displayedVideos = remember(allVideos, selectedTab, targetUserId, bookmarkedIds) {
+    val displayedVideos = remember(allVideos, bookmarkedVideos, selectedTab, targetUserId, bookmarkedIds) {
         if (selectedTab == 0) {
             allVideos.filter { it.userId == targetUserId }
         } else {
-            allVideos.filter { it.id in bookmarkedIds }
+            val fromBookmarks = bookmarkedVideos
+            if (fromBookmarks.isNotEmpty()) fromBookmarks
+            else allVideos.filter { it.id in bookmarkedIds }
         }
     }
 
@@ -314,12 +316,6 @@ fun ProfileScreen(
                                 Text(vString(R.string.admin_dashboard))
                             }
                         }
-                        Spacer(modifier = Modifier.height(8.dp))
-                        ApkExportControls(
-                            onStatusMessage = { msg -> viewModel.showToast(msg) },
-                            saveButtonTag = "profile_save_apk_button",
-                            shareButtonTag = "profile_share_apk_button"
-                        )
                     } else if (profile != null) {
                         val isFollowing = profile.userId in followingIds
                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
@@ -490,13 +486,6 @@ fun ProfileScreen(
                         )
                     }
                 }
-
-                Text(vString(R.string.export_apk_section), style = MaterialTheme.typography.titleMedium)
-                ApkExportControls(
-                    onStatusMessage = { msg -> viewModel.showToast(msg) },
-                    saveButtonTag = "export_apk_button",
-                    shareButtonTag = "share_apk_button"
-                )
 
                 Button(
                     onClick = {

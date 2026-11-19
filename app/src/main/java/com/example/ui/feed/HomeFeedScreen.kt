@@ -24,9 +24,12 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -39,10 +42,13 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Chat
+import androidx.compose.material.icons.automirrored.filled.Reply
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkBorder
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.LiveTv
@@ -57,16 +63,23 @@ import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -131,6 +144,8 @@ fun HomeFeedScreen(
     val followingIds by viewModel.followingIds.collectAsStateWithLifecycle()
     val blockedIds by viewModel.blockedIds.collectAsStateWithLifecycle()
     val bookmarkedIds by viewModel.bookmarkedIds.collectAsStateWithLifecycle()
+    val likedVideoIds by viewModel.likedVideoIds.collectAsStateWithLifecycle()
+    val downloadProgress by viewModel.downloadProgress.collectAsStateWithLifecycle()
     val notifications by viewModel.notifications.collectAsStateWithLifecycle()
     val activeUsers by viewModel.activeUsers.collectAsStateWithLifecycle()
     val adminSettings by viewModel.adminSettings.collectAsStateWithLifecycle()
@@ -142,6 +157,7 @@ fun HomeFeedScreen(
     val playerPool = remember(context) { VyoraPlayerPool(context) }
 
     var commentTargetVideo by remember { mutableStateOf<VideoPost?>(null) }
+    var shareTargetVideo by remember { mutableStateOf<VideoPost?>(null) }
     var reportTargetVideo by remember { mutableStateOf<VideoPost?>(null) }
     var showWatchWheelDialog by remember { mutableStateOf(false) }
     var currentFocusedVideoId by remember { mutableStateOf("") }
@@ -267,6 +283,7 @@ fun HomeFeedScreen(
                         val video = visibleVideos[pageIndex]
                         val isPageFocused = isScreenActive && pagerState.currentPage == pageIndex
                         val isBookmarked = video.id in bookmarkedIds
+                        val isLiked = video.id in likedVideoIds
                         val isFollowing = video.userId in followingIds
 
                         VideoFeedItem(
@@ -276,23 +293,16 @@ fun HomeFeedScreen(
                             isOwnVideo = video.userId == viewModel.currentUserId,
                             isFollowing = isFollowing,
                             isBookmarked = isBookmarked,
-                            checkInitiallyLiked = { viewModel.isVideoLiked(video.id) },
+                            isLiked = isLiked,
                             onFocusedPlaybackChanged = { active ->
                                 if (isPageFocused) {
                                     isCurrentVideoActivelyPlaying = active
                                 }
                             },
-                            onToggleLike = { viewModel.toggleLike(video) },
+                            onToggleLike = { likeOnly -> viewModel.toggleLike(video, likeOnly = likeOnly) },
                             onToggleBookmark = { viewModel.toggleBookmark(video.id) },
                             onOpenComments = { commentTargetVideo = video },
-                            onShare = {
-                                viewModel.recordShare(video)
-                                val sendIntent = Intent(Intent.ACTION_SEND).apply {
-                                    type = "text/plain"
-                                    putExtra(Intent.EXTRA_TEXT, "${video.caption}\n${video.videoUrl}")
-                                }
-                                context.startActivity(Intent.createChooser(sendIntent, "Share via VYORA"))
-                            },
+                            onShare = { shareTargetVideo = video },
                             onFollowCreator = {
                                 val target = activeUsers.firstOrNull { it.userId == video.userId }
                                 if (target != null) {
@@ -403,6 +413,27 @@ fun HomeFeedScreen(
         )
     }
 
+    if (shareTargetVideo != null) {
+        val target = shareTargetVideo!!
+        ShareAndDownloadBottomSheet(
+            video = target,
+            downloadProgress = downloadProgress,
+            onShareLink = {
+                viewModel.recordShare(target)
+                val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                    type = "text/plain"
+                    putExtra(Intent.EXTRA_TEXT, "${target.caption}\n${target.videoUrl}")
+                }
+                context.startActivity(Intent.createChooser(sendIntent, "Share via VYORA"))
+                shareTargetVideo = null
+            },
+            onDownloadWithWatermark = {
+                viewModel.downloadWatermarkedVideo(context, target)
+            },
+            onDismiss = { shareTargetVideo = null }
+        )
+    }
+
     if (reportTargetVideo != null) {
         val target = reportTargetVideo!!
         ReportDialog(
@@ -450,9 +481,9 @@ private fun VideoFeedItem(
     isOwnVideo: Boolean,
     isFollowing: Boolean,
     isBookmarked: Boolean,
-    checkInitiallyLiked: suspend () -> Boolean,
+    isLiked: Boolean,
     onFocusedPlaybackChanged: (Boolean) -> Unit,
-    onToggleLike: () -> Unit,
+    onToggleLike: (likeOnly: Boolean) -> Unit,
     onToggleBookmark: () -> Unit,
     onOpenComments: () -> Unit,
     onShare: () -> Unit,
@@ -466,12 +497,7 @@ private fun VideoFeedItem(
     }
     var isManuallyPaused by remember(video.id) { mutableStateOf(false) }
     var isFirstFrameRendered by remember(video.id) { mutableStateOf(false) }
-    var isLiked by remember(video.id) { mutableStateOf(false) }
     var showHeartBurst by remember { mutableStateOf(false) }
-
-    LaunchedEffect(video.id) {
-        isLiked = checkInitiallyLiked()
-    }
 
     LaunchedEffect(isFocused, isManuallyPaused) {
         player.playWhenReady = isFocused && !isManuallyPaused
@@ -509,14 +535,13 @@ private fun VideoFeedItem(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .pointerInput(video.id) {
+            .pointerInput(video.id, isLiked) {
                 detectTapGestures(
                     onTap = { isManuallyPaused = !isManuallyPaused },
                     onDoubleTap = {
                         showHeartBurst = true
                         if (!isLiked) {
-                            isLiked = true
-                            onToggleLike()
+                            onToggleLike(true)
                         }
                     }
                 )
@@ -637,10 +662,7 @@ private fun VideoFeedItem(
                 icon = if (isLiked) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
                 tint = if (isLiked) PulseMagenta else Color.White,
                 count = formatCompactCount(video.likesCount),
-                onClick = {
-                    isLiked = !isLiked
-                    onToggleLike()
-                },
+                onClick = { onToggleLike(false) },
                 tag = "like_button_${video.id}"
             )
 
@@ -776,71 +798,166 @@ private fun CommentsBottomSheet(
     viewModel: VyoraAppViewModel,
     onDismiss: () -> Unit
 ) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val comments by viewModel.observeComments(video.id)
         .collectAsStateWithLifecycle(initialValue = emptyList())
     var commentText by remember { mutableStateOf("") }
+    var replyTarget by remember { mutableStateOf<VideoComment?>(null) }
     var reportComment by remember { mutableStateOf<VideoComment?>(null) }
 
-    ModalBottomSheet(onDismissRequest = onDismiss) {
+    val topLevelComments = remember(comments) {
+        comments.filter { it.parentCommentId.isBlank() }
+    }
+    val repliesByParent = remember(comments) {
+        comments.filter { it.parentCommentId.isNotBlank() }
+            .groupBy { it.parentCommentId }
+            .mapValues { (_, list) -> list.sortedBy { it.createdAt?.seconds ?: 0L } }
+    }
+    val orphanReplies = remember(comments, topLevelComments) {
+        val parentIds = topLevelComments.map { it.id }.toSet()
+        comments.filter { it.parentCommentId.isNotBlank() && it.parentCommentId !in parentIds }
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState
+    ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .fillMaxHeight(0.92f)
+                .navigationBarsPadding()
+                .imePadding()
                 .padding(horizontal = 16.dp, vertical = 8.dp)
         ) {
-            Text(
-                text = vString(R.string.comments_title, comments.size),
-                style = MaterialTheme.typography.titleLarge,
-                modifier = Modifier.padding(bottom = 12.dp)
-            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = vString(R.string.comments_title, comments.size),
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold
+                )
+                IconButton(onClick = onDismiss) {
+                    Icon(Icons.Filled.Close, contentDescription = vString(R.string.dismiss))
+                }
+            }
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+
             LazyColumn(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(300.dp),
+                    .weight(1f)
+                    .padding(vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                items(comments, key = { it.id }) { item ->
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.Top
-                    ) {
-                        VyoraAvatar(avatarUrl = item.avatarUrl, name = item.username, size = 36.dp)
-                        Spacer(modifier = Modifier.width(10.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("@${item.username}", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            Text(item.text, style = MaterialTheme.typography.bodyLarge)
+                items(topLevelComments, key = { it.id }) { item ->
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        CommentItemRow(
+                            item = item,
+                            isReply = false,
+                            onReply = { replyTarget = item },
+                            onReport = { reportComment = item }
+                        )
+                        val children = repliesByParent[item.id].orEmpty()
+                        children.forEach { child ->
+                            CommentItemRow(
+                                item = child,
+                                isReply = true,
+                                onReply = { replyTarget = item },
+                                onReport = { reportComment = child }
+                            )
                         }
-                        IconButton(onClick = { reportComment = item }) {
-                            Icon(Icons.Filled.MoreVert, contentDescription = vString(R.string.report), modifier = Modifier.size(18.dp))
+                    }
+                }
+                if (orphanReplies.isNotEmpty()) {
+                    items(orphanReplies, key = { "orphan_${it.id}" }) { orphan ->
+                        CommentItemRow(
+                            item = orphan,
+                            isReply = false,
+                            onReply = { replyTarget = orphan },
+                            onReport = { reportComment = orphan }
+                        )
+                    }
+                }
+            }
+
+            if (replyTarget != null) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = ElectricViolet.copy(alpha = 0.16f),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 6.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = vString(R.string.comment_replying_to, replyTarget!!.username),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = NeonCyan
+                        )
+                        IconButton(
+                            onClick = { replyTarget = null },
+                            modifier = Modifier.size(28.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Close,
+                                contentDescription = vString(R.string.comment_cancel_reply),
+                                modifier = Modifier.size(16.dp)
+                            )
                         }
                     }
                 }
             }
-            Spacer(modifier = Modifier.height(8.dp))
+
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(bottom = 16.dp),
+                    .padding(top = 4.dp, bottom = 8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 OutlinedTextField(
                     value = commentText,
                     onValueChange = { commentText = it },
-                    placeholder = { Text(vString(R.string.comment_hint)) },
-                    modifier = Modifier.weight(1f),
-                    singleLine = true
+                    placeholder = {
+                        Text(
+                            if (replyTarget != null) vString(R.string.comment_replying_to, replyTarget!!.username)
+                            else vString(R.string.comment_hint)
+                        )
+                    },
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("comment_text_field"),
+                    maxLines = 3
                 )
                 Spacer(modifier = Modifier.width(8.dp))
                 IconButton(
                     onClick = {
                         if (commentText.isNotBlank()) {
-                            viewModel.addComment(video, commentText)
+                            val parent = replyTarget
+                            viewModel.addComment(
+                                video = video,
+                                text = commentText,
+                                parentCommentId = parent?.parentCommentId?.ifBlank { parent.id } ?: "",
+                                replyToUsername = parent?.username.orEmpty()
+                            )
                             commentText = ""
+                            replyTarget = null
                         }
                     },
                     modifier = Modifier
                         .size(48.dp)
                         .clip(CircleShape)
                         .background(MaterialTheme.colorScheme.primary)
+                        .testTag("send_comment_button")
                 ) {
                     Icon(Icons.AutoMirrored.Filled.Send, contentDescription = vString(R.string.send), tint = Color.White)
                 }
@@ -856,5 +973,140 @@ private fun CommentsBottomSheet(
                 reportComment = null
             }
         )
+    }
+}
+
+@Composable
+private fun CommentItemRow(
+    item: VideoComment,
+    isReply: Boolean,
+    onReply: () -> Unit,
+    onReport: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = if (isReply) 42.dp else 0.dp),
+        verticalAlignment = Alignment.Top
+    ) {
+        VyoraAvatar(
+            avatarUrl = item.avatarUrl,
+            name = item.username,
+            size = if (isReply) 28.dp else 36.dp
+        )
+        Spacer(modifier = Modifier.width(10.dp))
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    text = "@${item.username}",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontWeight = FontWeight.SemiBold
+                )
+                if (item.replyToUsername.isNotBlank()) {
+                    Text(
+                        text = "-> @${item.replyToUsername}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = NeonCyan
+                    )
+                }
+            }
+            Text(item.text, style = MaterialTheme.typography.bodyLarge)
+            TextButton(
+                onClick = onReply,
+                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 4.dp, vertical = 0.dp),
+                modifier = Modifier.testTag("reply_comment_${item.id}")
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.Reply,
+                    contentDescription = null,
+                    modifier = Modifier.size(14.dp),
+                    tint = NeonCyan
+                )
+                Spacer(modifier = Modifier.width(4.dp))
+                Text(
+                    text = vString(R.string.comment_reply),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = NeonCyan
+                )
+            }
+        }
+        IconButton(onClick = onReport) {
+            Icon(Icons.Filled.MoreVert, contentDescription = vString(R.string.report), modifier = Modifier.size(18.dp))
+        }
+    }
+}
+
+@kotlin.OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ShareAndDownloadBottomSheet(
+    video: VideoPost,
+    downloadProgress: Int?,
+    onShareLink: () -> Unit,
+    onDownloadWithWatermark: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    ModalBottomSheet(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 20.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Text(
+                text = vString(R.string.share_or_download_title),
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.Bold
+            )
+
+            OutlinedButton(
+                onClick = onShareLink,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(50.dp)
+                    .testTag("share_link_option_button")
+            ) {
+                Icon(Icons.Filled.Share, contentDescription = null)
+                Spacer(modifier = Modifier.width(10.dp))
+                Text(vString(R.string.share_video))
+            }
+
+            Button(
+                onClick = onDownloadWithWatermark,
+                enabled = downloadProgress == null,
+                colors = ButtonDefaults.buttonColors(containerColor = ElectricViolet),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(50.dp)
+                    .testTag("download_watermark_option_button")
+            ) {
+                if (downloadProgress != null) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(18.dp),
+                        color = Color.White,
+                        strokeWidth = 2.dp
+                    )
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Text(vString(R.string.downloading_watermark_progress, downloadProgress), color = Color.White)
+                } else {
+                    Icon(Icons.Filled.Download, contentDescription = null, tint = Color.White)
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Text(vString(R.string.download_video_watermark), color = Color.White)
+                }
+            }
+
+            if (downloadProgress != null) {
+                LinearProgressIndicator(
+                    progress = { (downloadProgress / 100f).coerceIn(0f, 1f) },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(6.dp)
+                        .clip(RoundedCornerShape(4.dp)),
+                    color = NeonCyan
+                )
+            }
+            Spacer(modifier = Modifier.height(6.dp))
+        }
     }
 }

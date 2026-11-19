@@ -134,6 +134,8 @@ service cloud.firestore {
              data.username is string && data.username.size() >= 1 && data.username.size() <= 50 &&
              (!('avatarUrl' in data) || data.avatarUrl == null || (data.avatarUrl is string && data.avatarUrl.size() <= 2000)) &&
              data.text is string && data.text.size() >= 1 && data.text.size() <= 500 &&
+             (!('parentCommentId' in data) || data.parentCommentId == null || (data.parentCommentId is string && data.parentCommentId.size() <= 128)) &&
+             (!('replyToUsername' in data) || data.replyToUsername == null || (data.replyToUsername is string && data.replyToUsername.size() <= 50)) &&
              isValidTimestamp(data.createdAt);
     }
 
@@ -201,6 +203,17 @@ service cloud.firestore {
              data.username is string && data.username.size() >= 1 && data.username.size() <= 50 &&
              data.text is string && data.text.size() >= 1 && data.text.size() <= 300 &&
              isValidTimestamp(data.createdAt);
+    }
+
+    function isValidLivePeer(data) {
+      return data.viewerId is string && isValidId(data.viewerId) &&
+             (!('viewerUsername' in data) || data.viewerUsername == null || (data.viewerUsername is string && data.viewerUsername.size() <= 50)) &&
+             data.status is string && data.status in ['waiting', 'offered', 'connected', 'closed'] &&
+             (!('offerSdp' in data) || data.offerSdp == null || (data.offerSdp is string && data.offerSdp.size() <= 25000)) &&
+             (!('answerSdp' in data) || data.answerSdp == null || (data.answerSdp is string && data.answerSdp.size() <= 25000)) &&
+             (!('hostCandidates' in data) || (data.hostCandidates is list && data.hostCandidates.size() <= 64)) &&
+             (!('viewerCandidates' in data) || (data.viewerCandidates is list && data.viewerCandidates.size() <= 64)) &&
+             (!('updatedAt' in data) || isValidTimestamp(data.updatedAt));
     }
 
     function isValidReport(data) {
@@ -679,6 +692,26 @@ service cloud.firestore {
                          incoming().streamId == streamId &&
                          isValidLiveComment(incoming()) &&
                          exists(/databases/$(database)/documents/live_streams/$(streamId));
+      }
+
+      match /peers/{peerId} {
+        allow get, list: if isSignedIn() &&
+                           (isOwner(peerId) ||
+                            get(/databases/$(database)/documents/live_streams/$(streamId)).data.hostId == request.auth.uid);
+        allow create: if isSignedIn() && isValidId(streamId) && isValidId(peerId) &&
+                         isOwner(peerId) &&
+                         incoming().viewerId == request.auth.uid &&
+                         incoming().status == 'waiting' &&
+                         isValidLivePeer(incoming()) &&
+                         exists(/databases/$(database)/documents/live_streams/$(streamId));
+        allow update: if isSignedIn() && isValidId(streamId) && isValidId(peerId) &&
+                         isValidLivePeer(incoming()) &&
+                         incoming().viewerId == existing().viewerId &&
+                         (isOwner(peerId) ||
+                          get(/databases/$(database)/documents/live_streams/$(streamId)).data.hostId == request.auth.uid);
+        allow delete: if isSignedIn() && isValidId(streamId) && isValidId(peerId) &&
+                         (isOwner(peerId) ||
+                          get(/databases/$(database)/documents/live_streams/$(streamId)).data.hostId == request.auth.uid);
       }
     }
 

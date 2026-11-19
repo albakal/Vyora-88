@@ -153,6 +153,35 @@ class VideoRepository(
         }.getOrDefault(false)
     }
 
+    suspend fun fetchLikedVideoIds(videoIds: List<String>): Set<String> {
+        val uid = auth.currentUser?.uid ?: return emptySet()
+        if (videoIds.isEmpty()) return emptySet()
+        val liked = HashSet<String>()
+        for (vid in videoIds.distinct().take(60)) {
+            val exists = runCatching {
+                db.collection("videos").document(vid)
+                    .collection("likes").document(uid)
+                    .get()
+                    .await()
+                    .exists()
+            }.getOrDefault(false)
+            if (exists) liked.add(vid)
+        }
+        return liked
+    }
+
+    suspend fun fetchVideosByIds(ids: Set<String>): List<VideoPost> {
+        if (ids.isEmpty()) return emptyList()
+        return ids.take(60).mapNotNull { id ->
+            runCatching {
+                val snap = db.collection("videos").document(id).get().await()
+                if (!snap.exists()) null
+                else snap.toObject(VideoPost::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    ?.takeIf { it.status == "active" }
+            }.getOrNull()
+        }.sortedByDescending { it.createdAt ?: Timestamp(0, 0) }
+    }
+
     suspend fun publishVideo(
         creator: UserProfile,
         videoUrl: String,
@@ -283,6 +312,7 @@ class VideoRepository(
 
         val nowLiked = db.runTransaction { tx ->
             val vSnap = tx.get(videoRef)
+            if (!vSnap.exists()) return@runTransaction false
             val lSnap = tx.get(likeRef)
             val cSnap = if (video.userId.isNotBlank()) tx.get(creatorProfileRef) else null
 
@@ -418,7 +448,13 @@ class VideoRepository(
         FirestoreErrorHandler.handleFirestoreError(err as Exception, OperationType.UPDATE, "videos/$videoId", auth)
     }
 
-    suspend fun addComment(video: VideoPost, actor: UserProfile, text: String): Result<Unit> = runCatching {
+    suspend fun addComment(
+        video: VideoPost,
+        actor: UserProfile,
+        text: String,
+        parentCommentId: String = "",
+        replyToUsername: String = ""
+    ): Result<Unit> = runCatching {
         val uid = requireUid()
         val trimmed = text.trim().take(500)
         require(trimmed.isNotEmpty())
@@ -429,17 +465,23 @@ class VideoRepository(
         db.runTransaction { tx ->
             val vSnap = tx.get(videoRef)
             val cur = vSnap.getLong("commentsCount") ?: 0L
-            tx.set(
-                commentRef,
-                mapOf(
-                    "videoId" to video.id,
-                    "userId" to uid,
-                    "username" to actor.username.ifBlank { "creator" }.take(50),
-                    "avatarUrl" to actor.avatarUrl.take(2000),
-                    "text" to trimmed,
-                    "createdAt" to FieldValue.serverTimestamp()
-                )
+            val payload = mutableMapOf<String, Any>(
+                "videoId" to video.id,
+                "userId" to uid,
+                "username" to actor.username.ifBlank { "creator" }.take(50),
+                "avatarUrl" to actor.avatarUrl.take(2000),
+                "text" to trimmed,
+                "createdAt" to FieldValue.serverTimestamp()
             )
+            val cleanParent = parentCommentId.trim().take(128)
+            val cleanReplyTo = replyToUsername.trim().take(50)
+            if (cleanParent.isNotEmpty()) {
+                payload["parentCommentId"] = cleanParent
+                if (cleanReplyTo.isNotEmpty()) {
+                    payload["replyToUsername"] = cleanReplyTo
+                }
+            }
+            tx.set(commentRef, payload)
             tx.update(
                 videoRef,
                 mapOf(

@@ -117,13 +117,16 @@ dependencies {
   // implementation(libs.firebase.storage)
   implementation(libs.kotlinx.coroutines.play.services)
 
-  // Media3 ExoPlayer for progressive video streaming & preloading
+  // Media3 ExoPlayer, Transformer & Effect for streaming and watermarked video export
   implementation(libs.androidx.media3.exoplayer)
   implementation(libs.androidx.media3.ui)
   implementation(libs.androidx.media3.common)
+  implementation(libs.androidx.media3.transformer)
+  implementation(libs.androidx.media3.effect)
 
-  // Agora RTC SDK for interactive live streaming
-  implementation(libs.agora.rtc)
+  // Cardless free WebRTC SDK for live streaming (replaces Agora)
+  implementation(libs.stream.webrtc)
+  // implementation(libs.agora.rtc)
 
   // Device integrity & anti-fraud protection (App Set ID & Play Integrity)
   implementation(libs.play.services.appset)

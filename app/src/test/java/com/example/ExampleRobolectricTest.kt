@@ -100,5 +100,44 @@ class ExampleRobolectricTest {
         assertEquals("VY998877", EarnLogic.extractReferralCodeFromUri(android.net.Uri.parse(schemeLink)))
 
         assertEquals("", EarnLogic.extractReferralCodeFromUri(android.net.Uri.parse("https://other.site/invite?ref=VY12AB34")))
+
+        val workerInvite = EarnLogic.buildReferralInviteUri("vy12ab34", "https://vyora-b2-signer.example.workers.dev")
+        assertEquals("https://vyora-b2-signer.example.workers.dev/invite?ref=VY12AB34", workerInvite)
+        assertEquals("VY12AB34", EarnLogic.extractReferralCodeFromUri(android.net.Uri.parse(workerInvite)))
+        assertEquals("VY778899", EarnLogic.extractReferralCodeFromClipboardText("vyora-invite:vy778899"))
+        assertEquals("", EarnLogic.extractReferralCodeFromClipboardText("hello world"))
+    }
+
+    @Test
+    fun `comment reply fields live signaling ice codec and vyora watermark bitmap work properly`() {
+        val reply = com.example.data.model.VideoComment(
+            id = "c2",
+            videoId = "v1",
+            userId = "u2",
+            username = "ali",
+            text = "Nice!",
+            parentCommentId = "c1",
+            replyToUsername = "sara"
+        )
+        assertEquals("c1", reply.parentCommentId)
+        assertEquals("sara", reply.replyToUsername)
+
+        val ice = com.example.live.IceCandidatePayload(
+            sdpMid = "0",
+            sdpMLineIndex = 1,
+            candidate = "candidate:123 1 udp 2122260223 10.0.0.1 50000 typ host"
+        )
+        val encoded = com.example.data.repository.LivePeerSignaling.encodeIce(ice)
+        val decoded = com.example.data.repository.LivePeerSignaling.decodeIceList(listOf(encoded))
+        assertEquals(1, decoded.size)
+        assertEquals("0", decoded.first().sdpMid)
+        assertEquals(1, decoded.first().sdpMLineIndex)
+        assertEquals(ice.candidate, decoded.first().candidate)
+
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val bitmap = com.example.media.VideoWatermarkDownloader.createVyoraWatermarkBitmap(ctx, "creator_1")
+        assertTrue(bitmap.width > 100)
+        assertTrue(bitmap.height > 40)
+        bitmap.recycle()
     }
 }

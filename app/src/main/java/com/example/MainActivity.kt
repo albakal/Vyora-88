@@ -170,6 +170,20 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
+            LaunchedEffect(prefs.clipboardInviteChecked, prefs.pendingReferralCode) {
+                if (!prefs.clipboardInviteChecked && prefs.pendingReferralCode.isBlank()) {
+                    val clipCode = runCatching {
+                        val cm = context.getSystemService(CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+                        val raw = cm?.primaryClip?.getItemAt(0)?.text?.toString().orEmpty()
+                        EarnLogic.extractReferralCodeFromClipboardText(raw)
+                    }.getOrDefault("")
+                    if (clipCode.isNotBlank()) {
+                        prefsRepo.setPendingReferralCode(clipCode)
+                    }
+                    prefsRepo.setClipboardInviteChecked()
+                }
+            }
+
             LaunchedEffect(Unit) {
                 if (auth.currentUser == null) {
                     attemptAutoGoogleSignIn(

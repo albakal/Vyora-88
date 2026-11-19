@@ -91,6 +91,7 @@ fun EarnWithUsScreen(
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
     val dashboardState by viewModel.earnDashboard.collectAsStateWithLifecycle()
+    val adminSettings by viewModel.adminSettings.collectAsStateWithLifecycle()
     val isBusy by viewModel.isEarnBusy.collectAsStateWithLifecycle()
 
     LaunchedEffect(Unit) {
@@ -99,11 +100,11 @@ fun EarnWithUsScreen(
 
     val dash = dashboardState ?: EarnDashboardState()
     val cfg = dash.config
-    val inviteLink = if (dash.referralCode.isNotBlank()) {
-        EarnLogic.buildReferralInviteUri(dash.referralCode)
-    } else {
-        ""
+    val resolvedCode = dash.referralCode.ifBlank {
+        val raw = "VY${viewModel.currentUserId.uppercase().replace(Regex("[^A-Z0-9]"), "").take(8)}"
+        if (raw.length >= 6) raw else raw.padEnd(6, '9')
     }
+    val inviteLink = EarnLogic.buildReferralInviteUri(resolvedCode, adminSettings.r2SignerBaseUrl)
 
     val (statusLabel, statusColor) = when (dash.status) {
         "under_review" -> vString(R.string.earn_status_under_review) to AmberGold
@@ -463,6 +464,25 @@ fun EarnWithUsScreen(
                                     Spacer(modifier = Modifier.width(6.dp))
                                     Text(vString(R.string.earn_share_invite))
                                 }
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    if (inviteLink.isNotBlank()) {
+                                        runCatching {
+                                            context.startActivity(
+                                                Intent(Intent.ACTION_VIEW, android.net.Uri.parse(inviteLink))
+                                            )
+                                        }
+                                    }
+                                },
+                                enabled = inviteLink.isNotBlank(),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("earn_open_download_page_button")
+                            ) {
+                                Icon(Icons.Filled.Link, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(vString(R.string.earn_open_download_page))
                             }
                         }
                     }

@@ -16,7 +16,11 @@ import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.tasks.await
 import org.json.JSONArray
 import org.json.JSONObject
@@ -35,6 +39,16 @@ class EarnProgramRepository(
 
     private fun requireUid(): String =
         auth.currentUser?.uid ?: throw IllegalStateException("User must be signed in.")
+
+    fun observeInvitedFriendsCount(uid: String): Flow<Int> =
+        db.collection("earn_program")
+            .whereEqualTo("referredByUid", uid)
+            .snapshots()
+            .map { snap -> snap.size() }
+            .catch { err ->
+                if (err is CancellationException) throw err
+                emit(0)
+            }
 
     private suspend fun loadConfig(): EarnProgramConfig {
         val snap = runCatching { db.collection("admin_settings").document("earn_program").get().await() }.getOrNull()

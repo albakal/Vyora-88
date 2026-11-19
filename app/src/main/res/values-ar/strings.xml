@@ -11,8 +11,8 @@
     <string name="firebase_google_signin_failed">تعذر إتمام تسجيل الدخول بحساب جوجل على Firebase. حاول مرة أخرى.</string>
     <string name="firebase_no_google_account">لا يوجد حساب جوجل مسجل على هذا الهاتف. أضف حساب جوجل من إعدادات الجهاز.</string>
     <string name="auth_signing_in">جاري تسجيل الدخول…</string>
-    <string name="auth_cancelled">تم إلغاء تسجيل الدخول. حاول مجدداً أو استخدم الدخول عبر المتصفح بالأسفل.</string>
-    <string name="auth_cancelled_detail">تعذر إكمال نافذة جوجل (%1$s). استخدم زر الدخول عبر المتصفح بالأسفل.</string>
+    <string name="auth_cancelled">تم إلغاء تسجيل الدخول. اضغط على المتابعة بحساب جوجل للمحاولة مرة أخرى.</string>
+    <string name="auth_cancelled_detail">تعذر إكمال تسجيل الدخول (%1$s). حاول مرة أخرى.</string>
     <string name="sign_in_google_browser">تسجيل الدخول بجوجل عبر المتصفح</string>
     <string name="check_app_fingerprint">بصمة هذه النسخة (SHA-1 / SHA-256)</string>
     <string name="copy_sha1">نسخ SHA-1</string>
@@ -44,8 +44,16 @@
     <string name="views_count">%1$s مشاهدة</string>
     <string name="comments_title">التعليقات (%1$d)</string>
     <string name="comment_hint">اكتب تعليقاً…</string>
+    <string name="comment_reply">رد</string>
+    <string name="comment_replying_to">الرد على @%1$s</string>
+    <string name="comment_cancel_reply">إلغاء الرد</string>
     <string name="send">إرسال</string>
     <string name="share_video">مشاركة الفيديو</string>
+    <string name="share_or_download_title">مشاركة وتنزيل الفيديو</string>
+    <string name="download_video_watermark">تنزيل الفيديو بعلامة VYORA</string>
+    <string name="downloading_watermark_progress">جاري تجهيز الفيديو بالعلامة المائية… %1$d%%</string>
+    <string name="watermark_saved_success">تم حفظ الفيديو بعلامة VYORA في المعرض (Movies/VYORA)</string>
+    <string name="watermark_download_failed">تعذر تنزيل الفيديو: %1$s</string>
     <string name="report">إبلاغ</string>
     <string name="block_user">حظر المستخدم</string>
     <string name="unblock_user">إلغاء الحظر</string>
@@ -96,8 +104,10 @@
     <string name="start_live_btn">بدء البث المباشر</string>
     <string name="end_live_btn">إنهاء البث</string>
     <string name="live_viewers">%1$d مشاهد</string>
-    <string name="agora_missing_warning">أضف AGORA_APP_ID في Secrets لتفعيل البث المرئي الجماعي. دردشة البث وإحصائياته متزامنة عبر Firebase.</string>
-    <string name="live_preview_local_note">معاينة الكاميرا المحلية تعمل. أضف AGORA_APP_ID في Secrets للبث المرئي المباشر للمشاهدين.</string>
+    <string name="live_connecting">جاري الاتصال بالصوت والفيديو المباشر…</string>
+    <string name="live_connected">بث مباشر متصل بالصوت والصورة</string>
+    <string name="live_waiting_host">في انتظار تدفق فيديو المذيع…</string>
+    <string name="live_host_broadcasting">البث المباشر يعمل بالكاميرا والصوت</string>
     <string name="retry">إعادة المحاولة</string>
     <string name="no_live_streams">لا توجد جلسات بث مباشر حالياً.</string>
 
@@ -177,8 +187,9 @@
     <string name="earn_invite_link_title">رابط الدعوة الخاص بك</string>
     <string name="earn_copy_link">نسخ الرابط</string>
     <string name="earn_share_invite">مشاركة الدعوة</string>
+    <string name="earn_open_download_page">صفحة التحميل</string>
     <string name="earn_link_copied">تم نسخ رابط الدعوة!</string>
-    <string name="earn_share_link_message">سجّل في تطبيق VYORA بالضغط على رابط الدعوة الخاص بي ليتم احتساب الدعوة تلقائياً: %1$s</string>
+    <string name="earn_share_link_message">حمّل تطبيق VYORA وسجّل الدخول عبر رابط الدعوة الخاص بي ليتم ربطك تلقائياً: %1$s</string>
     <string name="earn_auto_invite_ready">تم التقاط رابط الدعوة — سيتم تفعيله تلقائياً بعد تسجيل الدخول بجوجل.</string>
     <string name="earn_auto_attribution_title">احتساب الدعوات تلقائياً</string>
     <string name="earn_auto_link_hint">يتم ربط الصديق بحسابك تلقائياً بمجرد ضغطه على رابط الدعوة وفتح التطبيق.</string>
@@ -202,6 +213,8 @@
     <string name="watch_wheel_desc">استمر في مشاهدة الفيديوهات! كل %2$d ثانية من المشاهدة الفعلية تكتمل العجلة وتُضاف +%1$d نقطة مباشرة إلى محفظتك.</string>
     <string name="watch_wheel_today_cycles">دورات العجلة المكتملة اليوم</string>
     <string name="watch_wheel_max_short">مكتمل</string>
+    <string name="watch_wheel_video_done">تم</string>
+    <string name="watch_wheel_video_completed_note">تم احتساب هذا الفيديو! اسحب للفيديو التالي لإعادة تدوير العجلة.</string>
     <string name="watch_wheel_admin_title">عجلة الربح أثناء التصفح</string>
     <string name="watch_wheel_admin_toggle">تشغيل عجلة الربح للمستخدمين</string>
     <string name="watch_wheel_admin_cycle_sec">مدة الدورة (بالثواني)</string>

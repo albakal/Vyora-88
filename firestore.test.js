@@ -361,3 +361,132 @@ test("Earn With Us prevents client self-approval and blocks wallet balance infla
     })
   );
 });
+
+test("Video comment replies validate optional parentCommentId/replyToUsername and block oversized values", async () => {
+  const alice = dbFor(testEnv.authenticatedContext(ALICE_UID));
+  const bob = dbFor(testEnv.authenticatedContext(BOB_UID));
+
+  await assertSucceeds(
+    alice.collection("videos").doc("vid_reply_1").set({
+      userId: ALICE_UID,
+      creatorUsername: "alice",
+      videoUrl: "https://cdn.vyora.example/v.mp4",
+      durationSec: 15,
+      viewsCount: 0,
+      likesCount: 0,
+      commentsCount: 0,
+      sharesCount: 0,
+      bookmarksCount: 0,
+      status: "active",
+      createdAt: pastTimestamp(),
+      updatedAt: pastTimestamp(),
+    })
+  );
+
+  await assertSucceeds(
+    bob.collection("videos").doc("vid_reply_1").collection("comments").doc("c_root").set({
+      videoId: "vid_reply_1",
+      userId: BOB_UID,
+      username: "bob",
+      avatarUrl: "",
+      text: "Great clip!",
+      createdAt: pastTimestamp(),
+    })
+  );
+
+  await assertSucceeds(
+    alice.collection("videos").doc("vid_reply_1").collection("comments").doc("c_child").set({
+      videoId: "vid_reply_1",
+      userId: ALICE_UID,
+      username: "alice",
+      avatarUrl: "",
+      text: "Thanks Bob!",
+      parentCommentId: "c_root",
+      replyToUsername: "bob",
+      createdAt: pastTimestamp(),
+    })
+  );
+
+  await assertFails(
+    alice.collection("videos").doc("vid_reply_1").collection("comments").doc("c_bad").set({
+      videoId: "vid_reply_1",
+      userId: ALICE_UID,
+      username: "alice",
+      text: "Too long replyToUsername",
+      parentCommentId: "c_root",
+      replyToUsername: "x".repeat(55),
+      createdAt: pastTimestamp(),
+    })
+  );
+});
+
+test("WebRTC live peer signaling enforces host and viewer-only access", async () => {
+  const alice = dbFor(testEnv.authenticatedContext(ALICE_UID));
+  const bob = dbFor(testEnv.authenticatedContext(BOB_UID));
+  const charlie = dbFor(testEnv.authenticatedContext("charlie_789"));
+
+  await assertSucceeds(
+    alice.collection("live_streams").doc("stream_webrtc_1").set({
+      hostId: ALICE_UID,
+      hostUsername: "alice",
+      hostAvatarUrl: "",
+      channelName: "vyora_alice_1",
+      title: "Alice Live",
+      isActive: true,
+      viewerCount: 1,
+      likesCount: 0,
+      startedAt: pastTimestamp(),
+    })
+  );
+
+  // Bob creates his own peer signaling slot
+  await assertSucceeds(
+    bob.collection("live_streams").doc("stream_webrtc_1").collection("peers").doc(BOB_UID).set({
+      viewerId: BOB_UID,
+      viewerUsername: "bob",
+      status: "waiting",
+      offerSdp: "",
+      answerSdp: "",
+      hostCandidates: [],
+      viewerCandidates: [],
+      updatedAt: pastTimestamp(),
+    })
+  );
+
+  // Charlie cannot read or tamper with Bob's signaling slot
+  await assertFails(
+    charlie.collection("live_streams").doc("stream_webrtc_1").collection("peers").doc(BOB_UID).get()
+  );
+  await assertFails(
+    charlie.collection("live_streams").doc("stream_webrtc_1").collection("peers").doc(BOB_UID).update({
+      answerSdp: "spoof_sdp",
+      status: "connected",
+      updatedAt: pastTimestamp(),
+    })
+  );
+
+  // Host (Alice) posts SDP offer & ICE candidate
+  await assertSucceeds(
+    alice.collection("live_streams").doc("stream_webrtc_1").collection("peers").doc(BOB_UID).update({
+      offerSdp: "v=0\no=- 123 2 IN IP4 127.0.0.1",
+      status: "offered",
+      updatedAt: pastTimestamp(),
+    })
+  );
+
+  // Viewer (Bob) posts SDP answer & ICE candidate
+  await assertSucceeds(
+    bob.collection("live_streams").doc("stream_webrtc_1").collection("peers").doc(BOB_UID).update({
+      answerSdp: "v=0\no=- 456 2 IN IP4 127.0.0.1",
+      status: "connected",
+      viewerCandidates: ["0||0||candidate:1 1 udp 2122260223 192.0.2.1 54321 typ host"],
+      updatedAt: pastTimestamp(),
+    })
+  );
+
+  // Clean disconnect delete works by viewer or host
+  await assertSucceeds(
+    bob.collection("live_streams").doc("stream_webrtc_1").collection("peers").doc(BOB_UID).delete()
+  );
+});
+

@@ -80,6 +80,8 @@ data class VideoComment(
     val username: String = "",
     val avatarUrl: String = "",
     val text: String = "",
+    val parentCommentId: String = "",
+    val replyToUsername: String = "",
     @ServerTimestamp val createdAt: Timestamp? = null
 )
 

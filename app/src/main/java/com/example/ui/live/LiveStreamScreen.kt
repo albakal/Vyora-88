@@ -2,14 +2,9 @@ package com.example.ui.live
 
 import android.Manifest
 import android.content.pm.PackageManager
-import android.view.SurfaceView
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.camera.core.CameraSelector
-import androidx.camera.core.Preview
-import androidx.camera.lifecycle.ProcessCameraProvider
-import androidx.camera.view.PreviewView
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -44,6 +39,7 @@ import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -58,8 +54,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -75,25 +69,21 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
-import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
-import com.example.data.model.LiveStream
-import com.example.data.remote.AgoraLiveSession
+import com.example.live.WebRtcConnectionState
+import com.example.live.WebRtcLiveManager
 import com.example.ui.VyoraAppViewModel
 import com.example.ui.components.VyoraAvatar
 import com.example.ui.components.VyoraEmptyState
 import com.example.ui.theme.ElectricViolet
+import com.example.ui.theme.EmeraldLive
 import com.example.ui.theme.NeonCyan
 import com.example.ui.theme.PulseMagenta
 import com.example.ui.theme.vString
-import io.agora.rtc2.ChannelMediaOptions
-import io.agora.rtc2.Constants
-import io.agora.rtc2.IRtcEngineEventHandler
-import io.agora.rtc2.RtcEngine
-import io.agora.rtc2.RtcEngineConfig
-import io.agora.rtc2.video.VideoCanvas
 import kotlinx.coroutines.launch
+import org.webrtc.RendererCommon
+import org.webrtc.SurfaceViewRenderer
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -251,7 +241,7 @@ fun LiveLobbyScreen(
                     }
                 ) {
                     if (isStartingLive) {
-                        androidx.compose.material3.CircularProgressIndicator(
+                        CircularProgressIndicator(
                             modifier = Modifier.size(18.dp),
                             color = Color.White,
                             strokeWidth = 2.dp
@@ -281,8 +271,7 @@ fun LiveRoomScreen(
     onExit: () -> Unit
 ) {
     val context = LocalContext.current
-    val lifecycleOwner = LocalLifecycleOwner.current
-    val mainExecutor = remember(context) { ContextCompat.getMainExecutor(context) }
+    val scope = rememberCoroutineScope()
     val stream by viewModel.observeLiveStream(streamId).collectAsStateWithLifecycle(initialValue = null)
     val comments by viewModel.observeLiveComments(streamId).collectAsStateWithLifecycle(initialValue = emptyList())
     val activeUsers by viewModel.activeUsers.collectAsStateWithLifecycle()
@@ -290,97 +279,105 @@ fun LiveRoomScreen(
 
     var commentText by remember { mutableStateOf("") }
     var isMicMuted by remember { mutableStateOf(false) }
-    var isFrontCamera by remember { mutableStateOf(true) }
-    var remoteUid by remember { mutableIntStateOf(0) }
-    var rtcEngine by remember { mutableStateOf<RtcEngine?>(null) }
-    var liveSession by remember { mutableStateOf<AgoraLiveSession?>(null) }
-    var isFetchingToken by remember { mutableStateOf(true) }
-    var tokenError by remember { mutableStateOf<String?>(null) }
-    var tokenRetryKey by remember { mutableIntStateOf(0) }
+
+    var hasHostPermissions by remember {
+        mutableStateOf(
+            !isHost || (
+                ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED &&
+                    ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+                )
+        )
+    }
+    val hostPermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { res ->
+        hasHostPermissions = res[Manifest.permission.CAMERA] == true && res[Manifest.permission.RECORD_AUDIO] == true
+    }
+
+    LaunchedEffect(isHost) {
+        if (isHost && !hasHostPermissions) {
+            hostPermLauncher.launch(arrayOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO))
+        }
+    }
+
+    // Cardless free WebRTC Peer-to-Peer manager using Firestore signaling & Google public STUN servers
+    val webRtcManager = remember(streamId, isHost) {
+        WebRtcLiveManager(
+            context = context,
+            isHost = isHost,
+            onLocalOfferReady = { viewerId, sdp ->
+                scope.launch { viewModel.publishLiveHostOffer(streamId, viewerId, sdp) }
+            },
+            onLocalAnswerReady = { viewerId, sdp ->
+                scope.launch { viewModel.publishLiveViewerAnswer(streamId, viewerId, sdp) }
+            },
+            onLocalIceCandidate = { viewerId, candidate ->
+                scope.launch { viewModel.appendLiveIceCandidate(streamId, viewerId, isHost, candidate) }
+            }
+        )
+    }
+
+    val connState by webRtcManager.connectionState.collectAsStateWithLifecycle()
+    val hasRemoteVideo by webRtcManager.hasRemoteVideo.collectAsStateWithLifecycle()
 
     val handleExit: () -> Unit = {
         if (isHost) {
             viewModel.endLiveStream(streamId)
         } else {
             viewModel.joinOrLeaveLiveViewer(streamId, -1L)
+            viewModel.removeLivePeerSlot(streamId, viewModel.currentUserId)
         }
         onExit()
     }
 
     BackHandler(onBack = handleExit)
 
-    LaunchedEffect(streamId, isHost) {
-        if (!isHost) {
-            viewModel.joinOrLeaveLiveViewer(streamId, 1L)
+    DisposableEffect(streamId, isHost, hasHostPermissions) {
+        if (isHost && hasHostPermissions) {
+            webRtcManager.startLocalMedia()
+        }
+        onDispose {
+            if (!isHost) {
+                viewModel.removeLivePeerSlot(streamId, viewModel.currentUserId)
+            }
+            webRtcManager.release()
         }
     }
 
-    LaunchedEffect(streamId, tokenRetryKey) {
-        isFetchingToken = true
-        tokenError = null
-        viewModel.fetchAgoraLiveSession(streamId)
-            .onSuccess { session ->
-                liveSession = session
-                isFetchingToken = false
-            }
-            .onFailure { err ->
-                tokenError = err.localizedMessage
-                isFetchingToken = false
-            }
-    }
-
-    // Initialize real Agora RTC Engine using server-issued App ID & short-lived RTC token
-    DisposableEffect(liveSession) {
-        val session = liveSession
-        if (session != null) {
-            try {
-                val config = RtcEngineConfig().apply {
-                    mContext = context.applicationContext
-                    mAppId = session.appId
-                    mEventHandler = object : IRtcEngineEventHandler() {
-                        override fun onUserJoined(uid: Int, elapsed: Int) {
-                            mainExecutor.execute { remoteUid = uid }
+    // Register viewer presence + WebRTC signaling subscription
+    LaunchedEffect(streamId, isHost) {
+        if (isHost) {
+            viewModel.observeLivePeers(streamId).collect { peers ->
+                val activePeerIds = peers.map { it.viewerId }.toSet()
+                peers.forEach { peer ->
+                    if (peer.viewerId.isNotBlank()) {
+                        if (peer.status == "waiting" && peer.offerSdp.isBlank()) {
+                            webRtcManager.createOfferForViewer(peer.viewerId)
                         }
-
-                        override fun onUserOffline(uid: Int, reason: Int) {
-                            mainExecutor.execute {
-                                if (remoteUid == uid) remoteUid = 0
-                            }
+                        if (peer.answerSdp.isNotBlank()) {
+                            webRtcManager.applyViewerAnswer(peer.viewerId, peer.answerSdp)
                         }
-
-                        override fun onError(err: Int) {
-                            mainExecutor.execute {
-                                tokenError = "Agora RTC error ($err)"
-                            }
+                        val viewerIce = peer.parsedViewerCandidates()
+                        if (viewerIce.isNotEmpty()) {
+                            webRtcManager.applyRemoteIceCandidates(peer.viewerId, viewerIce)
                         }
                     }
                 }
-                val engine = RtcEngine.create(config)
-                engine.enableVideo()
-                val options = ChannelMediaOptions().apply {
-                    channelProfile = Constants.CHANNEL_PROFILE_LIVE_BROADCASTING
-                    clientRoleType = if (isHost) Constants.CLIENT_ROLE_BROADCASTER else Constants.CLIENT_ROLE_AUDIENCE
-                }
-                if (isHost) {
-                    engine.startPreview()
-                }
-                engine.joinChannel(session.token, session.channelName, session.rtcUid, options)
-                rtcEngine = engine
-            } catch (e: Exception) {
-                tokenError = e.localizedMessage ?: "Failed to start live video engine"
-                rtcEngine = null
+                // Clean up disconnected peers handled internally when viewer deletes peer slot
+                Unit
             }
-        }
-
-        onDispose {
-            rtcEngine?.let { engine ->
-                try {
-                    engine.leaveChannel()
-                    RtcEngine.destroy()
-                } catch (_: Exception) {
+        } else {
+            viewModel.joinOrLeaveLiveViewer(streamId, 1L)
+            viewModel.ensureLiveViewerSlot(streamId)
+            viewModel.observeMyLivePeer(streamId).collect { peer ->
+                if (peer != null) {
+                    if (peer.offerSdp.isNotBlank() && peer.answerSdp.isBlank()) {
+                        webRtcManager.applyHostOfferAndCreateAnswer(viewModel.currentUserId, peer.offerSdp)
+                    }
+                    val hostIce = peer.parsedHostCandidates()
+                    if (hostIce.isNotEmpty()) {
+                        webRtcManager.applyRemoteIceCandidates(viewModel.currentUserId, hostIce)
+                    }
                 }
             }
-            rtcEngine = null
         }
     }
 
@@ -394,99 +391,74 @@ fun LiveRoomScreen(
             .navigationBarsPadding()
             .imePadding()
     ) {
-        // Agora Video Canvas (Local for Host, Remote for Audience) or local CameraX preview fallback for Host
-        val hasCameraPerm = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
-        if (rtcEngine != null) {
-            if (isHost) {
-                key(rtcEngine) {
-                    AndroidView(
-                        factory = { ctx ->
-                            SurfaceView(ctx).also { sv ->
-                                rtcEngine?.setupLocalVideo(VideoCanvas(sv, VideoCanvas.RENDER_MODE_HIDDEN, 0))
-                            }
-                        },
-                        modifier = Modifier.fillMaxSize()
-                    )
-                }
-            } else if (remoteUid != 0) {
-                key(rtcEngine, remoteUid) {
-                    AndroidView(
-                        factory = { ctx ->
-                            SurfaceView(ctx).also { sv ->
-                                rtcEngine?.setupRemoteVideo(VideoCanvas(sv, VideoCanvas.RENDER_MODE_HIDDEN, remoteUid))
-                            }
-                        },
-                        modifier = Modifier.fillMaxSize()
-                    )
-                }
-            }
-        } else if (isHost && !isFetchingToken && hasCameraPerm) {
-            val fallbackPreviewView = remember { PreviewView(context) }
-            DisposableEffect(isFrontCamera) {
-                val cameraProviderFuture = ProcessCameraProvider.getInstance(context)
-                cameraProviderFuture.addListener({
-                    try {
-                        val cameraProvider = cameraProviderFuture.get()
-                        val preview = Preview.Builder().build().also {
-                            it.surfaceProvider = fallbackPreviewView.surfaceProvider
+        if (isHost) {
+            if (hasHostPermissions) {
+                AndroidView(
+                    factory = { ctx ->
+                        SurfaceViewRenderer(ctx).apply {
+                            setScalingType(RendererCommon.ScalingType.SCALE_ASPECT_FILL)
+                            webRtcManager.attachLocalRenderer(this)
                         }
-                        val selector = if (isFrontCamera) CameraSelector.DEFAULT_FRONT_CAMERA else CameraSelector.DEFAULT_BACK_CAMERA
-                        cameraProvider.unbindAll()
-                        cameraProvider.bindToLifecycle(lifecycleOwner, selector, preview)
-                    } catch (_: Exception) {
-                    }
-                }, mainExecutor)
-
-                onDispose {
-                    runCatching {
-                        if (cameraProviderFuture.isDone) {
-                            cameraProviderFuture.get().unbindAll()
-                        }
-                    }
-                }
-            }
-            AndroidView(
-                factory = { fallbackPreviewView },
-                modifier = Modifier.fillMaxSize()
-            )
-        }
-
-        if (isFetchingToken) {
-            androidx.compose.material3.CircularProgressIndicator(
-                color = NeonCyan,
-                modifier = Modifier.align(Alignment.Center)
-            )
-        } else if (liveSession == null) {
-            Surface(
-                color = Color.Black.copy(alpha = 0.65f),
-                shape = RoundedCornerShape(12.dp),
-                modifier = Modifier
-                    .align(Alignment.Center)
-                    .padding(24.dp)
-            ) {
+                    },
+                    onRelease = { renderer ->
+                        webRtcManager.detachLocalRenderer(renderer)
+                    },
+                    modifier = Modifier.fillMaxSize()
+                )
+            } else {
                 Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .padding(24.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Text(
-                        text = if (isHost && hasCameraPerm) vString(R.string.live_preview_local_note)
-                        else vString(R.string.agora_missing_warning),
+                        text = vString(R.string.permission_camera_audio),
                         color = Color.White,
                         style = MaterialTheme.typography.bodyLarge
                     )
-                    if (!tokenError.isNullOrBlank()) {
-                        Text(
-                            text = tokenError.orEmpty(),
-                            color = Color.White.copy(alpha = 0.72f),
-                            style = MaterialTheme.typography.bodySmall
-                        )
-                    }
-                    TextButton(
-                        onClick = { tokenRetryKey += 1 },
-                        modifier = Modifier.testTag("retry_live_token_button")
+                    Button(
+                        onClick = {
+                            hostPermLauncher.launch(arrayOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO))
+                        }
                     ) {
-                        Text(vString(R.string.retry), color = NeonCyan)
+                        Text(vString(R.string.grant_permissions))
                     }
+                }
+            }
+        } else {
+            AndroidView(
+                factory = { ctx ->
+                    SurfaceViewRenderer(ctx).apply {
+                        setScalingType(RendererCommon.ScalingType.SCALE_ASPECT_FILL)
+                        webRtcManager.attachRemoteRenderer(this)
+                    }
+                },
+                onRelease = { renderer ->
+                    webRtcManager.detachRemoteRenderer(renderer)
+                },
+                modifier = Modifier.fillMaxSize()
+            )
+
+            if (!hasRemoteVideo) {
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .padding(24.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    CircularProgressIndicator(color = NeonCyan)
+                    Text(
+                        text = if (connState == WebRtcConnectionState.CONNECTED) {
+                            vString(R.string.live_waiting_host)
+                        } else {
+                            vString(R.string.live_connecting)
+                        },
+                        color = Color.White,
+                        style = MaterialTheme.typography.bodyLarge
+                    )
                 }
             }
         }
@@ -509,14 +481,26 @@ fun LiveRoomScreen(
                 Spacer(modifier = Modifier.width(10.dp))
                 Column {
                     Text(stream?.title ?: "LIVE", color = Color.White, style = MaterialTheme.typography.titleMedium)
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         Icon(Icons.Filled.Visibility, contentDescription = null, tint = NeonCyan, modifier = Modifier.size(14.dp))
-                        Spacer(modifier = Modifier.width(4.dp))
                         Text(
                             text = vString(R.string.live_viewers, (stream?.viewerCount ?: 1L).toInt()),
                             color = Color.White.copy(alpha = 0.85f),
                             style = MaterialTheme.typography.labelSmall
                         )
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = if (connState == WebRtcConnectionState.CONNECTED || isHost) EmeraldLive.copy(alpha = 0.25f) else ElectricViolet.copy(alpha = 0.35f)
+                        ) {
+                            Text(
+                                text = if (isHost) vString(R.string.live_host_broadcasting)
+                                else if (connState == WebRtcConnectionState.CONNECTED) vString(R.string.live_connected)
+                                else vString(R.string.live_connecting),
+                                color = Color.White,
+                                style = MaterialTheme.typography.labelSmall,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
                     }
                 }
             }
@@ -534,14 +518,7 @@ fun LiveRoomScreen(
                         Text(vString(R.string.follow), color = Color.White)
                     }
                 }
-                IconButton(onClick = {
-                    if (isHost) {
-                        viewModel.endLiveStream(streamId)
-                    } else {
-                        viewModel.joinOrLeaveLiveViewer(streamId, -1L)
-                    }
-                    onExit()
-                }) {
+                IconButton(onClick = handleExit) {
                     Icon(Icons.Filled.Close, contentDescription = vString(R.string.end_live_btn), tint = Color.White)
                 }
             }
@@ -607,7 +584,7 @@ fun LiveRoomScreen(
                 if (isHost) {
                     IconButton(onClick = {
                         isMicMuted = !isMicMuted
-                        rtcEngine?.muteLocalAudioStream(isMicMuted)
+                        webRtcManager.setMicMuted(isMicMuted)
                     }) {
                         Icon(
                             imageVector = if (isMicMuted) Icons.Filled.MicOff else Icons.Filled.Mic,
@@ -616,8 +593,7 @@ fun LiveRoomScreen(
                         )
                     }
                     IconButton(onClick = {
-                        isFrontCamera = !isFrontCamera
-                        rtcEngine?.switchCamera()
+                        webRtcManager.switchCamera()
                     }) {
                         Icon(Icons.Filled.Cameraswitch, contentDescription = "Switch Camera", tint = Color.White)
                     }

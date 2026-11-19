@@ -7,11 +7,14 @@ import com.example.data.model.LiveStream
 import com.example.data.model.UserProfile
 import com.example.data.remote.FirestoreErrorHandler
 import com.example.data.remote.OperationType
+import com.example.live.IceCandidatePayload
 import com.google.firebase.Timestamp
 import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.firestore.DocumentId
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.IgnoreExtraProperties
 import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
@@ -19,6 +22,36 @@ import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.tasks.await
 import java.util.UUID
+
+@IgnoreExtraProperties
+data class LivePeerSignaling(
+    @DocumentId val id: String = "",
+    val viewerId: String = "",
+    val viewerUsername: String = "",
+    val status: String = "waiting",
+    val offerSdp: String = "",
+    val answerSdp: String = "",
+    val hostCandidates: List<String> = emptyList(),
+    val viewerCandidates: List<String> = emptyList()
+) {
+    fun parsedHostCandidates(): List<IceCandidatePayload> = decodeIceList(hostCandidates)
+    fun parsedViewerCandidates(): List<IceCandidatePayload> = decodeIceList(viewerCandidates)
+
+    companion object {
+        fun encodeIce(c: IceCandidatePayload): String =
+            "${c.sdpMid.replace("|", "_")}||${c.sdpMLineIndex}||${c.candidate}"
+
+        fun decodeIceList(rawList: List<String>): List<IceCandidatePayload> =
+            rawList.mapNotNull { line ->
+                val parts = line.split("||", limit = 3)
+                if (parts.size != 3) null
+                else {
+                    val mLine = parts[1].toIntOrNull() ?: return@mapNotNull null
+                    IceCandidatePayload(sdpMid = parts[0], sdpMLineIndex = mLine, candidate = parts[2])
+                }
+            }
+    }
+}
 
 class LiveRepository(
     private val db: FirebaseFirestore,
@@ -73,6 +106,111 @@ class LiveRepository(
                 FirestoreErrorHandler.handleFirestoreError(err as Exception, OperationType.LIST, "live_streams/$streamId/comments", auth)
                 emit(emptyList())
             }
+
+    fun observeAllPeers(streamId: String): Flow<List<LivePeerSignaling>> =
+        db.collection("live_streams").document(streamId).collection("peers")
+            .snapshots()
+            .map { snap ->
+                snap.documents.mapNotNull { doc ->
+                    doc.toObject(LivePeerSignaling::class.java)
+                }
+            }
+            .catch { err ->
+                if (err is CancellationException) throw err
+                emit(emptyList())
+            }
+
+    fun observePeerSignaling(streamId: String, viewerId: String): Flow<LivePeerSignaling?> =
+        db.collection("live_streams").document(streamId)
+            .collection("peers").document(viewerId)
+            .snapshots()
+            .map { snap ->
+                if (!snap.exists()) null else snap.toObject(LivePeerSignaling::class.java)
+            }
+            .catch { err ->
+                if (err is CancellationException) throw err
+                emit(null)
+            }
+
+    suspend fun ensureViewerPeerSlot(streamId: String, username: String): Result<Unit> = runCatching {
+        val uid = requireUid()
+        db.collection("live_streams").document(streamId)
+            .collection("peers").document(uid)
+            .set(
+                mapOf(
+                    "viewerId" to uid,
+                    "viewerUsername" to username.ifBlank { "viewer" }.take(50),
+                    "status" to "waiting",
+                    "offerSdp" to "",
+                    "answerSdp" to "",
+                    "hostCandidates" to emptyList<String>(),
+                    "viewerCandidates" to emptyList<String>(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            )
+            .await()
+        Unit
+    }
+
+    suspend fun publishHostOffer(streamId: String, viewerId: String, offerSdp: String): Result<Unit> = runCatching {
+        requireUid()
+        db.collection("live_streams").document(streamId)
+            .collection("peers").document(viewerId)
+            .update(
+                mapOf(
+                    "offerSdp" to offerSdp.take(25000),
+                    "status" to "offered",
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            )
+            .await()
+        Unit
+    }
+
+    suspend fun publishViewerAnswer(streamId: String, viewerId: String, answerSdp: String): Result<Unit> = runCatching {
+        requireUid()
+        db.collection("live_streams").document(streamId)
+            .collection("peers").document(viewerId)
+            .update(
+                mapOf(
+                    "answerSdp" to answerSdp.take(25000),
+                    "status" to "connected",
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            )
+            .await()
+        Unit
+    }
+
+    suspend fun appendIceCandidate(
+        streamId: String,
+        viewerId: String,
+        fromHost: Boolean,
+        candidate: IceCandidatePayload
+    ): Result<Unit> = runCatching {
+        requireUid()
+        val encoded = LivePeerSignaling.encodeIce(candidate).take(512)
+        val field = if (fromHost) "hostCandidates" else "viewerCandidates"
+        db.collection("live_streams").document(streamId)
+            .collection("peers").document(viewerId)
+            .update(
+                mapOf(
+                    field to FieldValue.arrayUnion(encoded),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            )
+            .await()
+        Unit
+    }
+
+    suspend fun removePeerSlot(streamId: String, viewerId: String) {
+        runCatching {
+            db.collection("live_streams").document(streamId)
+                .collection("peers").document(viewerId)
+                .delete()
+                .await()
+        }
+    }
 
     suspend fun startStream(host: UserProfile, title: String): Result<LiveStream> = runCatching {
         val uid = requireUid()
