@@ -143,6 +143,7 @@
     <string name="share_apk_button">Share APK</string>
     <string name="apk_saved_success">APK saved (%1$s MB)</string>
     <string name="apk_export_failed">Unable to export APK</string>
+    <string name="profile_download_latest_apk">Download Latest App Update (APK)</string>
 
     <!-- Wallet -->
     <string name="points_balance">Points</string>
@@ -185,15 +186,21 @@
     <string name="earn_completed_friends">Completed Friends</string>
     <string name="earn_my_daily_usage">My Today Active Usage</string>
     <string name="earn_invite_link_title">Your Direct Invite Link</string>
+    <string name="earn_your_code_label">Your Unique Referral Code</string>
+    <string name="earn_copy_code">Copy Code</string>
+    <string name="earn_code_copied">Referral code copied!</string>
     <string name="earn_copy_link">Copy Link</string>
     <string name="earn_share_invite">Share Invite</string>
-    <string name="earn_open_download_page">Download Page</string>
+    <string name="earn_open_download_page">Download Latest APK</string>
+    <string name="earn_download_open_failed">Unable to open the download link on this device.</string>
     <string name="earn_link_copied">Invite link copied!</string>
-    <string name="earn_share_link_message">Download VYORA and sign in via my invite link so we both link automatically: %1$s</string>
+    <string name="earn_share_link_message">Download VYORA and use my invite code (%1$s) to link automatically:\nInvite Link: %2$s\nDirect APK Download: %3$s</string>
     <string name="earn_auto_invite_ready">Invite link detected — it will be linked automatically after Google Sign-In.</string>
-    <string name="earn_auto_attribution_title">Automatic Invite Attribution</string>
-    <string name="earn_auto_link_hint">Friends are linked automatically when they tap your invite link and open the app.</string>
-    <string name="earn_redeemed_badge">Invite link activated automatically for this account</string>
+    <string name="earn_auto_attribution_title">Invite Attribution</string>
+    <string name="earn_auto_link_hint">Friends link automatically via your invite link, or by entering your unique referral code.</string>
+    <string name="earn_manual_code_hint">Enter friend referral code or paste invite link</string>
+    <string name="earn_apply_code_btn">Apply Invite Code</string>
+    <string name="earn_redeemed_badge">Invite linked to this account: %1$s</string>
     <string name="earn_friends_progress_title">Invited Friends Progress (%1$d/%2$d)</string>
     <string name="earn_no_friends_yet">No friends joined with your invite link yet. Share your link to start!</string>
     <string name="earn_friend_days">Days: %1$d / %2$d</string>
@@ -239,4 +246,48 @@
     <string name="cloudinary_save_button">Save &amp; Activate Cloudinary</string>
     <string name="cloudinary_setup_hint">100% free (25 GB credits/month, up to 100 MB per video) with zero credit card needed. Create an Unsigned Upload Preset in Cloudinary Settings -> Upload.</string>
     <string name="cloudinary_active_summary">Cloudinary Active (%1$s) • Free tier without credit card • Direct MP4 CDN streaming ready</string>
+
+    <!-- App Download URL Management -->
+    <string name="admin_apk_url_title">App Download Link (APK)</string>
+    <string name="admin_apk_url_hint">Controls the direct APK download URL across the entire app and invite pages without requiring an app update.</string>
+    <string name="admin_apk_url_label">Direct APK Download URL (https://...)</string>
+    <string name="admin_apk_url_current">Active URL: %1$s</string>
+    <string name="admin_apk_url_save">Save Download URL</string>
+    <string name="admin_apk_url_reset">Reset Default</string>
+    <string name="admin_apk_url_test">Open Link</string>
+    <string name="admin_apk_url_invalid">Download URL must start with https://</string>
+
+    <!-- Face Filters, Cloud Audio, Live Gifts & Replay -->
+    <string name="filters_title">Face Filters</string>
+    <string name="filter_category_all">All</string>
+    <string name="filter_category_beauty">Beauty</string>
+    <string name="filter_category_funny">Funny</string>
+    <string name="face_filter_hint">Active filter: %1$s</string>
+
+    <string name="live_send_gift">Gift</string>
+    <string name="live_gift_sheet_title">Send Live Gift</string>
+    <string name="live_gift_balance">Your Balance: %1$d pts</string>
+    <string name="live_gift_received_banner">@%1$s sent %2$s %3$s (%4$d pts)</string>
+    <string name="live_rec_badge">REC</string>
+    <string name="live_saving_replay_toast">Saving &amp; publishing live broadcast to your profile…</string>
+    <string name="live_replay_default_caption">Live Broadcast Replay</string>
+    <string name="live_replay_published_toast">Live broadcast published to your profile and platform feed!</string>
+    <string name="live_replay_badge">LIVE Replay</string>
+    <string name="live_gifts_total_pts">%1$d gifts • %2$d pts</string>
+    <string name="live_host_self_gift_hint">Viewers can send you live gifts here</string>
+    <string name="live_gift_insufficient_points">Not enough points (%1$d pts required)</string>
+
+    <string name="audio_tab_cloud_free">Free Cloud</string>
+    <string name="audio_tab_platform">Platform</string>
+    <string name="audio_tab_upload_file">My Audio</string>
+    <string name="audio_cloud_free_badge">100% Free Cloud Library • No credit card required</string>
+    <string name="audio_search_hint">Search free cloud tracks (e.g. piano, beat, chill)…</string>
+    <string name="audio_pick_file_btn">Choose Audio File</string>
+    <string name="audio_file_selected">Selected: %1$s</string>
+    <string name="audio_original_volume">Original Audio (%1$d%%)</string>
+    <string name="audio_music_volume">Added Sound (%1$d%%)</string>
+    <string name="sound_added_toast">Audio track added to library!</string>
+    <string name="video_published_toast">Video published successfully!</string>
+    <string name="audio_no_results">No cloud audio tracks matched your search.</string>
+    <string name="watch_user_videos_hint">Swipe up or down to watch all videos</string>
 </resources>

@@ -17,6 +17,57 @@ const ALLOWED_FOLDERS = {
   sounds: { maxBytes: 15 * 1024 * 1024, exts: new Set(["m4a", "mp3", "aac", "ogg"]), defaultMime: "audio/mp4" },
 };
 
+const DEFAULT_APK_DOWNLOAD_URL =
+  "https://github.com/albakal/Vyora-88/releases/download/Vyora_APK/VYORA.apk";
+const APK_DOWNLOAD_URL_KV_KEY = "config:apk_download_url";
+const ADMIN_EMAILS = new Set([
+  "mahmoudomran324@gmail.com",
+  "omranyehya210@gmail.com",
+]);
+
+function isVerifiedAdminUser(authUser) {
+  return Boolean(
+    authUser &&
+    authUser.emailVerified &&
+    typeof authUser.email === "string" &&
+    ADMIN_EMAILS.has(authUser.email.trim().toLowerCase())
+  );
+}
+
+function normalizeHttpsUrl(rawUrl) {
+  const trimmed = String(rawUrl || "").trim().slice(0, 500);
+  if (!trimmed) return "";
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== "https:") return "";
+    return parsed.toString();
+  } catch {
+    return "";
+  }
+}
+
+async function resolveApkDownloadUrl(env) {
+  if (env?.USAGE_KV && typeof env.USAGE_KV.get === "function") {
+    try {
+      const fromKv = normalizeHttpsUrl(await env.USAGE_KV.get(APK_DOWNLOAD_URL_KV_KEY));
+      if (fromKv) return fromKv;
+    } catch {
+      // fall back to env / default
+    }
+  }
+  const fromEnv = normalizeHttpsUrl(env?.APK_DOWNLOAD_URL);
+  return fromEnv || DEFAULT_APK_DOWNLOAD_URL;
+}
+
+function escapeHtml(str) {
+  return String(str || "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
 function jsonResponse(status, data, extraHeaders = {}) {
   return new Response(JSON.stringify(data), {
     status,
@@ -132,6 +183,99 @@ export function createWorkerHandler(deps = {}) {
           firebaseProjectId,
           b2Configured: Boolean(s3.endpointHost && s3.accessKeyId && s3.secretAccessKey),
           kvBound: Boolean(env.USAGE_KV),
+          apkDownloadUrl: await resolveApkDownloadUrl(env),
+        });
+      }
+
+      if (request.method === "GET" && url.pathname === "/v1/config/apk-url") {
+        return jsonResponse(200, {
+          ok: true,
+          apkDownloadUrl: await resolveApkDownloadUrl(env),
+        });
+      }
+
+      if ((request.method === "GET" || request.method === "HEAD") && (url.pathname === "/download" || url.pathname === "/apk")) {
+        const downloadUrl = await resolveApkDownloadUrl(env);
+        return new Response(null, {
+          status: 302,
+          headers: {
+            Location: downloadUrl,
+            "Cache-Control": "no-store",
+            "Access-Control-Allow-Origin": "*",
+          },
+        });
+      }
+
+      if (request.method === "GET" && (url.pathname === "/invite" || url.pathname.startsWith("/invite/"))) {
+        const pathTail = url.pathname.length > 8 ? url.pathname.slice(8).split("/")[0] : "";
+        const rawRef = String(
+          url.searchParams.get("vyora_ref") ||
+            url.searchParams.get("ref") ||
+            url.searchParams.get("code") ||
+            pathTail ||
+            ""
+        )
+          .trim()
+          .toUpperCase()
+          .replace(/[^A-Z0-9_-]/g, "")
+          .slice(0, 16);
+        const downloadUrl = await resolveApkDownloadUrl(env);
+        const deepLink = rawRef
+          ? `vyora://invite?ref=${encodeURIComponent(rawRef)}`
+          : "vyora://invite";
+        const clipboardToken = rawRef ? `vyora-invite:${rawRef}` : "";
+        const safeHtmlRef = escapeHtml(rawRef || "VYORA");
+        const safeDownloadUrl = escapeHtml(downloadUrl);
+        const safeDeepLink = escapeHtml(deepLink);
+        const html = `<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>دعوة للانضمام إلى VYORA</title>
+  <style>
+    body{margin:0;font-family:system-ui,-apple-system,sans-serif;background:linear-gradient(160deg,#090912,#1c1038);color:#fff;min-height:100vh;display:flex;align-items:center;justify-content:center;padding:20px}
+    .card{max-width:420px;width:100%;background:rgba(20,22,38,.92);border:1px solid rgba(34,211,238,.35);border-radius:22px;padding:28px;text-align:center;box-shadow:0 20px 60px rgba(0,0,0,.5)}
+    .logo{font-size:34px;font-weight:900;letter-spacing:4px;background:linear-gradient(90deg,#7c3aed,#22d3ee,#ec4899);-webkit-background-clip:text;-webkit-text-fill-color:transparent;margin-bottom:8px}
+    .ref{display:inline-block;padding:6px 14px;border-radius:10px;background:rgba(34,211,238,.14);color:#22d3ee;font-weight:700;margin:10px 0}
+    .btn{display:block;width:100%;box-sizing:border-box;padding:15px 18px;border-radius:14px;text-decoration:none;font-weight:700;font-size:16px;margin-top:12px;cursor:pointer;border:0}
+    .primary{background:linear-gradient(90deg,#7c3aed,#ec4899);color:#fff}
+    .secondary{background:rgba(255,255,255,.08);color:#22d3ee;border:1px solid rgba(34,211,238,.4)}
+    .hint{font-size:13px;color:#b8c0d9;line-height:1.6;margin-top:16px}
+  </style>
+</head>
+<body>
+  <div class="card">
+    <div class="logo">VYORA</div>
+    <h2>دعاك صديقك للانضمام إلى VYORA</h2>
+    <div class="ref">كود الدعوة: ${safeHtmlRef}</div>
+    <p class="hint">قم بتحميل تطبيق VYORA وتثبيته ثم سجّل الدخول بحساب جوجل ليتم ربط الدعوة تلقائياً في حساب صديقك.</p>
+    <a class="btn primary" id="dlBtn" href="${safeDownloadUrl}">تنزيل تطبيق VYORA الآن (APK)</a>
+    <a class="btn secondary" href="${safeDeepLink}">فتح تطبيق VYORA مباشرة</a>
+    <p class="hint">Download VYORA &amp; sign in with Google to auto-link your invite automatically.</p>
+  </div>
+  <script>
+    (function(){
+      var token = ${JSON.stringify(clipboardToken)};
+      var dlBtn = document.getElementById("dlBtn");
+      function copyInviteToken(){
+        if (token && navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(token).catch(function(){});
+        }
+      }
+      if (dlBtn) {
+        dlBtn.addEventListener("click", copyInviteToken);
+      }
+    })();
+  </script>
+</body>
+</html>`;
+        return new Response(html, {
+          status: 200,
+          headers: {
+            "Content-Type": "text/html; charset=utf-8",
+            "Cache-Control": "no-store",
+          },
         });
       }
 
@@ -275,6 +419,44 @@ export function createWorkerHandler(deps = {}) {
         const cfg = resolveQuotaConfig(env);
         const monthly = await getMonthlyUsage(env.USAGE_KV, clockNow);
         return jsonResponse(200, { ok: true, usage: computeUsageSummary(monthly, cfg) });
+      }
+
+      if (request.method === "POST" && url.pathname === "/v1/admin/apk-url") {
+        if (!isVerifiedAdminUser(authUser)) {
+          return jsonResponse(403, { code: "FORBIDDEN", error: "Admin privileges required" });
+        }
+        let body;
+        try {
+          body = await request.json();
+        } catch {
+          return jsonResponse(400, { code: "INVALID_JSON", error: "Invalid JSON body" });
+        }
+        const rawUrl = String(body?.apkDownloadUrl ?? body?.url ?? "").trim();
+        if (!rawUrl) {
+          if (env.USAGE_KV) {
+            if (typeof env.USAGE_KV.delete === "function") {
+              await env.USAGE_KV.delete(APK_DOWNLOAD_URL_KV_KEY);
+            } else {
+              await env.USAGE_KV.put(APK_DOWNLOAD_URL_KV_KEY, "");
+            }
+          }
+          return jsonResponse(200, {
+            ok: true,
+            apkDownloadUrl: await resolveApkDownloadUrl(env),
+            reset: true,
+          });
+        }
+        const normalized = normalizeHttpsUrl(rawUrl);
+        if (!normalized) {
+          return jsonResponse(400, {
+            code: "INVALID_URL",
+            error: "APK download URL must be a valid https:// URL",
+          });
+        }
+        if (env.USAGE_KV) {
+          await env.USAGE_KV.put(APK_DOWNLOAD_URL_KV_KEY, normalized);
+        }
+        return jsonResponse(200, { ok: true, apkDownloadUrl: normalized });
       }
 
       if (request.method === "POST" && url.pathname === "/v1/uploads/sign") {

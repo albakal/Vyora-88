@@ -119,7 +119,8 @@ service cloud.firestore {
              data.bookmarksCount is int && data.bookmarksCount >= 0 &&
              data.status is string && data.status in ['active', 'removed'] &&
              (!('contentHash' in data) || data.contentHash == null || (data.contentHash is string && data.contentHash.size() <= 128)) &&
-             (!('fileSizeBytes' in data) || (data.fileSizeBytes is int && data.fileSizeBytes >= 0));
+             (!('fileSizeBytes' in data) || (data.fileSizeBytes is int && data.fileSizeBytes >= 0)) &&
+             (!('isLiveReplay' in data) || data.isLiveReplay is bool);
     }
 
     function isValidVideoLike(data) {
@@ -194,7 +195,9 @@ service cloud.firestore {
              data.title is string && data.title.size() >= 1 && data.title.size() <= 150 &&
              data.isActive is bool &&
              data.viewerCount is int && data.viewerCount >= 0 &&
-             data.likesCount is int && data.likesCount >= 0;
+             data.likesCount is int && data.likesCount >= 0 &&
+             (!('giftsCount' in data) || (data.giftsCount is int && data.giftsCount >= 0)) &&
+             (!('giftsPointsTotal' in data) || (data.giftsPointsTotal is int && data.giftsPointsTotal >= 0));
     }
 
     function isValidLiveComment(data) {
@@ -202,6 +205,20 @@ service cloud.firestore {
              data.userId is string && isValidId(data.userId) &&
              data.username is string && data.username.size() >= 1 && data.username.size() <= 50 &&
              data.text is string && data.text.size() >= 1 && data.text.size() <= 300 &&
+             isValidTimestamp(data.createdAt);
+    }
+
+    function isValidLiveGift(data) {
+      return data.streamId is string && isValidId(data.streamId) &&
+             data.senderId is string && isValidId(data.senderId) &&
+             (!('senderUsername' in data) || data.senderUsername == null || (data.senderUsername is string && data.senderUsername.size() <= 50)) &&
+             (!('senderAvatarUrl' in data) || data.senderAvatarUrl == null || (data.senderAvatarUrl is string && data.senderAvatarUrl.size() <= 2000)) &&
+             data.hostId is string && isValidId(data.hostId) &&
+             data.giftId is string && data.giftId.size() >= 1 && data.giftId.size() <= 60 &&
+             data.giftName is string && data.giftName.size() >= 1 && data.giftName.size() <= 80 &&
+             data.giftEmoji is string && data.giftEmoji.size() >= 1 && data.giftEmoji.size() <= 20 &&
+             data.pointsCost is int && data.pointsCost in [10, 25, 50, 100, 250, 500] &&
+             (data.amountUsd is float || data.amountUsd is int) && data.amountUsd >= 0 &&
              isValidTimestamp(data.createdAt);
     }
 
@@ -231,6 +248,8 @@ service cloud.firestore {
              data.points is int && data.points >= 0 &&
              (data.balanceUsd is float || data.balanceUsd is int) && data.balanceUsd >= 0 &&
              (data.totalEarnedUsd is float || data.totalEarnedUsd is int) && data.totalEarnedUsd >= 0 &&
+             (!('lastGiftStreamId' in data) || data.lastGiftStreamId == null || (data.lastGiftStreamId is string && data.lastGiftStreamId.size() <= 128)) &&
+             (!('lastGiftId' in data) || data.lastGiftId == null || (data.lastGiftId is string && data.lastGiftId.size() <= 128)) &&
              isValidTimestamp(data.updatedAt);
     }
 
@@ -240,6 +259,8 @@ service cloud.firestore {
              data.pointsDelta is int &&
              (data.amountDelta is float || data.amountDelta is int) &&
              (!('description' in data) || data.description == null || (data.description is string && data.description.size() <= 300)) &&
+             (!('streamId' in data) || data.streamId == null || (data.streamId is string && data.streamId.size() <= 128)) &&
+             (!('giftId' in data) || data.giftId == null || (data.giftId is string && data.giftId.size() <= 128)) &&
              data.status is string && data.status.size() >= 1 && data.status.size() <= 40 &&
              isValidTimestamp(data.createdAt);
     }
@@ -267,6 +288,7 @@ service cloud.firestore {
              (!('storageBackend' in data) || data.storageBackend == null || (data.storageBackend is string && data.storageBackend in ['', 'auto', 'cloudinary', 'worker_s3'])) &&
              (!('cloudinaryCloudName' in data) || data.cloudinaryCloudName == null || (data.cloudinaryCloudName is string && data.cloudinaryCloudName.size() <= 120 && data.cloudinaryCloudName.matches('^[a-zA-Z0-9_\\-]*$'))) &&
              (!('cloudinaryUploadPreset' in data) || data.cloudinaryUploadPreset == null || (data.cloudinaryUploadPreset is string && data.cloudinaryUploadPreset.size() <= 120 && data.cloudinaryUploadPreset.matches('^[a-zA-Z0-9_\\-]*$'))) &&
+             (!('apkDownloadUrl' in data) || data.apkDownloadUrl == null || (data.apkDownloadUrl is string && data.apkDownloadUrl.size() <= 500 && (data.apkDownloadUrl == '' || data.apkDownloadUrl.matches('^https://.*')))) &&
              (!('updatedBy' in data) || data.updatedBy == null || (data.updatedBy is string && data.updatedBy.size() <= 128));
     }
 
@@ -493,7 +515,7 @@ service cloud.firestore {
                        incoming().sharesCount == 0 &&
                        incoming().bookmarksCount == 0 &&
                        incoming().keys().hasAll(['userId', 'creatorUsername', 'videoUrl', 'durationSec', 'viewsCount', 'likesCount', 'commentsCount', 'sharesCount', 'bookmarksCount', 'status', 'createdAt']) &&
-                       incoming().keys().hasOnly(['userId', 'creatorUsername', 'creatorAvatarUrl', 'videoUrl', 'thumbnailUrl', 'caption', 'hashtags', 'soundId', 'soundTitle', 'durationSec', 'viewsCount', 'likesCount', 'commentsCount', 'sharesCount', 'bookmarksCount', 'status', 'contentHash', 'fileSizeBytes', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'creatorUsername', 'creatorAvatarUrl', 'videoUrl', 'thumbnailUrl', 'caption', 'hashtags', 'soundId', 'soundTitle', 'durationSec', 'viewsCount', 'likesCount', 'commentsCount', 'sharesCount', 'bookmarksCount', 'status', 'contentHash', 'fileSizeBytes', 'isLiveReplay', 'createdAt', 'updatedAt']) &&
                        isValidTimestamp(incoming().createdAt) &&
                        isValidVideo(incoming());
 
@@ -661,7 +683,7 @@ service cloud.firestore {
                        incoming().isActive == true &&
                        incoming().likesCount == 0 &&
                        incoming().keys().hasAll(['hostId', 'hostUsername', 'channelName', 'title', 'isActive', 'viewerCount', 'likesCount', 'startedAt']) &&
-                       incoming().keys().hasOnly(['hostId', 'hostUsername', 'hostAvatarUrl', 'channelName', 'title', 'isActive', 'viewerCount', 'likesCount', 'startedAt', 'endedAt']) &&
+                       incoming().keys().hasOnly(['hostId', 'hostUsername', 'hostAvatarUrl', 'channelName', 'title', 'isActive', 'viewerCount', 'likesCount', 'giftsCount', 'giftsPointsTotal', 'startedAt', 'endedAt']) &&
                        isValidTimestamp(incoming().startedAt) &&
                        isValidLiveStream(incoming());
       allow update: if isSignedIn() && isValidId(streamId) &&
@@ -682,6 +704,13 @@ service cloud.firestore {
                            existing().isActive == true &&
                            incoming().diff(existing()).affectedKeys().hasOnly(['likesCount']) &&
                            incoming().likesCount == existing().likesCount + 1
+                         ) ||
+                         (
+                           existing().isActive == true &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['giftsCount', 'giftsPointsTotal']) &&
+                           incoming().giftsCount == (('giftsCount' in existing()) ? existing().giftsCount : 0) + 1 &&
+                           incoming().giftsPointsTotal > (('giftsPointsTotal' in existing()) ? existing().giftsPointsTotal : 0) &&
+                           incoming().giftsPointsTotal - (('giftsPointsTotal' in existing()) ? existing().giftsPointsTotal : 0) <= 500
                          )
                        );
 
@@ -692,6 +721,21 @@ service cloud.firestore {
                          incoming().streamId == streamId &&
                          isValidLiveComment(incoming()) &&
                          exists(/databases/$(database)/documents/live_streams/$(streamId));
+      }
+
+      match /gifts/{giftId} {
+        allow get, list: if isSignedIn();
+        allow create: if isSignedIn() && isValidId(streamId) && isValidId(giftId) &&
+                         incoming().senderId == request.auth.uid &&
+                         incoming().streamId == streamId &&
+                         incoming().senderId != incoming().hostId &&
+                         isValidLiveGift(incoming()) &&
+                         exists(/databases/$(database)/documents/live_streams/$(streamId)) &&
+                         get(/databases/$(database)/documents/live_streams/$(streamId)).data.hostId == incoming().hostId &&
+                         get(/databases/$(database)/documents/live_streams/$(streamId)).data.isActive == true &&
+                         exists(/databases/$(database)/documents/wallets/$(request.auth.uid)) &&
+                         getAfter(/databases/$(database)/documents/wallets/$(request.auth.uid)).data.points ==
+                           get(/databases/$(database)/documents/wallets/$(request.auth.uid)).data.points - incoming().pointsCost;
       }
 
       match /peers/{peerId} {
@@ -756,8 +800,22 @@ service cloud.firestore {
                          (
                            isOwner(userId) &&
                            incoming().points <= existing().points &&
-                           incoming().balanceUsd < existing().balanceUsd &&
+                           incoming().balanceUsd <= existing().balanceUsd &&
+                           (incoming().points < existing().points || incoming().balanceUsd < existing().balanceUsd) &&
                            incoming().totalEarnedUsd == existing().totalEarnedUsd
+                         ) ||
+                         (
+                           'lastGiftStreamId' in incoming() && 'lastGiftId' in incoming() &&
+                           incoming().lastGiftStreamId is string && incoming().lastGiftId is string &&
+                           !exists(/databases/$(database)/documents/live_streams/$(incoming().lastGiftStreamId)/gifts/$(incoming().lastGiftId)) &&
+                           existsAfter(/databases/$(database)/documents/live_streams/$(incoming().lastGiftStreamId)/gifts/$(incoming().lastGiftId)) &&
+                           getAfter(/databases/$(database)/documents/live_streams/$(incoming().lastGiftStreamId)/gifts/$(incoming().lastGiftId)).data.senderId == request.auth.uid &&
+                           getAfter(/databases/$(database)/documents/live_streams/$(incoming().lastGiftStreamId)/gifts/$(incoming().lastGiftId)).data.hostId == userId &&
+                           incoming().points == existing().points + getAfter(/databases/$(database)/documents/live_streams/$(incoming().lastGiftStreamId)/gifts/$(incoming().lastGiftId)).data.pointsCost &&
+                           incoming().balanceUsd >= existing().balanceUsd &&
+                           incoming().balanceUsd - existing().balanceUsd <= 10.0 &&
+                           incoming().totalEarnedUsd >= existing().totalEarnedUsd &&
+                           incoming().totalEarnedUsd - existing().totalEarnedUsd <= 10.0
                          )
                        );
 
@@ -768,7 +826,19 @@ service cloud.firestore {
                          isValidWalletTransaction(incoming()) &&
                          incoming().userId == userId && (
                            isAdmin() ||
-                           (isOwner(userId) && incoming().pointsDelta <= 500 && incoming().amountDelta <= 10.0)
+                           (isOwner(userId) && incoming().pointsDelta <= 500 && incoming().amountDelta <= 10.0) ||
+                           (
+                             'streamId' in incoming() && 'giftId' in incoming() &&
+                             incoming().streamId is string && incoming().giftId is string &&
+                             incoming().type == 'live_gift_received' &&
+                             incoming().pointsDelta > 0 && incoming().pointsDelta <= 500 &&
+                             incoming().amountDelta >= 0 && incoming().amountDelta <= 10.0 &&
+                             !exists(/databases/$(database)/documents/live_streams/$(incoming().streamId)/gifts/$(incoming().giftId)) &&
+                             existsAfter(/databases/$(database)/documents/live_streams/$(incoming().streamId)/gifts/$(incoming().giftId)) &&
+                             getAfter(/databases/$(database)/documents/live_streams/$(incoming().streamId)/gifts/$(incoming().giftId)).data.senderId == request.auth.uid &&
+                             getAfter(/databases/$(database)/documents/live_streams/$(incoming().streamId)/gifts/$(incoming().giftId)).data.hostId == userId &&
+                             incoming().pointsDelta == getAfter(/databases/$(database)/documents/live_streams/$(incoming().streamId)/gifts/$(incoming().giftId)).data.pointsCost
+                           )
                          );
         allow update, delete: if false;
       }

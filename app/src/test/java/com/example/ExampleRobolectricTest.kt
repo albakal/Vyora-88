@@ -91,14 +91,27 @@ class ExampleRobolectricTest {
 
     @Test
     fun `referral invite uri builder and extractor support https and custom scheme links`() {
-        val httpsLink = EarnLogic.buildReferralInviteUri("vy12ab34")
-        assertEquals("https://vyora.app/invite?ref=VY12AB34", httpsLink)
-        assertEquals("VY12AB34", EarnLogic.extractReferralCodeFromUri(android.net.Uri.parse(httpsLink)))
+        val defaultHttpsLink = EarnLogic.buildReferralInviteUri("vy12ab34")
+        assertEquals(
+            "https://github.com/albakal/Vyora-88/releases/download/Vyora_APK/VYORA.apk?vyora_ref=VY12AB34",
+            defaultHttpsLink
+        )
+        assertEquals("VY12AB34", EarnLogic.extractReferralCodeFromUri(android.net.Uri.parse(defaultHttpsLink)))
+
+        val customDownloadLink = EarnLogic.buildReferralInviteUri(
+            code = "vy56cd78",
+            fallbackDownloadUrl = "https://cdn.example.com/downloads/VYORA.apk"
+        )
+        assertEquals("https://cdn.example.com/downloads/VYORA.apk?vyora_ref=VY56CD78", customDownloadLink)
+        assertEquals("VY56CD78", EarnLogic.extractReferralCodeFromUri(android.net.Uri.parse(customDownloadLink)))
+        assertEquals("VY56CD78", EarnLogic.extractReferralCodeInput("Share link: $customDownloadLink"))
+        assertEquals("VY56CD78", EarnLogic.extractReferralCodeInput("  vy56cd78 "))
 
         val schemeLink = EarnLogic.buildCustomSchemeInviteUri("vy998877")
         assertEquals("vyora://invite?ref=VY998877", schemeLink)
         assertEquals("VY998877", EarnLogic.extractReferralCodeFromUri(android.net.Uri.parse(schemeLink)))
 
+        assertEquals("VY12AB34", EarnLogic.extractReferralCodeFromUri(android.net.Uri.parse("https://vyora.app/invite?ref=VY12AB34")))
         assertEquals("", EarnLogic.extractReferralCodeFromUri(android.net.Uri.parse("https://other.site/invite?ref=VY12AB34")))
 
         val workerInvite = EarnLogic.buildReferralInviteUri("vy12ab34", "https://vyora-b2-signer.example.workers.dev")
@@ -106,6 +119,13 @@ class ExampleRobolectricTest {
         assertEquals("VY12AB34", EarnLogic.extractReferralCodeFromUri(android.net.Uri.parse(workerInvite)))
         assertEquals("VY778899", EarnLogic.extractReferralCodeFromClipboardText("vyora-invite:vy778899"))
         assertEquals("", EarnLogic.extractReferralCodeFromClipboardText("hello world"))
+
+        val defaultSettings = AdminSettings(id = "global")
+        assertEquals(AdminSettings.DEFAULT_APK_DOWNLOAD_URL, defaultSettings.resolvedApkDownloadUrl())
+        val customSettings = AdminSettings(id = "global", apkDownloadUrl = "https://cdn.example.com/VYORA-v2.apk")
+        assertEquals("https://cdn.example.com/VYORA-v2.apk", customSettings.resolvedApkDownloadUrl())
+        val invalidSettings = AdminSettings(id = "global", apkDownloadUrl = "http://insecure.example.com/VYORA.apk")
+        assertEquals(AdminSettings.DEFAULT_APK_DOWNLOAD_URL, invalidSettings.resolvedApkDownloadUrl())
     }
 
     @Test

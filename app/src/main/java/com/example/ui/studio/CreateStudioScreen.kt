@@ -14,6 +14,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.core.CameraSelector
+import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.video.MediaStoreOutputOptions
@@ -24,6 +25,7 @@ import androidx.camera.video.Recording
 import androidx.camera.video.VideoCapture
 import androidx.camera.video.VideoRecordEvent
 import androidx.camera.view.PreviewView
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -47,6 +49,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Cameraswitch
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.FaceRetouchingNatural
 import androidx.compose.material.icons.filled.FiberManualRecord
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.LiveTv
@@ -79,13 +82,17 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
@@ -99,7 +106,12 @@ import coil.compose.AsyncImage
 import com.example.R
 import com.example.data.model.SoundTrack
 import com.example.data.remote.UploadStatus
+import com.example.media.FaceFilterPreset
+import com.example.media.FaceFilterProcessor
+import com.example.media.NormalizedFaceLandmarks
 import com.example.ui.VyoraAppViewModel
+import com.example.ui.components.FaceFilterBar
+import com.example.ui.components.FaceFilterOverlayCanvas
 import com.example.ui.components.SoundPickerBottomSheet
 import com.example.ui.theme.ElectricViolet
 import com.example.ui.theme.NeonCyan
@@ -108,6 +120,7 @@ import com.example.ui.theme.vString
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+import java.util.concurrent.Executors
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -118,7 +131,11 @@ fun CreateStudioScreen(
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
+    val isArabic = LocalLayoutDirection.current == LayoutDirection.Rtl
     val sounds by viewModel.sounds.collectAsStateWithLifecycle()
+    val cloudSounds by viewModel.cloudAudioTracks.collectAsStateWithLifecycle()
+    val isLoadingCloud by viewModel.isLoadingCloudAudio.collectAsStateWithLifecycle()
+    val cloudError by viewModel.cloudAudioError.collectAsStateWithLifecycle()
     val uploadState by viewModel.uploadState.collectAsStateWithLifecycle()
 
     var hasPermissions by remember {
@@ -140,13 +157,45 @@ fun CreateStudioScreen(
     var selectedSound by remember { mutableStateOf<SoundTrack?>(null) }
     var showSoundPicker by remember { mutableStateOf(false) }
 
+    var selectedFilter by remember { mutableStateOf(FaceFilterPreset.NONE) }
+    var showFilterBar by remember { mutableStateOf(true) }
+    var detectedFaces by remember { mutableStateOf<List<NormalizedFaceLandmarks>>(emptyList()) }
+
     var maxDurationSec by remember { mutableLongStateOf(15L) }
     var elapsedSec by remember { mutableLongStateOf(0L) }
-    var isFrontCamera by remember { mutableStateOf(false) }
+    var isFrontCamera by remember { mutableStateOf(true) }
     var isRecording by remember { mutableStateOf(false) }
     var isPaused by remember { mutableStateOf(false) }
     var activeRecording by remember { mutableStateOf<Recording?>(null) }
     var videoCapture by remember { mutableStateOf<VideoCapture<Recorder>?>(null) }
+
+    val currentFilterState by rememberUpdatedState(selectedFilter)
+    val currentFrontState by rememberUpdatedState(isFrontCamera)
+    val analysisExecutor = remember { Executors.newSingleThreadExecutor() }
+
+    // Dedicated music player synchronized with studio camera recording
+    val recordingMusicPlayer = remember(context) {
+        ExoPlayer.Builder(context).build().apply {
+            repeatMode = Player.REPEAT_MODE_ONE
+        }
+    }
+
+    LaunchedEffect(selectedSound?.audioUrl) {
+        val url = selectedSound?.audioUrl.orEmpty()
+        recordingMusicPlayer.stop()
+        if (url.isNotBlank()) {
+            recordingMusicPlayer.setMediaItem(MediaItem.fromUri(url))
+            recordingMusicPlayer.prepare()
+            recordingMusicPlayer.playWhenReady = false
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            recordingMusicPlayer.release()
+            analysisExecutor.shutdown()
+        }
+    }
 
     val galleryVideoPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
@@ -181,6 +230,7 @@ fun CreateStudioScreen(
 
     LaunchedEffect(selectedVideoUri) {
         val uri = selectedVideoUri ?: return@LaunchedEffect
+        recordingMusicPlayer.pause()
         val probedSec = withContext(Dispatchers.IO) {
             runCatching {
                 val retriever = MediaMetadataRetriever()
@@ -201,8 +251,9 @@ fun CreateStudioScreen(
             videoUri = selectedVideoUri!!,
             coverUri = selectedCoverUri,
             selectedSound = selectedSound,
-            durationSec = selectedDurationSec,
+            selectedFilter = selectedFilter,
             uploadState = uploadState,
+            onSelectFilter = { selectedFilter = it },
             onPickCover = {
                 coverPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
             },
@@ -214,7 +265,7 @@ fun CreateStudioScreen(
                 elapsedSec = 0L
                 selectedDurationSec = 5L
             },
-            onPublish = { caption ->
+            onPublish = { caption, origVol, musicVol ->
                 viewModel.uploadAndPublishVideo(
                     context = context,
                     videoUri = selectedVideoUri!!,
@@ -223,6 +274,10 @@ fun CreateStudioScreen(
                     soundId = selectedSound?.id.orEmpty(),
                     soundTitle = selectedSound?.title ?: context.getString(R.string.studio_original_sound),
                     durationSec = selectedDurationSec,
+                    soundUrl = selectedSound?.audioUrl.orEmpty(),
+                    originalVolume = origVol,
+                    musicVolume = musicVol,
+                    filterPreset = selectedFilter,
                     onPublished = {
                         viewModel.clearUploadState()
                         onClose()
@@ -284,9 +339,28 @@ fun CreateStudioScreen(
                                 .build()
                             val vc = VideoCapture.withOutput(recorder)
                             videoCapture = vc
+
+                            val imageAnalysis = ImageAnalysis.Builder()
+                                .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                                .build()
+                            val mainExec = ContextCompat.getMainExecutor(context)
+                            imageAnalysis.setAnalyzer(analysisExecutor) { imageProxy ->
+                                val activePreset = currentFilterState
+                                if (activePreset == FaceFilterPreset.NONE) {
+                                    imageProxy.close()
+                                } else {
+                                    FaceFilterProcessor.analyzeImageProxy(
+                                        imageProxy = imageProxy,
+                                        isFrontCamera = currentFrontState
+                                    ) { faces ->
+                                        mainExec.execute { detectedFaces = faces }
+                                    }
+                                }
+                            }
+
                             val selector = if (isFrontCamera) CameraSelector.DEFAULT_FRONT_CAMERA else CameraSelector.DEFAULT_BACK_CAMERA
                             cameraProvider.unbindAll()
-                            cameraProvider.bindToLifecycle(lifecycleOwner, selector, preview, vc)
+                            cameraProvider.bindToLifecycle(lifecycleOwner, selector, preview, vc, imageAnalysis)
                         } catch (_: Exception) {
                             // Camera unavailable in virtualized container; gallery picker still available
                         }
@@ -298,11 +372,18 @@ fun CreateStudioScreen(
                     modifier = Modifier.fillMaxSize()
                 )
 
-                // Top Bar: Close, Sound Pill, Flip Camera
+                // Real-time ML Kit tracked face filter overlay
+                FaceFilterOverlayCanvas(
+                    preset = selectedFilter,
+                    faces = detectedFaces,
+                    modifier = Modifier.fillMaxSize()
+                )
+
+                // Top Bar: Close, Sound Pill, Filter Toggle, Flip Camera
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(16.dp),
+                        .padding(14.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -312,11 +393,15 @@ fun CreateStudioScreen(
 
                     Surface(
                         shape = RoundedCornerShape(20.dp),
-                        color = Color.Black.copy(alpha = 0.55f),
-                        modifier = Modifier.clickable { showSoundPicker = true }
+                        color = Color.Black.copy(alpha = 0.6f),
+                        modifier = Modifier
+                            .weight(1f, fill = false)
+                            .padding(horizontal = 6.dp)
+                            .clickable { showSoundPicker = true }
+                            .testTag("studio_sound_pill")
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Icon(Icons.Filled.MusicNote, contentDescription = null, tint = NeonCyan, modifier = Modifier.size(18.dp))
@@ -324,23 +409,52 @@ fun CreateStudioScreen(
                             Text(
                                 text = selectedSound?.title ?: vString(R.string.studio_select_sound),
                                 style = MaterialTheme.typography.labelLarge,
-                                color = Color.White
+                                color = Color.White,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
 
-                    IconButton(onClick = { isFrontCamera = !isFrontCamera }) {
-                        Icon(Icons.Filled.Cameraswitch, contentDescription = vString(R.string.studio_flip_camera), tint = Color.White)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(
+                            onClick = { showFilterBar = !showFilterBar },
+                            modifier = Modifier.testTag("studio_toggle_filters_btn")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.FaceRetouchingNatural,
+                                contentDescription = vString(R.string.filters_title),
+                                tint = if (selectedFilter != FaceFilterPreset.NONE) NeonCyan else Color.White
+                            )
+                        }
+                        IconButton(onClick = { isFrontCamera = !isFrontCamera }) {
+                            Icon(Icons.Filled.Cameraswitch, contentDescription = vString(R.string.studio_flip_camera), tint = Color.White)
+                        }
                     }
                 }
 
-                // Recording Timer Bar
-                if (isRecording) {
-                    Column(
-                        modifier = Modifier
-                            .align(Alignment.TopCenter)
-                            .padding(top = 68.dp, start = 24.dp, end = 24.dp)
-                    ) {
+                // Active Filter Status Badge + Recording Timer Bar
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .padding(top = 68.dp, start = 24.dp, end = 24.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    if (selectedFilter != FaceFilterPreset.NONE) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = ElectricViolet.copy(alpha = 0.72f)
+                        ) {
+                            Text(
+                                text = vString(R.string.face_filter_hint, selectedFilter.localizedLabel(isArabic)),
+                                color = Color.White,
+                                style = MaterialTheme.typography.labelSmall,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(6.dp))
+                    }
+                    if (isRecording) {
                         LinearProgressIndicator(
                             progress = { (elapsedSec.toFloat() / maxDurationSec.toFloat()).coerceIn(0f, 1f) },
                             color = PulseMagenta,
@@ -354,22 +468,28 @@ fun CreateStudioScreen(
                         Text(
                             text = "${elapsedSec}s / ${maxDurationSec}s",
                             color = Color.White,
-                            style = MaterialTheme.typography.labelSmall,
-                            modifier = Modifier.align(Alignment.CenterHorizontally)
+                            style = MaterialTheme.typography.labelSmall
                         )
                     }
                 }
 
-                // Bottom Controls
+                // Bottom Controls + Face Filter Strip
                 Column(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .fillMaxWidth()
-                        .background(Color.Black.copy(alpha = 0.45f))
-                        .padding(16.dp),
+                        .background(Color.Black.copy(alpha = 0.52f))
+                        .padding(vertical = 12.dp, horizontal = 12.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
+                    AnimatedVisibility(visible = showFilterBar) {
+                        FaceFilterBar(
+                            selectedPreset = selectedFilter,
+                            onSelectPreset = { selectedFilter = it }
+                        )
+                    }
+
                     if (!isRecording) {
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             listOf(15L to R.string.studio_duration_15, 60L to R.string.studio_duration_60, 180L to R.string.studio_duration_180).forEach { (sec, labelRes) ->
@@ -387,7 +507,6 @@ fun CreateStudioScreen(
                         horizontalArrangement = Arrangement.SpaceEvenly,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        // Gallery Upload
                         Column(
                             horizontalAlignment = Alignment.CenterHorizontally,
                             modifier = Modifier
@@ -400,7 +519,6 @@ fun CreateStudioScreen(
                             Text(vString(R.string.studio_pick_gallery), style = MaterialTheme.typography.labelSmall, color = Color.White)
                         }
 
-                        // Record / Pause / Stop
                         if (!isRecording) {
                             Surface(
                                 shape = CircleShape,
@@ -434,10 +552,16 @@ fun CreateStudioScreen(
                                                         isRecording = true
                                                         isPaused = false
                                                         elapsedSec = 0L
+                                                        if (selectedSound?.audioUrl?.isNotBlank() == true) {
+                                                            recordingMusicPlayer.seekTo(0L)
+                                                            recordingMusicPlayer.playWhenReady = true
+                                                        }
                                                     }
                                                     is VideoRecordEvent.Finalize -> {
                                                         isRecording = false
                                                         isPaused = false
+                                                        recordingMusicPlayer.pause()
+                                                        recordingMusicPlayer.seekTo(0L)
                                                         if (!event.hasError()) {
                                                             selectedVideoUri = event.outputResults.outputUri
                                                         } else {
@@ -462,9 +586,13 @@ fun CreateStudioScreen(
                                     onClick = {
                                         if (isPaused) {
                                             activeRecording?.resume()
+                                            if (selectedSound?.audioUrl?.isNotBlank() == true) {
+                                                recordingMusicPlayer.playWhenReady = true
+                                            }
                                             isPaused = false
                                         } else {
                                             activeRecording?.pause()
+                                            recordingMusicPlayer.pause()
                                             isPaused = true
                                         }
                                     },
@@ -491,7 +619,6 @@ fun CreateStudioScreen(
                             }
                         }
 
-                        // Go LIVE
                         Column(
                             horizontalAlignment = Alignment.CenterHorizontally,
                             modifier = Modifier
@@ -505,7 +632,6 @@ fun CreateStudioScreen(
                 }
             }
 
-            // Always show Close button when permissions are denied
             if (!hasPermissions) {
                 IconButton(
                     onClick = onClose,
@@ -522,8 +648,16 @@ fun CreateStudioScreen(
     if (showSoundPicker) {
         SoundPickerBottomSheet(
             sounds = sounds,
+            cloudSounds = cloudSounds,
+            isLoadingCloud = isLoadingCloud,
+            cloudError = cloudError,
+            onSearchCloud = { query -> viewModel.searchCloudAudioLibrary(query) },
             onSelectSound = { selectedSound = it },
-            onCreateSound = { title, artist, dur -> viewModel.createSoundTrack(title, artist, null, dur) },
+            onCreateSound = { title, artist, uri, dur ->
+                viewModel.createSoundTrack(context, title, artist, uri, dur) { created ->
+                    selectedSound = created
+                }
+            },
             onDismiss = { showSoundPicker = false }
         )
     }
@@ -535,16 +669,19 @@ private fun VideoPublishEditor(
     videoUri: Uri,
     coverUri: Uri?,
     selectedSound: SoundTrack?,
-    durationSec: Long,
+    selectedFilter: FaceFilterPreset,
     uploadState: UploadStatus?,
+    onSelectFilter: (FaceFilterPreset) -> Unit,
     onPickCover: () -> Unit,
     onOpenSounds: () -> Unit,
     onDiscard: () -> Unit,
-    onPublish: (String) -> Unit
+    onPublish: (caption: String, originalVol: Float, musicVol: Float) -> Unit
 ) {
     val context = LocalContext.current
     var caption by remember { mutableStateOf("") }
     var videoVolume by remember { mutableFloatStateOf(1.0f) }
+    var musicVolume by remember { mutableFloatStateOf(0.85f) }
+    var editorDetectedFaces by remember { mutableStateOf<List<NormalizedFaceLandmarks>>(emptyList()) }
 
     val previewPlayer = remember(videoUri) {
         ExoPlayer.Builder(context).build().apply {
@@ -555,12 +692,60 @@ private fun VideoPublishEditor(
         }
     }
 
+    val musicPlayer = remember(context) {
+        ExoPlayer.Builder(context).build().apply {
+            repeatMode = Player.REPEAT_MODE_ONE
+        }
+    }
+
+    LaunchedEffect(selectedSound?.audioUrl) {
+        val url = selectedSound?.audioUrl.orEmpty()
+        musicPlayer.stop()
+        if (url.isNotBlank()) {
+            musicPlayer.setMediaItem(MediaItem.fromUri(url))
+            musicPlayer.prepare()
+            musicPlayer.playWhenReady = true
+        }
+    }
+
+    LaunchedEffect(videoUri, selectedFilter) {
+        if (selectedFilter == FaceFilterPreset.NONE) {
+            editorDetectedFaces = emptyList()
+            return@LaunchedEffect
+        }
+        val faces = withContext(Dispatchers.IO) {
+            runCatching {
+                val retriever = MediaMetadataRetriever()
+                try {
+                    retriever.setDataSource(context, videoUri)
+                    val bmp = retriever.getFrameAtTime(500_000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                        ?: retriever.frameAtTime
+                    if (bmp != null) {
+                        FaceFilterProcessor.detectFacesInBitmap(bmp).also { bmp.recycle() }
+                    } else {
+                        emptyList()
+                    }
+                } finally {
+                    retriever.release()
+                }
+            }.getOrDefault(emptyList())
+        }
+        editorDetectedFaces = faces
+    }
+
     LaunchedEffect(videoVolume) {
         previewPlayer.volume = videoVolume
     }
 
-    DisposableEffect(previewPlayer) {
-        onDispose { previewPlayer.release() }
+    LaunchedEffect(musicVolume) {
+        musicPlayer.volume = musicVolume
+    }
+
+    DisposableEffect(previewPlayer, musicPlayer) {
+        onDispose {
+            previewPlayer.release()
+            musicPlayer.release()
+        }
     }
 
     Scaffold(
@@ -581,7 +766,7 @@ private fun VideoPublishEditor(
                 .padding(padding)
                 .verticalScroll(rememberScrollState())
                 .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
+            verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             Box(
                 modifier = Modifier
@@ -603,7 +788,18 @@ private fun VideoPublishEditor(
                     },
                     modifier = Modifier.fillMaxSize()
                 )
+                FaceFilterOverlayCanvas(
+                    preset = selectedFilter,
+                    faces = editorDetectedFaces,
+                    modifier = Modifier.fillMaxSize()
+                )
             }
+
+            // Allow switching or removing face filters on gallery or recorded video before upload
+            FaceFilterBar(
+                selectedPreset = selectedFilter,
+                onSelectPreset = onSelectFilter
+            )
 
             OutlinedTextField(
                 value = caption,
@@ -622,15 +818,17 @@ private fun VideoPublishEditor(
                 ) {
                     Icon(Icons.Filled.Image, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text(vString(R.string.studio_pick_cover))
+                    Text(vString(R.string.studio_pick_cover), maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 OutlinedButton(
                     onClick = onOpenSounds,
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("editor_select_sound_btn")
                 ) {
                     Icon(Icons.Filled.MusicNote, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text(selectedSound?.title ?: vString(R.string.studio_select_sound), maxLines = 1)
+                    Text(selectedSound?.title ?: vString(R.string.studio_select_sound), maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
 
@@ -645,8 +843,22 @@ private fun VideoPublishEditor(
             }
 
             Column {
-                Text("Audio Volume (${(videoVolume * 100).toInt()}%)", style = MaterialTheme.typography.bodyMedium)
+                Text(
+                    text = vString(R.string.audio_original_volume, (videoVolume * 100).toInt()),
+                    style = MaterialTheme.typography.bodyMedium
+                )
                 Slider(value = videoVolume, onValueChange = { videoVolume = it })
+            }
+
+            if (selectedSound?.audioUrl?.isNotBlank() == true) {
+                Column {
+                    Text(
+                        text = vString(R.string.audio_music_volume, (musicVolume * 100).toInt()),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = NeonCyan
+                    )
+                    Slider(value = musicVolume, onValueChange = { musicVolume = it })
+                }
             }
 
             when (uploadState) {
@@ -664,7 +876,7 @@ private fun VideoPublishEditor(
             }
 
             Button(
-                onClick = { onPublish(caption) },
+                onClick = { onPublish(caption, videoVolume, musicVolume) },
                 enabled = uploadState !is UploadStatus.Progress,
                 colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
                 modifier = Modifier

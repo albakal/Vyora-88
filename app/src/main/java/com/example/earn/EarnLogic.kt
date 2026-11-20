@@ -1,6 +1,10 @@
 package com.example.earn
 
+import android.app.Activity
+import android.content.Context
+import android.content.Intent
 import android.net.Uri
+import com.example.data.model.AdminSettings
 import java.io.InputStream
 import java.security.MessageDigest
 import java.time.Instant
@@ -30,14 +34,21 @@ object EarnLogic {
     }
 
     @JvmOverloads
-    fun buildReferralInviteUri(code: String, baseUrl: String = ""): String {
+    fun buildReferralInviteUri(
+        code: String,
+        baseUrl: String = "",
+        fallbackDownloadUrl: String = ""
+    ): String {
         val clean = sanitizeReferralCode(code)
         val trimmedBase = baseUrl.trim().trimEnd('/')
-        return if (trimmedBase.startsWith("https://") || trimmedBase.startsWith("http://")) {
-            "$trimmedBase/invite?ref=$clean"
-        } else {
-            "https://vyora.app/invite?ref=$clean"
+        if (trimmedBase.startsWith("https://") || trimmedBase.startsWith("http://")) {
+            return "$trimmedBase/invite?ref=$clean"
         }
+        val fallback = fallbackDownloadUrl.trim()
+            .takeIf { it.startsWith("https://") || it.startsWith("http://") }
+            ?: AdminSettings.DEFAULT_APK_DOWNLOAD_URL
+        val separator = if ('?' in fallback) '&' else '?'
+        return "${fallback}${separator}vyora_ref=$clean"
     }
 
     fun buildCustomSchemeInviteUri(code: String): String {
@@ -50,6 +61,13 @@ object EarnLogic {
         val scheme = uri.scheme?.lowercase().orEmpty()
         val host = uri.host?.lowercase().orEmpty()
         val path = uri.path.orEmpty()
+
+        val vyoraRefParam = uri.getQueryParameter("vyora_ref")
+        if (!vyoraRefParam.isNullOrBlank() && (scheme == "https" || scheme == "http" || scheme == "vyora")) {
+            val clean = sanitizeReferralCode(vyoraRefParam)
+            if (isValidReferralCodeFormat(clean)) return clean
+        }
+
         val isInviteUri = (scheme == "vyora" && host == "invite") ||
             ((scheme == "https" || scheme == "http") &&
                 (host == "vyora.app" || host == "www.vyora.app" || host.endsWith(".workers.dev")) &&
@@ -79,12 +97,36 @@ object EarnLogic {
             val clean = sanitizeReferralCode(prefixMatch.groupValues[1])
             if (isValidReferralCodeFormat(clean)) return clean
         }
-        val urlMatch = Regex("(vyora://invite[^\\s]+|https?://[^\\s]+/invite[^\\s]+)").find(trimmed)
-        if (urlMatch != null) {
-            val code = extractReferralCodeFromUri(Uri.parse(urlMatch.value))
+        val urlMatches = Regex("(vyora://invite[^\\s]+|https?://[^\\s]+)").findAll(trimmed)
+        for (match in urlMatches) {
+            val code = extractReferralCodeFromUri(Uri.parse(match.value))
             if (code.isNotBlank()) return code
         }
         return ""
+    }
+
+    fun extractReferralCodeInput(rawInput: String?): String {
+        val trimmed = rawInput?.trim().orEmpty()
+        if (trimmed.isBlank()) return ""
+        val fromLinkOrToken = extractReferralCodeFromClipboardText(trimmed)
+        if (fromLinkOrToken.isNotBlank()) return fromLinkOrToken
+        val sanitized = sanitizeReferralCode(trimmed)
+        return if (isValidReferralCodeFormat(sanitized)) sanitized else ""
+    }
+
+    fun openExternalUrl(context: Context, rawUrl: String): Boolean {
+        val trimmed = rawUrl.trim()
+        if (!trimmed.startsWith("https://") && !trimmed.startsWith("http://")) return false
+        return runCatching {
+            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(trimmed)).apply {
+                addCategory(Intent.CATEGORY_BROWSABLE)
+                if (context !is Activity) {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+            }
+            context.startActivity(intent)
+            true
+        }.getOrDefault(false)
     }
 
     fun doesDayQualify(

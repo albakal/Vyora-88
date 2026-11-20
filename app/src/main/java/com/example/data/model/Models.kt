@@ -68,6 +68,7 @@ data class VideoPost(
     val status: String = "active",
     val contentHash: String = "",
     val fileSizeBytes: Long = 0L,
+    @get:PropertyName("isLiveReplay") val isLiveReplay: Boolean = false,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
@@ -157,6 +158,8 @@ data class LiveStream(
     @get:PropertyName("isActive") val isActive: Boolean = true,
     val viewerCount: Long = 1L,
     val likesCount: Long = 0L,
+    val giftsCount: Long = 0L,
+    val giftsPointsTotal: Long = 0L,
     @ServerTimestamp val startedAt: Timestamp? = null,
     val endedAt: Timestamp? = null
 )
@@ -170,6 +173,44 @@ data class LiveComment(
     val text: String = "",
     @ServerTimestamp val createdAt: Timestamp? = null
 )
+
+@IgnoreExtraProperties
+data class LiveGift(
+    @DocumentId val id: String = "",
+    val streamId: String = "",
+    val senderId: String = "",
+    val senderUsername: String = "",
+    val senderAvatarUrl: String = "",
+    val hostId: String = "",
+    val giftId: String = "",
+    val giftName: String = "",
+    val giftEmoji: String = "",
+    val pointsCost: Long = 10L,
+    val amountUsd: Double = 0.0,
+    @ServerTimestamp val createdAt: Timestamp? = null
+)
+
+data class LiveGiftItem(
+    val id: String,
+    val nameAr: String,
+    val nameEn: String,
+    val emoji: String,
+    val pointsCost: Long,
+    val accentHex: Long
+) {
+    fun localizedName(isArabic: Boolean): String = if (isArabic) nameAr else nameEn
+}
+
+object LiveGiftCatalog {
+    val items: List<LiveGiftItem> = listOf(
+        LiveGiftItem("rose", "وردة", "Rose", "🌹", 10L, 0xFFEC4899L),
+        LiveGiftItem("coffee", "قهوة", "Coffee", "☕", 25L, 0xFFF59E0BL),
+        LiveGiftItem("mic", "مايك ذهبي", "Golden Mic", "🎤", 50L, 0xFF22D3EEL),
+        LiveGiftItem("firework", "ألعاب نارية", "Firework", "🎆", 100L, 0xFF8B5CF6L),
+        LiveGiftItem("crown", "تاج ملكي", "Royal Crown", "👑", 250L, 0xFFFACC15L),
+        LiveGiftItem("rocket", "صاروخ الماس", "Diamond Rocket", "🚀", 500L, 0xFF10B981L)
+    )
+}
 
 @IgnoreExtraProperties
 data class ModerationReport(
@@ -236,9 +277,20 @@ data class AdminSettings(
     val storageBackend: String = "",
     val cloudinaryCloudName: String = "",
     val cloudinaryUploadPreset: String = "",
+    val apkDownloadUrl: String = "",
     val updatedBy: String = "",
     @ServerTimestamp val updatedAt: Timestamp? = null
-)
+) {
+    fun resolvedApkDownloadUrl(): String {
+        val trimmed = apkDownloadUrl.trim()
+        return if (trimmed.startsWith("https://")) trimmed else DEFAULT_APK_DOWNLOAD_URL
+    }
+
+    companion object {
+        const val DEFAULT_APK_DOWNLOAD_URL =
+            "https://github.com/albakal/Vyora-88/releases/download/Vyora_APK/VYORA.apk"
+    }
+}
 
 data class WatchWheelStatus(
     val enabled: Boolean = true,

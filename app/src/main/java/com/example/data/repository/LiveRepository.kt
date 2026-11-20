@@ -3,6 +3,8 @@ package com.example.data.repository
 import android.content.Context
 import com.example.R
 import com.example.data.model.LiveComment
+import com.example.data.model.LiveGift
+import com.example.data.model.LiveGiftItem
 import com.example.data.model.LiveStream
 import com.example.data.model.UserProfile
 import com.example.data.remote.FirestoreErrorHandler
@@ -104,6 +106,20 @@ class LiveRepository(
             .catch { err ->
                 if (err is CancellationException) throw err
                 FirestoreErrorHandler.handleFirestoreError(err as Exception, OperationType.LIST, "live_streams/$streamId/comments", auth)
+                emit(emptyList())
+            }
+
+    fun observeLiveGifts(streamId: String): Flow<List<LiveGift>> =
+        db.collection("live_streams").document(streamId).collection("gifts")
+            .snapshots()
+            .map { snap ->
+                snap.documents.mapNotNull { doc ->
+                    doc.toObject(LiveGift::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                }.sortedByDescending { it.createdAt ?: Timestamp(0, 0) }
+            }
+            .catch { err ->
+                if (err is CancellationException) throw err
+                FirestoreErrorHandler.handleFirestoreError(err as Exception, OperationType.LIST, "live_streams/$streamId/gifts", auth)
                 emit(emptyList())
             }
 
@@ -219,6 +235,23 @@ class LiveRepository(
         val resolvedUsername = host.username.ifBlank { "creator_${uid.take(6)}" }.take(50)
         val resolvedTitle = title.trim().ifBlank { "${host.displayName.ifBlank { resolvedUsername }} LIVE" }.take(150)
 
+        // Ensure host wallet exists before starting so incoming viewer gifts never hit missing doc
+        val walletRef = db.collection("wallets").document(uid)
+        val walletSnap = runCatching { walletRef.get().await() }.getOrNull()
+        if (walletSnap == null || !walletSnap.exists()) {
+            runCatching {
+                walletRef.set(
+                    mapOf(
+                        "userId" to uid,
+                        "points" to 0L,
+                        "balanceUsd" to 0.0,
+                        "totalEarnedUsd" to 0.0,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+        }
+
         val streamRef = db.collection("live_streams").document(streamId)
         streamRef.set(
             mapOf(
@@ -230,6 +263,8 @@ class LiveRepository(
                 "isActive" to true,
                 "viewerCount" to 1L,
                 "likesCount" to 0L,
+                "giftsCount" to 0L,
+                "giftsPointsTotal" to 0L,
                 "startedAt" to FieldValue.serverTimestamp()
             )
         ).await()
@@ -245,7 +280,9 @@ class LiveRepository(
                 title = resolvedTitle,
                 isActive = true,
                 viewerCount = 1L,
-                likesCount = 0L
+                likesCount = 0L,
+                giftsCount = 0L,
+                giftsPointsTotal = 0L
             )
     }.onFailure { err ->
         if (err is CancellationException) throw err
@@ -309,6 +346,136 @@ class LiveRepository(
     }.onFailure { err ->
         if (err is CancellationException) throw err
         FirestoreErrorHandler.handleFirestoreError(err as Exception, OperationType.CREATE, "live_streams/$streamId/comments", auth)
+    }
+
+    suspend fun sendLiveGift(
+        stream: LiveStream,
+        sender: UserProfile,
+        gift: LiveGiftItem,
+        pointValueUsd: Double
+    ): Result<LiveGift> = runCatching {
+        val uid = requireUid()
+        require(stream.hostId.isNotBlank() && stream.hostId != uid) {
+            "لا يمكنك إرسال هدية لبثك الشخصي"
+        }
+        val streamRef = db.collection("live_streams").document(stream.id)
+        val senderWalletRef = db.collection("wallets").document(uid)
+        val hostWalletRef = db.collection("wallets").document(stream.hostId)
+        val giftRecordId = UUID.randomUUID().toString().replace("-", "")
+        val giftRef = streamRef.collection("gifts").document(giftRecordId)
+        val senderTxRef = senderWalletRef.collection("transactions").document(UUID.randomUUID().toString().replace("-", ""))
+        val hostTxRef = hostWalletRef.collection("transactions").document(UUID.randomUUID().toString().replace("-", ""))
+
+        val cost = gift.pointsCost
+        val safePointUsd = pointValueUsd.coerceIn(0.001, 0.2)
+        val amountUsd = ((cost * safePointUsd) * 100.0).toLong() / 100.0
+        val cleanSenderUsername = sender.username.ifBlank { "viewer_${uid.take(6)}" }.take(50)
+
+        db.runTransaction { tx ->
+            val streamSnap = tx.get(streamRef)
+            require(streamSnap.exists() && streamSnap.getBoolean("isActive") == true) {
+                "انتهى البث المباشر"
+            }
+            val senderWalletSnap = tx.get(senderWalletRef)
+            val currentPoints = senderWalletSnap.getLong("points") ?: 0L
+            val currentBalanceUsd = senderWalletSnap.getDouble("balanceUsd") ?: 0.0
+            require(senderWalletSnap.exists() && currentPoints >= cost) {
+                "رصيد النقاط غير كافٍ (${currentPoints} / $cost)"
+            }
+
+            val curGiftsCount = streamSnap.getLong("giftsCount") ?: 0L
+            val curGiftsPoints = streamSnap.getLong("giftsPointsTotal") ?: 0L
+            val newSenderPoints = currentPoints - cost
+            val newSenderUsd = (currentBalanceUsd - amountUsd).coerceAtLeast(0.0)
+
+            tx.set(
+                giftRef,
+                mapOf(
+                    "streamId" to stream.id,
+                    "senderId" to uid,
+                    "senderUsername" to cleanSenderUsername,
+                    "senderAvatarUrl" to sender.avatarUrl.take(2000),
+                    "hostId" to stream.hostId,
+                    "giftId" to gift.id,
+                    "giftName" to gift.nameAr.take(80),
+                    "giftEmoji" to gift.emoji.take(20),
+                    "pointsCost" to cost,
+                    "amountUsd" to amountUsd,
+                    "createdAt" to FieldValue.serverTimestamp()
+                )
+            )
+            tx.update(
+                senderWalletRef,
+                mapOf(
+                    "points" to newSenderPoints,
+                    "balanceUsd" to newSenderUsd,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            )
+            tx.set(
+                senderTxRef,
+                mapOf(
+                    "userId" to uid,
+                    "type" to "live_gift_sent",
+                    "pointsDelta" to -cost,
+                    "amountDelta" to -amountUsd,
+                    "description" to "إرسال هدية ${gift.emoji} ${gift.nameAr} إلى @${stream.hostUsername}".take(300),
+                    "streamId" to stream.id,
+                    "giftId" to giftRecordId,
+                    "status" to "completed",
+                    "createdAt" to FieldValue.serverTimestamp()
+                )
+            )
+            tx.update(
+                hostWalletRef,
+                mapOf(
+                    "points" to FieldValue.increment(cost),
+                    "balanceUsd" to FieldValue.increment(amountUsd),
+                    "totalEarnedUsd" to FieldValue.increment(amountUsd),
+                    "lastGiftStreamId" to stream.id,
+                    "lastGiftId" to giftRecordId,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            )
+            tx.set(
+                hostTxRef,
+                mapOf(
+                    "userId" to stream.hostId,
+                    "type" to "live_gift_received",
+                    "pointsDelta" to cost,
+                    "amountDelta" to amountUsd,
+                    "description" to "هدية ${gift.emoji} ${gift.nameAr} من @$cleanSenderUsername".take(300),
+                    "streamId" to stream.id,
+                    "giftId" to giftRecordId,
+                    "status" to "completed",
+                    "createdAt" to FieldValue.serverTimestamp()
+                )
+            )
+            tx.update(
+                streamRef,
+                mapOf(
+                    "giftsCount" to curGiftsCount + 1L,
+                    "giftsPointsTotal" to curGiftsPoints + cost
+                )
+            )
+        }.await()
+
+        LiveGift(
+            id = giftRecordId,
+            streamId = stream.id,
+            senderId = uid,
+            senderUsername = cleanSenderUsername,
+            senderAvatarUrl = sender.avatarUrl,
+            hostId = stream.hostId,
+            giftId = gift.id,
+            giftName = gift.nameAr,
+            giftEmoji = gift.emoji,
+            pointsCost = cost,
+            amountUsd = amountUsd
+        )
+    }.onFailure { err ->
+        if (err is CancellationException) throw err
+        FirestoreErrorHandler.handleFirestoreError(err as Exception, OperationType.WRITE, "live_streams/${stream.id}/gifts", auth)
     }
 
     suspend fun endStream(streamId: String): Result<Unit> = runCatching {

@@ -1,6 +1,8 @@
 package com.example.ui.profile
 
+import android.content.Intent
 import android.net.Uri
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -23,14 +25,19 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.pager.VerticalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ExitToApp
 import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.CardGiftcard
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Notifications
@@ -60,6 +67,8 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -76,17 +85,26 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.credentials.CredentialManager
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import com.example.R
 import com.example.data.model.VideoPost
+import com.example.earn.EarnLogic
+import com.example.media.VyoraPlayerPool
 import com.example.media.formatCompactCount
 import com.example.ui.UiState
 import com.example.ui.VyoraAppViewModel
 import com.example.ui.auth.signOutVyora
+import com.example.ui.components.ReportDialog
 import com.example.ui.components.VyoraAvatar
 import com.example.ui.components.VyoraEmptyState
 import com.example.ui.discover.DiscoverVideoTile
+import com.example.ui.feed.CommentsBottomSheet
+import com.example.ui.feed.ShareAndDownloadBottomSheet
+import com.example.ui.feed.VideoFeedItem
 import com.example.ui.theme.ElectricViolet
 import com.example.ui.theme.NeonCyan
 import com.example.ui.theme.vString
@@ -119,7 +137,9 @@ fun ProfileScreen(
     val followingIds by viewModel.followingIds.collectAsStateWithLifecycle()
     val bookmarkedIds by viewModel.bookmarkedIds.collectAsStateWithLifecycle()
     val bookmarkedVideos by viewModel.bookmarkedVideos.collectAsStateWithLifecycle()
+    val profileVideos by viewModel.observeProfileVideos(targetUserId).collectAsStateWithLifecycle(initialValue = emptyList())
     val feedState by viewModel.feedVideos.collectAsStateWithLifecycle()
+    val adminSettings by viewModel.adminSettings.collectAsStateWithLifecycle()
     val isUpdatingAvatar by viewModel.isUpdatingAvatar.collectAsStateWithLifecycle()
 
     val quickAvatarPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
@@ -135,11 +155,11 @@ fun ProfileScreen(
     var showEditProfile by remember { mutableStateOf(false) }
     var showSettings by remember { mutableStateOf(false) }
     var editCaptionVideo by remember { mutableStateOf<VideoPost?>(null) }
-    var selectedVideoDetail by remember { mutableStateOf<VideoPost?>(null) }
+    var playerOverlayStartIndex by remember { mutableStateOf<Int?>(null) }
 
-    val displayedVideos = remember(allVideos, bookmarkedVideos, selectedTab, targetUserId, bookmarkedIds) {
+    val displayedVideos = remember(profileVideos, allVideos, bookmarkedVideos, selectedTab, targetUserId, bookmarkedIds) {
         if (selectedTab == 0) {
-            allVideos.filter { it.userId == targetUserId }
+            profileVideos
         } else {
             val fromBookmarks = bookmarkedVideos
             if (fromBookmarks.isNotEmpty()) fromBookmarks
@@ -375,7 +395,14 @@ fun ProfileScreen(
                     ) {
                         row.forEach { video ->
                             Box(modifier = Modifier.weight(1f)) {
-                                DiscoverVideoTile(video = video, onClick = { selectedVideoDetail = video })
+                                DiscoverVideoTile(
+                                    video = video,
+                                    onClick = {
+                                        val idx = displayedVideos.indexOfFirst { it.id == video.id }
+                                        playerOverlayStartIndex = if (idx >= 0) idx else 0
+                                    },
+                                    modifier = Modifier.testTag("profile_video_tile_${video.id}")
+                                )
                                 if (isOwnProfile && selectedTab == 0) {
                                     var menuExpanded by remember { mutableStateOf(false) }
                                     Box(modifier = Modifier.align(Alignment.TopEnd)) {
@@ -487,6 +514,23 @@ fun ProfileScreen(
                     }
                 }
 
+                val downloadOpenFailed = vString(R.string.earn_download_open_failed)
+                OutlinedButton(
+                    onClick = {
+                        showSettings = false
+                        if (!EarnLogic.openExternalUrl(context, adminSettings.resolvedApkDownloadUrl())) {
+                            viewModel.showToast(downloadOpenFailed)
+                        }
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("profile_download_apk_button")
+                ) {
+                    Icon(Icons.Filled.Download, contentDescription = null)
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(vString(R.string.profile_download_latest_apk))
+                }
+
                 Button(
                     onClick = {
                         showSettings = false
@@ -506,42 +550,14 @@ fun ProfileScreen(
         }
     }
 
-    selectedVideoDetail?.let { vid ->
-        AlertDialog(
-            onDismissRequest = { selectedVideoDetail = null },
-            title = { Text("@${vid.creatorUsername}") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    if (vid.caption.isNotBlank()) {
-                        Text(vid.caption, style = MaterialTheme.typography.bodyLarge)
-                    }
-                    Text(
-                        text = "${formatCompactCount(vid.viewsCount)} • ${formatCompactCount(vid.likesCount)} ${vString(R.string.likes_label)}",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = NeonCyan
-                    )
-                    Text(
-                        text = vid.soundTitle,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            },
-            confirmButton = {
-                if (isOwnProfile) {
-                    Button(onClick = {
-                        selectedVideoDetail = null
-                        editCaptionVideo = vid
-                    }) {
-                        Text(vString(R.string.edit_caption))
-                    }
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { selectedVideoDetail = null }) {
-                    Text(vString(R.string.dismiss))
-                }
-            }
+    val startIdx = playerOverlayStartIndex
+    if (startIdx != null && displayedVideos.isNotEmpty()) {
+        ProfileVideosPlayerOverlay(
+            videos = displayedVideos,
+            startIndex = startIdx.coerceIn(0, displayedVideos.lastIndex),
+            creatorHandle = profile?.username ?: displayedVideos.firstOrNull()?.creatorUsername.orEmpty(),
+            viewModel = viewModel,
+            onClose = { playerOverlayStartIndex = null }
         )
     }
 }
@@ -668,3 +684,167 @@ private fun EditProfileDialog(
         }
     )
 }
+
+@Composable
+private fun ProfileVideosPlayerOverlay(
+    videos: List<VideoPost>,
+    startIndex: Int,
+    creatorHandle: String,
+    viewModel: VyoraAppViewModel,
+    onClose: () -> Unit
+) {
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val followingIds by viewModel.followingIds.collectAsStateWithLifecycle()
+    val bookmarkedIds by viewModel.bookmarkedIds.collectAsStateWithLifecycle()
+    val likedVideoIds by viewModel.likedVideoIds.collectAsStateWithLifecycle()
+    val downloadProgress by viewModel.downloadProgress.collectAsStateWithLifecycle()
+    val activeUsers by viewModel.activeUsers.collectAsStateWithLifecycle()
+
+    val playerPool = remember(context) { VyoraPlayerPool(context) }
+    val pagerState = rememberPagerState(initialPage = startIndex, pageCount = { videos.size })
+
+    var commentTargetVideo by remember { mutableStateOf<VideoPost?>(null) }
+    var shareTargetVideo by remember { mutableStateOf<VideoPost?>(null) }
+    var reportTargetVideo by remember { mutableStateOf<VideoPost?>(null) }
+
+    BackHandler(onBack = onClose)
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) {
+                playerPool.pauseAll()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            playerPool.releaseAll()
+        }
+    }
+
+    LaunchedEffect(pagerState.currentPage, videos) {
+        val current = videos.getOrNull(pagerState.currentPage) ?: return@LaunchedEffect
+        playerPool.pauseAllExcept(current.id)
+        viewModel.recordView(current.id)
+        val next = videos.getOrNull(pagerState.currentPage + 1)
+        if (next != null) {
+            playerPool.preloadNext(next.id, next.videoUrl)
+        }
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black)
+            .navigationBarsPadding()
+            .testTag("profile_videos_player_overlay")
+    ) {
+        VerticalPager(
+            state = pagerState,
+            key = { idx -> videos.getOrNull(idx)?.id ?: idx },
+            beyondViewportPageCount = 1,
+            modifier = Modifier.fillMaxSize()
+        ) { pageIndex ->
+            val video = videos[pageIndex]
+            VideoFeedItem(
+                video = video,
+                playerPool = playerPool,
+                isFocused = pagerState.currentPage == pageIndex,
+                isOwnVideo = video.userId == viewModel.currentUserId,
+                isFollowing = video.userId in followingIds,
+                isBookmarked = video.id in bookmarkedIds,
+                isLiked = video.id in likedVideoIds,
+                onFocusedPlaybackChanged = {},
+                onToggleLike = { likeOnly -> viewModel.toggleLike(video, likeOnly = likeOnly) },
+                onToggleBookmark = { viewModel.toggleBookmark(video.id) },
+                onOpenComments = { commentTargetVideo = video },
+                onShare = { shareTargetVideo = video },
+                onFollowCreator = {
+                    activeUsers.firstOrNull { it.userId == video.userId }?.let {
+                        viewModel.followOrUnfollow(it)
+                    }
+                },
+                onOpenProfile = onClose,
+                onOpenSound = {},
+                onReport = { reportTargetVideo = video }
+            )
+        }
+
+        // Top overlay bar with back/close & creator handle + counter
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .statusBarsPadding()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Surface(
+                shape = CircleShape,
+                color = Color.Black.copy(alpha = 0.55f)
+            ) {
+                IconButton(
+                    onClick = onClose,
+                    modifier = Modifier.testTag("close_profile_video_player_btn")
+                ) {
+                    Icon(Icons.Filled.Close, contentDescription = "Close", tint = Color.White)
+                }
+            }
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = Color.Black.copy(alpha = 0.55f)
+            ) {
+                Text(
+                    text = "@$creatorHandle • ${pagerState.currentPage + 1}/${videos.size}",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = Color.White,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                )
+            }
+            Spacer(modifier = Modifier.size(48.dp))
+        }
+    }
+
+    if (commentTargetVideo != null) {
+        CommentsBottomSheet(
+            video = commentTargetVideo!!,
+            viewModel = viewModel,
+            onDismiss = { commentTargetVideo = null }
+        )
+    }
+
+    if (shareTargetVideo != null) {
+        val target = shareTargetVideo!!
+        ShareAndDownloadBottomSheet(
+            video = target,
+            downloadProgress = downloadProgress,
+            onShareLink = {
+                viewModel.recordShare(target)
+                val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                    type = "text/plain"
+                    putExtra(Intent.EXTRA_TEXT, "${target.caption}\n${target.videoUrl}")
+                }
+                context.startActivity(Intent.createChooser(sendIntent, "Share via VYORA"))
+                shareTargetVideo = null
+            },
+            onDownloadWithWatermark = {
+                viewModel.downloadWatermarkedVideo(context, target)
+            },
+            onDismiss = { shareTargetVideo = null }
+        )
+    }
+
+    if (reportTargetVideo != null) {
+        val target = reportTargetVideo!!
+        ReportDialog(
+            onDismiss = { reportTargetVideo = null },
+            onSubmit = { reason, details ->
+                viewModel.submitReport("video", target.id, reason, details)
+                reportTargetVideo = null
+            }
+        )
+    }
+}
+

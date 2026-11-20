@@ -108,6 +108,7 @@
         "status": { "type": "string", "enum": ["active", "removed"] },
         "contentHash": { "type": "string" },
         "fileSizeBytes": { "type": "integer" },
+        "isLiveReplay": { "type": "boolean" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -229,6 +230,8 @@
         "isActive": { "type": "boolean" },
         "viewerCount": { "type": "integer" },
         "likesCount": { "type": "integer" },
+        "giftsCount": { "type": "integer" },
+        "giftsPointsTotal": { "type": "integer" },
         "startedAt": { "type": "string", "format": "date-time" },
         "endedAt": { "type": "string", "format": "date-time" }
       },
@@ -246,6 +249,25 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["streamId", "userId", "username", "text", "createdAt"]
+    },
+    "LiveGift": {
+      "title": "LiveGift",
+      "description": "Paid gift sent by a viewer to the live stream host.",
+      "type": "object",
+      "properties": {
+        "streamId": { "type": "string" },
+        "senderId": { "type": "string" },
+        "senderUsername": { "type": "string" },
+        "senderAvatarUrl": { "type": "string" },
+        "hostId": { "type": "string" },
+        "giftId": { "type": "string" },
+        "giftName": { "type": "string" },
+        "giftEmoji": { "type": "string" },
+        "pointsCost": { "type": "integer" },
+        "amountUsd": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["streamId", "senderId", "hostId", "giftId", "giftName", "giftEmoji", "pointsCost", "amountUsd", "createdAt"]
     },
     "LivePeerSignaling": {
       "title": "LivePeerSignaling",
@@ -342,6 +364,7 @@
         "storageBackend": { "type": "string", "enum": ["", "auto", "cloudinary", "worker_s3"] },
         "cloudinaryCloudName": { "type": "string" },
         "cloudinaryUploadPreset": { "type": "string" },
+        "apkDownloadUrl": { "type": "string" },
         "updatedBy": { "type": "string" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -521,6 +544,10 @@
     "/live_streams/{streamId}/comments/{commentId}": {
       "schema": { "$ref": "#/entities/LiveComment" },
       "description": "Live room comments."
+    },
+    "/live_streams/{streamId}/gifts/{giftId}": {
+      "schema": { "$ref": "#/entities/LiveGift" },
+      "description": "Paid gifts sent during live broadcasts."
     },
     "/live_streams/{streamId}/peers/{peerId}": {
       "schema": { "$ref": "#/entities/LivePeerSignaling" },

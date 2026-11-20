@@ -25,6 +25,8 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudQueue
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.LiveTv
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
@@ -60,6 +62,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -67,7 +70,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
+import com.example.data.model.AdminSettings
 import com.example.data.model.UserProfile
+import com.example.earn.EarnLogic
 import com.example.media.formatCompactCount
 import com.example.ui.VyoraAppViewModel
 import com.example.ui.components.VyoraAvatar
@@ -641,6 +646,9 @@ fun AdminDashboardScreen(
                             else "cloudinary"
                         )
                     }
+                    var apkDownloadUrlInput by remember(settings.apkDownloadUrl) {
+                        mutableStateOf(settings.resolvedApkDownloadUrl())
+                    }
 
                     var newAdminUid by remember { mutableStateOf("") }
                     var newAdminEmail by remember { mutableStateOf("") }
@@ -658,6 +666,7 @@ fun AdminDashboardScreen(
                         cloudinaryCloudName = settings.cloudinaryCloudName
                         cloudinaryPreset = settings.cloudinaryUploadPreset
                         selectedStorageTab = if (settings.storageBackend == "worker_s3") "worker_s3" else "cloudinary"
+                        apkDownloadUrlInput = settings.resolvedApkDownloadUrl()
                     }
 
                     LazyColumn(
@@ -882,6 +891,98 @@ fun AdminDashboardScreen(
                                                 .testTag("admin_save_r2_url_button")
                                         ) {
                                             Text(vString(R.string.r2_admin_save_url))
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        item {
+                            val context = LocalContext.current
+                            val invalidUrlMsg = vString(R.string.admin_apk_url_invalid)
+                            Card(
+                                shape = MaterialTheme.shapes.large,
+                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+                            ) {
+                                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Icon(Icons.Filled.Download, contentDescription = null, tint = NeonCyan)
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Text(
+                                            text = vString(R.string.admin_apk_url_title),
+                                            style = MaterialTheme.typography.titleMedium,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                    Text(
+                                        text = vString(R.string.admin_apk_url_hint),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    OutlinedTextField(
+                                        value = apkDownloadUrlInput,
+                                        onValueChange = { apkDownloadUrlInput = it },
+                                        label = { Text(vString(R.string.admin_apk_url_label)) },
+                                        placeholder = { Text(AdminSettings.DEFAULT_APK_DOWNLOAD_URL) },
+                                        singleLine = true,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("admin_apk_download_url_input")
+                                    )
+                                    Text(
+                                        text = vString(R.string.admin_apk_url_current, settings.resolvedApkDownloadUrl()),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = EmeraldLive,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Button(
+                                        onClick = {
+                                            val candidate = apkDownloadUrlInput.trim()
+                                            if (candidate.isNotEmpty() && !candidate.startsWith("https://")) {
+                                                viewModel.showToast(invalidUrlMsg)
+                                            } else {
+                                                viewModel.adminUpdateApkDownloadUrl(candidate)
+                                            }
+                                        },
+                                        colors = ButtonDefaults.buttonColors(containerColor = NeonCyan, contentColor = Color.Black),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("admin_save_apk_url_button")
+                                    ) {
+                                        Text(vString(R.string.admin_apk_url_save))
+                                    }
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        OutlinedButton(
+                                            onClick = {
+                                                apkDownloadUrlInput = AdminSettings.DEFAULT_APK_DOWNLOAD_URL
+                                                viewModel.adminUpdateApkDownloadUrl("")
+                                            },
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .testTag("admin_reset_apk_url_button")
+                                        ) {
+                                            Text(vString(R.string.admin_apk_url_reset), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        }
+                                        OutlinedButton(
+                                            onClick = {
+                                                val targetUrl = apkDownloadUrlInput.trim()
+                                                    .takeIf { it.startsWith("https://") }
+                                                    ?: settings.resolvedApkDownloadUrl()
+                                                if (!EarnLogic.openExternalUrl(context, targetUrl)) {
+                                                    viewModel.showToast(invalidUrlMsg)
+                                                }
+                                            },
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .testTag("admin_test_apk_url_button")
+                                        ) {
+                                            Icon(Icons.Filled.Link, contentDescription = null, modifier = Modifier.size(16.dp))
+                                            Spacer(modifier = Modifier.width(4.dp))
+                                            Text(vString(R.string.admin_apk_url_test), maxLines = 1, overflow = TextOverflow.Ellipsis)
                                         }
                                     }
                                 }

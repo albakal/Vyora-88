@@ -16,6 +16,9 @@ function createMemoryKv() {
     async put(key, val) {
       map.set(key, typeof val === "string" ? val : JSON.stringify(val));
     },
+    async delete(key) {
+      map.delete(key);
+    },
   };
 }
 
@@ -292,3 +295,81 @@ test("Private B2 /cdn route streams video bytes via SigV4 signed GET with HTTP 2
   assert.equal(res.headers.get("Cache-Control"), "public, max-age=31536000, immutable");
   assert.equal(await res.text(), "2345");
 });
+
+test("serves dynamic APK download URL, /download redirect, /invite page, and restricts /v1/admin/apk-url to verified admins", async () => {
+  const kv = createMemoryKv();
+  const worker = createWorkerHandler({
+    nowMs: 1_750_000_000_000,
+    verifySignatureOverride: async () => true,
+  });
+  const env = baseB2Env(kv);
+
+  const defaultCfgRes = await worker.fetch(
+    new Request("https://vyora-b2.workers.dev/v1/config/apk-url"),
+    env,
+    { waitUntil() {} }
+  );
+  assert.equal(defaultCfgRes.status, 200);
+  const defaultCfg = await defaultCfgRes.json();
+  assert.equal(
+    defaultCfg.apkDownloadUrl,
+    "https://github.com/albakal/Vyora-88/releases/download/Vyora_APK/VYORA.apk"
+  );
+
+  const nonAdminToken = buildTestJwt({ email: "user@example.com", email_verified: true });
+  const forbiddenRes = await worker.fetch(
+    new Request("https://vyora-b2.workers.dev/v1/admin/apk-url", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${nonAdminToken}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ apkDownloadUrl: "https://cdn.example.com/vyora-v2.apk" }),
+    }),
+    env,
+    { waitUntil() {} }
+  );
+  assert.equal(forbiddenRes.status, 403);
+
+  const adminToken = buildTestJwt({ email: "mahmoudomran324@gmail.com", email_verified: true });
+  const badUrlRes = await worker.fetch(
+    new Request("https://vyora-b2.workers.dev/v1/admin/apk-url", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${adminToken}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ apkDownloadUrl: "http://insecure.example.com/vyora.apk" }),
+    }),
+    env,
+    { waitUntil() {} }
+  );
+  assert.equal(badUrlRes.status, 400);
+
+  const updateRes = await worker.fetch(
+    new Request("https://vyora-b2.workers.dev/v1/admin/apk-url", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${adminToken}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ apkDownloadUrl: "https://cdn.example.com/VYORA-latest.apk" }),
+    }),
+    env,
+    { waitUntil() {} }
+  );
+  assert.equal(updateRes.status, 200);
+  const updated = await updateRes.json();
+  assert.equal(updated.apkDownloadUrl, "https://cdn.example.com/VYORA-latest.apk");
+
+  const dlRes = await worker.fetch(
+    new Request("https://vyora-b2.workers.dev/download", { redirect: "manual" }),
+    env,
+    { waitUntil() {} }
+  );
+  assert.equal(dlRes.status, 302);
+  assert.equal(dlRes.headers.get("Location"), "https://cdn.example.com/VYORA-latest.apk");
+
+  const inviteRes = await worker.fetch(
+    new Request("https://vyora-b2.workers.dev/invite?ref=VY12AB34"),
+    env,
+    { waitUntil() {} }
+  );
+  assert.equal(inviteRes.status, 200);
+  const html = await inviteRes.text();
+  assert.match(html, /VY12AB34/);
+  assert.match(html, /https:\/\/cdn\.example\.com\/VYORA-latest\.apk/);
+  assert.match(html, /vyora:\/\/invite\?ref=VY12AB34/);
+});
+

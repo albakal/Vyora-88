@@ -6,6 +6,9 @@ import android.media.AudioManager
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
+import com.example.media.FaceFilterPreset
+import com.example.media.FaceFilterProcessor
+import com.example.media.NormalizedFaceLandmarks
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -15,6 +18,7 @@ import org.webrtc.Camera1Enumerator
 import org.webrtc.Camera2Enumerator
 import org.webrtc.CameraEnumerator
 import org.webrtc.CameraVideoCapturer
+import org.webrtc.CapturerObserver
 import org.webrtc.DataChannel
 import org.webrtc.DefaultVideoDecoderFactory
 import org.webrtc.DefaultVideoEncoderFactory
@@ -22,7 +26,6 @@ import org.webrtc.EglBase
 import org.webrtc.IceCandidate
 import org.webrtc.MediaConstraints
 import org.webrtc.MediaStream
-import org.webrtc.MediaStreamTrack
 import org.webrtc.PeerConnection
 import org.webrtc.PeerConnectionFactory
 import org.webrtc.RtpReceiver
@@ -30,8 +33,14 @@ import org.webrtc.SdpObserver
 import org.webrtc.SessionDescription
 import org.webrtc.SurfaceTextureHelper
 import org.webrtc.SurfaceViewRenderer
+import org.webrtc.VideoFrame
+import org.webrtc.VideoProcessor
+import org.webrtc.VideoSink
 import org.webrtc.VideoSource
 import org.webrtc.VideoTrack
+import org.webrtc.audio.JavaAudioDeviceModule
+import java.io.File
+import java.util.concurrent.atomic.AtomicBoolean
 
 data class IceCandidatePayload(
     val sdpMid: String,
@@ -61,7 +70,8 @@ class WebRtcLiveManager(
     private val mainHandler = Handler(Looper.getMainLooper())
     private val audioManager = appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
 
-    val eglBase: EglBase = EglBase.create()
+    private val eglBase: EglBase = EglBase.create()
+    private val audioDeviceModule: JavaAudioDeviceModule
     private val peerConnectionFactory: PeerConnectionFactory
     private var surfaceTextureHelper: SurfaceTextureHelper? = null
     private var videoCapturer: CameraVideoCapturer? = null
@@ -84,6 +94,22 @@ class WebRtcLiveManager(
     private var isReleased = false
     private var currentFrontCamera = true
 
+    @Volatile
+    private var activeFilter: FaceFilterPreset = FaceFilterPreset.NONE
+    @Volatile
+    private var cachedFaces: List<NormalizedFaceLandmarks> = emptyList()
+    @Volatile
+    private var lastFaceDetectMs: Long = 0L
+    private val faceDetectInFlight = AtomicBoolean(false)
+    @Volatile
+    private var liveRecorder: LiveBroadcastRecorder? = null
+
+    private val _filterPreset = MutableStateFlow(FaceFilterPreset.NONE)
+    val filterPreset: StateFlow<FaceFilterPreset> = _filterPreset.asStateFlow()
+
+    private val _isRecordingReplay = MutableStateFlow(false)
+    val isRecordingReplay: StateFlow<Boolean> = _isRecordingReplay.asStateFlow()
+
     private val _connectionState = MutableStateFlow(WebRtcConnectionState.IDLE)
     val connectionState: StateFlow<WebRtcConnectionState> = _connectionState.asStateFlow()
 
@@ -99,9 +125,15 @@ class WebRtcLiveManager(
 
     init {
         ensureFactoryInitialized(appContext)
+        audioDeviceModule = JavaAudioDeviceModule.builder(appContext)
+            .setSamplesReadyCallback { audioSamples ->
+                liveRecorder?.onAudioSamples(audioSamples)
+            }
+            .createAudioDeviceModule()
         val encoderFactory = DefaultVideoEncoderFactory(eglBase.eglBaseContext, true, true)
         val decoderFactory = DefaultVideoDecoderFactory(eglBase.eglBaseContext)
         peerConnectionFactory = PeerConnectionFactory.builder()
+            .setAudioDeviceModule(audioDeviceModule)
             .setVideoEncoderFactory(encoderFactory)
             .setVideoDecoderFactory(decoderFactory)
             .createPeerConnectionFactory()
@@ -137,8 +169,32 @@ class WebRtcLiveManager(
         }
     }
 
-    fun startLocalMedia() {
+    fun setFilterPreset(preset: FaceFilterPreset) {
+        activeFilter = preset
+        _filterPreset.value = preset
+        if (preset == FaceFilterPreset.NONE) {
+            cachedFaces = emptyList()
+        }
+    }
+
+    fun startRecordingReplay(outputFile: File) {
+        if (!isHost || isReleased || liveRecorder != null) return
+        liveRecorder = LiveBroadcastRecorder(outputFile)
+        _isRecordingReplay.value = true
+    }
+
+    fun stopAndFinalizeReplay(): File? {
+        _isRecordingReplay.value = false
+        val rec = liveRecorder ?: return null
+        liveRecorder = null
+        return rec.stopAndFinalize()
+    }
+
+    fun startLocalMedia(recordingOutputFile: File? = null) {
         if (!isHost || isReleased || localVideoTrack != null) return
+        if (recordingOutputFile != null) {
+            startRecordingReplay(recordingOutputFile)
+        }
         try {
             val audioConstraints = MediaConstraints().apply {
                 mandatory.add(MediaConstraints.KeyValuePair("googEchoCancellation", "true"))
@@ -154,7 +210,48 @@ class WebRtcLiveManager(
             if (capturer != null) {
                 videoCapturer = capturer
                 surfaceTextureHelper = SurfaceTextureHelper.create("VyoraCaptureThread", eglBase.eglBaseContext)
-                videoSource = peerConnectionFactory.createVideoSource(capturer.isScreencast)
+                videoSource = peerConnectionFactory.createVideoSource(capturer.isScreencast).apply {
+                    setVideoProcessor(object : VideoProcessor {
+                        @Volatile
+                        private var videoSink: VideoSink? = null
+
+                        override fun setSink(sink: VideoSink?) {
+                            videoSink = sink
+                        }
+
+                        override fun onCapturerStarted(success: Boolean) = Unit
+                        override fun onCapturerStopped() = Unit
+
+                        override fun onFrameCaptured(frame: VideoFrame) {
+                            val preset = activeFilter
+                            val outFrame = if (preset != FaceFilterPreset.NONE) {
+                                FaceFilterProcessor.applyPresetToWebRtcFrame(
+                                    frame = frame,
+                                    preset = preset,
+                                    cachedFaces = cachedFaces,
+                                    requestFaceDetect = { rotatedBmp ->
+                                        val now = System.currentTimeMillis()
+                                        if (now - lastFaceDetectMs >= 130L && faceDetectInFlight.compareAndSet(false, true)) {
+                                            lastFaceDetectMs = now
+                                            FaceFilterProcessor.detectFacesAsyncFromBitmap(rotatedBmp, mirrorX = false) { faces ->
+                                                cachedFaces = faces
+                                                faceDetectInFlight.set(false)
+                                            }
+                                        }
+                                    }
+                                )
+                            } else {
+                                frame
+                            }
+
+                            liveRecorder?.onVideoFrame(outFrame)
+                            videoSink?.onFrame(outFrame)
+                            if (outFrame !== frame) {
+                                outFrame.release()
+                            }
+                        }
+                    })
+                }
                 capturer.initialize(surfaceTextureHelper, appContext, videoSource?.capturerObserver)
                 capturer.startCapture(720, 1280, 30)
                 localVideoTrack = peerConnectionFactory.createVideoTrack("vyora_video_0", videoSource).apply {
@@ -423,6 +520,7 @@ class WebRtcLiveManager(
     fun release() {
         if (isReleased) return
         isReleased = true
+        stopAndFinalizeReplay()
         restoreAudioMode()
         peerConnections.values.forEach { pc ->
             runCatching { pc.close() }
@@ -442,6 +540,7 @@ class WebRtcLiveManager(
         runCatching { videoSource?.dispose() }
         runCatching { audioSource?.dispose() }
         runCatching { surfaceTextureHelper?.dispose() }
+        runCatching { audioDeviceModule.release() }
         runCatching { peerConnectionFactory.dispose() }
         runCatching { eglBase.release() }
     }

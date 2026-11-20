@@ -24,6 +24,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.tasks.await
 import org.json.JSONArray
 import org.json.JSONObject
+import java.security.SecureRandom
 import java.time.Instant
 import java.time.LocalDate
 import java.util.UUID
@@ -126,27 +127,19 @@ class EarnProgramRepository(
             ).await()
         }
 
+        val profileSnap = runCatching { db.collection("profiles").document(uid).get().await() }.getOrNull()
+        val username = profileSnap?.getString("username").orEmpty().ifBlank { "creator_${uid.take(6)}" }
+        val displayName = profileSnap?.getString("displayName").orEmpty().ifBlank { username }
+        val avatarUrl = profileSnap?.getString("avatarUrl").orEmpty()
+
         val earnRef = db.collection("earn_program").document(uid)
         val earnSnap = earnRef.get().await()
         if (!earnSnap.exists()) {
-            val profileSnap = runCatching { db.collection("profiles").document(uid).get().await() }.getOrNull()
-            val username = profileSnap?.getString("username").orEmpty().ifBlank { "creator_${uid.take(6)}" }
-            val displayName = profileSnap?.getString("displayName").orEmpty().ifBlank { username }
-            val avatarUrl = profileSnap?.getString("avatarUrl").orEmpty()
-            val referralCode = generateUniqueCode(uid)
-
-            val codeRef = db.collection("earn_referral_codes").document(referralCode)
-            if (!codeRef.get().await().exists()) {
-                codeRef.set(
-                    mapOf(
-                        "code" to referralCode,
-                        "userId" to uid,
-                        "username" to username.take(50),
-                        "deviceFingerprint" to fp,
-                        "createdAt" to FieldValue.serverTimestamp()
-                    )
-                ).await()
-            }
+            val referralCode = ensureUniqueReferralCode(
+                uid = uid,
+                username = username,
+                deviceFingerprint = fp
+            )
 
             val todayStr = EarnLogic.cairoToday().toString()
             earnRef.set(
@@ -179,20 +172,29 @@ class EarnProgramRepository(
                 )
             ).await()
         } else {
+            val existingCode = earnSnap.getString("referralCode").orEmpty()
+            val resolvedCode = ensureUniqueReferralCode(
+                uid = uid,
+                username = earnSnap.getString("username").orEmpty().ifBlank { username },
+                deviceFingerprint = fp,
+                existingCode = existingCode
+            )
             val curStatus = earnSnap.getString("status") ?: "in_progress"
             val nextStatus = if ((deviceFlagged || !deviceEligible) && curStatus == "in_progress") "under_review" else curStatus
             if (curStatus != "approved" && curStatus != "rejected") {
-                earnRef.update(
-                    mapOf(
-                        "isDeviceEligible" to deviceEligible,
-                        "suspiciousFlag" to deviceFlagged,
-                        "suspiciousReason" to deviceReason.take(120),
-                        "deviceFingerprint" to fp,
-                        "playIntegrityStatus" to device.playIntegrityStatus.take(80),
-                        "status" to nextStatus,
-                        "updatedAt" to FieldValue.serverTimestamp()
-                    )
-                ).await()
+                val updates = mutableMapOf<String, Any>(
+                    "isDeviceEligible" to deviceEligible,
+                    "suspiciousFlag" to deviceFlagged,
+                    "suspiciousReason" to deviceReason.take(120),
+                    "deviceFingerprint" to fp,
+                    "playIntegrityStatus" to device.playIntegrityStatus.take(80),
+                    "status" to nextStatus,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                if (resolvedCode.isNotBlank() && resolvedCode != existingCode) {
+                    updates["referralCode"] = resolvedCode
+                }
+                earnRef.update(updates).await()
             }
         }
         Unit
@@ -206,7 +208,7 @@ class EarnProgramRepository(
         device: DeviceIntegrityInfo
     ): Result<Boolean> = runCatching {
         val uid = requireUid()
-        val clean = EarnLogic.sanitizeReferralCode(rawCode)
+        val clean = EarnLogic.extractReferralCodeInput(rawCode)
         require(EarnLogic.isValidReferralCodeFormat(clean)) { "رابط أو كود إحالة غير صالح" }
 
         registerDeviceAndCode(device).getOrThrow()
@@ -327,15 +329,15 @@ class EarnProgramRepository(
     suspend fun fetchDashboard(device: DeviceIntegrityInfo): Result<EarnDashboardState> = runCatching {
         val uid = requireUid()
         val earnRef = db.collection("earn_program").document(uid)
-        if (!earnRef.get().await().exists()) {
+        var mySnap = earnRef.get().await()
+        if (!mySnap.exists() || mySnap.getString("referralCode").isNullOrBlank()) {
             registerDeviceAndCode(device).getOrThrow()
+            mySnap = earnRef.get().await()
         }
 
         val config = loadConfig()
         val today = EarnLogic.cairoToday()
         val todayStr = today.toString()
-
-        val mySnap = earnRef.get().await()
         val activeVideosSnap = db.collection("videos")
             .whereEqualTo("status", "active")
             .whereEqualTo("userId", uid)
@@ -696,9 +698,101 @@ class EarnProgramRepository(
         FirestoreErrorHandler.handleFirestoreError(err as Exception, OperationType.WRITE, "earn_program/$targetUid", auth)
     }
 
+    private suspend fun ensureUniqueReferralCode(
+        uid: String,
+        username: String,
+        deviceFingerprint: String,
+        existingCode: String = ""
+    ): String {
+        val cleanExisting = EarnLogic.sanitizeReferralCode(existingCode)
+        if (EarnLogic.isValidReferralCodeFormat(cleanExisting)) {
+            val existingRef = db.collection("earn_referral_codes").document(cleanExisting)
+            val existingSnap = runCatching { existingRef.get().await() }.getOrNull()
+            if (existingSnap != null && existingSnap.exists()) {
+                if (existingSnap.getString("userId") == uid) {
+                    return cleanExisting
+                }
+            } else {
+                val claimed = runCatching {
+                    existingRef.set(
+                        mapOf(
+                            "code" to cleanExisting,
+                            "userId" to uid,
+                            "username" to username.take(50),
+                            "deviceFingerprint" to deviceFingerprint.take(128),
+                            "createdAt" to FieldValue.serverTimestamp()
+                        )
+                    ).await()
+                }.isSuccess
+                if (claimed) return cleanExisting
+                val checkSnap = runCatching { existingRef.get().await() }.getOrNull()
+                if (checkSnap?.getString("userId") == uid) return cleanExisting
+            }
+        }
+
+        val candidates = buildList {
+            add(generateUniqueCode(uid))
+            for (attempt in 1..6) {
+                add("VY${EarnLogic.stableSha256Id("$uid:ref:$attempt", 8).uppercase()}")
+            }
+            for (attempt in 1..6) {
+                add(generateRandomReferralCode())
+            }
+        }.distinct()
+
+        for (candidate in candidates) {
+            if (!EarnLogic.isValidReferralCodeFormat(candidate)) continue
+            val codeRef = db.collection("earn_referral_codes").document(candidate)
+            val existingSnap = runCatching { codeRef.get().await() }.getOrNull()
+            if (existingSnap != null && existingSnap.exists()) {
+                if (existingSnap.getString("userId") == uid) return candidate
+                continue
+            }
+            val created = runCatching {
+                codeRef.set(
+                    mapOf(
+                        "code" to candidate,
+                        "userId" to uid,
+                        "username" to username.take(50),
+                        "deviceFingerprint" to deviceFingerprint.take(128),
+                        "createdAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }.isSuccess
+            if (created) return candidate
+            val confirmSnap = runCatching { codeRef.get().await() }.getOrNull()
+            if (confirmSnap?.getString("userId") == uid) return candidate
+        }
+
+        val fallback = generateRandomReferralCode()
+        runCatching {
+            db.collection("earn_referral_codes").document(fallback).set(
+                mapOf(
+                    "code" to fallback,
+                    "userId" to uid,
+                    "username" to username.take(50),
+                    "deviceFingerprint" to deviceFingerprint.take(128),
+                    "createdAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+        }
+        return fallback
+    }
+
     private fun generateUniqueCode(uid: String): String {
         val raw = "VY${uid.uppercase().replace(Regex("[^A-Z0-9]"), "").take(8)}"
         return if (raw.length >= 6) raw else raw.padEnd(6, '9')
+    }
+
+    private fun generateRandomReferralCode(): String {
+        val alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+        val random = SecureRandom()
+        return buildString(10) {
+            append("VY")
+            repeat(8) {
+                append(alphabet[random.nextInt(alphabet.length)])
+            }
+        }
     }
 
     companion object {

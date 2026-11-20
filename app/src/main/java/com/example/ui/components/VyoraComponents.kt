@@ -1,5 +1,9 @@
 package com.example.ui.components
 
+import android.net.Uri
+import android.provider.OpenableColumns
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -11,30 +15,45 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AudioFile
+import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.MusicNote
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Report
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Tab
+import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -45,18 +64,25 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.media3.common.MediaItem
+import androidx.media3.common.Player
+import androidx.media3.exoplayer.ExoPlayer
 import coil.compose.AsyncImage
 import com.example.R
 import com.example.data.model.SoundTrack
 import com.example.ui.theme.ElectricViolet
+import com.example.ui.theme.EmeraldLive
 import com.example.ui.theme.NeonCyan
 import com.example.ui.theme.PulseMagenta
 import com.example.ui.theme.vString
+import kotlinx.coroutines.delay
 
 @Composable
 fun VyoraAvatar(
@@ -215,128 +241,384 @@ fun ReportDialog(
 @Composable
 fun SoundPickerBottomSheet(
     sounds: List<SoundTrack>,
+    cloudSounds: List<SoundTrack> = emptyList(),
+    isLoadingCloud: Boolean = false,
+    cloudError: String? = null,
+    onSearchCloud: (String) -> Unit = {},
     onSelectSound: (SoundTrack?) -> Unit,
-    onCreateSound: (title: String, artist: String, durationSec: Long) -> Unit,
+    onCreateSound: (title: String, artist: String, audioUri: Uri?, durationSec: Long) -> Unit,
     onDismiss: () -> Unit
 ) {
-    var showCreate by remember { mutableStateOf(false) }
+    val context = LocalContext.current
+    var selectedTab by remember { mutableIntStateOf(0) } // 0 = Free Cloud, 1 = Platform, 2 = My Audio
+    var cloudQuery by remember { mutableStateOf("") }
+    var previewingId by remember { mutableStateOf<String?>(null) }
+
     var newTitle by remember { mutableStateOf("") }
     var newArtist by remember { mutableStateOf("") }
+    var pickedAudioUri by remember { mutableStateOf<Uri?>(null) }
+    var pickedFileName by remember { mutableStateOf("") }
 
-    ModalBottomSheet(onDismissRequest = onDismiss) {
+    val previewPlayer = remember(context) {
+        ExoPlayer.Builder(context).build().apply {
+            repeatMode = Player.REPEAT_MODE_ONE
+        }
+    }
+
+    DisposableEffect(previewPlayer) {
+        onDispose {
+            previewPlayer.stop()
+            previewPlayer.release()
+        }
+    }
+
+    LaunchedEffect(cloudQuery) {
+        delay(350L)
+        onSearchCloud(cloudQuery)
+    }
+
+    val audioFilePicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.GetContent()
+    ) { uri ->
+        if (uri != null) {
+            pickedAudioUri = uri
+            pickedFileName = resolveDisplayFileName(context, uri)
+            if (newTitle.isBlank()) {
+                newTitle = pickedFileName.substringBeforeLast('.').take(40)
+            }
+        }
+    }
+
+    fun togglePreview(sound: SoundTrack) {
+        if (sound.audioUrl.isBlank()) return
+        if (previewingId == sound.id) {
+            previewPlayer.pause()
+            previewingId = null
+        } else {
+            previewPlayer.setMediaItem(MediaItem.fromUri(sound.audioUrl))
+            previewPlayer.prepare()
+            previewPlayer.playWhenReady = true
+            previewingId = sound.id
+        }
+    }
+
+    ModalBottomSheet(onDismissRequest = {
+        previewPlayer.pause()
+        onDismiss()
+    }) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 20.dp, vertical = 8.dp)
+                .navigationBarsPadding()
+                .padding(horizontal = 18.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(vString(R.string.sounds_library), style = MaterialTheme.typography.titleLarge)
-                OutlinedButton(onClick = { showCreate = !showCreate }) {
-                    Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text(vString(R.string.add_sound))
-                }
-            }
+            Text(
+                text = vString(R.string.sounds_library),
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.Bold
+            )
 
-            if (showCreate) {
-                Spacer(modifier = Modifier.height(12.dp))
-                OutlinedTextField(
-                    value = newTitle,
-                    onValueChange = { newTitle = it },
-                    label = { Text("Sound Title") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                Spacer(modifier = Modifier.height(8.dp))
-                OutlinedTextField(
-                    value = newArtist,
-                    onValueChange = { newArtist = it },
-                    label = { Text("Artist / Creator") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                Spacer(modifier = Modifier.height(8.dp))
-                Button(
-                    onClick = {
-                        if (newTitle.isNotBlank()) {
-                            onCreateSound(newTitle.trim(), newArtist.trim().ifBlank { "VYORA Studio" }, 30L)
-                            newTitle = ""
-                            newArtist = ""
-                            showCreate = false
-                        }
-                    },
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text(vString(R.string.save_changes))
-                }
-            }
-
-            Spacer(modifier = Modifier.height(12.dp))
+            // Original sound reset option
             Surface(
                 shape = MaterialTheme.shapes.medium,
                 color = MaterialTheme.colorScheme.surfaceVariant,
                 modifier = Modifier
                     .fillMaxWidth()
                     .clickable {
+                        previewPlayer.pause()
                         onSelectSound(null)
                         onDismiss()
                     }
+                    .testTag("select_original_sound_btn")
             ) {
                 Row(
-                    modifier = Modifier.padding(14.dp),
+                    modifier = Modifier.padding(12.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Icon(Icons.Filled.MusicNote, contentDescription = null, tint = MaterialTheme.colorScheme.secondary)
-                    Spacer(modifier = Modifier.width(12.dp))
+                    Spacer(modifier = Modifier.width(10.dp))
                     Text(vString(R.string.studio_original_sound), style = MaterialTheme.typography.titleMedium)
                 }
             }
 
-            Spacer(modifier = Modifier.height(8.dp))
-            LazyColumn(
-                modifier = Modifier.height(260.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                items(sounds, key = { it.id }) { sound ->
+            TabRow(selectedTabIndex = selectedTab) {
+                Tab(
+                    selected = selectedTab == 0,
+                    onClick = { selectedTab = 0 },
+                    text = { Text(vString(R.string.audio_tab_cloud_free), maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                )
+                Tab(
+                    selected = selectedTab == 1,
+                    onClick = { selectedTab = 1 },
+                    text = { Text(vString(R.string.audio_tab_platform), maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                )
+                Tab(
+                    selected = selectedTab == 2,
+                    onClick = { selectedTab = 2 },
+                    text = { Text(vString(R.string.audio_tab_upload_file), maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                )
+            }
+
+            when (selectedTab) {
+                0 -> {
                     Surface(
-                        shape = MaterialTheme.shapes.medium,
-                        color = MaterialTheme.colorScheme.surface,
-                        tonalElevation = 2.dp,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable {
-                                onSelectSound(sound)
-                                onDismiss()
-                            }
+                        shape = RoundedCornerShape(10.dp),
+                        color = EmeraldLive.copy(alpha = 0.14f),
+                        modifier = Modifier.fillMaxWidth()
                     ) {
                         Row(
-                            modifier = Modifier.padding(12.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(40.dp)
-                                    .clip(CircleShape)
-                                    .background(ElectricViolet.copy(alpha = 0.2f)),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(Icons.Filled.MusicNote, contentDescription = null, tint = ElectricViolet)
+                            Icon(Icons.Filled.Cloud, contentDescription = null, tint = EmeraldLive, modifier = Modifier.size(18.dp))
+                            Text(
+                                text = vString(R.string.audio_cloud_free_badge),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = EmeraldLive,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+
+                    OutlinedTextField(
+                        value = cloudQuery,
+                        onValueChange = { cloudQuery = it },
+                        leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+                        placeholder = { Text(vString(R.string.audio_search_hint), maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                        singleLine = true,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("cloud_audio_search_input")
+                    )
+
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(260.dp)
+                    ) {
+                        when {
+                            isLoadingCloud -> {
+                                CircularProgressIndicator(
+                                    color = NeonCyan,
+                                    modifier = Modifier.align(Alignment.Center)
+                                )
                             }
-                            Spacer(modifier = Modifier.width(12.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(sound.title, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Text("${sound.artist} • ${sound.durationSec}s", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            cloudError != null -> {
+                                Column(
+                                    modifier = Modifier.align(Alignment.Center),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Text(cloudError, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
+                                    OutlinedButton(onClick = { onSearchCloud(cloudQuery) }) {
+                                        Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text(vString(R.string.retry))
+                                    }
+                                }
                             }
-                            Text("${sound.usesCount}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.secondary)
+                            cloudSounds.isEmpty() -> {
+                                Text(
+                                    text = vString(R.string.audio_no_results),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.align(Alignment.Center),
+                                    textAlign = TextAlign.Center
+                                )
+                            }
+                            else -> {
+                                LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    items(cloudSounds, key = { it.id }) { sound ->
+                                        SoundTrackRow(
+                                            sound = sound,
+                                            isPlaying = previewingId == sound.id,
+                                            onTogglePlay = { togglePreview(sound) },
+                                            onSelect = {
+                                                previewPlayer.pause()
+                                                onSelectSound(sound)
+                                                onDismiss()
+                                            }
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                1 -> {
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(310.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        items(sounds, key = { it.id }) { sound ->
+                            SoundTrackRow(
+                                sound = sound,
+                                isPlaying = previewingId == sound.id,
+                                onTogglePlay = { togglePreview(sound) },
+                                onSelect = {
+                                    previewPlayer.pause()
+                                    onSelectSound(sound)
+                                    onDismiss()
+                                }
+                            )
+                        }
+                    }
+                }
+                2 -> {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(310.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = { audioFilePicker.launch("audio/*") },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("pick_audio_file_btn")
+                        ) {
+                            Icon(Icons.Filled.AudioFile, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = if (pickedFileName.isNotBlank()) {
+                                    vString(R.string.audio_file_selected, pickedFileName)
+                                } else {
+                                    vString(R.string.audio_pick_file_btn)
+                                },
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        OutlinedTextField(
+                            value = newTitle,
+                            onValueChange = { newTitle = it },
+                            label = { Text("Sound Title") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        OutlinedTextField(
+                            value = newArtist,
+                            onValueChange = { newArtist = it },
+                            label = { Text("Artist / Creator") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Button(
+                            onClick = {
+                                if (newTitle.isNotBlank()) {
+                                    onCreateSound(
+                                        newTitle.trim(),
+                                        newArtist.trim().ifBlank { "VYORA Studio" },
+                                        pickedAudioUri,
+                                        30L
+                                    )
+                                    newTitle = ""
+                                    newArtist = ""
+                                    pickedAudioUri = null
+                                    pickedFileName = ""
+                                    onDismiss()
+                                }
+                            },
+                            enabled = newTitle.isNotBlank() && pickedAudioUri != null,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("upload_custom_sound_btn")
+                        ) {
+                            Text(vString(R.string.add_sound))
                         }
                     }
                 }
             }
-            Spacer(modifier = Modifier.height(16.dp))
+            Spacer(modifier = Modifier.height(8.dp))
         }
     }
+}
+
+@Composable
+private fun SoundTrackRow(
+    sound: SoundTrack,
+    isPlaying: Boolean,
+    onTogglePlay: () -> Unit,
+    onSelect: () -> Unit
+) {
+    Surface(
+        shape = MaterialTheme.shapes.medium,
+        color = MaterialTheme.colorScheme.surface,
+        tonalElevation = 2.dp,
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { onSelect() }
+            .testTag("sound_track_${sound.id}")
+    ) {
+        Row(
+            modifier = Modifier.padding(10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            IconButton(
+                onClick = onTogglePlay,
+                enabled = sound.audioUrl.isNotBlank(),
+                modifier = Modifier
+                    .size(48.dp)
+                    .minimumInteractiveComponentSize()
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(38.dp)
+                        .clip(CircleShape)
+                        .background(
+                            if (isPlaying) PulseMagenta.copy(alpha = 0.25f)
+                            else ElectricViolet.copy(alpha = 0.22f)
+                        ),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                        contentDescription = null,
+                        tint = if (isPlaying) PulseMagenta else ElectricViolet
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.width(8.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = sound.title,
+                    style = MaterialTheme.typography.titleMedium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = "${sound.artist} • ${sound.durationSec}s",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            if (sound.usesCount > 0L) {
+                Text(
+                    text = "${sound.usesCount}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.secondary
+                )
+            }
+        }
+    }
+}
+
+private fun resolveDisplayFileName(context: android.content.Context, uri: Uri): String {
+    runCatching {
+        context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+            if (c.moveToFirst()) {
+                val idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                if (idx >= 0) return c.getString(idx)
+            }
+        }
+    }
+    return uri.lastPathSegment?.substringAfterLast('/') ?: "audio.mp3"
 }

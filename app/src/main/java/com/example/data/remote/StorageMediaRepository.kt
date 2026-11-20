@@ -477,6 +477,29 @@ class StorageMediaRepository(
         }
     }
 
+    suspend fun syncWorkerApkDownloadUrl(workerBaseUrl: String, apkUrl: String): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val baseUrl = normalizeSignerBaseUrl(workerBaseUrl)
+            if (baseUrl.isEmpty()) return@runCatching
+            val idToken = requireFirebaseIdToken()
+            val payload = JSONObject().apply {
+                put("apkDownloadUrl", apkUrl.trim())
+            }
+            val req = Request.Builder()
+                .url("$baseUrl/v1/admin/apk-url")
+                .addHeader("Authorization", "Bearer $idToken")
+                .post(payload.toString().toRequestBody(JSON_MEDIA_TYPE))
+                .build()
+            httpClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    val raw = resp.body?.string().orEmpty()
+                    throw IllegalStateException(parseWorkerErrorMessage(resp.code, raw))
+                }
+            }
+            Unit
+        }
+    }
+
     private fun uploadUriToCloudinary(
         context: Context,
         uri: Uri,

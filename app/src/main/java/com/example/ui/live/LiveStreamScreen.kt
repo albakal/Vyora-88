@@ -5,7 +5,13 @@ import android.content.pm.PackageManager
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -23,6 +29,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -30,8 +39,11 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Cameraswitch
+import androidx.compose.material.icons.filled.CardGiftcard
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.FaceRetouchingNatural
 import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.FiberManualRecord
 import androidx.compose.material.icons.filled.LiveTv
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MicOff
@@ -44,12 +56,14 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -64,16 +78,25 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
+import com.example.data.model.LiveGift
+import com.example.data.model.LiveGiftCatalog
+import com.example.data.model.LiveGiftItem
 import com.example.live.WebRtcConnectionState
 import com.example.live.WebRtcLiveManager
+import com.example.media.FaceFilterPreset
 import com.example.ui.VyoraAppViewModel
+import com.example.ui.components.FaceFilterBar
 import com.example.ui.components.VyoraAvatar
 import com.example.ui.components.VyoraEmptyState
 import com.example.ui.theme.ElectricViolet
@@ -81,9 +104,12 @@ import com.example.ui.theme.EmeraldLive
 import com.example.ui.theme.NeonCyan
 import com.example.ui.theme.PulseMagenta
 import com.example.ui.theme.vString
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.webrtc.RendererCommon
 import org.webrtc.SurfaceViewRenderer
+import java.io.File
+import java.util.concurrent.atomic.AtomicBoolean
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -188,6 +214,13 @@ fun LiveLobbyScreen(
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(stream.title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                                 Text("@${stream.hostUsername}", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                if (stream.giftsCount > 0L) {
+                                    Text(
+                                        text = "🎁 ${vString(R.string.live_gifts_total_pts, stream.giftsCount.toInt(), stream.giftsPointsTotal.toInt())}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = Color(0xFFFACC15)
+                                    )
+                                }
                             }
                             Surface(
                                 shape = RoundedCornerShape(10.dp),
@@ -274,11 +307,47 @@ fun LiveRoomScreen(
     val scope = rememberCoroutineScope()
     val stream by viewModel.observeLiveStream(streamId).collectAsStateWithLifecycle(initialValue = null)
     val comments by viewModel.observeLiveComments(streamId).collectAsStateWithLifecycle(initialValue = emptyList())
+    val liveGifts by viewModel.observeLiveGifts(streamId).collectAsStateWithLifecycle(initialValue = emptyList())
+    val wallet by viewModel.wallet.collectAsStateWithLifecycle()
     val activeUsers by viewModel.activeUsers.collectAsStateWithLifecycle()
     val followingIds by viewModel.followingIds.collectAsStateWithLifecycle()
 
     var commentText by remember { mutableStateOf("") }
     var isMicMuted by remember { mutableStateOf(false) }
+    var showFilters by remember { mutableStateOf(false) }
+    var showGiftSheet by remember { mutableStateOf(false) }
+    var sendingGiftId by remember { mutableStateOf<String?>(null) }
+
+    var bannerGift by remember(streamId) { mutableStateOf<LiveGift?>(null) }
+    var lastShownGiftId by remember(streamId) { mutableStateOf<String?>(null) }
+    var giftsBaselineCaptured by remember(streamId) { mutableStateOf(false) }
+
+    LaunchedEffect(liveGifts) {
+        val latest = liveGifts.lastOrNull()
+        if (!giftsBaselineCaptured) {
+            giftsBaselineCaptured = true
+            if (latest != null) {
+                val ageSec = (System.currentTimeMillis() / 1000L) - (latest.createdAt?.seconds ?: 0L)
+                if (ageSec <= 12L) {
+                    lastShownGiftId = latest.id
+                    bannerGift = latest
+                    delay(3800L)
+                    if (bannerGift?.id == latest.id) bannerGift = null
+                } else {
+                    lastShownGiftId = latest.id
+                }
+            }
+            return@LaunchedEffect
+        }
+        if (latest != null && latest.id != lastShownGiftId) {
+            lastShownGiftId = latest.id
+            bannerGift = latest
+            delay(3800L)
+            if (bannerGift?.id == latest.id) {
+                bannerGift = null
+            }
+        }
+    }
 
     var hasHostPermissions by remember {
         mutableStateOf(
@@ -295,6 +364,15 @@ fun LiveRoomScreen(
     LaunchedEffect(isHost) {
         if (isHost && !hasHostPermissions) {
             hostPermLauncher.launch(arrayOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO))
+        }
+    }
+
+    val replayFile = remember(streamId, isHost) {
+        if (isHost) {
+            val dir = File(context.cacheDir, "live_replays").apply { mkdirs() }
+            File(dir, "live_${streamId}_${System.currentTimeMillis()}.mp4")
+        } else {
+            null
         }
     }
 
@@ -317,22 +395,33 @@ fun LiveRoomScreen(
 
     val connState by webRtcManager.connectionState.collectAsStateWithLifecycle()
     val hasRemoteVideo by webRtcManager.hasRemoteVideo.collectAsStateWithLifecycle()
+    val activeFilter by webRtcManager.filterPreset.collectAsStateWithLifecycle()
+    val isRecordingReplay by webRtcManager.isRecordingReplay.collectAsStateWithLifecycle()
+    val hasExited = remember(streamId) { AtomicBoolean(false) }
 
     val handleExit: () -> Unit = {
-        if (isHost) {
-            viewModel.endLiveStream(streamId)
-        } else {
-            viewModel.joinOrLeaveLiveViewer(streamId, -1L)
-            viewModel.removeLivePeerSlot(streamId, viewModel.currentUserId)
+        if (hasExited.compareAndSet(false, true)) {
+            if (isHost) {
+                val finalized = webRtcManager.stopAndFinalizeReplay()
+                viewModel.endAndSaveLiveStream(
+                    context = context,
+                    streamId = streamId,
+                    streamTitle = stream?.title.orEmpty(),
+                    recordedFilePath = finalized?.absolutePath
+                )
+            } else {
+                viewModel.joinOrLeaveLiveViewer(streamId, -1L)
+                viewModel.removeLivePeerSlot(streamId, viewModel.currentUserId)
+            }
+            onExit()
         }
-        onExit()
     }
 
     BackHandler(onBack = handleExit)
 
     DisposableEffect(streamId, isHost, hasHostPermissions) {
         if (isHost && hasHostPermissions) {
-            webRtcManager.startLocalMedia()
+            webRtcManager.startLocalMedia(recordingOutputFile = replayFile)
         }
         onDispose {
             if (!isHost) {
@@ -346,7 +435,6 @@ fun LiveRoomScreen(
     LaunchedEffect(streamId, isHost) {
         if (isHost) {
             viewModel.observeLivePeers(streamId).collect { peers ->
-                val activePeerIds = peers.map { it.viewerId }.toSet()
                 peers.forEach { peer ->
                     if (peer.viewerId.isNotBlank()) {
                         if (peer.status == "waiting" && peer.offerSdp.isBlank()) {
@@ -361,8 +449,6 @@ fun LiveRoomScreen(
                         }
                     }
                 }
-                // Clean up disconnected peers handled internally when viewer deletes peer slot
-                Unit
             }
         } else {
             viewModel.joinOrLeaveLiveViewer(streamId, 1L)
@@ -464,78 +550,169 @@ fun LiveRoomScreen(
         }
 
         // Top Bar
-        Row(
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(16.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                VyoraAvatar(
-                    avatarUrl = stream?.hostAvatarUrl.orEmpty(),
-                    name = stream?.hostUsername ?: "Host",
-                    size = 42.dp,
-                    isLive = true
-                )
-                Spacer(modifier = Modifier.width(10.dp))
-                Column {
-                    Text(stream?.title ?: "LIVE", color = Color.White, style = MaterialTheme.typography.titleMedium)
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Icon(Icons.Filled.Visibility, contentDescription = null, tint = NeonCyan, modifier = Modifier.size(14.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                    VyoraAvatar(
+                        avatarUrl = stream?.hostAvatarUrl.orEmpty(),
+                        name = stream?.hostUsername ?: "Host",
+                        size = 42.dp,
+                        isLive = true
+                    )
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Column {
                         Text(
-                            text = vString(R.string.live_viewers, (stream?.viewerCount ?: 1L).toInt()),
-                            color = Color.White.copy(alpha = 0.85f),
-                            style = MaterialTheme.typography.labelSmall
+                            text = stream?.title ?: "LIVE",
+                            color = Color.White,
+                            style = MaterialTheme.typography.titleMedium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
-                        Surface(
-                            shape = RoundedCornerShape(8.dp),
-                            color = if (connState == WebRtcConnectionState.CONNECTED || isHost) EmeraldLive.copy(alpha = 0.25f) else ElectricViolet.copy(alpha = 0.35f)
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
+                            Icon(Icons.Filled.Visibility, contentDescription = null, tint = NeonCyan, modifier = Modifier.size(14.dp))
                             Text(
-                                text = if (isHost) vString(R.string.live_host_broadcasting)
-                                else if (connState == WebRtcConnectionState.CONNECTED) vString(R.string.live_connected)
-                                else vString(R.string.live_connecting),
+                                text = vString(R.string.live_viewers, (stream?.viewerCount ?: 1L).toInt()),
+                                color = Color.White.copy(alpha = 0.85f),
+                                style = MaterialTheme.typography.labelSmall
+                            )
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = if (connState == WebRtcConnectionState.CONNECTED || isHost) EmeraldLive.copy(alpha = 0.25f) else ElectricViolet.copy(alpha = 0.35f)
+                            ) {
+                                Text(
+                                    text = if (isHost) vString(R.string.live_host_broadcasting)
+                                    else if (connState == WebRtcConnectionState.CONNECTED) vString(R.string.live_connected)
+                                    else vString(R.string.live_connecting),
+                                    color = Color.White,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (isHost && isRecordingReplay) {
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = Color(0xFFDC2626).copy(alpha = 0.85f)
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(Icons.Filled.FiberManualRecord, contentDescription = null, tint = Color.White, modifier = Modifier.size(10.dp))
+                                Text(vString(R.string.live_rec_badge), style = MaterialTheme.typography.labelSmall, color = Color.White, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                    if (!isHost && stream != null && stream!!.hostId !in followingIds) {
+                        Button(
+                            onClick = {
+                                activeUsers.firstOrNull { it.userId == stream!!.hostId }?.let {
+                                    viewModel.followOrUnfollow(it)
+                                }
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = PulseMagenta)
+                        ) {
+                            Text(vString(R.string.follow), color = Color.White)
+                        }
+                    }
+                    IconButton(
+                        onClick = handleExit,
+                        modifier = Modifier.testTag("live_close_exit_btn")
+                    ) {
+                        Icon(Icons.Filled.Close, contentDescription = vString(R.string.end_live_btn), tint = Color.White)
+                    }
+                }
+            }
+
+            // Live gifts counter badge
+            val giftsTotal = stream?.giftsPointsTotal ?: 0L
+            val giftsCnt = stream?.giftsCount ?: 0L
+            if (giftsCnt > 0L || isHost) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = Color.Black.copy(alpha = 0.55f)
+                ) {
+                    Text(
+                        text = if (giftsCnt > 0L) {
+                            "🎁 ${vString(R.string.live_gifts_total_pts, giftsCnt.toInt(), giftsTotal.toInt())}"
+                        } else {
+                            "🎁 ${vString(R.string.live_host_self_gift_hint)}"
+                        },
+                        color = Color(0xFFFACC15),
+                        style = MaterialTheme.typography.labelMedium,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                    )
+                }
+            }
+
+            // Celebratory animated incoming gift banner
+            AnimatedVisibility(
+                visible = bannerGift != null,
+                enter = slideInVertically { -it } + fadeIn(),
+                exit = slideOutVertically { -it } + fadeOut()
+            ) {
+                bannerGift?.let { g ->
+                    Surface(
+                        shape = RoundedCornerShape(18.dp),
+                        color = ElectricViolet.copy(alpha = 0.9f),
+                        modifier = Modifier
+                            .border(1.5.dp, Color(0xFFFACC15), RoundedCornerShape(18.dp))
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Text(text = g.giftEmoji, fontSize = 26.sp)
+                            Text(
+                                text = vString(
+                                    R.string.live_gift_received_banner,
+                                    g.senderUsername,
+                                    g.giftName,
+                                    g.giftEmoji,
+                                    g.pointsCost.toInt()
+                                ),
                                 color = Color.White,
-                                style = MaterialTheme.typography.labelSmall,
-                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                fontWeight = FontWeight.Bold,
+                                style = MaterialTheme.typography.bodyMedium
                             )
                         }
                     }
                 }
             }
-
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (!isHost && stream != null && stream!!.hostId !in followingIds) {
-                    Button(
-                        onClick = {
-                            activeUsers.firstOrNull { it.userId == stream!!.hostId }?.let {
-                                viewModel.followOrUnfollow(it)
-                            }
-                        },
-                        colors = ButtonDefaults.buttonColors(containerColor = PulseMagenta)
-                    ) {
-                        Text(vString(R.string.follow), color = Color.White)
-                    }
-                }
-                IconButton(onClick = handleExit) {
-                    Icon(Icons.Filled.Close, contentDescription = vString(R.string.end_live_btn), tint = Color.White)
-                }
-            }
         }
 
-        // Bottom Live Comments + Controls
+        // Bottom Live Comments, Host Filters + Controls
         Column(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
-                .padding(16.dp),
+                .padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             LazyColumn(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(180.dp),
+                    .height(170.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 items(comments, key = { it.id }) { comment ->
@@ -550,6 +727,20 @@ fun LiveRoomScreen(
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
                         )
                     }
+                }
+            }
+
+            AnimatedVisibility(visible = isHost && showFilters) {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = Color.Black.copy(alpha = 0.65f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    FaceFilterBar(
+                        selectedPreset = activeFilter,
+                        onSelectPreset = { webRtcManager.setFilterPreset(it) },
+                        modifier = Modifier.padding(vertical = 8.dp)
+                    )
                 }
             }
 
@@ -582,6 +773,16 @@ fun LiveRoomScreen(
                 }
                 Spacer(modifier = Modifier.width(6.dp))
                 if (isHost) {
+                    IconButton(
+                        onClick = { showFilters = !showFilters },
+                        modifier = Modifier.testTag("live_toggle_filters_btn")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.FaceRetouchingNatural,
+                            contentDescription = vString(R.string.filters_title),
+                            tint = if (activeFilter != FaceFilterPreset.NONE || showFilters) NeonCyan else Color.White
+                        )
+                    }
                     IconButton(onClick = {
                         isMicMuted = !isMicMuted
                         webRtcManager.setMicMuted(isMicMuted)
@@ -599,6 +800,17 @@ fun LiveRoomScreen(
                     }
                 } else {
                     IconButton(
+                        onClick = { showGiftSheet = true },
+                        modifier = Modifier
+                            .size(48.dp)
+                            .clip(CircleShape)
+                            .background(Color(0xFFF59E0B))
+                            .testTag("open_live_gift_sheet_btn")
+                    ) {
+                        Icon(Icons.Filled.CardGiftcard, contentDescription = vString(R.string.live_send_gift), tint = Color.Black)
+                    }
+                    Spacer(modifier = Modifier.width(6.dp))
+                    IconButton(
                         onClick = { viewModel.sendLiveLike(streamId) },
                         modifier = Modifier
                             .size(48.dp)
@@ -609,6 +821,133 @@ fun LiveRoomScreen(
                     }
                 }
             }
+        }
+    }
+
+    if (showGiftSheet && !isHost) {
+        val activeStream = stream
+        if (activeStream != null) {
+            LiveGiftBottomSheet(
+                walletPoints = wallet?.points ?: 0L,
+                sendingGiftId = sendingGiftId,
+                onSendGift = { giftItem ->
+                    val currentBalance = wallet?.points ?: 0L
+                    if (currentBalance < giftItem.pointsCost) {
+                        viewModel.showToast(
+                            context.getString(R.string.live_gift_insufficient_points, giftItem.pointsCost.toInt())
+                        )
+                        return@LiveGiftBottomSheet
+                    }
+                    sendingGiftId = giftItem.id
+                    scope.launch {
+                        viewModel.sendLiveGift(activeStream, giftItem).onSuccess {
+                            showGiftSheet = false
+                        }
+                        sendingGiftId = null
+                    }
+                },
+                onDismiss = { if (sendingGiftId == null) showGiftSheet = false }
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun LiveGiftBottomSheet(
+    walletPoints: Long,
+    sendingGiftId: String?,
+    onSendGift: (LiveGiftItem) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val isArabic = LocalLayoutDirection.current == LayoutDirection.Rtl
+    ModalBottomSheet(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 20.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = vString(R.string.live_gift_sheet_title),
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold
+                )
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = ElectricViolet.copy(alpha = 0.2f)
+                ) {
+                    Text(
+                        text = vString(R.string.live_gift_balance, walletPoints.toInt()),
+                        style = MaterialTheme.typography.labelLarge,
+                        color = NeonCyan,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                    )
+                }
+            }
+
+            LazyVerticalGrid(
+                columns = GridCells.Fixed(3),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(250.dp)
+            ) {
+                items(LiveGiftCatalog.items, key = { it.id }) { item ->
+                    val canAfford = walletPoints >= item.pointsCost
+                    val isSendingThis = sendingGiftId == item.id
+                    val accent = Color(item.accentHex)
+
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = if (canAfford) 0.9f else 0.45f),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .minimumInteractiveComponentSize()
+                            .border(1.2.dp, accent.copy(alpha = if (canAfford) 0.8f else 0.25f), RoundedCornerShape(16.dp))
+                            .clickable(enabled = sendingGiftId == null) { onSendGift(item) }
+                            .testTag("live_gift_item_${item.id}")
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(vertical = 12.dp, horizontal = 8.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            if (isSendingThis) {
+                                CircularProgressIndicator(modifier = Modifier.size(28.dp), strokeWidth = 2.dp, color = accent)
+                            } else {
+                                Text(text = item.emoji, fontSize = 28.sp)
+                            }
+                            Text(
+                                text = item.localizedName(isArabic),
+                                style = MaterialTheme.typography.labelLarge,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = accent.copy(alpha = 0.22f)
+                            ) {
+                                Text(
+                                    text = "${item.pointsCost} pts",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (canAfford) accent else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            Spacer(modifier = Modifier.height(8.dp))
         }
     }
 }

@@ -25,6 +25,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.CardGiftcard
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.GroupAdd
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Lock
@@ -46,6 +47,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -53,6 +55,9 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -100,11 +105,18 @@ fun EarnWithUsScreen(
 
     val dash = dashboardState ?: EarnDashboardState()
     val cfg = dash.config
-    val resolvedCode = dash.referralCode.ifBlank {
-        val raw = "VY${viewModel.currentUserId.uppercase().replace(Regex("[^A-Z0-9]"), "").take(8)}"
-        if (raw.length >= 6) raw else raw.padEnd(6, '9')
+    val resolvedCode = dash.referralCode.trim()
+    val activeDownloadUrl = adminSettings.resolvedApkDownloadUrl()
+    val inviteLink = if (resolvedCode.isNotBlank()) {
+        EarnLogic.buildReferralInviteUri(
+            code = resolvedCode,
+            baseUrl = adminSettings.r2SignerBaseUrl,
+            fallbackDownloadUrl = activeDownloadUrl
+        )
+    } else {
+        ""
     }
-    val inviteLink = EarnLogic.buildReferralInviteUri(resolvedCode, adminSettings.r2SignerBaseUrl)
+    var manualInviteInput by remember { mutableStateOf("") }
 
     val (statusLabel, statusColor) = when (dash.status) {
         "under_review" -> vString(R.string.earn_status_under_review) to AmberGold
@@ -401,6 +413,41 @@ fun EarnWithUsScreen(
                                     fontWeight = FontWeight.Bold
                                 )
                             }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = vString(R.string.earn_your_code_label),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    Text(
+                                        text = resolvedCode.ifBlank { "…" },
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = NeonCyan,
+                                        modifier = Modifier.testTag("earn_my_referral_code")
+                                    )
+                                }
+                                val codeCopiedMsg = vString(R.string.earn_code_copied)
+                                OutlinedButton(
+                                    onClick = {
+                                        if (resolvedCode.isNotBlank()) {
+                                            clipboard.setText(AnnotatedString(resolvedCode))
+                                            viewModel.showToast(codeCopiedMsg)
+                                        }
+                                    },
+                                    enabled = resolvedCode.isNotBlank(),
+                                    modifier = Modifier.testTag("earn_copy_code_button")
+                                ) {
+                                    Icon(Icons.Filled.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(vString(R.string.earn_copy_code))
+                                }
+                            }
                             Surface(
                                 shape = RoundedCornerShape(14.dp),
                                 color = ElectricViolet.copy(alpha = 0.14f),
@@ -408,8 +455,8 @@ fun EarnWithUsScreen(
                             ) {
                                 Text(
                                     text = inviteLink.ifBlank { "…" },
-                                    style = MaterialTheme.typography.bodyLarge,
-                                    fontWeight = FontWeight.Bold,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.SemiBold,
                                     color = NeonCyan,
                                     modifier = Modifier
                                         .padding(14.dp)
@@ -423,7 +470,13 @@ fun EarnWithUsScreen(
                             )
 
                             val copiedMsg = vString(R.string.earn_link_copied)
-                            val shareText = vString(R.string.earn_share_link_message, inviteLink)
+                            val openFailedMsg = vString(R.string.earn_download_open_failed)
+                            val shareText = vString(
+                                R.string.earn_share_link_message,
+                                resolvedCode,
+                                inviteLink,
+                                activeDownloadUrl
+                            )
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -467,20 +520,16 @@ fun EarnWithUsScreen(
                             }
                             OutlinedButton(
                                 onClick = {
-                                    if (inviteLink.isNotBlank()) {
-                                        runCatching {
-                                            context.startActivity(
-                                                Intent(Intent.ACTION_VIEW, android.net.Uri.parse(inviteLink))
-                                            )
-                                        }
+                                    if (!EarnLogic.openExternalUrl(context, activeDownloadUrl)) {
+                                        viewModel.showToast(openFailedMsg)
                                     }
                                 },
-                                enabled = inviteLink.isNotBlank(),
+                                enabled = activeDownloadUrl.isNotBlank(),
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .testTag("earn_open_download_page_button")
                             ) {
-                                Icon(Icons.Filled.Link, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Icon(Icons.Filled.Download, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Text(vString(R.string.earn_open_download_page))
                             }
@@ -488,7 +537,7 @@ fun EarnWithUsScreen(
                     }
                 }
 
-                // Automatic Attribution Status + Security Note (no manual input field)
+                // Invite Attribution + Manual Code Fallback
                 item {
                     Card(
                         shape = MaterialTheme.shapes.large,
@@ -520,11 +569,36 @@ fun EarnWithUsScreen(
                                         Icon(Icons.Filled.Lock, contentDescription = null, tint = EmeraldLive, modifier = Modifier.size(18.dp))
                                         Spacer(modifier = Modifier.width(8.dp))
                                         Text(
-                                            text = vString(R.string.earn_redeemed_badge),
+                                            text = vString(R.string.earn_redeemed_badge, dash.referredByCode),
                                             color = EmeraldLive,
                                             fontWeight = FontWeight.SemiBold
                                         )
                                     }
+                                }
+                            } else {
+                                OutlinedTextField(
+                                    value = manualInviteInput,
+                                    onValueChange = { manualInviteInput = it },
+                                    label = { Text(vString(R.string.earn_manual_code_hint)) },
+                                    singleLine = true,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("earn_manual_code_input")
+                                )
+                                Button(
+                                    onClick = {
+                                        val candidate = manualInviteInput.trim()
+                                        if (candidate.isNotBlank()) {
+                                            viewModel.applyIncomingReferralCode(candidate)
+                                            manualInviteInput = ""
+                                        }
+                                    },
+                                    enabled = manualInviteInput.isNotBlank() && !isBusy,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("earn_apply_code_button")
+                                ) {
+                                    Text(vString(R.string.earn_apply_code_btn))
                                 }
                             }
                             Text(

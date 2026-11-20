@@ -1,6 +1,7 @@
 package com.example.ui
 
 import android.content.Context
+import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.util.Log
 import androidx.lifecycle.ViewModel
@@ -17,6 +18,8 @@ import com.example.data.model.EarnProgramConfig
 import com.example.data.model.FollowRequest
 import com.example.data.model.HashtagItem
 import com.example.data.model.LiveComment
+import com.example.data.model.LiveGift
+import com.example.data.model.LiveGiftItem
 import com.example.data.model.LiveStream
 import com.example.data.model.ModerationReport
 import com.example.data.model.SoundTrack
@@ -43,13 +46,17 @@ import com.example.data.repository.VideoRepository
 import com.example.data.repository.WalletAdminRepository
 import com.example.earn.EarnLogic
 import com.example.live.IceCandidatePayload
+import com.example.media.CloudAudioRepository
+import com.example.media.FaceFilterPreset
 import com.example.media.LocalNotificationHelper
+import com.example.media.VideoAudioMixer
 import com.example.media.VideoWatermarkDownloader
 import com.example.security.DeviceIntegrityHelper
 import com.example.security.DeviceIntegrityInfo
 import com.example.ui.feed.WatchWheelLogic
 import com.example.ui.feed.WatchWheelUiState
 import com.google.firebase.auth.FirebaseAuth
+import java.io.File
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
@@ -141,8 +148,18 @@ class VyoraAppViewModel(
     private val _downloadProgress = MutableStateFlow<Int?>(null)
     val downloadProgress: StateFlow<Int?> = _downloadProgress.asStateFlow()
 
+    private val _cloudAudioTracks = MutableStateFlow<List<SoundTrack>>(emptyList())
+    val cloudAudioTracks: StateFlow<List<SoundTrack>> = _cloudAudioTracks.asStateFlow()
+
+    private val _isLoadingCloudAudio = MutableStateFlow(false)
+    val isLoadingCloudAudio: StateFlow<Boolean> = _isLoadingCloudAudio.asStateFlow()
+
+    private val _cloudAudioError = MutableStateFlow<String?>(null)
+    val cloudAudioError: StateFlow<String?> = _cloudAudioError.asStateFlow()
+
     private var cachedDeviceIntegrity: DeviceIntegrityInfo? = null
     private var heartbeatJob: Job? = null
+    private var cloudAudioSearchJob: Job? = null
 
     private val _feedRefreshTrigger = MutableStateFlow(0)
 
@@ -295,6 +312,7 @@ class VyoraAppViewModel(
 
                 refreshEarnDashboard()
                 refreshWatchWheelStatus()
+                searchCloudAudioLibrary("")
                 if (adminStatus) {
                     refreshAdminEarnOverview()
                     refreshR2Usage()
@@ -517,7 +535,36 @@ class VyoraAppViewModel(
     fun observeComments(videoId: String) = videoRepo.observeComments(videoId)
     fun observeMessages(conversationId: String) = chatRepo.observeMessages(conversationId, currentUserId)
     fun observeLiveComments(streamId: String) = liveRepo.observeLiveComments(streamId)
+    fun observeLiveGifts(streamId: String): Flow<List<LiveGift>> = liveRepo.observeLiveGifts(streamId)
     fun observeLiveStream(streamId: String) = liveRepo.observeStream(streamId)
+
+    fun observeProfileVideos(userId: String): Flow<List<VideoPost>> =
+        combine(videoRepo.observeUserVideos(userId), feedVideos) { userDocs, feedState ->
+            val feedMatches = ((feedState as? UiState.Success)?.data ?: emptyList())
+                .filter { it.userId == userId }
+            (userDocs + feedMatches)
+                .distinctBy { it.id }
+                .sortedByDescending { it.createdAt?.seconds ?: 0L }
+        }.catch { err ->
+            if (err is CancellationException) throw err
+            emit(emptyList())
+        }
+
+    fun searchCloudAudioLibrary(query: String) {
+        cloudAudioSearchJob?.cancel()
+        cloudAudioSearchJob = viewModelScope.launch {
+            _isLoadingCloudAudio.value = true
+            _cloudAudioError.value = null
+            CloudAudioRepository.searchFreeCloudAudio(query)
+                .onSuccess { list ->
+                    _cloudAudioTracks.value = list
+                }
+                .onFailure { err ->
+                    _cloudAudioError.value = err.localizedMessage ?: "تعذر تحميل مكتبة الصوتيات"
+                }
+            _isLoadingCloudAudio.value = false
+        }
+    }
 
     suspend fun isVideoLiked(videoId: String): Boolean = videoRepo.isVideoLikedByMe(videoId)
 
@@ -708,12 +755,17 @@ class VyoraAppViewModel(
         soundId: String,
         soundTitle: String,
         durationSec: Long,
+        soundUrl: String = "",
+        originalVolume: Float = 1.0f,
+        musicVolume: Float = 1.0f,
+        filterPreset: FaceFilterPreset = FaceFilterPreset.NONE,
         onPublished: () -> Unit
     ) {
         val creator = resolveCurrentProfile() ?: run {
             _toastMessage.value = "Please sign in first."
             return
         }
+        val appCtx = context.applicationContext
         viewModelScope.launch {
             val authUser = auth.currentUser
             if (currentUserProfile.value == null && authUser != null) {
@@ -724,32 +776,77 @@ class VyoraAppViewModel(
                     avatarUrl = authUser.photoUrl?.toString()
                 )
             }
-            storageRepo.uploadVideoWithThumbnail(context, currentUserId, videoUri, customCoverUri)
-                .collect { status ->
-                    _uploadState.value = status
-                    if (status is UploadStatus.Completed) {
-                        videoRepo.publishVideo(
-                            creator = creator,
-                            videoUrl = status.downloadUrl,
-                            thumbnailUrl = status.thumbnailUrl,
-                            caption = caption,
-                            soundId = soundId,
-                            soundTitle = soundTitle,
-                            durationSec = durationSec,
-                            contentHash = status.contentHash,
-                            fileSizeBytes = status.fileSizeBytes
-                        ).onSuccess {
-                            _toastMessage.value = "Video published!"
-                            retryFeed()
-                            refreshEarnDashboard()
-                            onPublished()
-                        }.onFailure { e ->
-                            val msg = e.localizedMessage ?: "Failed to save video"
-                            _toastMessage.value = msg
-                            _uploadState.value = UploadStatus.Failed(msg)
+
+            _uploadState.value = UploadStatus.Progress(2)
+            val composedUriResult = VideoAudioMixer.composeVideoIfNeeded(
+                context = appCtx,
+                inputVideoUri = videoUri,
+                filterPreset = filterPreset,
+                audioUrl = soundUrl,
+                originalVolume = originalVolume,
+                musicVolume = musicVolume,
+                onProgress = { mixPct ->
+                    _uploadState.value = UploadStatus.Progress((2 + mixPct * 0.18).toInt().coerceIn(2, 20))
+                }
+            )
+            if (composedUriResult.isFailure) {
+                val msg = composedUriResult.exceptionOrNull()?.localizedMessage
+                    ?: "تعذر دمج الصوت أو الفلتر مع الفيديو"
+                _toastMessage.value = msg
+                _uploadState.value = UploadStatus.Failed(msg)
+                return@launch
+            }
+            val finalVideoUri = composedUriResult.getOrThrow()
+            val composedTempFile = if (finalVideoUri != videoUri && finalVideoUri.scheme == "file") {
+                finalVideoUri.path?.let { File(it) }
+            } else {
+                null
+            }
+
+            try {
+                storageRepo.uploadVideoWithThumbnail(appCtx, currentUserId, finalVideoUri, customCoverUri)
+                    .collect { status ->
+                        when (status) {
+                            is UploadStatus.Progress -> {
+                                val scaled = if (composedTempFile != null) {
+                                    (20 + (status.percent * 0.80).toInt()).coerceIn(20, 99)
+                                } else {
+                                    status.percent
+                                }
+                                _uploadState.value = UploadStatus.Progress(scaled)
+                            }
+                            is UploadStatus.Completed -> {
+                                _uploadState.value = UploadStatus.Progress(100)
+                                videoRepo.publishVideo(
+                                    creator = creator,
+                                    videoUrl = status.downloadUrl,
+                                    thumbnailUrl = status.thumbnailUrl,
+                                    caption = caption,
+                                    soundId = soundId,
+                                    soundTitle = soundTitle,
+                                    durationSec = durationSec,
+                                    contentHash = status.contentHash,
+                                    fileSizeBytes = status.fileSizeBytes,
+                                    isLiveReplay = false
+                                ).onSuccess {
+                                    _toastMessage.value = appCtx.getString(R.string.video_published_toast)
+                                    retryFeed()
+                                    refreshEarnDashboard()
+                                    onPublished()
+                                }.onFailure { e ->
+                                    val msg = e.localizedMessage ?: "Failed to save video"
+                                    _toastMessage.value = msg
+                                    _uploadState.value = UploadStatus.Failed(msg)
+                                }
+                            }
+                            is UploadStatus.Failed -> {
+                                _uploadState.value = status
+                            }
                         }
                     }
-                }
+            } finally {
+                runCatching { composedTempFile?.delete() }
+            }
         }
     }
 
@@ -902,6 +999,82 @@ class VyoraAppViewModel(
         }
     }
 
+    fun endAndSaveLiveStream(
+        context: Context,
+        streamId: String,
+        streamTitle: String,
+        recordedFilePath: String?
+    ) {
+        val appCtx = context.applicationContext
+        val creator = resolveCurrentProfile()
+        viewModelScope.launch {
+            liveRepo.endStream(streamId)
+            val replayFile = recordedFilePath?.let { File(it) }
+            if (creator == null || replayFile == null || !replayFile.exists() || replayFile.length() < 16_384L) {
+                runCatching { replayFile?.delete() }
+                return@launch
+            }
+            _toastMessage.value = appCtx.getString(R.string.live_saving_replay_toast)
+            try {
+                val durationSec = runCatching {
+                    val retriever = MediaMetadataRetriever()
+                    try {
+                        retriever.setDataSource(replayFile.absolutePath)
+                        val ms = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 5000L
+                        (ms / 1000L).coerceIn(2L, 300L)
+                    } finally {
+                        retriever.release()
+                    }
+                }.getOrDefault(10L)
+
+                val replayUri = Uri.fromFile(replayFile)
+                val cleanTitle = streamTitle.trim().ifBlank { appCtx.getString(R.string.live_replay_default_caption) }
+                val caption = "$cleanTitle #live"
+
+                storageRepo.uploadVideoWithThumbnail(appCtx, currentUserId, replayUri, null)
+                    .collect { status ->
+                        if (status is UploadStatus.Completed) {
+                            videoRepo.publishVideo(
+                                creator = creator,
+                                videoUrl = status.downloadUrl,
+                                thumbnailUrl = status.thumbnailUrl,
+                                caption = caption,
+                                soundId = "",
+                                soundTitle = "Live Broadcast - @${creator.username}",
+                                durationSec = durationSec,
+                                contentHash = status.contentHash,
+                                fileSizeBytes = status.fileSizeBytes,
+                                isLiveReplay = true
+                            ).onSuccess {
+                                _toastMessage.value = appCtx.getString(R.string.live_replay_published_toast)
+                                retryFeed()
+                                refreshEarnDashboard()
+                            }.onFailure { err ->
+                                _toastMessage.value = err.localizedMessage
+                            }
+                        } else if (status is UploadStatus.Failed) {
+                            _toastMessage.value = status.message
+                        }
+                    }
+            } finally {
+                runCatching { replayFile.delete() }
+            }
+        }
+    }
+
+    suspend fun sendLiveGift(stream: LiveStream, gift: LiveGiftItem): Result<LiveGift> {
+        val sender = resolveCurrentProfile()
+            ?: return Result.failure(IllegalStateException("يرجى تسجيل الدخول أولاً"))
+        val pointUsd = adminSettings.value.pointValueUsd
+        val result = liveRepo.sendLiveGift(stream, sender, gift, pointUsd)
+        result.onSuccess {
+            refreshAccountingSync()
+        }.onFailure { err ->
+            _toastMessage.value = err.localizedMessage ?: "تعذر إرسال الهدية"
+        }
+        return result
+    }
+
     fun joinOrLeaveLiveViewer(streamId: String, delta: Long) {
         viewModelScope.launch {
             liveRepo.updateViewerCount(streamId, delta)
@@ -921,18 +1094,52 @@ class VyoraAppViewModel(
         }
     }
 
-    fun createSoundTrack(title: String, artist: String, audioUri: Uri?, durationSec: Long) {
+    fun createSoundTrack(
+        context: Context,
+        title: String,
+        artist: String,
+        audioUri: Uri?,
+        durationSec: Long,
+        onCreated: ((SoundTrack) -> Unit)? = null
+    ) {
         viewModelScope.launch {
+            val appCtx = context.applicationContext
             val url = if (audioUri != null) {
-                storageRepo.uploadMediaFile(currentUserId, "sounds", audioUri, "m4a").getOrElse {
+                storageRepo.uploadMediaFile(currentUserId, "sounds", audioUri, "mp3").getOrElse {
                     _toastMessage.value = it.localizedMessage
                     return@launch
                 }
             } else {
                 ""
             }
-            videoRepo.createSoundTrack(title, artist, url, durationSec, isLicensed = true)
-                .onSuccess { _toastMessage.value = "Sound added" }
+            val probedDur = if (audioUri != null) {
+                runCatching {
+                    val retriever = MediaMetadataRetriever()
+                    try {
+                        retriever.setDataSource(appCtx, audioUri)
+                        val ms = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+                        (ms / 1000L).coerceIn(1L, 300L)
+                    } finally {
+                        retriever.release()
+                    }
+                }.getOrDefault(durationSec)
+            } else durationSec
+
+            videoRepo.createSoundTrack(title, artist, url, probedDur, isLicensed = true)
+                .onSuccess { soundId ->
+                    _toastMessage.value = appCtx.getString(R.string.sound_added_toast)
+                    onCreated?.invoke(
+                        SoundTrack(
+                            id = soundId,
+                            title = title,
+                            artist = artist,
+                            audioUrl = url,
+                            durationSec = probedDur,
+                            isLicensed = true,
+                            creatorId = currentUserId
+                        )
+                    )
+                }
                 .onFailure { _toastMessage.value = it.localizedMessage }
         }
     }
@@ -1229,6 +1436,31 @@ class VyoraAppViewModel(
                 }
                 .onFailure { err ->
                     _toastMessage.value = err.localizedMessage ?: "Invalid Cloudinary configuration"
+                }
+        }
+    }
+
+    fun adminUpdateApkDownloadUrl(rawUrl: String) {
+        val trimmed = rawUrl.trim()
+        if (trimmed.isNotEmpty() && !trimmed.startsWith("https://")) {
+            _toastMessage.value = "رابط التحميل يجب أن يبدأ بـ https://"
+            return
+        }
+        viewModelScope.launch {
+            walletAdminRepo.updateApkDownloadUrl(trimmed)
+                .onSuccess {
+                    val workerUrl = adminSettings.value.r2SignerBaseUrl
+                    if (workerUrl.isNotBlank()) {
+                        storageRepo.syncWorkerApkDownloadUrl(workerUrl, trimmed)
+                    }
+                    _toastMessage.value = if (trimmed.isEmpty()) {
+                        "تمت استعادة رابط تحميل التطبيق الافتراضي"
+                    } else {
+                        "تم حفظ رابط تحميل التطبيق بنجاح"
+                    }
+                }
+                .onFailure { err ->
+                    _toastMessage.value = err.localizedMessage ?: "تعذر حفظ رابط التحميل"
                 }
         }
     }

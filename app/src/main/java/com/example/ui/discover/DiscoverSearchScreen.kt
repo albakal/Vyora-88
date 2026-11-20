@@ -295,6 +295,23 @@ fun DiscoverVideoTile(video: VideoPost, onClick: () -> Unit, modifier: Modifier 
                 .fillMaxSize()
                 .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.78f))))
         )
+        if (video.isLiveReplay) {
+            Surface(
+                shape = RoundedCornerShape(8.dp),
+                color = com.example.ui.theme.PulseMagenta.copy(alpha = 0.9f),
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(8.dp)
+            ) {
+                Text(
+                    text = vString(R.string.live_replay_badge),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Color.White,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                )
+            }
+        }
         Column(
             modifier = Modifier
                 .align(Alignment.BottomStart)

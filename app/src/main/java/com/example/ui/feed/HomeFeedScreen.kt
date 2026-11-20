@@ -474,7 +474,7 @@ private fun FeedTopTab(label: String, selected: Boolean, onClick: () -> Unit, ta
 
 @OptIn(UnstableApi::class)
 @Composable
-private fun VideoFeedItem(
+internal fun VideoFeedItem(
     video: VideoPost,
     playerPool: VyoraPlayerPool,
     isFocused: Boolean,
@@ -740,6 +740,20 @@ private fun VideoFeedItem(
                         Text(formatCompactCount(video.viewsCount), style = MaterialTheme.typography.labelSmall, color = Color.White)
                     }
                 }
+                if (video.isLiveReplay) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = PulseMagenta.copy(alpha = 0.85f)
+                    ) {
+                        Text(
+                            text = vString(R.string.live_replay_badge),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color.White,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                        )
+                    }
+                }
             }
 
             if (video.caption.isNotBlank()) {
@@ -793,7 +807,7 @@ private fun ActionRailItem(
 
 @kotlin.OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun CommentsBottomSheet(
+internal fun CommentsBottomSheet(
     video: VideoPost,
     viewModel: VyoraAppViewModel,
     onDismiss: () -> Unit
@@ -1039,7 +1053,7 @@ private fun CommentItemRow(
 
 @kotlin.OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun ShareAndDownloadBottomSheet(
+internal fun ShareAndDownloadBottomSheet(
     video: VideoPost,
     downloadProgress: Int?,
     onShareLink: () -> Unit,

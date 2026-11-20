@@ -131,6 +131,22 @@ test("Email spoofing test: unverified admin email is rejected on admin actions",
       storageBackend: "cloudinary",
       cloudinaryCloudName: "demo_vyora_cloud",
       cloudinaryUploadPreset: "vyora_unsigned",
+      apkDownloadUrl: "https://github.com/albakal/Vyora-88/releases/download/Vyora_APK/VYORA.apk",
+      updatedBy: "admin_1",
+      updatedAt: pastTimestamp(),
+    })
+  );
+  await assertFails(
+    realAdmin.collection("admin_settings").doc("global").set({
+      pointValueUsd: 0.01,
+      minWithdrawalUsd: 10.0,
+      rewardsEnabled: true,
+      maxVideoDurationSec: 180,
+      watchWheelEnabled: true,
+      watchWheelCycleSec: 30,
+      watchWheelPointsPerCycle: 5,
+      watchWheelDailyCapCycles: 60,
+      apkDownloadUrl: "http://insecure.example.com/VYORA.apk",
       updatedBy: "admin_1",
       updatedAt: pastTimestamp(),
     })
@@ -489,4 +505,188 @@ test("WebRTC live peer signaling enforces host and viewer-only access", async ()
     bob.collection("live_streams").doc("stream_webrtc_1").collection("peers").doc(BOB_UID).delete()
   );
 });
+
+test("Live replay video with isLiveReplay=true publishes cleanly and is visible to others", async () => {
+  const alice = dbFor(testEnv.authenticatedContext(ALICE_UID));
+  const bob = dbFor(testEnv.authenticatedContext(BOB_UID));
+
+  await assertSucceeds(
+    alice.collection("videos").doc("vid_live_replay_1").set({
+      userId: ALICE_UID,
+      creatorUsername: "alice",
+      creatorAvatarUrl: "",
+      videoUrl: "https://cdn.vyora.example/live_replay.mp4",
+      thumbnailUrl: "https://cdn.vyora.example/live_replay.jpg",
+      caption: "My Live Replay #live",
+      hashtags: ["live"],
+      soundId: "",
+      soundTitle: "Live Broadcast - alice",
+      durationSec: 42,
+      viewsCount: 0,
+      likesCount: 0,
+      commentsCount: 0,
+      sharesCount: 0,
+      bookmarksCount: 0,
+      status: "active",
+      contentHash: "hash_live_1",
+      fileSizeBytes: 204800,
+      isLiveReplay: true,
+      createdAt: pastTimestamp(),
+      updatedAt: pastTimestamp(),
+    })
+  );
+
+  await assertSucceeds(
+    bob.collection("videos").where("status", "==", "active").where("userId", "==", ALICE_UID).get()
+  );
+});
+
+test("Live stream paid gifts enforce atomic wallet debit, host credit, and block spoofing", async () => {
+  const firebaseCompat = require("/usr/local/lib/node_modules/@firebase/rules-unit-testing/node_modules/firebase/compat/app").default;
+  require("/usr/local/lib/node_modules/@firebase/rules-unit-testing/node_modules/firebase/compat/firestore");
+  const increment = (n) => firebaseCompat.firestore.FieldValue.increment(n);
+  const alice = dbFor(testEnv.authenticatedContext(ALICE_UID)); // host
+  const bob = dbFor(testEnv.authenticatedContext(BOB_UID));     // viewer/sender
+
+  await assertSucceeds(
+    alice.collection("wallets").doc(ALICE_UID).set({
+      userId: ALICE_UID,
+      points: 0,
+      balanceUsd: 0.0,
+      totalEarnedUsd: 0.0,
+      updatedAt: pastTimestamp(),
+    })
+  );
+
+  await assertSucceeds(
+    bob.collection("wallets").doc(BOB_UID).set({
+      userId: BOB_UID,
+      points: 200,
+      balanceUsd: 2.0,
+      totalEarnedUsd: 2.0,
+      updatedAt: pastTimestamp(),
+    })
+  );
+
+  await assertSucceeds(
+    alice.collection("live_streams").doc("stream_gift_1").set({
+      hostId: ALICE_UID,
+      hostUsername: "alice",
+      hostAvatarUrl: "",
+      channelName: "vyora_alice_gift",
+      title: "Gift Live",
+      isActive: true,
+      viewerCount: 2,
+      likesCount: 0,
+      giftsCount: 0,
+      giftsPointsTotal: 0,
+      startedAt: pastTimestamp(),
+    })
+  );
+
+  // Forging host wallet credit without matching gift doc must fail
+  await assertFails(
+    bob.collection("wallets").doc(ALICE_UID).update({
+      points: increment(100),
+      balanceUsd: increment(1.0),
+      totalEarnedUsd: increment(1.0),
+      lastGiftStreamId: "stream_gift_1",
+      lastGiftId: "fake_gift",
+      updatedAt: pastTimestamp(),
+    })
+  );
+
+  // Self-gift (host -> host) must fail
+  const selfBatch = alice.batch();
+  selfBatch.set(alice.collection("live_streams").doc("stream_gift_1").collection("gifts").doc("self_g1"), {
+    streamId: "stream_gift_1",
+    giftId: "rose",
+    giftName: "Rose",
+    giftEmoji: "🌹",
+    pointsCost: 10,
+    amountUsd: 0.10,
+    senderId: ALICE_UID,
+    senderUsername: "alice",
+    hostId: ALICE_UID,
+    createdAt: pastTimestamp(),
+  });
+  await assertFails(selfBatch.commit());
+
+  // Valid atomic paid gift from Bob -> Alice (50 pts / $0.50)
+  const giftId = "gift_valid_1";
+  const validBatch = bob.batch();
+  const streamRef = bob.collection("live_streams").doc("stream_gift_1");
+  const giftRef = streamRef.collection("gifts").doc(giftId);
+  const bobWalletRef = bob.collection("wallets").doc(BOB_UID);
+  const bobTxRef = bobWalletRef.collection("transactions").doc("tx_send_1");
+  const aliceWalletRef = bob.collection("wallets").doc(ALICE_UID);
+  const aliceTxRef = aliceWalletRef.collection("transactions").doc("tx_recv_1");
+
+  validBatch.set(giftRef, {
+    streamId: "stream_gift_1",
+    giftId: "mic",
+    giftName: "Golden Mic",
+    giftEmoji: "🎤",
+    pointsCost: 50,
+    amountUsd: 0.50,
+    senderId: BOB_UID,
+    senderUsername: "bob",
+    hostId: ALICE_UID,
+    createdAt: pastTimestamp(),
+  });
+  validBatch.update(bobWalletRef, {
+    points: 150,
+    balanceUsd: 1.50,
+    updatedAt: pastTimestamp(),
+  });
+  validBatch.set(bobTxRef, {
+    userId: BOB_UID,
+    type: "live_gift_sent",
+    pointsDelta: -50,
+    amountDelta: -0.50,
+    description: "Sent Golden Mic to @alice",
+    streamId: "stream_gift_1",
+    giftId,
+    status: "completed",
+    createdAt: pastTimestamp(),
+  });
+  validBatch.update(aliceWalletRef, {
+    points: increment(50),
+    balanceUsd: increment(0.50),
+    totalEarnedUsd: increment(0.50),
+    lastGiftStreamId: "stream_gift_1",
+    lastGiftId: giftId,
+    updatedAt: pastTimestamp(),
+  });
+  validBatch.set(aliceTxRef, {
+    userId: ALICE_UID,
+    type: "live_gift_received",
+    pointsDelta: 50,
+    amountDelta: 0.50,
+    description: "Gift Golden Mic from @bob",
+    streamId: "stream_gift_1",
+    giftId,
+    status: "completed",
+    createdAt: pastTimestamp(),
+  });
+  validBatch.update(streamRef, {
+    giftsCount: 1,
+    giftsPointsTotal: 50,
+  });
+
+  await assertSucceeds(validBatch.commit());
+
+  // Replaying same giftId to credit host again must fail
+  await assertFails(
+    bob.collection("wallets").doc(ALICE_UID).update({
+      points: increment(50),
+      balanceUsd: increment(0.50),
+      totalEarnedUsd: increment(0.50),
+      lastGiftStreamId: "stream_gift_1",
+      lastGiftId: giftId,
+      updatedAt: pastTimestamp(),
+    })
+  );
+});
+
 

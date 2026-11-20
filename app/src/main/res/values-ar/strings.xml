@@ -143,6 +143,7 @@
     <string name="share_apk_button">مشاركة APK</string>
     <string name="apk_saved_success">تم حفظ ملف APK (%1$s م.ب)</string>
     <string name="apk_export_failed">تعذر تصدير ملف APK</string>
+    <string name="profile_download_latest_apk">تنزيل أحدث إصدار من التطبيق (APK)</string>
 
     <!-- Wallet -->
     <string name="points_balance">النقاط</string>
@@ -185,15 +186,21 @@
     <string name="earn_completed_friends">الأصدقاء المكتملون</string>
     <string name="earn_my_daily_usage">نشاطك اليومي (توقيت مصر)</string>
     <string name="earn_invite_link_title">رابط الدعوة الخاص بك</string>
+    <string name="earn_your_code_label">كود الدعوة الفريد الخاص بك</string>
+    <string name="earn_copy_code">نسخ الكود</string>
+    <string name="earn_code_copied">تم نسخ كود الدعوة!</string>
     <string name="earn_copy_link">نسخ الرابط</string>
     <string name="earn_share_invite">مشاركة الدعوة</string>
-    <string name="earn_open_download_page">صفحة التحميل</string>
+    <string name="earn_open_download_page">تحميل أحدث إصدار (APK)</string>
+    <string name="earn_download_open_failed">تعذر فتح رابط التحميل على هذا الجهاز.</string>
     <string name="earn_link_copied">تم نسخ رابط الدعوة!</string>
-    <string name="earn_share_link_message">حمّل تطبيق VYORA وسجّل الدخول عبر رابط الدعوة الخاص بي ليتم ربطك تلقائياً: %1$s</string>
+    <string name="earn_share_link_message">حمّل تطبيق VYORA وسجّل الدخول باستخدام كود الدعوة الخاص بي (%1$s) ليتم ربطك تلقائياً:\nرابط الدعوة: %2$s\nرابط تحميل APK المباشر: %3$s</string>
     <string name="earn_auto_invite_ready">تم التقاط رابط الدعوة — سيتم تفعيله تلقائياً بعد تسجيل الدخول بجوجل.</string>
-    <string name="earn_auto_attribution_title">احتساب الدعوات تلقائياً</string>
-    <string name="earn_auto_link_hint">يتم ربط الصديق بحسابك تلقائياً بمجرد ضغطه على رابط الدعوة وفتح التطبيق.</string>
-    <string name="earn_redeemed_badge">تم ربط هذا الحساب تلقائياً عبر رابط الدعوة</string>
+    <string name="earn_auto_attribution_title">ربط الدعوات</string>
+    <string name="earn_auto_link_hint">يتم ربط الصديق بحسابك تلقائياً عبر رابط الدعوة، أو بإدخال كود الإحالة الفريد يدوياً.</string>
+    <string name="earn_manual_code_hint">أدخل كود دعوة صديقك أو الصق رابط الدعوة</string>
+    <string name="earn_apply_code_btn">تفعيل كود الدعوة</string>
+    <string name="earn_redeemed_badge">تم ربط هذا الحساب بكود الدعوة: %1$s</string>
     <string name="earn_friends_progress_title">متابعة الأصدقاء المدعوين (%1$d/%2$d)</string>
     <string name="earn_no_friends_yet">لم يسجل أي صديق عبر رابطك بعد. شارك رابط الدعوة للبدء!</string>
     <string name="earn_friend_days">الأيام المتتالية: %1$d من %2$d</string>
@@ -236,4 +243,48 @@
     <string name="cloudinary_save_button">حفظ وتفعيل Cloudinary</string>
     <string name="cloudinary_setup_hint">مجاني 100% بدون أي بطاقة بنكية (25 جيجا شهرياً، حتى 100 ميجا للفيديو). أنشئ Upload Preset من نوع Unsigned في إعدادات Cloudinary.</string>
     <string name="cloudinary_active_summary">يعمل عبر Cloudinary (%1$s) • خطة مجانية بدون بطاقة • جاهز لرفع وتشغيل الفيديوهات</string>
+
+    <!-- App Download URL Management -->
+    <string name="admin_apk_url_title">رابط تحميل التطبيق (APK)</string>
+    <string name="admin_apk_url_hint">يتحكم في رابط تحميل التطبيق المباشر في جميع أماكن التحميل والدعوات داخل التطبيق دون الحاجة لإصدار تحديث جديد.</string>
+    <string name="admin_apk_url_label">رابط تحميل APK المباشر (https://...)</string>
+    <string name="admin_apk_url_current">الرابط المفعّل حالياً: %1$s</string>
+    <string name="admin_apk_url_save">حفظ رابط التحميل</string>
+    <string name="admin_apk_url_reset">استعادة الافتراضي</string>
+    <string name="admin_apk_url_test">فتح الرابط</string>
+    <string name="admin_apk_url_invalid">رابط التحميل يجب أن يبدأ بـ https://</string>
+
+    <!-- Face Filters, Cloud Audio, Live Gifts & Replay -->
+    <string name="filters_title">فلاتر الوجه</string>
+    <string name="filter_category_all">الكل</string>
+    <string name="filter_category_beauty">تجميل</string>
+    <string name="filter_category_funny">مضحكة</string>
+    <string name="face_filter_hint">الفلتر النشط: %1$s</string>
+
+    <string name="live_send_gift">هدية</string>
+    <string name="live_gift_sheet_title">إرسال هدية للمذيع</string>
+    <string name="live_gift_balance">رصيدك الحالي: %1$d نقطة</string>
+    <string name="live_gift_received_banner">أرسل @%1$s هدية %2$s %3$s (%4$d نقطة)</string>
+    <string name="live_rec_badge">تسجيل</string>
+    <string name="live_saving_replay_toast">جاري حفظ البث المباشر ونشره على صفحتك والمنصة…</string>
+    <string name="live_replay_default_caption">إعادة البث المباشر</string>
+    <string name="live_replay_published_toast">تم حفظ البث المباشر ونشره على صفحتك والمنصة!</string>
+    <string name="live_replay_badge">بث محفوظ</string>
+    <string name="live_gifts_total_pts">%1$d هدية • %2$d نقطة</string>
+    <string name="live_host_self_gift_hint">يمكن للمشاهدين إرسال الهدايا المدفوعة لك هنا</string>
+    <string name="live_gift_insufficient_points">رصيد النقاط لا يكفي (المطلوب %1$d نقطة)</string>
+
+    <string name="audio_tab_cloud_free">مكتبة سحابية مجانية</string>
+    <string name="audio_tab_platform">أصوات المنصة</string>
+    <string name="audio_tab_upload_file">ملف صوتي</string>
+    <string name="audio_cloud_free_badge">مكتبة سحابية مجانية 100% • لا تتطلب بطاقة بنكية</string>
+    <string name="audio_search_hint">ابحث في المكتبة السحابية (بيانو، إيقاع، هادئ)…</string>
+    <string name="audio_pick_file_btn">اختيار ملف صوتي من الجهاز</string>
+    <string name="audio_file_selected">الملف المختار: %1$s</string>
+    <string name="audio_original_volume">الصوت الأصلي (%1$d%%)</string>
+    <string name="audio_music_volume">المقطع الصوتي المضاف (%1$d%%)</string>
+    <string name="sound_added_toast">تم رفع وإضافة المقطع الصوتي بنجاح!</string>
+    <string name="video_published_toast">تم نشر الفيديو على المنصة بنجاح!</string>
+    <string name="audio_no_results">لا توجد مقاطع صوتية مطابقة لبحثك في المكتبة.</string>
+    <string name="watch_user_videos_hint">اسحب للأعلى أو الأسفل لمشاهدة جميع فيديوهات المبدع</string>
 </resources>

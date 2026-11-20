@@ -132,6 +132,9 @@ dependencies {
   implementation(libs.play.services.appset)
   implementation(libs.play.integrity)
 
+  // On-device real-time face detection for funny & beautify face filters
+  implementation(libs.mlkit.face.detection)
+
   implementation(libs.kotlinx.coroutines.android)
   implementation(libs.kotlinx.coroutines.core)
   // implementation(libs.logging.interceptor)

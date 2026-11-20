@@ -191,7 +191,8 @@ class VideoRepository(
         soundTitle: String,
         durationSec: Long,
         contentHash: String = "",
-        fileSizeBytes: Long = 0L
+        fileSizeBytes: Long = 0L,
+        isLiveReplay: Boolean = false
     ): Result<String> = runCatching {
         val uid = requireUid()
         val videoId = UUID.randomUUID().toString().replace("-", "")
@@ -221,6 +222,7 @@ class VideoRepository(
             "status" to "active",
             "contentHash" to contentHash.take(128),
             "fileSizeBytes" to fileSizeBytes.coerceAtLeast(0L),
+            "isLiveReplay" to isLiveReplay,
             "createdAt" to FieldValue.serverTimestamp(),
             "updatedAt" to FieldValue.serverTimestamp()
         )
