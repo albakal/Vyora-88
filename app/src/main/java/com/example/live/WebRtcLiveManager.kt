@@ -97,12 +97,17 @@ class WebRtcLiveManager(
     @Volatile
     private var activeFilter: FaceFilterPreset = FaceFilterPreset.NONE
     @Volatile
+    private var faceTrackingEnabled: Boolean = false
+    @Volatile
     private var cachedFaces: List<NormalizedFaceLandmarks> = emptyList()
     @Volatile
     private var lastFaceDetectMs: Long = 0L
     private val faceDetectInFlight = AtomicBoolean(false)
     @Volatile
     private var liveRecorder: LiveBroadcastRecorder? = null
+
+    private val _detectedFaces = MutableStateFlow<List<NormalizedFaceLandmarks>>(emptyList())
+    val detectedFaces: StateFlow<List<NormalizedFaceLandmarks>> = _detectedFaces.asStateFlow()
 
     private val _filterPreset = MutableStateFlow(FaceFilterPreset.NONE)
     val filterPreset: StateFlow<FaceFilterPreset> = _filterPreset.asStateFlow()
@@ -172,8 +177,17 @@ class WebRtcLiveManager(
     fun setFilterPreset(preset: FaceFilterPreset) {
         activeFilter = preset
         _filterPreset.value = preset
-        if (preset == FaceFilterPreset.NONE) {
+        if (preset == FaceFilterPreset.NONE && !faceTrackingEnabled) {
             cachedFaces = emptyList()
+            _detectedFaces.value = emptyList()
+        }
+    }
+
+    fun setFaceTrackingEnabled(enabled: Boolean) {
+        faceTrackingEnabled = enabled
+        if (!enabled && activeFilter == FaceFilterPreset.NONE) {
+            cachedFaces = emptyList()
+            _detectedFaces.value = emptyList()
         }
     }
 
@@ -235,12 +249,24 @@ class WebRtcLiveManager(
                                             lastFaceDetectMs = now
                                             FaceFilterProcessor.detectFacesAsyncFromBitmap(rotatedBmp, mirrorX = false) { faces ->
                                                 cachedFaces = faces
+                                                _detectedFaces.value = faces
                                                 faceDetectInFlight.set(false)
                                             }
                                         }
                                     }
                                 )
                             } else {
+                                if (faceTrackingEnabled) {
+                                    val now = System.currentTimeMillis()
+                                    if (now - lastFaceDetectMs >= 160L && faceDetectInFlight.compareAndSet(false, true)) {
+                                        lastFaceDetectMs = now
+                                        FaceFilterProcessor.detectFacesFromWebRtcFrame(frame, mirrorX = true) { faces ->
+                                            cachedFaces = faces
+                                            _detectedFaces.value = faces
+                                            faceDetectInFlight.set(false)
+                                        }
+                                    }
+                                }
                                 frame
                             }
 

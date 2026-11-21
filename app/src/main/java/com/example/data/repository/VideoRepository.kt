@@ -4,6 +4,7 @@ import android.content.Context
 import com.example.R
 import com.example.data.model.HashtagItem
 import com.example.data.model.SoundTrack
+import com.example.data.model.TrendingSong
 import com.example.data.model.UserProfile
 import com.example.data.model.VideoComment
 import com.example.data.model.VideoPost
@@ -125,6 +126,84 @@ class VideoRepository(
                 FirestoreErrorHandler.handleFirestoreError(err as Exception, OperationType.LIST, "sounds", auth)
                 emit(emptyList())
             }
+
+    fun observeTrendingSongs(includeInactive: Boolean = false): Flow<List<TrendingSong>> {
+        val query = if (includeInactive) {
+            db.collection("trending_songs")
+        } else {
+            db.collection("trending_songs").whereEqualTo("isActive", true)
+        }
+        return query.snapshots()
+            .map { snap ->
+                snap.documents.mapNotNull { doc ->
+                    doc.toObject(TrendingSong::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                }.sortedWith(compareBy<TrendingSong> { it.trendRank }.thenByDescending { it.usesCount })
+            }
+            .catch { err ->
+                if (err is CancellationException) throw err
+                FirestoreErrorHandler.handleFirestoreError(err as Exception, OperationType.LIST, "trending_songs", auth)
+                emit(emptyList())
+            }
+    }
+
+    suspend fun saveTrendingSong(
+        songId: String = "",
+        title: String,
+        artist: String,
+        audioUrl: String,
+        coverUrl: String = "",
+        genre: String = "Trending",
+        durationSec: Long = 30L,
+        trendRank: Long = 1L,
+        isActive: Boolean = true,
+        isFeatured: Boolean = true
+    ): Result<String> = runCatching {
+        val adminUid = requireUid()
+        val cleanTitle = title.trim().take(150)
+        val cleanArtist = artist.trim().take(120)
+        val cleanUrl = audioUrl.trim().take(2000)
+        require(cleanTitle.isNotEmpty() && cleanArtist.isNotEmpty() && cleanUrl.isNotEmpty()) {
+            "Title, artist, and audio URL are required"
+        }
+        val docId = songId.trim().ifBlank { "trend_" + UUID.randomUUID().toString().replace("-", "").take(20) }
+        val ref = db.collection("trending_songs").document(docId)
+        val snap = runCatching { ref.get().await() }.getOrNull()
+        val payload = hashMapOf<String, Any>(
+            "title" to cleanTitle,
+            "artist" to cleanArtist,
+            "audioUrl" to cleanUrl,
+            "coverUrl" to coverUrl.trim().take(2000),
+            "genre" to genre.trim().ifBlank { "Trending" }.take(60),
+            "durationSec" to durationSec.coerceIn(1L, 600L),
+            "trendRank" to trendRank.coerceIn(1L, 10000L),
+            "usesCount" to (snap?.getLong("usesCount") ?: 0L).coerceAtLeast(0L),
+            "isActive" to isActive,
+            "isFeatured" to isFeatured,
+            "addedBy" to adminUid,
+            "updatedAt" to FieldValue.serverTimestamp()
+        )
+        if (snap == null || !snap.exists()) {
+            payload["createdAt"] = FieldValue.serverTimestamp()
+        } else {
+            val existingCreated = snap.getTimestamp("createdAt")
+            if (existingCreated != null) payload["createdAt"] = existingCreated
+            else payload["createdAt"] = FieldValue.serverTimestamp()
+        }
+        ref.set(payload).await()
+        docId
+    }.onFailure { err ->
+        if (err is CancellationException) throw err
+        FirestoreErrorHandler.handleFirestoreError(err as Exception, OperationType.WRITE, "trending_songs", auth)
+    }
+
+    suspend fun deleteTrendingSong(songId: String): Result<Unit> = runCatching {
+        requireUid()
+        db.collection("trending_songs").document(songId).delete().await()
+        Unit
+    }.onFailure { err ->
+        if (err is CancellationException) throw err
+        FirestoreErrorHandler.handleFirestoreError(err as Exception, OperationType.DELETE, "trending_songs/$songId", auth)
+    }
 
     fun observeHashtags(): Flow<List<HashtagItem>> =
         db.collection("hashtags")
@@ -261,12 +340,39 @@ class VideoRepository(
                     }
                 }.await()
             }
+            runCatching {
+                val trendRef = db.collection("trending_songs").document(soundId)
+                db.runTransaction { tx ->
+                    val tSnap = tx.get(trendRef)
+                    if (tSnap.exists() && tSnap.getBoolean("isActive") == true) {
+                        val uses = tSnap.getLong("usesCount") ?: 0L
+                        tx.update(
+                            trendRef,
+                            mapOf(
+                                "usesCount" to uses + 1L,
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        )
+                    }
+                }.await()
+            }
         }
 
         val verify = videoRef.get().await()
         require(verify.exists() && verify.getString("status") == "active") {
             "Video could not be verified on Firestore"
         }
+
+        val notifPreview = caption.trim().take(100).ifBlank {
+            if (isLiveReplay) "published a live replay" else "published a new video"
+        }
+        NotificationRepository.fanOutToFollowers(
+            db = db,
+            actor = creator,
+            type = "video",
+            targetId = videoId,
+            message = notifPreview
+        )
 
         videoId
     }.onFailure { err ->
@@ -576,7 +682,7 @@ class VideoRepository(
         message: String
     ) {
         runCatching {
-            val notifId = UUID.randomUUID().toString().replace("-", "")
+            val notifId = NotificationRepository.newNotificationId()
             db.collection("notifications").document(notifId).set(
                 mapOf(
                     "recipientId" to recipientId,

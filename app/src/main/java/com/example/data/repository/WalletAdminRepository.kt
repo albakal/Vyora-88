@@ -4,8 +4,12 @@ import android.content.Context
 import com.example.R
 import com.example.data.model.AdminRole
 import com.example.data.model.AdminSettings
+import com.example.data.model.AppRevenueEntry
+import com.example.data.model.GiftCatalogEntry
+import com.example.data.model.LiveGiftCatalog
 import com.example.data.model.LiveStream
 import com.example.data.model.ModerationReport
+import com.example.data.model.TopUpRequest
 import com.example.data.model.UserProfile
 import com.example.data.model.VideoPost
 import com.example.data.model.Wallet
@@ -273,6 +277,40 @@ class WalletAdminRepository(
         FirestoreErrorHandler.handleFirestoreError(err as Exception, OperationType.UPDATE, "reports/$reportId", auth)
     }
 
+    private fun buildSettingsMap(
+        settings: AdminSettings,
+        adminUid: String
+    ): Map<String, Any> = mapOf(
+        "pointValueUsd" to settings.pointValueUsd.coerceIn(0.0001, 1.0),
+        "usdToEgpRate" to settings.usdToEgpRate.coerceIn(1.0, 5000.0),
+        "minWithdrawalUsd" to settings.minWithdrawalUsd.coerceAtLeast(1.0),
+        "hostGiftSharePercent" to settings.hostGiftSharePercent.coerceIn(0L, 100L),
+        "rewardsEnabled" to settings.rewardsEnabled,
+        "maxVideoDurationSec" to settings.maxVideoDurationSec.coerceIn(15L, 300L),
+        "watchWheelEnabled" to settings.watchWheelEnabled,
+        "watchWheelCycleSec" to settings.watchWheelCycleSec.coerceIn(10L, 180L),
+        "watchWheelPointsPerCycle" to settings.watchWheelPointsPerCycle.coerceIn(1L, 500L),
+        "watchWheelDailyCapCycles" to settings.watchWheelDailyCapCycles.coerceIn(1L, 500L),
+        "r2SignerBaseUrl" to settings.r2SignerBaseUrl.trim().take(500),
+        "storageBackend" to settings.storageBackend.take(40),
+        "cloudinaryCloudName" to settings.cloudinaryCloudName.trim().take(120),
+        "cloudinaryUploadPreset" to settings.cloudinaryUploadPreset.trim().take(120),
+        "apkDownloadUrl" to settings.apkDownloadUrl.trim().take(500),
+        "vodafoneCashNumber" to settings.vodafoneCashNumber.trim().take(40),
+        "instaPayHandle" to settings.instaPayHandle.trim().take(120),
+        "instaPayPaymentLink" to settings.instaPayPaymentLink.trim().take(500),
+        "autoPaymentGatewayUrl" to settings.autoPaymentGatewayUrl.trim().take(500),
+        "updatedBy" to adminUid,
+        "updatedAt" to FieldValue.serverTimestamp()
+    )
+
+    private suspend fun getCurrentGlobalSettings(): AdminSettings {
+        val settingsRef = db.collection("admin_settings").document("global")
+        return runCatching {
+            settingsRef.get().await().toObject(AdminSettings::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+        }.getOrNull() ?: AdminSettings(id = "global")
+    }
+
     suspend fun saveAdminSettings(
         pointValueUsd: Double,
         minWithdrawalUsd: Double,
@@ -280,30 +318,57 @@ class WalletAdminRepository(
         maxVideoDurationSec: Long
     ): Result<Unit> = runCatching {
         val adminUid = requireUid()
-        val settingsRef = db.collection("admin_settings").document("global")
-        val current = runCatching {
-            settingsRef.get().await().toObject(AdminSettings::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-        }.getOrNull() ?: AdminSettings(id = "global")
+        val current = getCurrentGlobalSettings()
+        val updated = current.copy(
+            pointValueUsd = pointValueUsd.coerceIn(0.0001, 1.0),
+            minWithdrawalUsd = minWithdrawalUsd.coerceAtLeast(1.0),
+            rewardsEnabled = rewardsEnabled,
+            maxVideoDurationSec = maxVideoDurationSec.coerceIn(15L, 300L)
+        )
+        db.collection("admin_settings").document("global")
+            .set(buildSettingsMap(updated, adminUid)).await()
+        Unit
+    }.onFailure { err ->
+        if (err is CancellationException) throw err
+        FirestoreErrorHandler.handleFirestoreError(err as Exception, OperationType.WRITE, "admin_settings/global", auth)
+    }
 
-        settingsRef.set(
-            mapOf(
-                "pointValueUsd" to pointValueUsd.coerceAtLeast(0.0001),
-                "minWithdrawalUsd" to minWithdrawalUsd.coerceAtLeast(1.0),
-                "rewardsEnabled" to rewardsEnabled,
-                "maxVideoDurationSec" to maxVideoDurationSec.coerceIn(15L, 300L),
-                "watchWheelEnabled" to current.watchWheelEnabled,
-                "watchWheelCycleSec" to current.watchWheelCycleSec.coerceIn(10L, 180L),
-                "watchWheelPointsPerCycle" to current.watchWheelPointsPerCycle.coerceIn(1L, 500L),
-                "watchWheelDailyCapCycles" to current.watchWheelDailyCapCycles.coerceIn(1L, 500L),
-                "r2SignerBaseUrl" to current.r2SignerBaseUrl,
-                "storageBackend" to current.storageBackend,
-                "cloudinaryCloudName" to current.cloudinaryCloudName,
-                "cloudinaryUploadPreset" to current.cloudinaryUploadPreset,
-                "apkDownloadUrl" to current.apkDownloadUrl,
-                "updatedBy" to adminUid,
-                "updatedAt" to FieldValue.serverTimestamp()
-            )
-        ).await()
+    suspend fun saveEconomyAndPaymentSettings(
+        pointValueUsd: Double,
+        usdToEgpRate: Double,
+        minWithdrawalUsd: Double,
+        hostGiftSharePercent: Long,
+        rewardsEnabled: Boolean,
+        maxVideoDurationSec: Long,
+        vodafoneCashNumber: String,
+        instaPayHandle: String,
+        instaPayPaymentLink: String,
+        autoPaymentGatewayUrl: String
+    ): Result<Unit> = runCatching {
+        val adminUid = requireUid()
+        val cleanInstaLink = instaPayPaymentLink.trim().take(500)
+        val cleanAutoUrl = autoPaymentGatewayUrl.trim().take(500)
+        require(cleanInstaLink.isEmpty() || cleanInstaLink.startsWith("https://")) {
+            "InstaPay link must start with https://"
+        }
+        require(cleanAutoUrl.isEmpty() || cleanAutoUrl.startsWith("https://")) {
+            "Automated payment gateway URL must start with https://"
+        }
+        val current = getCurrentGlobalSettings()
+        val updated = current.copy(
+            pointValueUsd = pointValueUsd.coerceIn(0.0001, 1.0),
+            usdToEgpRate = usdToEgpRate.coerceIn(1.0, 5000.0),
+            minWithdrawalUsd = minWithdrawalUsd.coerceAtLeast(1.0),
+            hostGiftSharePercent = hostGiftSharePercent.coerceIn(0L, 100L),
+            rewardsEnabled = rewardsEnabled,
+            maxVideoDurationSec = maxVideoDurationSec.coerceIn(15L, 300L),
+            vodafoneCashNumber = vodafoneCashNumber.trim().take(40),
+            instaPayHandle = instaPayHandle.trim().take(120),
+            instaPayPaymentLink = cleanInstaLink,
+            autoPaymentGatewayUrl = cleanAutoUrl
+        )
+        db.collection("admin_settings").document("global")
+            .set(buildSettingsMap(updated, adminUid)).await()
         Unit
     }.onFailure { err ->
         if (err is CancellationException) throw err
@@ -317,30 +382,15 @@ class WalletAdminRepository(
         dailyCapCycles: Long
     ): Result<Unit> = runCatching {
         val adminUid = requireUid()
-        val settingsRef = db.collection("admin_settings").document("global")
-        val current = runCatching {
-            settingsRef.get().await().toObject(AdminSettings::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-        }.getOrNull() ?: AdminSettings(id = "global")
-
-        settingsRef.set(
-            mapOf(
-                "pointValueUsd" to current.pointValueUsd.coerceAtLeast(0.0001),
-                "minWithdrawalUsd" to current.minWithdrawalUsd.coerceAtLeast(1.0),
-                "rewardsEnabled" to current.rewardsEnabled,
-                "maxVideoDurationSec" to current.maxVideoDurationSec.coerceIn(15L, 300L),
-                "watchWheelEnabled" to enabled,
-                "watchWheelCycleSec" to cycleSec.coerceIn(10L, 180L),
-                "watchWheelPointsPerCycle" to pointsPerCycle.coerceIn(1L, 500L),
-                "watchWheelDailyCapCycles" to dailyCapCycles.coerceIn(1L, 500L),
-                "r2SignerBaseUrl" to current.r2SignerBaseUrl,
-                "storageBackend" to current.storageBackend,
-                "cloudinaryCloudName" to current.cloudinaryCloudName,
-                "cloudinaryUploadPreset" to current.cloudinaryUploadPreset,
-                "apkDownloadUrl" to current.apkDownloadUrl,
-                "updatedBy" to adminUid,
-                "updatedAt" to FieldValue.serverTimestamp()
-            )
-        ).await()
+        val current = getCurrentGlobalSettings()
+        val updated = current.copy(
+            watchWheelEnabled = enabled,
+            watchWheelCycleSec = cycleSec.coerceIn(10L, 180L),
+            watchWheelPointsPerCycle = pointsPerCycle.coerceIn(1L, 500L),
+            watchWheelDailyCapCycles = dailyCapCycles.coerceIn(1L, 500L)
+        )
+        db.collection("admin_settings").document("global")
+            .set(buildSettingsMap(updated, adminUid)).await()
         Unit
     }.onFailure { err ->
         if (err is CancellationException) throw err
@@ -353,30 +403,13 @@ class WalletAdminRepository(
         require(normalized.isEmpty() || normalized.startsWith("https://")) {
             "Signer Worker URL must start with https://"
         }
-        val settingsRef = db.collection("admin_settings").document("global")
-        val current = runCatching {
-            settingsRef.get().await().toObject(AdminSettings::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-        }.getOrNull() ?: AdminSettings(id = "global")
-
-        settingsRef.set(
-            mapOf(
-                "pointValueUsd" to current.pointValueUsd.coerceAtLeast(0.0001),
-                "minWithdrawalUsd" to current.minWithdrawalUsd.coerceAtLeast(1.0),
-                "rewardsEnabled" to current.rewardsEnabled,
-                "maxVideoDurationSec" to current.maxVideoDurationSec.coerceIn(15L, 300L),
-                "watchWheelEnabled" to current.watchWheelEnabled,
-                "watchWheelCycleSec" to current.watchWheelCycleSec.coerceIn(10L, 180L),
-                "watchWheelPointsPerCycle" to current.watchWheelPointsPerCycle.coerceIn(1L, 500L),
-                "watchWheelDailyCapCycles" to current.watchWheelDailyCapCycles.coerceIn(1L, 500L),
-                "r2SignerBaseUrl" to normalized,
-                "storageBackend" to if (normalized.isNotBlank()) "worker_s3" else current.storageBackend,
-                "cloudinaryCloudName" to current.cloudinaryCloudName,
-                "cloudinaryUploadPreset" to current.cloudinaryUploadPreset,
-                "apkDownloadUrl" to current.apkDownloadUrl,
-                "updatedBy" to adminUid,
-                "updatedAt" to FieldValue.serverTimestamp()
-            )
-        ).await()
+        val current = getCurrentGlobalSettings()
+        val updated = current.copy(
+            r2SignerBaseUrl = normalized,
+            storageBackend = if (normalized.isNotBlank()) "worker_s3" else current.storageBackend
+        )
+        db.collection("admin_settings").document("global")
+            .set(buildSettingsMap(updated, adminUid)).await()
         Unit
     }.onFailure { err ->
         if (err is CancellationException) throw err
@@ -399,31 +432,14 @@ class WalletAdminRepository(
         require(cleanCloud.isNotEmpty() && cleanPreset.isNotEmpty()) {
             "Enter both Cloudinary Cloud Name and Unsigned Upload Preset"
         }
-
-        val settingsRef = db.collection("admin_settings").document("global")
-        val current = runCatching {
-            settingsRef.get().await().toObject(AdminSettings::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-        }.getOrNull() ?: AdminSettings(id = "global")
-
-        settingsRef.set(
-            mapOf(
-                "pointValueUsd" to current.pointValueUsd.coerceAtLeast(0.0001),
-                "minWithdrawalUsd" to current.minWithdrawalUsd.coerceAtLeast(1.0),
-                "rewardsEnabled" to current.rewardsEnabled,
-                "maxVideoDurationSec" to current.maxVideoDurationSec.coerceIn(15L, 300L),
-                "watchWheelEnabled" to current.watchWheelEnabled,
-                "watchWheelCycleSec" to current.watchWheelCycleSec.coerceIn(10L, 180L),
-                "watchWheelPointsPerCycle" to current.watchWheelPointsPerCycle.coerceIn(1L, 500L),
-                "watchWheelDailyCapCycles" to current.watchWheelDailyCapCycles.coerceIn(1L, 500L),
-                "r2SignerBaseUrl" to current.r2SignerBaseUrl,
-                "storageBackend" to "cloudinary",
-                "cloudinaryCloudName" to cleanCloud,
-                "cloudinaryUploadPreset" to cleanPreset,
-                "apkDownloadUrl" to current.apkDownloadUrl,
-                "updatedBy" to adminUid,
-                "updatedAt" to FieldValue.serverTimestamp()
-            )
-        ).await()
+        val current = getCurrentGlobalSettings()
+        val updated = current.copy(
+            storageBackend = "cloudinary",
+            cloudinaryCloudName = cleanCloud,
+            cloudinaryUploadPreset = cleanPreset
+        )
+        db.collection("admin_settings").document("global")
+            .set(buildSettingsMap(updated, adminUid)).await()
         Unit
     }.onFailure { err ->
         if (err is CancellationException) throw err
@@ -436,26 +452,62 @@ class WalletAdminRepository(
         require(normalized.isEmpty() || normalized.startsWith("https://")) {
             "APK download URL must start with https://"
         }
-        val settingsRef = db.collection("admin_settings").document("global")
-        val current = runCatching {
-            settingsRef.get().await().toObject(AdminSettings::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-        }.getOrNull() ?: AdminSettings(id = "global")
+        val current = getCurrentGlobalSettings()
+        val updated = current.copy(apkDownloadUrl = normalized)
+        db.collection("admin_settings").document("global")
+            .set(buildSettingsMap(updated, adminUid)).await()
+        Unit
+    }.onFailure { err ->
+        if (err is CancellationException) throw err
+        FirestoreErrorHandler.handleFirestoreError(err as Exception, OperationType.WRITE, "admin_settings/global", auth)
+    }
 
-        settingsRef.set(
+    fun observeGiftCatalog(includeInactive: Boolean = false): Flow<List<GiftCatalogEntry>> {
+        val query = if (includeInactive) {
+            db.collection("gift_catalog")
+        } else {
+            db.collection("gift_catalog").whereEqualTo("isActive", true)
+        }
+        return query.snapshots()
+            .map { snap ->
+                snap.documents.mapNotNull { doc ->
+                    doc.toObject(GiftCatalogEntry::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                }.sortedWith(compareBy<GiftCatalogEntry> { it.sortOrder }.thenBy { it.pointsCost })
+            }
+            .catch { err ->
+                if (err is CancellationException) throw err
+                FirestoreErrorHandler.handleFirestoreError(err as Exception, OperationType.LIST, "gift_catalog", auth)
+                emit(emptyList())
+            }
+    }
+
+    suspend fun saveGiftCatalogEntry(
+        giftId: String,
+        nameAr: String,
+        nameEn: String,
+        emoji: String,
+        pointsCost: Long,
+        accentHex: Long = 0xFFEC4899L,
+        sortOrder: Long = 1L,
+        isActive: Boolean = true
+    ): Result<Unit> = runCatching {
+        val adminUid = requireUid()
+        val cleanId = giftId.trim().lowercase().replace(Regex("[^a-z0-9_]"), "_")
+            .ifBlank { "gift_" + UUID.randomUUID().toString().replace("-", "").take(10) }
+        val cleanAr = nameAr.trim().take(80)
+        val cleanEn = nameEn.trim().ifBlank { cleanAr }.take(80)
+        require(cleanAr.isNotEmpty() && emoji.trim().isNotEmpty()) {
+            "Gift name and emoji are required"
+        }
+        db.collection("gift_catalog").document(cleanId).set(
             mapOf(
-                "pointValueUsd" to current.pointValueUsd.coerceAtLeast(0.0001),
-                "minWithdrawalUsd" to current.minWithdrawalUsd.coerceAtLeast(1.0),
-                "rewardsEnabled" to current.rewardsEnabled,
-                "maxVideoDurationSec" to current.maxVideoDurationSec.coerceIn(15L, 300L),
-                "watchWheelEnabled" to current.watchWheelEnabled,
-                "watchWheelCycleSec" to current.watchWheelCycleSec.coerceIn(10L, 180L),
-                "watchWheelPointsPerCycle" to current.watchWheelPointsPerCycle.coerceIn(1L, 500L),
-                "watchWheelDailyCapCycles" to current.watchWheelDailyCapCycles.coerceIn(1L, 500L),
-                "r2SignerBaseUrl" to current.r2SignerBaseUrl,
-                "storageBackend" to current.storageBackend,
-                "cloudinaryCloudName" to current.cloudinaryCloudName,
-                "cloudinaryUploadPreset" to current.cloudinaryUploadPreset,
-                "apkDownloadUrl" to normalized,
+                "nameAr" to cleanAr,
+                "nameEn" to cleanEn,
+                "emoji" to emoji.trim().take(20),
+                "pointsCost" to pointsCost.coerceIn(1L, 100000L),
+                "accentHex" to accentHex,
+                "sortOrder" to sortOrder.coerceIn(0L, 10000L),
+                "isActive" to isActive,
                 "updatedBy" to adminUid,
                 "updatedAt" to FieldValue.serverTimestamp()
             )
@@ -463,8 +515,205 @@ class WalletAdminRepository(
         Unit
     }.onFailure { err ->
         if (err is CancellationException) throw err
-        FirestoreErrorHandler.handleFirestoreError(err as Exception, OperationType.WRITE, "admin_settings/global", auth)
+        FirestoreErrorHandler.handleFirestoreError(err as Exception, OperationType.WRITE, "gift_catalog/$giftId", auth)
     }
+
+    suspend fun deleteGiftCatalogEntry(giftId: String): Result<Unit> = runCatching {
+        requireUid()
+        db.collection("gift_catalog").document(giftId).delete().await()
+        Unit
+    }.onFailure { err ->
+        if (err is CancellationException) throw err
+        FirestoreErrorHandler.handleFirestoreError(err as Exception, OperationType.DELETE, "gift_catalog/$giftId", auth)
+    }
+
+    suspend fun seedDefaultGiftCatalog(): Result<Unit> = runCatching {
+        val adminUid = requireUid()
+        for (item in LiveGiftCatalog.items) {
+            db.collection("gift_catalog").document(item.id).set(
+                mapOf(
+                    "nameAr" to item.nameAr,
+                    "nameEn" to item.nameEn,
+                    "emoji" to item.emoji,
+                    "pointsCost" to item.pointsCost,
+                    "accentHex" to item.accentHex,
+                    "sortOrder" to item.sortOrder,
+                    "isActive" to true,
+                    "updatedBy" to adminUid,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+        }
+        Unit
+    }
+
+    fun observeMyTopUpRequests(userId: String): Flow<List<TopUpRequest>> =
+        db.collection("topup_requests")
+            .whereEqualTo("userId", userId)
+            .snapshots()
+            .map { snap ->
+                snap.documents.mapNotNull { doc ->
+                    doc.toObject(TopUpRequest::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                }.sortedByDescending { it.createdAt ?: Timestamp(0, 0) }
+            }
+            .catch { err ->
+                if (err is CancellationException) throw err
+                FirestoreErrorHandler.handleFirestoreError(err as Exception, OperationType.LIST, "topup_requests", auth)
+                emit(emptyList())
+            }
+
+    fun observeTopUpRequestsAdmin(): Flow<List<TopUpRequest>> =
+        db.collection("topup_requests")
+            .limit(100)
+            .snapshots()
+            .map { snap ->
+                snap.documents.mapNotNull { doc ->
+                    doc.toObject(TopUpRequest::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                }.sortedByDescending { it.createdAt ?: Timestamp(0, 0) }
+            }
+            .catch { err ->
+                if (err is CancellationException) throw err
+                FirestoreErrorHandler.handleFirestoreError(err as Exception, OperationType.LIST, "topup_requests", auth)
+                emit(emptyList())
+            }
+
+    suspend fun submitTopUpRequest(
+        username: String,
+        method: String,
+        amountEgp: Double,
+        amountUsd: Double,
+        pointsRequested: Long,
+        senderReference: String
+    ): Result<String> = runCatching {
+        val uid = requireUid()
+        val safeMethod = if (method in listOf("vodafone_cash", "instapay", "auto_gateway")) method else "vodafone_cash"
+        val cleanRef = senderReference.trim().take(150)
+        require(amountEgp > 0.0 && amountUsd > 0.0 && pointsRequested >= 1L) {
+            "Enter a valid top-up amount"
+        }
+        require(cleanRef.isNotEmpty()) {
+            "Enter transfer reference or sender number"
+        }
+        val reqId = UUID.randomUUID().toString().replace("-", "")
+        db.collection("topup_requests").document(reqId).set(
+            mapOf(
+                "userId" to uid,
+                "username" to username.trim().take(60),
+                "method" to safeMethod,
+                "amountEgp" to Math.round(amountEgp * 100.0) / 100.0,
+                "amountUsd" to Math.round(amountUsd * 100.0) / 100.0,
+                "pointsRequested" to pointsRequested.coerceIn(1L, 10_000_000L),
+                "senderReference" to cleanRef,
+                "status" to "pending",
+                "reviewedBy" to "",
+                "reviewNote" to "",
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+        ).await()
+        reqId
+    }.onFailure { err ->
+        if (err is CancellationException) throw err
+        FirestoreErrorHandler.handleFirestoreError(err as Exception, OperationType.CREATE, "topup_requests", auth)
+    }
+
+    suspend fun adminReviewTopUpRequest(
+        requestId: String,
+        approve: Boolean,
+        note: String = ""
+    ): Result<Unit> = runCatching {
+        val adminUid = requireUid()
+        val reqRef = db.collection("topup_requests").document(requestId)
+        val reqSnap = reqRef.get().await()
+        val reqObj = reqSnap.toObject(TopUpRequest::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+            ?: throw IllegalStateException("Top-up request not found")
+        require(reqObj.status == "pending") { "Top-up request already processed" }
+
+        val targetUid = reqObj.userId
+        val walletRef = db.collection("wallets").document(targetUid)
+        val txRef = walletRef.collection("transactions").document("topup_$requestId")
+        val nextStatus = if (approve) "approved" else "rejected"
+
+        db.runTransaction { tx ->
+            val freshReq = tx.get(reqRef)
+            require(freshReq.exists() && freshReq.getString("status") == "pending") {
+                "Top-up request already processed"
+            }
+            val walletSnap = if (approve) tx.get(walletRef) else null
+
+            tx.update(
+                reqRef,
+                mapOf(
+                    "status" to nextStatus,
+                    "reviewedBy" to adminUid,
+                    "reviewNote" to note.trim().take(300),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            )
+
+            if (approve) {
+                val curPts = (walletSnap?.getLong("points") ?: 0L).coerceAtLeast(0L)
+                val curUsd = (walletSnap?.getDouble("balanceUsd") ?: 0.0).coerceAtLeast(0.0)
+                val curTotalEarned = (walletSnap?.getDouble("totalEarnedUsd") ?: 0.0).coerceAtLeast(0.0)
+                val newPts = curPts + reqObj.pointsRequested
+                val newUsd = Math.round((curUsd + reqObj.amountUsd) * 10000.0) / 10000.0
+
+                if (walletSnap != null && walletSnap.exists()) {
+                    tx.update(
+                        walletRef,
+                        mapOf(
+                            "points" to newPts,
+                            "balanceUsd" to newUsd,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                } else {
+                    tx.set(
+                        walletRef,
+                        mapOf(
+                            "userId" to targetUid,
+                            "points" to newPts,
+                            "balanceUsd" to newUsd,
+                            "totalEarnedUsd" to curTotalEarned,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                }
+
+                tx.set(
+                    txRef,
+                    mapOf(
+                        "userId" to targetUid,
+                        "type" to "wallet_topup",
+                        "pointsDelta" to reqObj.pointsRequested,
+                        "amountDelta" to reqObj.amountUsd,
+                        "description" to "شحن المحفظة (${reqObj.method}) • ${reqObj.amountEgp} EGP".take(300),
+                        "status" to "completed",
+                        "createdAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            }
+        }.await()
+        Unit
+    }.onFailure { err ->
+        if (err is CancellationException) throw err
+        FirestoreErrorHandler.handleFirestoreError(err as Exception, OperationType.WRITE, "topup_requests/$requestId", auth)
+    }
+
+    fun observeAppRevenueAdmin(): Flow<List<AppRevenueEntry>> =
+        db.collection("app_revenue")
+            .limit(100)
+            .snapshots()
+            .map { snap ->
+                snap.documents.mapNotNull { doc ->
+                    doc.toObject(AppRevenueEntry::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                }.sortedByDescending { it.createdAt ?: Timestamp(0, 0) }
+            }
+            .catch { err ->
+                if (err is CancellationException) throw err
+                FirestoreErrorHandler.handleFirestoreError(err as Exception, OperationType.LIST, "app_revenue", auth)
+                emit(emptyList())
+            }
 
     suspend fun assignAdminRole(targetUid: String, email: String, role: String): Result<Unit> = runCatching {
         val adminUid = requireUid()

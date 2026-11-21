@@ -582,6 +582,33 @@ object FaceFilterProcessor {
         }
     }
 
+    fun detectFacesFromWebRtcFrame(
+        frame: VideoFrame,
+        mirrorX: Boolean = false,
+        onFaces: (List<NormalizedFaceLandmarks>) -> Unit
+    ) {
+        val i420 = frame.buffer.toI420() ?: return
+        try {
+            val rawBitmap = i420ToBitmap(i420)
+            val rotatedBitmap = if (frame.rotation != 0) {
+                val m = Matrix().apply { postRotate(frame.rotation.toFloat()) }
+                Bitmap.createBitmap(rawBitmap, 0, 0, rawBitmap.width, rawBitmap.height, m, true).also {
+                    rawBitmap.recycle()
+                }
+            } else {
+                rawBitmap
+            }
+            detectFacesAsyncFromBitmap(rotatedBitmap, mirrorX = mirrorX) { faces ->
+                rotatedBitmap.recycle()
+                onFaces(faces)
+            }
+        } catch (_: Exception) {
+            onFaces(emptyList())
+        } finally {
+            i420.release()
+        }
+    }
+
     private fun i420ToBitmap(buffer: VideoFrame.I420Buffer): Bitmap {
         val width = buffer.width
         val height = buffer.height

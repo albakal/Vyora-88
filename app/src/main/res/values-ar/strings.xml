@@ -168,6 +168,7 @@
     <string name="dismiss">تجاهل</string>
     <string name="remove_content">حذف الفيديو</string>
     <string name="admin_earn_tab">اربح معنا</string>
+    <string name="admin_gifts_trends_tab">الهدايا والترند</string>
 
     <!-- Earn With Us Program -->
     <string name="earn_program_title">اربح معنا – برنامج المكافآت</string>
@@ -287,4 +288,86 @@
     <string name="video_published_toast">تم نشر الفيديو على المنصة بنجاح!</string>
     <string name="audio_no_results">لا توجد مقاطع صوتية مطابقة لبحثك في المكتبة.</string>
     <string name="watch_user_videos_hint">اسحب للأعلى أو الأسفل لمشاهدة جميع فيديوهات المبدع</string>
+
+    <!-- Cloud Trending Songs Library -->
+    <string name="trending_songs_title">مكتبة الأغاني والترندات</string>
+    <string name="trending_songs_tab">أغاني الترند</string>
+    <string name="trending_songs_badge">مكتبة سحابية متجددة تلقائياً لأحدث أغاني الترند بدون تحديث التطبيق</string>
+    <string name="trending_rank_label">#%1$d</string>
+
+    <!-- Wallet Top-Up (Vodafone Cash & InstaPay), Non-Negative Balance & Revenue Split -->
+    <string name="wallet_topup_title">شحن رصيد المحفظة</string>
+    <string name="wallet_topup_subtitle">اشحن محفظتك عبر فودافون كاش أو InstaPay لإرسال الهدايا في البث المباشر بدون رسوم.</string>
+    <string name="wallet_topup_method_vfc">فودافون كاش</string>
+    <string name="wallet_topup_method_instapay">InstaPay</string>
+    <string name="wallet_topup_method_auto">رابط دفع تلقائي</string>
+    <string name="wallet_topup_amount_egp_label">قيمة الشحن (بالجنيه المصري EGP)</string>
+    <string name="wallet_topup_reference_label">رقم المحوّل / حساب InstaPay / رقم العملية</string>
+    <string name="wallet_topup_converted">يعادل $%1$.2f دولار (%2$d نقطة)</string>
+    <string name="wallet_topup_submit">إرسال طلب شحن الرصيد</string>
+    <string name="wallet_topup_submitted">تم إرسال طلب الشحن وجارٍ المراجعة لإضافة الرصيد لمحفظتك!</string>
+    <string name="wallet_topup_transfer_to">حوّل المبلغ إلى:</string>
+    <string name="wallet_topup_copy">نسخ</string>
+    <string name="wallet_topup_copied">تم النسخ بنجاح</string>
+    <string name="wallet_topup_open_link">ادفع أونلاين تلقائياً (بدون رسوم)</string>
+    <string name="wallet_topup_my_requests">طلبات الشحن السابقة</string>
+    <string name="wallet_topup_no_config">لم يقم المدير بتحديد بيانات التحويل حتى الآن.</string>
+    <string name="live_gift_redirect_topup">رصيدك غير كافٍ لإرسال %1$s (%2$d نقطة). جاري تحويلك لشحن المحفظة…</string>
+    <string name="live_gift_topup_cta">شحن المحفظة</string>
+    <string name="live_gift_split_info">نسبة صاحب البث %1$d%% • نسبة التطبيق %2$d%%</string>
+
+    <!-- Admin Economy, Revenue, Gift & Trending Managers -->
+    <string name="admin_economy_title">إعدادات الأسعار والنسب وبوابات الشحن</string>
+    <string name="admin_usd_egp_rate">سعر الدولار مقابل الجنيه (EGP)</string>
+    <string name="admin_host_share_percent">تقسيم هدايا البث (%1$d%% للمذيع / %2$d%% للتطبيق)</string>
+    <string name="admin_vfc_number">رقم فودافون كاش للاستلام</string>
+    <string name="admin_instapay_handle">عنوان InstaPay (Handle)</string>
+    <string name="admin_instapay_link">رابط دفع InstaPay المباشر (https://...)</string>
+    <string name="admin_auto_gateway_url">رابط الدفع الإلكتروني التلقائي المجاني (https://...)</string>
+    <string name="admin_topups_section">مراجعة طلبات شحن المحفظة</string>
+    <string name="admin_gifts_section">إدارة أسعار وكتالوج الهدايا</string>
+    <string name="admin_trends_section">إدارة مكتبة أغاني الترند السحابية</string>
+    <string name="admin_revenue_section">أرباح التطبيق من الهدايا (%1$d%%)</string>
+    <string name="admin_revenue_total">إجمالي أرباح التطبيق: %1$d نقطة ($%2$.2f)</string>
+    <string name="admin_seed_gifts">استعادة الهدايا الافتراضية</string>
+    <string name="admin_add_update_gift">إضافة / تعديل الهدية</string>
+    <string name="admin_add_update_song">نشر أغنية في الترند</string>
+
+    <!-- Current Updated APK Export -->
+    <string name="export_current_apk_btn">حفظ / مشاركة نسخة APK الحالية (بالتعديلات)</string>
+    <string name="export_current_apk_success">تم استخراج %1$s — جاهز للمشاركة أو الحفظ</string>
+    <string name="export_current_apk_failed">تعذر استخراج نسخة APK الحالية: %1$s</string>
+
+    <!-- Phone Notifications & Permission Prompt -->
+    <string name="notif_permission_title">تفعيل إشعارات الهاتف</string>
+    <string name="notif_permission_body">احصل على إشعارات فورية على هاتفك عند قيام من تتابعهم بنشر فيديو جديد أو بدء بث مباشر أو إرسال رسالة لك.</string>
+    <string name="notif_permission_settings_body">إذن الإشعارات معطّل حالياً من إعدادات الهاتف. افتح إعدادات إشعارات التطبيق لتفعيله.</string>
+    <string name="notif_permission_allow">السماح بالإشعارات</string>
+    <string name="notif_permission_open_settings">فتح الإعدادات</string>
+    <string name="notif_permission_later">لاحقاً</string>
+    <string name="notif_banner_subtitle">فعّل الإشعارات لتصلك تنبيهات الفيديوهات والبث المباشر والرسائل فوراً.</string>
+    <string name="notifications_empty_subtitle">ستظهر هنا إشعارات فيديوهات من تتابعهم والبث المباشر والرسائل والإعجابات.</string>
+    <string name="notif_push_video_title">%1$s نشر فيديو جديد 🎬</string>
+    <string name="notif_push_video_body">اضغط لمشاهدة الفيديو الجديد الآن.</string>
+    <string name="notif_push_live_title">🔴 %1$s بدأ بثاً مباشراً الآن!</string>
+    <string name="notif_push_live_body">اضغط للدخول إلى البث المباشر.</string>
+    <string name="notif_push_message_title">💬 رسالة جديدة من %1$s</string>
+    <string name="notif_push_follow_title">👤 %1$s</string>
+
+    <!-- Interactive Games & Host Kick / Recording Fix -->
+    <string name="games_bar_title">ألعاب تفاعلية أثناء التصوير والبث</string>
+    <string name="game_head_tracking_on">تحكم بحركة الرأس</string>
+    <string name="game_drag_to_play">اسحب للتحريك</string>
+    <string name="game_final_score">النتيجة: %1$d نقطة</string>
+    <string name="game_play_again">العب مجدداً</string>
+    <string name="game_wheel_hint">اضغط SPIN لاختيار تحدي تفاعلي!</string>
+    <string name="live_kick_viewer_cd">طرد المشاهد من البث</string>
+    <string name="live_kick_confirm_title">طرد مشاهد من البث؟</string>
+    <string name="live_kick_confirm_body">هل تريد طرد @%1$s ومنعه من العودة إلى هذا البث المباشر؟</string>
+    <string name="live_kick_confirm_action">تأكيد الطرد</string>
+    <string name="live_kick_success">تم طرد @%1$s من البث</string>
+    <string name="live_kick_failed">تعذر طرد المشاهد</string>
+    <string name="live_you_were_kicked">تم إخراجك من هذا البث المباشر بواسطة المذيع.</string>
+    <string name="recording_flip_blocked">أوقف التسجيل أولاً قبل تبديل الكاميرا</string>
+    <string name="recording_start_error">تعذر بدء التسجيل، يرجى المحاولة مرة أخرى.</string>
 </resources>

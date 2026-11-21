@@ -10,19 +10,24 @@ import com.example.R
 import com.example.data.model.AdminRole
 import com.example.data.model.AdminSettings
 import com.example.data.model.AppNotification
+import com.example.data.model.AppRevenueEntry
 import com.example.data.model.ChatMessage
 import com.example.data.model.Conversation
 import com.example.data.model.EarnAdminOverview
 import com.example.data.model.EarnDashboardState
 import com.example.data.model.EarnProgramConfig
 import com.example.data.model.FollowRequest
+import com.example.data.model.GiftCatalogEntry
 import com.example.data.model.HashtagItem
 import com.example.data.model.LiveComment
 import com.example.data.model.LiveGift
+import com.example.data.model.LiveGiftCatalog
 import com.example.data.model.LiveGiftItem
 import com.example.data.model.LiveStream
 import com.example.data.model.ModerationReport
 import com.example.data.model.SoundTrack
+import com.example.data.model.TopUpRequest
+import com.example.data.model.TrendingSong
 import com.example.data.model.UserProfile
 import com.example.data.model.VideoComment
 import com.example.data.model.VideoPost
@@ -102,7 +107,8 @@ class VyoraAppViewModel(
     private val backendRepo: FirebaseBackendRepository,
     private val earnRepo: EarnProgramRepository,
     private val deviceIntegrityHelper: DeviceIntegrityHelper? = null,
-    private val prefsRepo: AppPreferencesRepository? = null
+    private val prefsRepo: AppPreferencesRepository? = null,
+    private val appContext: Context? = null
 ) : ViewModel() {
 
     private val _isAdmin = MutableStateFlow(false)
@@ -160,6 +166,9 @@ class VyoraAppViewModel(
     private var cachedDeviceIntegrity: DeviceIntegrityInfo? = null
     private var heartbeatJob: Job? = null
     private var cloudAudioSearchJob: Job? = null
+    private var isAppInForeground: Boolean = false
+    private var activeChatConversationId: String? = null
+    private var seenNotificationIds: MutableSet<String>? = null
 
     private val _feedRefreshTrigger = MutableStateFlow(0)
 
@@ -215,7 +224,7 @@ class VyoraAppViewModel(
 
     val notifications: StateFlow<List<AppNotification>> = notifRepo.observeNotifications(currentUserId)
         .catch { e -> if (e is CancellationException) throw e }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     val activeLiveStreams: StateFlow<List<LiveStream>> = liveRepo.observeActiveStreams()
         .catch { e -> if (e is CancellationException) throw e }
@@ -224,6 +233,23 @@ class VyoraAppViewModel(
     val sounds: StateFlow<List<SoundTrack>> = videoRepo.observeSounds()
         .catch { e -> if (e is CancellationException) throw e }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    val trendingSongs: StateFlow<List<TrendingSong>> = _isAdmin
+        .flatMapLatest { admin -> videoRepo.observeTrendingSongs(includeInactive = admin) }
+        .catch { e -> if (e is CancellationException) throw e }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    val giftCatalogEntries: StateFlow<List<GiftCatalogEntry>> = _isAdmin
+        .flatMapLatest { admin -> walletAdminRepo.observeGiftCatalog(includeInactive = admin) }
+        .catch { e -> if (e is CancellationException) throw e }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    val giftCatalog: StateFlow<List<LiveGiftItem>> = walletAdminRepo.observeGiftCatalog(includeInactive = false)
+        .combine(flowOf(LiveGiftCatalog.items)) { remote, fallback ->
+            if (remote.isNotEmpty()) remote.map { it.toLiveGiftItem() } else fallback
+        }
+        .catch { e -> if (e is CancellationException) throw e }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), LiveGiftCatalog.items)
 
     val hashtags: StateFlow<List<HashtagItem>> = videoRepo.observeHashtags()
         .catch { e -> if (e is CancellationException) throw e }
@@ -238,6 +264,10 @@ class VyoraAppViewModel(
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
 
     val myWithdrawals: StateFlow<List<WithdrawalRequest>> = walletAdminRepo.observeMyWithdrawals(currentUserId)
+        .catch { e -> if (e is CancellationException) throw e }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    val myTopUpRequests: StateFlow<List<TopUpRequest>> = walletAdminRepo.observeMyTopUpRequests(currentUserId)
         .catch { e -> if (e is CancellationException) throw e }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
 
@@ -262,6 +292,16 @@ class VyoraAppViewModel(
 
     val adminWithdrawals: StateFlow<List<WithdrawalRequest>> = _isAdmin
         .flatMapLatest { admin -> if (admin) walletAdminRepo.observeWithdrawalsAdmin() else flowOf(emptyList()) }
+        .catch { e -> if (e is CancellationException) throw e }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    val adminTopUpRequests: StateFlow<List<TopUpRequest>> = _isAdmin
+        .flatMapLatest { admin -> if (admin) walletAdminRepo.observeTopUpRequestsAdmin() else flowOf(emptyList()) }
+        .catch { e -> if (e is CancellationException) throw e }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    val appRevenueEntries: StateFlow<List<AppRevenueEntry>> = _isAdmin
+        .flatMapLatest { admin -> if (admin) walletAdminRepo.observeAppRevenueAdmin() else flowOf(emptyList()) }
         .catch { e -> if (e is CancellationException) throw e }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
 
@@ -355,6 +395,70 @@ class VyoraAppViewModel(
                 )
             }
         }
+        viewModelScope.launch {
+            notifications.collect { list ->
+                val ctx = appContext ?: return@collect
+                if (list.isEmpty()) {
+                    if (seenNotificationIds == null) seenNotificationIds = mutableSetOf()
+                    return@collect
+                }
+                val currentIds = list.mapTo(mutableSetOf()) { it.id }
+                val seen = seenNotificationIds
+                val nowMs = System.currentTimeMillis()
+                if (seen == null) {
+                    val initialSet = currentIds.toMutableSet()
+                    seenNotificationIds = initialSet
+                    val recentUnread = list.filter { item ->
+                        !item.isRead && item.createdAt != null &&
+                            (nowMs - item.createdAt.toDate().time) in 0L..45_000L
+                    }
+                    recentUnread.take(1).forEach { notif ->
+                        dispatchPhoneNotification(ctx, notif)
+                    }
+                } else {
+                    val newlyArrived = list.filter { it.id !in seen && !it.isRead }
+                    newlyArrived.take(3).forEach { notif ->
+                        val suppressForActiveChat = notif.type == "message" &&
+                            notif.targetId.isNotBlank() &&
+                            notif.targetId == activeChatConversationId &&
+                            isAppInForeground
+                        if (!suppressForActiveChat) {
+                            dispatchPhoneNotification(ctx, notif)
+                        }
+                    }
+                    seen.addAll(currentIds)
+                }
+            }
+        }
+    }
+
+    private fun dispatchPhoneNotification(ctx: Context, notif: AppNotification) {
+        val actor = "@${notif.actorUsername.ifBlank { "vyora" }}"
+        val title = when (notif.type) {
+            "video" -> ctx.getString(R.string.notif_push_video_title, actor)
+            "live" -> ctx.getString(R.string.notif_push_live_title, actor)
+            "message" -> ctx.getString(R.string.notif_push_message_title, actor)
+            "follow", "follow_request" -> ctx.getString(R.string.notif_push_follow_title, actor)
+            else -> actor
+        }
+        val body = when (notif.type) {
+            "video" -> notif.message.ifBlank { ctx.getString(R.string.notif_push_video_body) }
+            "live" -> notif.message.ifBlank { ctx.getString(R.string.notif_push_live_body) }
+            else -> notif.message
+        }
+        LocalNotificationHelper.showNotification(
+            context = ctx,
+            id = notif.id.hashCode(),
+            title = title,
+            body = body,
+            type = notif.type,
+            targetId = notif.targetId,
+            actorId = notif.actorId
+        )
+    }
+
+    fun setActiveChatConversation(convId: String?) {
+        activeChatConversationId = convId
     }
 
     private suspend fun resolveDeviceIntegrity(): DeviceIntegrityInfo {
@@ -393,6 +497,7 @@ class VyoraAppViewModel(
     }
 
     fun onAppForegroundChanged(inForeground: Boolean) {
+        isAppInForeground = inForeground
         if (!inForeground) {
             heartbeatJob?.cancel()
             heartbeatJob = null
@@ -555,12 +660,12 @@ class VyoraAppViewModel(
         cloudAudioSearchJob = viewModelScope.launch {
             _isLoadingCloudAudio.value = true
             _cloudAudioError.value = null
-            CloudAudioRepository.searchFreeCloudAudio(query)
+            CloudAudioRepository.fetchTrendingCloudAudio(query)
                 .onSuccess { list ->
                     _cloudAudioTracks.value = list
                 }
                 .onFailure { err ->
-                    _cloudAudioError.value = err.localizedMessage ?: "تعذر تحميل مكتبة الصوتيات"
+                    _cloudAudioError.value = err.localizedMessage ?: "تعذر تحميل مكتبة الأغاني السحابية"
                 }
             _isLoadingCloudAudio.value = false
         }
@@ -1065,12 +1170,21 @@ class VyoraAppViewModel(
     suspend fun sendLiveGift(stream: LiveStream, gift: LiveGiftItem): Result<LiveGift> {
         val sender = resolveCurrentProfile()
             ?: return Result.failure(IllegalStateException("يرجى تسجيل الدخول أولاً"))
-        val pointUsd = adminSettings.value.pointValueUsd
-        val result = liveRepo.sendLiveGift(stream, sender, gift, pointUsd)
+        val settings = adminSettings.value
+        val result = liveRepo.sendLiveGift(
+            stream = stream,
+            sender = sender,
+            gift = gift,
+            pointValueUsd = settings.pointValueUsd,
+            hostSharePercent = settings.hostGiftSharePercent
+        )
         result.onSuccess {
             refreshAccountingSync()
         }.onFailure { err ->
-            _toastMessage.value = err.localizedMessage ?: "تعذر إرسال الهدية"
+            val rawMsg = err.localizedMessage.orEmpty()
+            if (!rawMsg.startsWith("INSUFFICIENT_BALANCE")) {
+                _toastMessage.value = rawMsg.ifBlank { "تعذر إرسال الهدية" }
+            }
         }
         return result
     }
@@ -1091,6 +1205,22 @@ class VyoraAppViewModel(
         val actor = resolveCurrentProfile() ?: return
         viewModelScope.launch {
             liveRepo.sendLiveComment(streamId, actor, text)
+        }
+    }
+
+    fun kickLiveViewer(streamId: String, targetUserId: String, targetUsername: String) {
+        val actor = resolveCurrentProfile() ?: return
+        viewModelScope.launch {
+            liveRepo.kickViewer(streamId, targetUserId, targetUsername, actor)
+                .onSuccess {
+                    _toastMessage.value = appContext?.getString(R.string.live_kick_success, targetUsername)
+                        ?: "تم طرد @$targetUsername من البث"
+                }
+                .onFailure { err ->
+                    _toastMessage.value = err.localizedMessage
+                        ?: appContext?.getString(R.string.live_kick_failed)
+                        ?: "تعذر طرد المشاهد"
+                }
         }
     }
 
@@ -1222,6 +1352,160 @@ class VyoraAppViewModel(
         viewModelScope.launch {
             walletAdminRepo.saveAdminSettings(pointValueUsd, minWithdrawalUsd, rewardsEnabled, maxVideoDurationSec)
                 .onSuccess { _toastMessage.value = "Settings saved" }
+                .onFailure { _toastMessage.value = it.localizedMessage }
+        }
+    }
+
+    fun adminSaveEconomyAndPayments(
+        pointValueUsd: Double,
+        usdToEgpRate: Double,
+        minWithdrawalUsd: Double,
+        hostGiftSharePercent: Long,
+        rewardsEnabled: Boolean,
+        maxVideoDurationSec: Long,
+        vodafoneCashNumber: String,
+        instaPayHandle: String,
+        instaPayPaymentLink: String,
+        autoPaymentGatewayUrl: String
+    ) {
+        viewModelScope.launch {
+            walletAdminRepo.saveEconomyAndPaymentSettings(
+                pointValueUsd = pointValueUsd,
+                usdToEgpRate = usdToEgpRate,
+                minWithdrawalUsd = minWithdrawalUsd,
+                hostGiftSharePercent = hostGiftSharePercent,
+                rewardsEnabled = rewardsEnabled,
+                maxVideoDurationSec = maxVideoDurationSec,
+                vodafoneCashNumber = vodafoneCashNumber,
+                instaPayHandle = instaPayHandle,
+                instaPayPaymentLink = instaPayPaymentLink,
+                autoPaymentGatewayUrl = autoPaymentGatewayUrl
+            ).onSuccess {
+                _toastMessage.value = "تم حفظ إعدادات الأسعار والنسب وبوابات الدفع"
+            }.onFailure {
+                _toastMessage.value = it.localizedMessage
+            }
+        }
+    }
+
+    fun submitTopUpRequest(
+        amountEgp: Double,
+        method: String,
+        senderReference: String,
+        onSubmitted: () -> Unit = {}
+    ) {
+        val cfg = adminSettings.value
+        val usd = cfg.usdForEgp(amountEgp)
+        val pts = cfg.pointsForEgp(amountEgp)
+        if (amountEgp <= 0.0 || usd <= 0.0 || pts <= 0L) {
+            _toastMessage.value = "أدخل مبلغ شحن صحيح"
+            return
+        }
+        val profile = resolveCurrentProfile()
+        viewModelScope.launch {
+            walletAdminRepo.submitTopUpRequest(
+                username = profile?.username.orEmpty(),
+                method = method,
+                amountEgp = amountEgp,
+                amountUsd = usd,
+                pointsRequested = pts,
+                senderReference = senderReference
+            ).onSuccess {
+                _toastMessage.value = "تم إرسال طلب شحن $pts نقطة ($amountEgp EGP) وجارٍ المراجعة"
+                onSubmitted()
+            }.onFailure {
+                _toastMessage.value = it.localizedMessage ?: "تعذر إرسال طلب الشحن"
+            }
+        }
+    }
+
+    fun adminReviewTopUpRequest(requestId: String, approve: Boolean, note: String = "") {
+        viewModelScope.launch {
+            walletAdminRepo.adminReviewTopUpRequest(requestId, approve, note)
+                .onSuccess {
+                    _toastMessage.value = if (approve) {
+                        "تم اعتماد الشحن وإضافة النقاط إلى محفظة المستخدم"
+                    } else {
+                        "تم رفض طلب الشحن"
+                    }
+                    refreshAccountingSync()
+                }
+                .onFailure { _toastMessage.value = it.localizedMessage }
+        }
+    }
+
+    fun adminSaveGiftItem(
+        giftId: String,
+        nameAr: String,
+        nameEn: String,
+        emoji: String,
+        pointsCost: Long,
+        sortOrder: Long
+    ) {
+        viewModelScope.launch {
+            walletAdminRepo.saveGiftCatalogEntry(
+                giftId = giftId,
+                nameAr = nameAr,
+                nameEn = nameEn,
+                emoji = emoji,
+                pointsCost = pointsCost,
+                sortOrder = sortOrder
+            ).onSuccess {
+                _toastMessage.value = "تم حفظ الهدية وتحديث الأسعار"
+            }.onFailure {
+                _toastMessage.value = it.localizedMessage
+            }
+        }
+    }
+
+    fun adminDeleteGiftItem(giftId: String) {
+        viewModelScope.launch {
+            walletAdminRepo.deleteGiftCatalogEntry(giftId)
+                .onSuccess { _toastMessage.value = "تم حذف الهدية" }
+                .onFailure { _toastMessage.value = it.localizedMessage }
+        }
+    }
+
+    fun adminSeedDefaultGifts() {
+        viewModelScope.launch {
+            walletAdminRepo.seedDefaultGiftCatalog()
+                .onSuccess { _toastMessage.value = "تمت استعادة كتالوج الهدايا الافتراضي" }
+                .onFailure { _toastMessage.value = it.localizedMessage }
+        }
+    }
+
+    fun adminSaveTrendingSong(
+        songId: String = "",
+        title: String,
+        artist: String,
+        audioUrl: String,
+        genre: String = "Trending",
+        durationSec: Long = 30L,
+        trendRank: Long = 1L,
+        isFeatured: Boolean = true
+    ) {
+        viewModelScope.launch {
+            videoRepo.saveTrendingSong(
+                songId = songId,
+                title = title,
+                artist = artist,
+                audioUrl = audioUrl,
+                genre = genre,
+                durationSec = durationSec,
+                trendRank = trendRank,
+                isFeatured = isFeatured
+            ).onSuccess {
+                _toastMessage.value = "تم نشر الأغنية في مكتبة الترند السحابية!"
+            }.onFailure {
+                _toastMessage.value = it.localizedMessage
+            }
+        }
+    }
+
+    fun adminDeleteTrendingSong(songId: String) {
+        viewModelScope.launch {
+            videoRepo.deleteTrendingSong(songId)
+                .onSuccess { _toastMessage.value = "تم حذف الأغنية من الترند" }
                 .onFailure { _toastMessage.value = it.localizedMessage }
         }
     }

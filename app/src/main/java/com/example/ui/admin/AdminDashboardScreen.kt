@@ -21,6 +21,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.Block
+import androidx.compose.material.icons.filled.CardGiftcard
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudQueue
@@ -28,8 +29,10 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.LiveTv
+import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Stars
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -46,6 +49,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.ScrollableTabRow
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Tab
@@ -55,9 +59,11 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -71,8 +77,12 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.data.model.AdminSettings
+import com.example.data.model.AppRevenueEntry
+import com.example.data.model.GiftCatalogEntry
+import com.example.data.model.TrendingSong
 import com.example.data.model.UserProfile
 import com.example.earn.EarnLogic
+import com.example.media.ApkExportHelper
 import com.example.media.formatCompactCount
 import com.example.ui.VyoraAppViewModel
 import com.example.ui.components.VyoraAvatar
@@ -84,6 +94,7 @@ import com.example.ui.theme.EmeraldLive
 import com.example.ui.theme.NeonCyan
 import com.example.ui.theme.PulseMagenta
 import com.example.ui.theme.vString
+import kotlinx.coroutines.launch
 import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -93,11 +104,16 @@ fun AdminDashboardScreen(
     onBack: () -> Unit,
     onOpenUserProfile: (String) -> Unit
 ) {
+    val scope = rememberCoroutineScope()
     val isAdmin by viewModel.isAdmin.collectAsStateWithLifecycle()
     val users by viewModel.adminUsers.collectAsStateWithLifecycle()
     val videos by viewModel.adminVideos.collectAsStateWithLifecycle()
     val reports by viewModel.adminReports.collectAsStateWithLifecycle()
     val withdrawals by viewModel.adminWithdrawals.collectAsStateWithLifecycle()
+    val adminTopUps by viewModel.adminTopUpRequests.collectAsStateWithLifecycle()
+    val giftCatalogEntries by viewModel.giftCatalogEntries.collectAsStateWithLifecycle()
+    val trendingSongs by viewModel.trendingSongs.collectAsStateWithLifecycle()
+    val appRevenueEntries by viewModel.appRevenueEntries.collectAsStateWithLifecycle()
     val adminRoles by viewModel.adminRoles.collectAsStateWithLifecycle()
     val liveStreams by viewModel.adminLiveStreams.collectAsStateWithLifecycle()
     val settings by viewModel.adminSettings.collectAsStateWithLifecycle()
@@ -149,7 +165,8 @@ fun AdminDashboardScreen(
                 vString(R.string.admin_reports),
                 vString(R.string.admin_withdrawals),
                 vString(R.string.admin_settings_tab),
-                vString(R.string.admin_earn_tab)
+                vString(R.string.admin_earn_tab),
+                vString(R.string.admin_gifts_trends_tab)
             )
             ScrollableTabRow(selectedTabIndex = selectedTab, edgePadding = 12.dp) {
                 tabs.forEachIndexed { idx, label ->
@@ -167,6 +184,8 @@ fun AdminDashboardScreen(
                     val totalViews = activeVideos.sumOf { it.viewsCount }
                     val pendingReports = reports.count { it.status == "pending" }
                     val pendingWithdrawals = withdrawals.count { it.status == "pending" }
+                    val pendingTopUps = adminTopUps.count { it.status == "pending" }
+                    val appRevenuePts = appRevenueEntries.sumOf { it.appPointsEarned }
                     val activeLives = liveStreams.filter { it.isActive }
 
                     LazyColumn(
@@ -199,6 +218,15 @@ fun AdminDashboardScreen(
                             ) {
                                 AdminStatCard("Pending Reports", pendingReports.toString(), CrimsonError, Modifier.weight(1f))
                                 AdminStatCard("Pending Payouts", pendingWithdrawals.toString(), AmberGold, Modifier.weight(1f))
+                            }
+                        }
+                        item {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                AdminStatCard("Pending Top-Ups", pendingTopUps.toString(), NeonCyan, Modifier.weight(1f))
+                                AdminStatCard("App Revenue", "${appRevenuePts} pts", EmeraldLive, Modifier.weight(1f))
                             }
                         }
 
@@ -560,6 +588,90 @@ fun AdminDashboardScreen(
                         contentPadding = PaddingValues(16.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
+                        item {
+                            Text(
+                                text = vString(R.string.admin_topups_section),
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        if (adminTopUps.isEmpty()) {
+                            item {
+                                Text(
+                                    text = "No wallet top-up requests yet.",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        } else {
+                            items(adminTopUps, key = { "adm_tu_${it.id}" }) { req ->
+                                Surface(
+                                    shape = MaterialTheme.shapes.medium,
+                                    color = MaterialTheme.colorScheme.surface,
+                                    tonalElevation = 2.dp,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween
+                                        ) {
+                                            Text(
+                                                text = String.format(Locale.US, "%.0f EGP (+%d pts • $%.2f)", req.amountEgp, req.pointsRequested, req.amountUsd),
+                                                style = MaterialTheme.typography.titleMedium,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                            Text(
+                                                text = req.status.uppercase(),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = when (req.status) {
+                                                    "approved" -> EmeraldLive
+                                                    "rejected" -> CrimsonError
+                                                    else -> AmberGold
+                                                }
+                                            )
+                                        }
+                                        Text("${req.method} • Ref: ${req.senderReference}", style = MaterialTheme.typography.bodyMedium)
+                                        Text("@${req.username.ifBlank { req.userId }}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        if (req.status == "pending") {
+                                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                Button(
+                                                    onClick = { viewModel.adminReviewTopUpRequest(req.id, approve = true) },
+                                                    colors = ButtonDefaults.buttonColors(containerColor = EmeraldLive),
+                                                    modifier = Modifier
+                                                        .weight(1f)
+                                                        .testTag("admin_approve_topup_${req.id}")
+                                                ) {
+                                                    Icon(Icons.Filled.Check, contentDescription = null, modifier = Modifier.size(16.dp))
+                                                    Spacer(modifier = Modifier.width(4.dp))
+                                                    Text(vString(R.string.approve))
+                                                }
+                                                Button(
+                                                    onClick = { viewModel.adminReviewTopUpRequest(req.id, approve = false) },
+                                                    colors = ButtonDefaults.buttonColors(containerColor = CrimsonError),
+                                                    modifier = Modifier
+                                                        .weight(1f)
+                                                        .testTag("admin_reject_topup_${req.id}")
+                                                ) {
+                                                    Icon(Icons.Filled.Close, contentDescription = null, modifier = Modifier.size(16.dp))
+                                                    Spacer(modifier = Modifier.width(4.dp))
+                                                    Text(vString(R.string.reject))
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        item {
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Text(
+                                text = vString(R.string.admin_withdrawals),
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
                         if (withdrawals.isEmpty()) {
                             item {
                                 VyoraEmptyState(
@@ -629,8 +741,14 @@ fun AdminDashboardScreen(
 
                 4 -> {
                     var pointValue by remember(settings.pointValueUsd) { mutableStateOf(settings.pointValueUsd.toString()) }
+                    var usdToEgpRateInput by remember(settings.usdToEgpRate) { mutableStateOf(settings.usdToEgpRate.toString()) }
                     var minWithdraw by remember(settings.minWithdrawalUsd) { mutableStateOf(settings.minWithdrawalUsd.toString()) }
                     var maxDuration by remember(settings.maxVideoDurationSec) { mutableStateOf(settings.maxVideoDurationSec.toString()) }
+                    var hostShareFloat by remember(settings.hostGiftSharePercent) { mutableFloatStateOf(settings.hostGiftSharePercent.toFloat()) }
+                    var vodafoneCashInput by remember(settings.vodafoneCashNumber) { mutableStateOf(settings.vodafoneCashNumber) }
+                    var instaPayHandleInput by remember(settings.instaPayHandle) { mutableStateOf(settings.instaPayHandle) }
+                    var instaPayLinkInput by remember(settings.instaPayPaymentLink) { mutableStateOf(settings.instaPayPaymentLink) }
+                    var autoGatewayInput by remember(settings.autoPaymentGatewayUrl) { mutableStateOf(settings.autoPaymentGatewayUrl) }
                     var rewardsEnabled by remember(settings.rewardsEnabled) { mutableStateOf(settings.rewardsEnabled) }
 
                     var watchWheelEnabled by remember(settings.watchWheelEnabled) { mutableStateOf(settings.watchWheelEnabled) }
@@ -655,8 +773,14 @@ fun AdminDashboardScreen(
 
                     LaunchedEffect(settings) {
                         pointValue = settings.pointValueUsd.toString()
+                        usdToEgpRateInput = settings.usdToEgpRate.toString()
                         minWithdraw = settings.minWithdrawalUsd.toString()
                         maxDuration = settings.maxVideoDurationSec.toString()
+                        hostShareFloat = settings.hostGiftSharePercent.toFloat()
+                        vodafoneCashInput = settings.vodafoneCashNumber
+                        instaPayHandleInput = settings.instaPayHandle
+                        instaPayLinkInput = settings.instaPayPaymentLink
+                        autoGatewayInput = settings.autoPaymentGatewayUrl
                         rewardsEnabled = settings.rewardsEnabled
                         watchWheelEnabled = settings.watchWheelEnabled
                         watchWheelCycleSec = settings.watchWheelCycleSec.toString()
@@ -675,17 +799,67 @@ fun AdminDashboardScreen(
                         verticalArrangement = Arrangement.spacedBy(14.dp)
                     ) {
                         item {
+                            val hostPct = hostShareFloat.toInt().coerceIn(0, 100)
+                            val appPct = 100 - hostPct
                             Card(
                                 shape = MaterialTheme.shapes.large,
                                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
                             ) {
                                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                                    Text("Global Platform Settings", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                                    Text(vString(R.string.admin_economy_title), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                                     OutlinedTextField(
                                         value = pointValue,
                                         onValueChange = { pointValue = it },
                                         label = { Text("Point Value (USD)") },
                                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                        singleLine = true,
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                    OutlinedTextField(
+                                        value = usdToEgpRateInput,
+                                        onValueChange = { usdToEgpRateInput = it },
+                                        label = { Text(vString(R.string.admin_usd_egp_rate)) },
+                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                        singleLine = true,
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                    Text(
+                                        text = vString(R.string.admin_host_share_percent, hostPct, appPct),
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = EmeraldLive,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    Slider(
+                                        value = hostShareFloat,
+                                        onValueChange = { hostShareFloat = it },
+                                        valueRange = 0f..100f
+                                    )
+                                    OutlinedTextField(
+                                        value = vodafoneCashInput,
+                                        onValueChange = { vodafoneCashInput = it },
+                                        label = { Text(vString(R.string.admin_vfc_number)) },
+                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+                                        singleLine = true,
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                    OutlinedTextField(
+                                        value = instaPayHandleInput,
+                                        onValueChange = { instaPayHandleInput = it },
+                                        label = { Text(vString(R.string.admin_instapay_handle)) },
+                                        singleLine = true,
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                    OutlinedTextField(
+                                        value = instaPayLinkInput,
+                                        onValueChange = { instaPayLinkInput = it },
+                                        label = { Text(vString(R.string.admin_instapay_link)) },
+                                        singleLine = true,
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                    OutlinedTextField(
+                                        value = autoGatewayInput,
+                                        onValueChange = { autoGatewayInput = it },
+                                        label = { Text(vString(R.string.admin_auto_gateway_url)) },
                                         singleLine = true,
                                         modifier = Modifier.fillMaxWidth()
                                     )
@@ -715,14 +889,22 @@ fun AdminDashboardScreen(
                                     }
                                     Button(
                                         onClick = {
-                                            viewModel.adminSaveSettings(
+                                            viewModel.adminSaveEconomyAndPayments(
                                                 pointValueUsd = pointValue.toDoubleOrNull() ?: 0.01,
+                                                usdToEgpRate = usdToEgpRateInput.toDoubleOrNull() ?: 50.0,
                                                 minWithdrawalUsd = minWithdraw.toDoubleOrNull() ?: 10.0,
+                                                hostGiftSharePercent = hostPct.toLong(),
                                                 rewardsEnabled = rewardsEnabled,
-                                                maxVideoDurationSec = maxDuration.toLongOrNull() ?: 180L
+                                                maxVideoDurationSec = maxDuration.toLongOrNull() ?: 180L,
+                                                vodafoneCashNumber = vodafoneCashInput,
+                                                instaPayHandle = instaPayHandleInput,
+                                                instaPayPaymentLink = instaPayLinkInput,
+                                                autoPaymentGatewayUrl = autoGatewayInput
                                             )
                                         },
-                                        modifier = Modifier.fillMaxWidth()
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("admin_save_economy_button")
                                     ) {
                                         Text(vString(R.string.save_changes))
                                     }
@@ -985,6 +1167,27 @@ fun AdminDashboardScreen(
                                             Text(vString(R.string.admin_apk_url_test), maxLines = 1, overflow = TextOverflow.Ellipsis)
                                         }
                                     }
+                                    Button(
+                                        onClick = {
+                                            scope.launch {
+                                                ApkExportHelper.exportAndShareCurrentApk(context)
+                                                    .onSuccess { fileName ->
+                                                        viewModel.showToast(context.getString(R.string.export_current_apk_success, fileName))
+                                                    }
+                                                    .onFailure { err ->
+                                                        viewModel.showToast(context.getString(R.string.export_current_apk_failed, err.localizedMessage ?: "Error"))
+                                                    }
+                                            }
+                                        },
+                                        colors = ButtonDefaults.buttonColors(containerColor = EmeraldLive, contentColor = Color.Black),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("admin_export_current_apk_button")
+                                    ) {
+                                        Icon(Icons.Filled.Share, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Text(vString(R.string.export_current_apk_btn), fontWeight = FontWeight.Bold)
+                                    }
                                 }
                             }
                         }
@@ -1066,8 +1269,18 @@ fun AdminDashboardScreen(
                     }
                 }
 
-                else -> {
+                5 -> {
                     AdminEarnSection(viewModel = viewModel)
+                }
+
+                else -> {
+                    AdminGiftsTrendsAndRevenueSection(
+                        viewModel = viewModel,
+                        settings = settings,
+                        giftCatalogEntries = giftCatalogEntries,
+                        trendingSongs = trendingSongs,
+                        appRevenueEntries = appRevenueEntries
+                    )
                 }
             }
         }
@@ -1115,6 +1328,334 @@ fun AdminDashboardScreen(
                 }
             }
         )
+    }
+}
+
+@Composable
+private fun AdminGiftsTrendsAndRevenueSection(
+    viewModel: VyoraAppViewModel,
+    settings: AdminSettings,
+    giftCatalogEntries: List<GiftCatalogEntry>,
+    trendingSongs: List<TrendingSong>,
+    appRevenueEntries: List<AppRevenueEntry>
+) {
+    var giftId by remember { mutableStateOf("") }
+    var giftNameAr by remember { mutableStateOf("") }
+    var giftNameEn by remember { mutableStateOf("") }
+    var giftEmoji by remember { mutableStateOf("🎁") }
+    var giftPoints by remember { mutableStateOf("25") }
+    var giftOrder by remember { mutableStateOf("10") }
+
+    var songId by remember { mutableStateOf("") }
+    var songTitle by remember { mutableStateOf("") }
+    var songArtist by remember { mutableStateOf("") }
+    var songAudioUrl by remember { mutableStateOf("") }
+    var songGenre by remember { mutableStateOf("Trending") }
+    var songRank by remember { mutableStateOf("1") }
+    var songDuration by remember { mutableStateOf("30") }
+
+    val totalAppRevenuePts = appRevenueEntries.sumOf { it.appPointsEarned }
+    val totalAppRevenueUsd = appRevenueEntries.sumOf { it.amountUsd }
+    val appPct = (100L - settings.hostGiftSharePercent.coerceIn(0L, 100L)).coerceIn(0L, 100L)
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        item {
+            Card(
+                shape = MaterialTheme.shapes.large,
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+            ) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = vString(R.string.admin_revenue_section, appPct.toInt()),
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = vString(R.string.admin_revenue_total, totalAppRevenuePts.toInt(), totalAppRevenueUsd),
+                        style = MaterialTheme.typography.titleSmall,
+                        color = EmeraldLive,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+        }
+
+        if (appRevenueEntries.isNotEmpty()) {
+            items(appRevenueEntries.take(15), key = { "rev_${it.id}" }) { entry ->
+                Surface(
+                    shape = MaterialTheme.shapes.medium,
+                    color = MaterialTheme.colorScheme.surface,
+                    tonalElevation = 1.dp,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "+${entry.appPointsEarned} pts (App ${entry.appSharePercent}%)",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = EmeraldLive,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = "Stream ${entry.streamId.take(8)} • Gross ${entry.grossPoints} pts • Host ${entry.hostPoints} pts",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Text(
+                            text = String.format(Locale.US, "$%.3f", entry.amountUsd),
+                            style = MaterialTheme.typography.labelLarge,
+                            color = NeonCyan
+                        )
+                    }
+                }
+            }
+        }
+
+        item {
+            Card(
+                shape = MaterialTheme.shapes.large,
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+            ) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Filled.CardGiftcard, contentDescription = null, tint = PulseMagenta)
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(vString(R.string.admin_gifts_section), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    }
+                    OutlinedTextField(
+                        value = giftId,
+                        onValueChange = { giftId = it },
+                        label = { Text("Gift ID (e.g. rose, spark)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(
+                            value = giftNameAr,
+                            onValueChange = { giftNameAr = it },
+                            label = { Text("Arabic Name") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                        OutlinedTextField(
+                            value = giftNameEn,
+                            onValueChange = { giftNameEn = it },
+                            label = { Text("English Name") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(
+                            value = giftEmoji,
+                            onValueChange = { giftEmoji = it },
+                            label = { Text("Emoji") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                        OutlinedTextField(
+                            value = giftPoints,
+                            onValueChange = { giftPoints = it },
+                            label = { Text("Points Cost") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                        OutlinedTextField(
+                            value = giftOrder,
+                            onValueChange = { giftOrder = it },
+                            label = { Text("Order") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            onClick = {
+                                val pts = giftPoints.toLongOrNull() ?: 10L
+                                if ((giftNameAr.isNotBlank() || giftNameEn.isNotBlank()) && pts > 0L) {
+                                    viewModel.adminSaveGiftItem(
+                                        giftId = giftId.trim(),
+                                        nameAr = giftNameAr.trim(),
+                                        nameEn = giftNameEn.trim(),
+                                        emoji = giftEmoji.trim(),
+                                        pointsCost = pts,
+                                        sortOrder = giftOrder.toLongOrNull() ?: 10L
+                                    )
+                                    giftId = ""
+                                    giftNameAr = ""
+                                    giftNameEn = ""
+                                }
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("admin_save_gift_button")
+                        ) {
+                            Text(vString(R.string.admin_add_update_gift))
+                        }
+                        OutlinedButton(
+                            onClick = { viewModel.adminSeedDefaultGifts() },
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text(vString(R.string.admin_seed_gifts), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                }
+            }
+        }
+
+        items(giftCatalogEntries, key = { "gcat_${it.id}" }) { g ->
+            Surface(
+                shape = MaterialTheme.shapes.medium,
+                color = MaterialTheme.colorScheme.surface,
+                tonalElevation = 1.dp,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier.padding(12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("${g.emoji} ", style = MaterialTheme.typography.titleLarge)
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("${g.nameAr} / ${g.nameEn}", style = MaterialTheme.typography.titleSmall)
+                        Text("${g.pointsCost} pts • id=${g.id}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    TextButton(onClick = {
+                        giftId = g.id
+                        giftNameAr = g.nameAr
+                        giftNameEn = g.nameEn
+                        giftEmoji = g.emoji
+                        giftPoints = g.pointsCost.toString()
+                        giftOrder = g.sortOrder.toString()
+                    }) {
+                        Text("Edit")
+                    }
+                    IconButton(onClick = { viewModel.adminDeleteGiftItem(g.id) }) {
+                        Icon(Icons.Filled.Delete, contentDescription = "Delete Gift", tint = CrimsonError)
+                    }
+                }
+            }
+        }
+
+        item {
+            Card(
+                shape = MaterialTheme.shapes.large,
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+            ) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Filled.MusicNote, contentDescription = null, tint = NeonCyan)
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(vString(R.string.admin_trends_section), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    }
+                    OutlinedTextField(
+                        value = songTitle,
+                        onValueChange = { songTitle = it },
+                        label = { Text("Song Title") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = songArtist,
+                        onValueChange = { songArtist = it },
+                        label = { Text("Artist") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = songAudioUrl,
+                        onValueChange = { songAudioUrl = it },
+                        label = { Text("Direct Cloud Audio URL (https://...)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(
+                            value = songGenre,
+                            onValueChange = { songGenre = it },
+                            label = { Text("Genre") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                        OutlinedTextField(
+                            value = songRank,
+                            onValueChange = { songRank = it },
+                            label = { Text("Rank") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                        OutlinedTextField(
+                            value = songDuration,
+                            onValueChange = { songDuration = it },
+                            label = { Text("Sec") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    Button(
+                        onClick = {
+                            if (songTitle.isNotBlank() && songAudioUrl.trim().startsWith("https://")) {
+                                viewModel.adminSaveTrendingSong(
+                                    songId = songId,
+                                    title = songTitle.trim(),
+                                    artist = songArtist.trim().ifBlank { "VYORA Trending" },
+                                    audioUrl = songAudioUrl.trim(),
+                                    genre = songGenre.trim().ifBlank { "Trending" },
+                                    durationSec = songDuration.toLongOrNull() ?: 30L,
+                                    trendRank = songRank.toLongOrNull() ?: 1L
+                                )
+                                songId = ""
+                                songTitle = ""
+                                songArtist = ""
+                                songAudioUrl = ""
+                            } else {
+                                viewModel.showToast("أدخل اسم الأغنية ورابط صوت يبدأ بـ https://")
+                            }
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = NeonCyan, contentColor = Color.Black),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("admin_publish_trending_song_button")
+                    ) {
+                        Text(vString(R.string.admin_add_update_song), fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+        }
+
+        items(trendingSongs, key = { "ts_${it.id}" }) { song ->
+            Surface(
+                shape = MaterialTheme.shapes.medium,
+                color = MaterialTheme.colorScheme.surface,
+                tonalElevation = 1.dp,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier.padding(12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("#${song.trendRank} ", color = AmberGold, fontWeight = FontWeight.Bold)
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(song.title, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text("${song.artist} • ${song.usesCount} uses", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    IconButton(onClick = { viewModel.adminDeleteTrendingSong(song.id) }) {
+                        Icon(Icons.Filled.Delete, contentDescription = "Delete Trending Song", tint = CrimsonError)
+                    }
+                }
+            }
+        }
     }
 }
 

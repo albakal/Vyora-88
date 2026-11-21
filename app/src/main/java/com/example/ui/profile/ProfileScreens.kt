@@ -531,6 +531,33 @@ fun ProfileScreen(
                     Text(vString(R.string.profile_download_latest_apk))
                 }
 
+                OutlinedButton(
+                    onClick = {
+                        showSettings = false
+                        scope.launch {
+                            com.example.media.ApkExportHelper.exportAndShareCurrentApk(context)
+                                .onSuccess { fileName ->
+                                    viewModel.showToast(context.getString(R.string.export_current_apk_success, fileName))
+                                }
+                                .onFailure { err ->
+                                    viewModel.showToast(
+                                        context.getString(
+                                            R.string.export_current_apk_failed,
+                                            err.localizedMessage ?: "Error"
+                                        )
+                                    )
+                                }
+                        }
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("profile_export_current_apk_button")
+                ) {
+                    Icon(Icons.Filled.Download, contentDescription = null, tint = NeonCyan)
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(vString(R.string.export_current_apk_btn))
+                }
+
                 Button(
                     onClick = {
                         showSettings = false

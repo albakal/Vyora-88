@@ -579,7 +579,7 @@ class UserRepository(
     ) {
         if (recipientId.isBlank() || recipientId == actor.userId) return
         runCatching {
-            val notifId = UUID.randomUUID().toString().replace("-", "")
+            val notifId = NotificationRepository.newNotificationId()
             db.collection("notifications").document(notifId).set(
                 mapOf(
                     "recipientId" to recipientId,

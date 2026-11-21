@@ -32,10 +32,14 @@ data class ArchiveResolvedMp3(
 )
 
 /**
- * 100% Free, Zero-Credit-Card Cloud Audio Library powered by Internet Archive public CC/PD audio catalog.
- * Requires no API key, no billing account, and no card details.
+ * 100% Free, Zero-Credit-Card Cloud Trending Music & Audio Library:
+ * 1. Audius Public Discovery API (/v1/tracks/trending & /v1/tracks/search) for live trending songs
+ *    without API keys or billing cards.
+ * 2. Internet Archive CC/PD audio catalog as an open resilient fallback.
  */
 object CloudAudioRepository {
+
+    private const val AUDIUS_DISCOVERY_BASE = "https://discoveryprovider.audius.co"
 
     private val client by lazy {
         OkHttpClient.Builder()
@@ -43,6 +47,66 @@ object CloudAudioRepository {
             .readTimeout(45, TimeUnit.SECONDS)
             .followRedirects(true)
             .build()
+    }
+
+    suspend fun fetchTrendingCloudAudio(query: String = "", limit: Int = 15): Result<List<SoundTrack>> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val cleanQuery = query.trim()
+                val audiusList = runCatching {
+                    val url = if (cleanQuery.isBlank()) {
+                        "$AUDIUS_DISCOVERY_BASE/v1/tracks/trending?app_name=VYORA&limit=${limit.coerceIn(1, 20)}"
+                    } else {
+                        val enc = URLEncoder.encode(cleanQuery, "UTF-8")
+                        "$AUDIUS_DISCOVERY_BASE/v1/tracks/search?query=$enc&app_name=VYORA&limit=${limit.coerceIn(1, 20)}"
+                    }
+                    parseAudiusTrendingJson(fetchText(url))
+                }.getOrDefault(emptyList())
+
+                if (audiusList.size >= 4) {
+                    return@runCatching audiusList
+                }
+
+                val archiveFallback = searchFreeCloudAudio(cleanQuery, limit).getOrDefault(emptyList())
+                (audiusList + archiveFallback).distinctBy { it.id }
+            }
+        }
+
+    fun parseAudiusTrendingJson(json: String): List<SoundTrack> {
+        val root = JSONObject(json)
+        val data = root.optJSONArray("data") ?: return emptyList()
+        val result = ArrayList<SoundTrack>(data.length())
+        for (i in 0 until data.length()) {
+            val item = data.optJSONObject(i) ?: continue
+            val trackId = item.optString("id").trim()
+            if (trackId.isEmpty()) continue
+            val isStreamable = item.optBoolean("is_streamable", true)
+            if (!isStreamable) continue
+            val title = item.optString("title").trim()
+            if (title.isEmpty()) continue
+            val userObj = item.optJSONObject("user")
+            val artist = userObj?.optString("name")?.trim()?.takeIf { it.isNotEmpty() }
+                ?: userObj?.optString("handle")?.trim()?.takeIf { it.isNotEmpty() }
+                ?: "Trending Artist"
+            val artworkObj = item.optJSONObject("artwork")
+            val coverUrl = artworkObj?.optString("150x150")?.trim().orEmpty()
+            val duration = item.optLong("duration", 30L).coerceIn(5L, 600L)
+            val playCount = item.optLong("play_count", 0L).coerceAtLeast(0L)
+            result.add(
+                SoundTrack(
+                    id = "audius_$trackId",
+                    title = title.take(150),
+                    artist = artist.take(120),
+                    audioUrl = "$AUDIUS_DISCOVERY_BASE/v1/tracks/$trackId/stream?app_name=VYORA",
+                    coverUrl = coverUrl.take(2000),
+                    durationSec = duration,
+                    isLicensed = true,
+                    creatorId = "audius_trending",
+                    usesCount = playCount
+                )
+            )
+        }
+        return result
     }
 
     suspend fun searchFreeCloudAudio(query: String, limit: Int = 14): Result<List<SoundTrack>> =

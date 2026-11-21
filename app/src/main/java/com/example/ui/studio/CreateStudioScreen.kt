@@ -56,6 +56,7 @@ import androidx.compose.material.icons.filled.LiveTv
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.SportsEsports
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.VideoLibrary
 import androidx.compose.material.icons.filled.Videocam
@@ -112,6 +113,9 @@ import com.example.media.NormalizedFaceLandmarks
 import com.example.ui.VyoraAppViewModel
 import com.example.ui.components.FaceFilterBar
 import com.example.ui.components.FaceFilterOverlayCanvas
+import com.example.ui.components.InteractiveGameOverlayCanvas
+import com.example.ui.components.InteractiveGameSelectorBar
+import com.example.ui.components.InteractiveGameType
 import com.example.ui.components.SoundPickerBottomSheet
 import com.example.ui.theme.ElectricViolet
 import com.example.ui.theme.NeonCyan
@@ -133,6 +137,7 @@ fun CreateStudioScreen(
     val lifecycleOwner = LocalLifecycleOwner.current
     val isArabic = LocalLayoutDirection.current == LayoutDirection.Rtl
     val sounds by viewModel.sounds.collectAsStateWithLifecycle()
+    val trendingSongs by viewModel.trendingSongs.collectAsStateWithLifecycle()
     val cloudSounds by viewModel.cloudAudioTracks.collectAsStateWithLifecycle()
     val isLoadingCloud by viewModel.isLoadingCloudAudio.collectAsStateWithLifecycle()
     val cloudError by viewModel.cloudAudioError.collectAsStateWithLifecycle()
@@ -159,17 +164,21 @@ fun CreateStudioScreen(
 
     var selectedFilter by remember { mutableStateOf(FaceFilterPreset.NONE) }
     var showFilterBar by remember { mutableStateOf(true) }
+    var activeGame by remember { mutableStateOf(InteractiveGameType.NONE) }
+    var showGameBar by remember { mutableStateOf(false) }
     var detectedFaces by remember { mutableStateOf<List<NormalizedFaceLandmarks>>(emptyList()) }
 
     var maxDurationSec by remember { mutableLongStateOf(15L) }
     var elapsedSec by remember { mutableLongStateOf(0L) }
     var isFrontCamera by remember { mutableStateOf(true) }
     var isRecording by remember { mutableStateOf(false) }
+    var isStartingRecording by remember { mutableStateOf(false) }
     var isPaused by remember { mutableStateOf(false) }
     var activeRecording by remember { mutableStateOf<Recording?>(null) }
     var videoCapture by remember { mutableStateOf<VideoCapture<Recorder>?>(null) }
 
     val currentFilterState by rememberUpdatedState(selectedFilter)
+    val currentGameState by rememberUpdatedState(activeGame)
     val currentFrontState by rememberUpdatedState(isFrontCamera)
     val analysisExecutor = remember { Executors.newSingleThreadExecutor() }
 
@@ -219,7 +228,7 @@ fun CreateStudioScreen(
             delay(1000L)
             elapsedSec += 1L
             if (elapsedSec >= maxDurationSec) {
-                activeRecording?.stop()
+                runCatching { activeRecording?.stop() }
                 isRecording = false
                 isPaused = false
             }
@@ -346,7 +355,9 @@ fun CreateStudioScreen(
                             val mainExec = ContextCompat.getMainExecutor(context)
                             imageAnalysis.setAnalyzer(analysisExecutor) { imageProxy ->
                                 val activePreset = currentFilterState
-                                if (activePreset == FaceFilterPreset.NONE) {
+                                val needsFaces = activePreset != FaceFilterPreset.NONE ||
+                                    currentGameState == InteractiveGameType.STAR_CATCHER
+                                if (!needsFaces) {
                                     imageProxy.close()
                                 } else {
                                     FaceFilterProcessor.analyzeImageProxy(
@@ -379,7 +390,22 @@ fun CreateStudioScreen(
                     modifier = Modifier.fillMaxSize()
                 )
 
-                // Top Bar: Close, Sound Pill, Filter Toggle, Flip Camera
+                // Interactive AR / Mini-Games overlay (between Top Bar & Bottom Controls)
+                if (activeGame != InteractiveGameType.NONE) {
+                    InteractiveGameOverlayCanvas(
+                        activeGame = activeGame,
+                        faces = detectedFaces,
+                        onDismissGame = { activeGame = InteractiveGameType.NONE },
+                        onChallengePicked = { challenge ->
+                            viewModel.showToast("🎯 $challenge")
+                        },
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(top = 74.dp, bottom = 210.dp)
+                    )
+                }
+
+                // Top Bar: Close, Sound Pill, Games Toggle, Filter Toggle, Flip Camera
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -418,7 +444,23 @@ fun CreateStudioScreen(
 
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         IconButton(
-                            onClick = { showFilterBar = !showFilterBar },
+                            onClick = {
+                                showGameBar = !showGameBar
+                                if (showGameBar) showFilterBar = false
+                            },
+                            modifier = Modifier.testTag("studio_toggle_games_btn")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.SportsEsports,
+                                contentDescription = vString(R.string.games_bar_title),
+                                tint = if (activeGame != InteractiveGameType.NONE || showGameBar) NeonCyan else Color.White
+                            )
+                        }
+                        IconButton(
+                            onClick = {
+                                showFilterBar = !showFilterBar
+                                if (showFilterBar) showGameBar = false
+                            },
                             modifier = Modifier.testTag("studio_toggle_filters_btn")
                         ) {
                             Icon(
@@ -427,7 +469,15 @@ fun CreateStudioScreen(
                                 tint = if (selectedFilter != FaceFilterPreset.NONE) NeonCyan else Color.White
                             )
                         }
-                        IconButton(onClick = { isFrontCamera = !isFrontCamera }) {
+                        IconButton(
+                            onClick = {
+                                if (!isRecording && !isStartingRecording) {
+                                    isFrontCamera = !isFrontCamera
+                                } else {
+                                    viewModel.showToast(context.getString(R.string.recording_flip_blocked))
+                                }
+                            }
+                        ) {
                             Icon(Icons.Filled.Cameraswitch, contentDescription = vString(R.string.studio_flip_camera), tint = Color.White)
                         }
                     }
@@ -483,6 +533,18 @@ fun CreateStudioScreen(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
+                    AnimatedVisibility(visible = showGameBar) {
+                        InteractiveGameSelectorBar(
+                            selectedGame = activeGame,
+                            onSelectGame = { picked ->
+                                activeGame = picked
+                                if (picked == InteractiveGameType.NONE) {
+                                    showGameBar = false
+                                }
+                            }
+                        )
+                    }
+
                     AnimatedVisibility(visible = showFilterBar) {
                         FaceFilterBar(
                             selectedPreset = selectedFilter,
@@ -522,46 +584,62 @@ fun CreateStudioScreen(
                         if (!isRecording) {
                             Surface(
                                 shape = CircleShape,
-                                color = PulseMagenta,
+                                color = if (isStartingRecording) PulseMagenta.copy(alpha = 0.55f) else PulseMagenta,
                                 modifier = Modifier
                                     .size(72.dp)
-                                    .clickable {
+                                    .clickable(enabled = !isStartingRecording) {
+                                        if (isStartingRecording || isRecording || activeRecording != null) return@clickable
                                         val vc = videoCapture ?: run {
                                             viewModel.showToast(context.getString(R.string.camera_initializing_hint))
                                             return@clickable
                                         }
-                                        val name = "VYORA_${System.currentTimeMillis()}.mp4"
-                                        val cv = ContentValues().apply {
-                                            put(MediaStore.MediaColumns.DISPLAY_NAME, name)
-                                            put(MediaStore.MediaColumns.MIME_TYPE, "video/mp4")
-                                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                                                put(MediaStore.Video.Media.RELATIVE_PATH, "Movies/VYORA")
+                                        isStartingRecording = true
+                                        try {
+                                            val name = "VYORA_${System.currentTimeMillis()}.mp4"
+                                            val cv = ContentValues().apply {
+                                                put(MediaStore.MediaColumns.DISPLAY_NAME, name)
+                                                put(MediaStore.MediaColumns.MIME_TYPE, "video/mp4")
+                                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                                                    put(MediaStore.Video.Media.RELATIVE_PATH, "Movies/VYORA")
+                                                }
                                             }
-                                        }
-                                        val outputOptions = MediaStoreOutputOptions.Builder(
-                                            context.contentResolver,
-                                            MediaStore.Video.Media.EXTERNAL_CONTENT_URI
-                                        ).setContentValues(cv).build()
+                                            val outputOptions = MediaStoreOutputOptions.Builder(
+                                                context.contentResolver,
+                                                MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+                                            ).setContentValues(cv).build()
 
-                                        @SuppressLint("MissingPermission")
-                                        val rec = vc.output.prepareRecording(context, outputOptions)
-                                            .withAudioEnabled()
-                                            .start(ContextCompat.getMainExecutor(context)) { event ->
+                                            val hasAudioPerm = ContextCompat.checkSelfPermission(
+                                                context,
+                                                Manifest.permission.RECORD_AUDIO
+                                            ) == PackageManager.PERMISSION_GRANTED
+
+                                            @SuppressLint("MissingPermission")
+                                            val pendingRec = vc.output.prepareRecording(context, outputOptions).apply {
+                                                if (hasAudioPerm) withAudioEnabled()
+                                            }
+                                            val rec = pendingRec.start(ContextCompat.getMainExecutor(context)) { event ->
                                                 when (event) {
                                                     is VideoRecordEvent.Start -> {
+                                                        isStartingRecording = false
                                                         isRecording = true
                                                         isPaused = false
                                                         elapsedSec = 0L
                                                         if (selectedSound?.audioUrl?.isNotBlank() == true) {
-                                                            recordingMusicPlayer.seekTo(0L)
-                                                            recordingMusicPlayer.playWhenReady = true
+                                                            runCatching {
+                                                                recordingMusicPlayer.seekTo(0L)
+                                                                recordingMusicPlayer.playWhenReady = true
+                                                            }
                                                         }
                                                     }
                                                     is VideoRecordEvent.Finalize -> {
+                                                        isStartingRecording = false
                                                         isRecording = false
                                                         isPaused = false
-                                                        recordingMusicPlayer.pause()
-                                                        recordingMusicPlayer.seekTo(0L)
+                                                        activeRecording = null
+                                                        runCatching {
+                                                            recordingMusicPlayer.pause()
+                                                            recordingMusicPlayer.seekTo(0L)
+                                                        }
                                                         if (!event.hasError()) {
                                                             selectedVideoUri = event.outputResults.outputUri
                                                         } else {
@@ -572,7 +650,16 @@ fun CreateStudioScreen(
                                                     }
                                                 }
                                             }
-                                        activeRecording = rec
+                                            activeRecording = rec
+                                        } catch (t: Throwable) {
+                                            isStartingRecording = false
+                                            isRecording = false
+                                            isPaused = false
+                                            activeRecording = null
+                                            viewModel.showToast(
+                                                t.localizedMessage ?: context.getString(R.string.recording_start_error)
+                                            )
+                                        }
                                     }
                                     .testTag("start_record_button")
                             ) {
@@ -584,16 +671,18 @@ fun CreateStudioScreen(
                             Row(horizontalArrangement = Arrangement.spacedBy(16.dp), verticalAlignment = Alignment.CenterVertically) {
                                 IconButton(
                                     onClick = {
-                                        if (isPaused) {
-                                            activeRecording?.resume()
-                                            if (selectedSound?.audioUrl?.isNotBlank() == true) {
-                                                recordingMusicPlayer.playWhenReady = true
+                                        runCatching {
+                                            if (isPaused) {
+                                                activeRecording?.resume()
+                                                if (selectedSound?.audioUrl?.isNotBlank() == true) {
+                                                    recordingMusicPlayer.playWhenReady = true
+                                                }
+                                                isPaused = false
+                                            } else {
+                                                activeRecording?.pause()
+                                                recordingMusicPlayer.pause()
+                                                isPaused = true
                                             }
-                                            isPaused = false
-                                        } else {
-                                            activeRecording?.pause()
-                                            recordingMusicPlayer.pause()
-                                            isPaused = true
                                         }
                                     },
                                     modifier = Modifier
@@ -608,7 +697,7 @@ fun CreateStudioScreen(
                                     )
                                 }
                                 IconButton(
-                                    onClick = { activeRecording?.stop() },
+                                    onClick = { runCatching { activeRecording?.stop() } },
                                     modifier = Modifier
                                         .size(64.dp)
                                         .clip(CircleShape)
@@ -648,6 +737,7 @@ fun CreateStudioScreen(
     if (showSoundPicker) {
         SoundPickerBottomSheet(
             sounds = sounds,
+            trendingSongs = trendingSongs,
             cloudSounds = cloudSounds,
             isLoadingCloud = isLoadingCloud,
             cloudError = cloudError,

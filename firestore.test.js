@@ -600,11 +600,18 @@ test("Live stream paid gifts enforce atomic wallet debit, host credit, and block
   const selfBatch = alice.batch();
   selfBatch.set(alice.collection("live_streams").doc("stream_gift_1").collection("gifts").doc("self_g1"), {
     streamId: "stream_gift_1",
-    giftId: "rose",
-    giftName: "Rose",
-    giftEmoji: "🌹",
-    pointsCost: 10,
-    amountUsd: 0.10,
+    giftId: "spark",
+    giftName: "Spark",
+    giftEmoji: "✨",
+    pointsCost: 5,
+    amountUsd: 0.05,
+    grossAmountUsd: 0.05,
+    hostSharePercent: 75,
+    hostPointsEarned: 4,
+    hostAmountUsd: 0.0375,
+    appSharePercent: 25,
+    appPointsEarned: 1,
+    appAmountUsd: 0.0125,
     senderId: ALICE_UID,
     senderUsername: "alice",
     hostId: ALICE_UID,
@@ -612,7 +619,7 @@ test("Live stream paid gifts enforce atomic wallet debit, host credit, and block
   });
   await assertFails(selfBatch.commit());
 
-  // Valid atomic paid gift from Bob -> Alice (50 pts / $0.50)
+  // Valid atomic paid gift from Bob -> Alice (100 pts / $1.00, 75% host = 75 pts, 25% app = 25 pts)
   const giftId = "gift_valid_1";
   const validBatch = bob.batch();
   const streamRef = bob.collection("live_streams").doc("stream_gift_1");
@@ -621,39 +628,47 @@ test("Live stream paid gifts enforce atomic wallet debit, host credit, and block
   const bobTxRef = bobWalletRef.collection("transactions").doc("tx_send_1");
   const aliceWalletRef = bob.collection("wallets").doc(ALICE_UID);
   const aliceTxRef = aliceWalletRef.collection("transactions").doc("tx_recv_1");
+  const appRevRef = bob.collection("app_revenue").doc(giftId);
 
   validBatch.set(giftRef, {
     streamId: "stream_gift_1",
-    giftId: "mic",
-    giftName: "Golden Mic",
-    giftEmoji: "🎤",
-    pointsCost: 50,
-    amountUsd: 0.50,
+    giftId: "firework",
+    giftName: "Firework",
+    giftEmoji: "🎆",
+    pointsCost: 100,
+    amountUsd: 1.00,
+    grossAmountUsd: 1.00,
+    hostSharePercent: 75,
+    hostPointsEarned: 75,
+    hostAmountUsd: 0.75,
+    appSharePercent: 25,
+    appPointsEarned: 25,
+    appAmountUsd: 0.25,
     senderId: BOB_UID,
     senderUsername: "bob",
     hostId: ALICE_UID,
     createdAt: pastTimestamp(),
   });
   validBatch.update(bobWalletRef, {
-    points: 150,
-    balanceUsd: 1.50,
+    points: 100,
+    balanceUsd: 1.00,
     updatedAt: pastTimestamp(),
   });
   validBatch.set(bobTxRef, {
     userId: BOB_UID,
     type: "live_gift_sent",
-    pointsDelta: -50,
-    amountDelta: -0.50,
-    description: "Sent Golden Mic to @alice",
+    pointsDelta: -100,
+    amountDelta: -1.00,
+    description: "Sent Firework to @alice",
     streamId: "stream_gift_1",
     giftId,
     status: "completed",
     createdAt: pastTimestamp(),
   });
   validBatch.update(aliceWalletRef, {
-    points: increment(50),
-    balanceUsd: increment(0.50),
-    totalEarnedUsd: increment(0.50),
+    points: increment(75),
+    balanceUsd: increment(0.75),
+    totalEarnedUsd: increment(0.75),
     lastGiftStreamId: "stream_gift_1",
     lastGiftId: giftId,
     updatedAt: pastTimestamp(),
@@ -661,32 +676,288 @@ test("Live stream paid gifts enforce atomic wallet debit, host credit, and block
   validBatch.set(aliceTxRef, {
     userId: ALICE_UID,
     type: "live_gift_received",
-    pointsDelta: 50,
-    amountDelta: 0.50,
-    description: "Gift Golden Mic from @bob",
+    pointsDelta: 75,
+    amountDelta: 0.75,
+    description: "Gift Firework (75% share) from @bob",
     streamId: "stream_gift_1",
     giftId,
     status: "completed",
     createdAt: pastTimestamp(),
   });
+  validBatch.set(appRevRef, {
+    giftId,
+    streamId: "stream_gift_1",
+    senderId: BOB_UID,
+    hostId: ALICE_UID,
+    grossPoints: 100,
+    hostPoints: 75,
+    appPointsEarned: 25,
+    appSharePercent: 25,
+    amountUsd: 0.25,
+    createdAt: pastTimestamp(),
+  });
   validBatch.update(streamRef, {
     giftsCount: 1,
-    giftsPointsTotal: 50,
+    giftsPointsTotal: 100,
   });
 
   await assertSucceeds(validBatch.commit());
 
+  // Sending a gift costing more than remaining wallet balance (150 > 100 -> negative) must fail
+  const negativeBatch = bob.batch();
+  negativeBatch.set(streamRef.collection("gifts").doc("gift_neg_1"), {
+    streamId: "stream_gift_1",
+    giftId: "crown",
+    giftName: "Crown",
+    giftEmoji: "👑",
+    pointsCost: 150,
+    amountUsd: 1.50,
+    grossAmountUsd: 1.50,
+    hostSharePercent: 75,
+    hostPointsEarned: 113,
+    hostAmountUsd: 1.125,
+    appSharePercent: 25,
+    appPointsEarned: 37,
+    appAmountUsd: 0.375,
+    senderId: BOB_UID,
+    senderUsername: "bob",
+    hostId: ALICE_UID,
+    createdAt: pastTimestamp(),
+  });
+  negativeBatch.update(bobWalletRef, {
+    points: -50,
+    balanceUsd: -0.50,
+    updatedAt: pastTimestamp(),
+  });
+  await assertFails(negativeBatch.commit());
+
   // Replaying same giftId to credit host again must fail
   await assertFails(
     bob.collection("wallets").doc(ALICE_UID).update({
-      points: increment(50),
-      balanceUsd: increment(0.50),
-      totalEarnedUsd: increment(0.50),
+      points: increment(75),
+      balanceUsd: increment(0.75),
+      totalEarnedUsd: increment(0.75),
       lastGiftStreamId: "stream_gift_1",
       lastGiftId: giftId,
       updatedAt: pastTimestamp(),
     })
   );
+});
+
+test("Top-up requests, trending songs, gift catalog, and app_revenue enforce zero-trust permissions", async () => {
+  const admin = dbFor(testEnv.authenticatedContext("admin_1", { email: ADMIN_EMAIL, email_verified: true }));
+  const bob = dbFor(testEnv.authenticatedContext(BOB_UID));
+  const alice = dbFor(testEnv.authenticatedContext(ALICE_UID));
+
+  // Admin manages trending_songs & gift_catalog; non-admin cannot create
+  await assertFails(
+    bob.collection("trending_songs").doc("song_1").set({
+      title: "Unauthorized Track",
+      artist: "Bob",
+      audioUrl: "https://example.com/a.mp3",
+      durationSec: 30,
+      trendRank: 1,
+      usesCount: 0,
+      isActive: true,
+      createdAt: pastTimestamp(),
+    })
+  );
+  await assertSucceeds(
+    admin.collection("trending_songs").doc("song_1").set({
+      title: "Cairo Nights Trend",
+      artist: "VYORA Hits",
+      audioUrl: "https://archive.org/download/sample/song.mp3",
+      genre: "Trending",
+      durationSec: 35,
+      trendRank: 1,
+      usesCount: 10,
+      isActive: true,
+      isFeatured: true,
+      addedBy: "admin_1",
+      createdAt: pastTimestamp(),
+      updatedAt: pastTimestamp(),
+    })
+  );
+  await assertSucceeds(bob.collection("trending_songs").where("isActive", "==", true).get());
+
+  await assertSucceeds(
+    admin.collection("gift_catalog").doc("spark_5").set({
+      nameAr: "شرارة",
+      nameEn: "Spark",
+      emoji: "✨",
+      pointsCost: 5,
+      accentHex: 0xFF22D3EE,
+      sortOrder: 1,
+      isActive: true,
+      updatedBy: "admin_1",
+      updatedAt: pastTimestamp(),
+    })
+  );
+  await assertFails(
+    bob.collection("gift_catalog").doc("hacked").set({
+      nameAr: "مزيف",
+      nameEn: "Fake",
+      emoji: "💎",
+      pointsCost: 1,
+      isActive: true,
+    })
+  );
+  await assertSucceeds(bob.collection("gift_catalog").where("isActive", "==", true).get());
+
+  // User creates Vodafone Cash topup_request, cannot self-approve, admin approves
+  await assertSucceeds(
+    bob.collection("topup_requests").doc("topup_1").set({
+      userId: BOB_UID,
+      username: "bob",
+      method: "vodafone_cash",
+      amountEgp: 50.0,
+      amountUsd: 1.0,
+      pointsRequested: 100,
+      senderReference: "01012345678",
+      status: "pending",
+      reviewedBy: "",
+      reviewNote: "",
+      createdAt: pastTimestamp(),
+      updatedAt: pastTimestamp(),
+    })
+  );
+  await assertFails(
+    bob.collection("topup_requests").doc("topup_1").update({
+      status: "approved",
+      reviewedBy: BOB_UID,
+      updatedAt: pastTimestamp(),
+    })
+  );
+  await assertFails(alice.collection("topup_requests").doc("topup_1").get());
+  await assertSucceeds(
+    admin.collection("topup_requests").doc("topup_1").update({
+      status: "approved",
+      reviewedBy: "admin_1",
+      reviewNote: "Verified Vodafone Cash",
+      updatedAt: pastTimestamp(),
+    })
+  );
+
+  // Non-admin cannot list app_revenue
+  await assertFails(bob.collection("app_revenue").get());
+  await assertSucceeds(admin.collection("app_revenue").get());
+});
+
+test("Host can kick viewer from live stream and kicked viewer cannot rejoin peer slot", async () => {
+  const alice = dbFor(testEnv.authenticatedContext(ALICE_UID));
+  const bob = dbFor(testEnv.authenticatedContext(BOB_UID));
+  const streamRef = alice.collection("live_streams").doc("stream_kick_1");
+
+  await assertSucceeds(
+    streamRef.set({
+      hostId: ALICE_UID,
+      hostUsername: "alice",
+      hostAvatarUrl: "",
+      channelName: "vyora_alice_kick",
+      title: "Live Party",
+      isActive: true,
+      viewerCount: 2,
+      likesCount: 0,
+      giftsCount: 0,
+      giftsPointsTotal: 0,
+      kickedUserIds: [],
+      startedAt: pastTimestamp(),
+    })
+  );
+
+  // Bob creates peer slot before being kicked
+  await assertSucceeds(
+    bob.collection("live_streams").doc("stream_kick_1").collection("peers").doc(BOB_UID).set({
+      viewerId: BOB_UID,
+      viewerUsername: "bob",
+      status: "waiting",
+      offerSdp: "",
+      answerSdp: "",
+      hostCandidates: [],
+      viewerCandidates: [],
+      updatedAt: pastTimestamp(),
+    })
+  );
+
+  // Viewer cannot update kickedUserIds
+  await assertFails(
+    bob.collection("live_streams").doc("stream_kick_1").update({
+      kickedUserIds: [ALICE_UID],
+    })
+  );
+
+  // Host kicks Bob and deletes Bob's peer slot
+  await assertSucceeds(
+    streamRef.update({
+      kickedUserIds: [BOB_UID],
+      viewerCount: 1,
+    })
+  );
+  await assertSucceeds(
+    alice.collection("live_streams").doc("stream_kick_1").collection("peers").doc(BOB_UID).delete()
+  );
+
+  // Kicked viewer is blocked from re-creating peer slot
+  await assertFails(
+    bob.collection("live_streams").doc("stream_kick_1").collection("peers").doc(BOB_UID).set({
+      viewerId: BOB_UID,
+      viewerUsername: "bob",
+      status: "waiting",
+      offerSdp: "",
+      answerSdp: "",
+      hostCandidates: [],
+      viewerCandidates: [],
+      updatedAt: pastTimestamp(),
+    })
+  );
+});
+
+test("Creators can fan-out reverse-timestamp video and live notifications to followers", async () => {
+  const alice = dbFor(testEnv.authenticatedContext(ALICE_UID));
+  const bob = dbFor(testEnv.authenticatedContext(BOB_UID));
+
+  // Reverse-timestamp style notification IDs pass isValidId and allow fan-out
+  await assertSucceeds(
+    alice.collection("notifications").doc("8230000000000_video123abc").set({
+      recipientId: BOB_UID,
+      actorId: ALICE_UID,
+      actorUsername: "alice",
+      actorAvatarUrl: "",
+      type: "video",
+      targetId: "vid_123",
+      message: "published a new video",
+      isRead: false,
+      createdAt: pastTimestamp(),
+    })
+  );
+  await assertSucceeds(
+    alice.collection("notifications").doc("8229999999999_live123abc").set({
+      recipientId: BOB_UID,
+      actorId: ALICE_UID,
+      actorUsername: "alice",
+      actorAvatarUrl: "",
+      type: "live",
+      targetId: "stream_123",
+      message: "started a LIVE broadcast",
+      isRead: false,
+      createdAt: pastTimestamp(),
+    })
+  );
+
+  // Spoofing another actorId fails
+  await assertFails(
+    bob.collection("notifications").doc("8229999999998_spoof").set({
+      recipientId: BOB_UID,
+      actorId: ALICE_UID,
+      type: "video",
+      targetId: "vid_999",
+      message: "spoofed",
+      isRead: false,
+      createdAt: pastTimestamp(),
+    })
+  );
+
+  await assertSucceeds(bob.collection("notifications").where("recipientId", "==", BOB_UID).get());
 });
 
 

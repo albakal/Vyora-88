@@ -232,6 +232,7 @@
         "likesCount": { "type": "integer" },
         "giftsCount": { "type": "integer" },
         "giftsPointsTotal": { "type": "integer" },
+        "kickedUserIds": { "type": "array" },
         "startedAt": { "type": "string", "format": "date-time" },
         "endedAt": { "type": "string", "format": "date-time" }
       },
@@ -252,7 +253,7 @@
     },
     "LiveGift": {
       "title": "LiveGift",
-      "description": "Paid gift sent by a viewer to the live stream host.",
+      "description": "Paid gift sent by a viewer to the live stream host with dynamic host/app split.",
       "type": "object",
       "properties": {
         "streamId": { "type": "string" },
@@ -265,9 +266,16 @@
         "giftEmoji": { "type": "string" },
         "pointsCost": { "type": "integer" },
         "amountUsd": { "type": "number" },
+        "grossAmountUsd": { "type": "number" },
+        "hostSharePercent": { "type": "integer" },
+        "hostPointsEarned": { "type": "integer" },
+        "hostAmountUsd": { "type": "number" },
+        "appSharePercent": { "type": "integer" },
+        "appPointsEarned": { "type": "integer" },
+        "appAmountUsd": { "type": "number" },
         "createdAt": { "type": "string", "format": "date-time" }
       },
-      "required": ["streamId", "senderId", "hostId", "giftId", "giftName", "giftEmoji", "pointsCost", "amountUsd", "createdAt"]
+      "required": ["streamId", "senderId", "hostId", "giftId", "giftName", "giftEmoji", "pointsCost", "amountUsd", "hostSharePercent", "hostPointsEarned", "hostAmountUsd", "appSharePercent", "appPointsEarned", "appAmountUsd", "createdAt"]
     },
     "LivePeerSignaling": {
       "title": "LivePeerSignaling",
@@ -349,11 +357,13 @@
     },
     "AdminSettings": {
       "title": "AdminSettings",
-      "description": "Global platform configuration including watch wheel and cardless media storage (Cloudinary or S3 Worker) controls.",
+      "description": "Global platform configuration including wallet rates, gift split %, payment methods, watch wheel, and cardless storage.",
       "type": "object",
       "properties": {
         "pointValueUsd": { "type": "number" },
+        "usdToEgpRate": { "type": "number" },
         "minWithdrawalUsd": { "type": "number" },
+        "hostGiftSharePercent": { "type": "integer" },
         "rewardsEnabled": { "type": "boolean" },
         "maxVideoDurationSec": { "type": "integer" },
         "watchWheelEnabled": { "type": "boolean" },
@@ -365,6 +375,10 @@
         "cloudinaryCloudName": { "type": "string" },
         "cloudinaryUploadPreset": { "type": "string" },
         "apkDownloadUrl": { "type": "string" },
+        "vodafoneCashNumber": { "type": "string" },
+        "instaPayHandle": { "type": "string" },
+        "instaPayPaymentLink": { "type": "string" },
+        "autoPaymentGatewayUrl": { "type": "string" },
         "updatedBy": { "type": "string" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -474,6 +488,82 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["userId", "rewardEgp", "rewardPoints", "decision", "reviewedBy", "createdAt"]
+    },
+    "TrendingSong": {
+      "title": "TrendingSong",
+      "description": "Cloud-synced trending viral song shown dynamically in the app.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string" },
+        "artist": { "type": "string" },
+        "audioUrl": { "type": "string" },
+        "coverUrl": { "type": "string" },
+        "genre": { "type": "string" },
+        "durationSec": { "type": "integer" },
+        "trendRank": { "type": "integer" },
+        "usesCount": { "type": "integer" },
+        "isActive": { "type": "boolean" },
+        "isFeatured": { "type": "boolean" },
+        "addedBy": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["title", "artist", "audioUrl", "durationSec", "trendRank", "usesCount", "isActive", "createdAt"]
+    },
+    "GiftCatalogEntry": {
+      "title": "GiftCatalogEntry",
+      "description": "Admin-configurable live gift pricing catalog item.",
+      "type": "object",
+      "properties": {
+        "nameAr": { "type": "string" },
+        "nameEn": { "type": "string" },
+        "emoji": { "type": "string" },
+        "pointsCost": { "type": "integer" },
+        "accentHex": { "type": "integer" },
+        "sortOrder": { "type": "integer" },
+        "isActive": { "type": "boolean" },
+        "updatedBy": { "type": "string" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["nameAr", "nameEn", "emoji", "pointsCost", "isActive"]
+    },
+    "TopUpRequest": {
+      "title": "TopUpRequest",
+      "description": "Wallet top-up request via Vodafone Cash, InstaPay, or automated payment link.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "username": { "type": "string" },
+        "method": { "type": "string", "enum": ["vodafone_cash", "instapay", "auto_gateway"] },
+        "amountEgp": { "type": "number" },
+        "amountUsd": { "type": "number" },
+        "pointsRequested": { "type": "integer" },
+        "senderReference": { "type": "string" },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected"] },
+        "reviewedBy": { "type": "string" },
+        "reviewNote": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "method", "amountEgp", "amountUsd", "pointsRequested", "senderReference", "status", "createdAt"]
+    },
+    "AppRevenueEntry": {
+      "title": "AppRevenueEntry",
+      "description": "Platform commission revenue entry earned on every live gift.",
+      "type": "object",
+      "properties": {
+        "giftId": { "type": "string" },
+        "streamId": { "type": "string" },
+        "senderId": { "type": "string" },
+        "hostId": { "type": "string" },
+        "grossPoints": { "type": "integer" },
+        "hostPoints": { "type": "integer" },
+        "appPointsEarned": { "type": "integer" },
+        "appSharePercent": { "type": "integer" },
+        "amountUsd": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["giftId", "streamId", "senderId", "hostId", "grossPoints", "hostPoints", "appPointsEarned", "appSharePercent", "amountUsd", "createdAt"]
     }
   },
   "firestore": {
@@ -596,6 +686,22 @@
     "/earn_payout_logs/{logId}": {
       "schema": { "$ref": "#/entities/EarnPayoutLog" },
       "description": "Audit log of Earn With Us payout decisions."
+    },
+    "/trending_songs/{songId}": {
+      "schema": { "$ref": "#/entities/TrendingSong" },
+      "description": "Live cloud-synced trending songs catalog."
+    },
+    "/gift_catalog/{giftId}": {
+      "schema": { "$ref": "#/entities/GiftCatalogEntry" },
+      "description": "Dynamic gift pricing catalog configured by admin."
+    },
+    "/topup_requests/{requestId}": {
+      "schema": { "$ref": "#/entities/TopUpRequest" },
+      "description": "User wallet top-up requests via Vodafone Cash and InstaPay."
+    },
+    "/app_revenue/{entryId}": {
+      "schema": { "$ref": "#/entities/AppRevenueEntry" },
+      "description": "App commission revenue ledger from live gifts."
     }
   }
 }

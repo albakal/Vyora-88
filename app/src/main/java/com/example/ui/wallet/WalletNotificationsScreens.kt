@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -25,19 +26,29 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.filled.AccountBalanceWallet
+import androidx.compose.material.icons.filled.AddCard
 import androidx.compose.material.icons.filled.CardGiftcard
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.CloudSync
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DoneAll
 import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.LiveTv
+import android.Manifest
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Stars
+import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -45,6 +56,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
@@ -62,12 +74,17 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
+import com.example.earn.EarnLogic
+import com.example.media.LocalNotificationHelper
 import com.example.ui.LedgerSyncState
 import com.example.ui.VyoraAppViewModel
 import com.example.ui.components.VyoraAvatar
@@ -85,23 +102,42 @@ import java.util.Locale
 @Composable
 fun WalletScreen(
     viewModel: VyoraAppViewModel,
+    openTopUpInitially: Boolean = false,
     onBack: () -> Unit,
     onOpenEarnWithUs: () -> Unit = {}
 ) {
+    val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
     val wallet by viewModel.wallet.collectAsStateWithLifecycle()
     val transactions by viewModel.transactions.collectAsStateWithLifecycle()
     val withdrawals by viewModel.myWithdrawals.collectAsStateWithLifecycle()
+    val myTopUps by viewModel.myTopUpRequests.collectAsStateWithLifecycle()
     val settings by viewModel.adminSettings.collectAsStateWithLifecycle()
     val ledgerSyncState by viewModel.ledgerSyncState.collectAsStateWithLifecycle()
+    val listState = rememberLazyListState()
+
+    val safePoints = (wallet?.points ?: 0L).coerceAtLeast(0L)
+    val safeBalanceUsd = (wallet?.balanceUsd ?: 0.0).coerceAtLeast(0.0)
+    val safeTotalEarnedUsd = (wallet?.totalEarnedUsd ?: 0.0).coerceAtLeast(0.0)
 
     LaunchedEffect(Unit) {
         viewModel.refreshAccountingSync()
+    }
+    LaunchedEffect(openTopUpInitially) {
+        if (openTopUpInitially) {
+            listState.animateScrollToItem(1)
+        }
     }
 
     val methods = listOf("PayPal", "Vodafone Cash", "Bank Transfer", "USDT")
     var amountInput by remember { mutableStateOf("") }
     var selectedMethod by remember { mutableStateOf(methods.first()) }
     var accountDetails by remember { mutableStateOf("") }
+
+    var showTopUpCard by remember(openTopUpInitially) { mutableStateOf(true) }
+    var topUpMethod by remember { mutableStateOf("vodafone_cash") }
+    var topUpAmountEgp by remember { mutableStateOf("100") }
+    var topUpReference by remember { mutableStateOf("") }
 
     Scaffold(
         topBar = {
@@ -116,6 +152,7 @@ fun WalletScreen(
         }
     ) { padding ->
         LazyColumn(
+            state = listState,
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding)
@@ -161,7 +198,7 @@ fun WalletScreen(
                                     Icon(Icons.Filled.Stars, contentDescription = null, tint = AmberGold, modifier = Modifier.size(16.dp))
                                     Spacer(modifier = Modifier.width(4.dp))
                                     Text(
-                                        text = "${wallet?.points ?: 0L} ${vString(R.string.points_balance)}",
+                                        text = "$safePoints ${vString(R.string.points_balance)}",
                                         style = MaterialTheme.typography.labelLarge,
                                         color = Color.White
                                     )
@@ -180,7 +217,7 @@ fun WalletScreen(
                                     color = Color.White.copy(alpha = 0.8f)
                                 )
                                 Text(
-                                    text = String.format(Locale.US, "$%.2f", wallet?.balanceUsd ?: 0.0),
+                                    text = String.format(Locale.US, "$%.2f", safeBalanceUsd),
                                     style = MaterialTheme.typography.displaySmall,
                                     fontWeight = FontWeight.Bold,
                                     color = Color.White
@@ -193,7 +230,7 @@ fun WalletScreen(
                                     color = Color.White.copy(alpha = 0.8f)
                                 )
                                 Text(
-                                    text = String.format(Locale.US, "$%.2f", wallet?.totalEarnedUsd ?: 0.0),
+                                    text = String.format(Locale.US, "$%.2f", safeTotalEarnedUsd),
                                     style = MaterialTheme.typography.titleLarge,
                                     fontWeight = FontWeight.Bold,
                                     color = Color.White
@@ -202,10 +239,302 @@ fun WalletScreen(
                         }
 
                         Text(
-                            text = "1 pt = ${String.format(Locale.US, "$%.4f", settings.pointValueUsd)}  •  ${vString(R.string.min_withdrawal_note, settings.minWithdrawalUsd)}",
+                            text = "1 pt = ${String.format(Locale.US, "$%.4f", settings.pointValueUsd)}  •  1 USD = ${String.format(Locale.US, "%.1f", settings.usdToEgpRate)} EGP",
                             style = MaterialTheme.typography.labelMedium,
                             color = Color.White.copy(alpha = 0.9f)
                         )
+                        Text(
+                            text = vString(R.string.min_withdrawal_note, settings.minWithdrawalUsd),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color.White.copy(alpha = 0.85f)
+                        )
+                    }
+                }
+            }
+
+            item {
+                Card(
+                    shape = MaterialTheme.shapes.large,
+                    colors = CardDefaults.cardColors(
+                        containerColor = if (openTopUpInitially) EmeraldLive.copy(alpha = 0.12f) else MaterialTheme.colorScheme.surface
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("wallet_topup_card")
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { showTopUpCard = !showTopUpCard },
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                                Icon(Icons.Filled.AddCard, contentDescription = null, tint = EmeraldLive)
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = vString(R.string.wallet_topup_title),
+                                    style = MaterialTheme.typography.titleLarge,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                            TextButton(onClick = { showTopUpCard = !showTopUpCard }) {
+                                Text(if (showTopUpCard) "−" else "+")
+                            }
+                        }
+
+                        Text(
+                            text = vString(R.string.wallet_topup_subtitle),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+
+                        if (showTopUpCard) {
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                item {
+                                    FilterChip(
+                                        selected = topUpMethod == "vodafone_cash",
+                                        onClick = { topUpMethod = "vodafone_cash" },
+                                        label = { Text(vString(R.string.wallet_topup_method_vfc)) },
+                                        modifier = Modifier.testTag("topup_method_vfc")
+                                    )
+                                }
+                                item {
+                                    FilterChip(
+                                        selected = topUpMethod == "instapay",
+                                        onClick = { topUpMethod = "instapay" },
+                                        label = { Text(vString(R.string.wallet_topup_method_instapay)) },
+                                        modifier = Modifier.testTag("topup_method_instapay")
+                                    )
+                                }
+                                if (settings.autoPaymentGatewayUrl.startsWith("https://")) {
+                                    item {
+                                        FilterChip(
+                                            selected = topUpMethod == "auto_gateway",
+                                            onClick = { topUpMethod = "auto_gateway" },
+                                            label = { Text(vString(R.string.wallet_topup_method_auto)) },
+                                            modifier = Modifier.testTag("topup_method_auto")
+                                        )
+                                    }
+                                }
+                            }
+
+                            val copiedMsg = vString(R.string.wallet_topup_copied)
+                            when (topUpMethod) {
+                                "vodafone_cash" -> {
+                                    val vfcNum = settings.vodafoneCashNumber.trim()
+                                    Surface(
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(12.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(vString(R.string.wallet_topup_transfer_to), style = MaterialTheme.typography.labelSmall)
+                                                Text(
+                                                    text = vfcNum.ifBlank { vString(R.string.wallet_topup_no_config) },
+                                                    style = MaterialTheme.typography.titleMedium,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = if (vfcNum.isNotBlank()) NeonCyan else MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
+                                            if (vfcNum.isNotBlank()) {
+                                                OutlinedButton(onClick = {
+                                                    clipboard.setText(AnnotatedString(vfcNum))
+                                                    viewModel.showToast(copiedMsg)
+                                                }) {
+                                                    Icon(Icons.Filled.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                                                    Spacer(modifier = Modifier.width(4.dp))
+                                                    Text(vString(R.string.wallet_topup_copy))
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                "instapay" -> {
+                                    val ipa = settings.instaPayHandle.trim()
+                                    val ipaLink = settings.instaPayPaymentLink.trim()
+                                    Surface(
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                                Column(modifier = Modifier.weight(1f)) {
+                                                    Text(vString(R.string.wallet_topup_transfer_to), style = MaterialTheme.typography.labelSmall)
+                                                    Text(
+                                                        text = ipa.ifBlank { vString(R.string.wallet_topup_no_config) },
+                                                        style = MaterialTheme.typography.titleMedium,
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = if (ipa.isNotBlank()) NeonCyan else MaterialTheme.colorScheme.onSurfaceVariant
+                                                    )
+                                                }
+                                                if (ipa.isNotBlank()) {
+                                                    OutlinedButton(onClick = {
+                                                        clipboard.setText(AnnotatedString(ipa))
+                                                        viewModel.showToast(copiedMsg)
+                                                    }) {
+                                                        Icon(Icons.Filled.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                                                        Spacer(modifier = Modifier.width(4.dp))
+                                                        Text(vString(R.string.wallet_topup_copy))
+                                                    }
+                                                }
+                                            }
+                                            if (ipaLink.startsWith("https://")) {
+                                                OutlinedButton(
+                                                    onClick = { EarnLogic.openExternalUrl(context, ipaLink) },
+                                                    modifier = Modifier.fillMaxWidth()
+                                                ) {
+                                                    Icon(Icons.Filled.Link, contentDescription = null, modifier = Modifier.size(16.dp))
+                                                    Spacer(modifier = Modifier.width(6.dp))
+                                                    Text(vString(R.string.wallet_topup_open_link))
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                "auto_gateway" -> {
+                                    val gwUrl = settings.autoPaymentGatewayUrl.trim()
+                                    if (gwUrl.startsWith("https://")) {
+                                        OutlinedButton(
+                                            onClick = { EarnLogic.openExternalUrl(context, gwUrl) },
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
+                                            Icon(Icons.Filled.Link, contentDescription = null, modifier = Modifier.size(16.dp))
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Text(vString(R.string.wallet_topup_open_link))
+                                        }
+                                    }
+                                }
+                            }
+
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                items(listOf("50", "100", "200", "500", "1000")) { preset ->
+                                    FilterChip(
+                                        selected = topUpAmountEgp == preset,
+                                        onClick = { topUpAmountEgp = preset },
+                                        label = { Text("$preset EGP") }
+                                    )
+                                }
+                            }
+
+                            OutlinedTextField(
+                                value = topUpAmountEgp,
+                                onValueChange = { topUpAmountEgp = it },
+                                label = { Text(vString(R.string.wallet_topup_amount_egp_label)) },
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                singleLine = true,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("topup_amount_egp_input")
+                            )
+
+                            val parsedEgp = topUpAmountEgp.toDoubleOrNull() ?: 0.0
+                            val previewUsd = settings.usdForEgp(parsedEgp)
+                            val previewPts = settings.pointsForEgp(parsedEgp)
+                            if (parsedEgp > 0.0) {
+                                Text(
+                                    text = vString(R.string.wallet_topup_converted, previewUsd, previewPts.toInt()),
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = EmeraldLive,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+
+                            OutlinedTextField(
+                                value = topUpReference,
+                                onValueChange = { topUpReference = it },
+                                label = { Text(vString(R.string.wallet_topup_reference_label)) },
+                                singleLine = true,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("topup_reference_input")
+                            )
+
+                            Button(
+                                onClick = {
+                                    val egp = topUpAmountEgp.toDoubleOrNull() ?: 0.0
+                                    if (egp <= 0.0 || topUpReference.isBlank()) {
+                                        viewModel.showToast("أدخل المبلغ ورقم المحفظة أو مرجع التحويل")
+                                    } else {
+                                        viewModel.submitTopUpRequest(
+                                            amountEgp = egp,
+                                            method = topUpMethod,
+                                            senderReference = topUpReference.trim()
+                                        ) {
+                                            topUpReference = ""
+                                        }
+                                    }
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = EmeraldLive, contentColor = Color.Black),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(50.dp)
+                                    .testTag("topup_submit_button")
+                            ) {
+                                Text(vString(R.string.wallet_topup_submit), fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (myTopUps.isNotEmpty()) {
+                item {
+                    Text(
+                        text = vString(R.string.wallet_topup_my_requests),
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+                items(myTopUps, key = { "tu_${it.id}" }) { req ->
+                    val statusColor = when (req.status) {
+                        "approved" -> EmeraldLive
+                        "rejected" -> CrimsonError
+                        else -> AmberGold
+                    }
+                    Surface(
+                        shape = MaterialTheme.shapes.medium,
+                        color = MaterialTheme.colorScheme.surface,
+                        tonalElevation = 1.dp,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(14.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "${req.method} • ${req.senderReference}",
+                                    style = MaterialTheme.typography.titleSmall
+                                )
+                                Text(
+                                    text = String.format(Locale.US, "%.0f EGP -> +%d pts ($%.2f)", req.amountEgp, req.pointsRequested, req.amountUsd),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = statusColor.copy(alpha = 0.16f)
+                            ) {
+                                Text(
+                                    text = req.status.uppercase(),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = statusColor,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -518,9 +847,21 @@ fun WalletScreen(
 fun NotificationsScreen(
     viewModel: VyoraAppViewModel,
     onBack: () -> Unit,
-    onOpenUserProfile: (String) -> Unit
+    onOpenUserProfile: (String) -> Unit,
+    onOpenLiveStream: (String) -> Unit = {},
+    onOpenChat: (String, String) -> Unit = { _, _ -> }
 ) {
+    val context = LocalContext.current
     val notifications by viewModel.notifications.collectAsStateWithLifecycle()
+    var notifEnabled by remember { mutableStateOf(LocalNotificationHelper.areNotificationsEnabled(context)) }
+    val permLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        notifEnabled = granted && LocalNotificationHelper.areNotificationsEnabled(context)
+        if (!notifEnabled) {
+            LocalNotificationHelper.openAppNotificationSettings(context)
+        }
+    }
 
     Scaffold(
         topBar = {
@@ -546,90 +887,161 @@ fun NotificationsScreen(
             )
         }
     ) { padding ->
-        if (notifications.isEmpty()) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(padding),
-                contentAlignment = Alignment.Center
-            ) {
-                VyoraEmptyState(
-                    icon = Icons.Filled.Notifications,
-                    title = vString(R.string.notifications_title),
-                    subtitle = "Likes, comments, new followers, and live notifications will appear here."
-                )
-            }
-        } else {
-            LazyColumn(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(padding)
-                    .navigationBarsPadding(),
-                contentPadding = PaddingValues(16.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                items(notifications, key = { it.id }) { notif ->
-                    val typeIcon = when (notif.type) {
-                        "like" -> Icons.Filled.Favorite to PulseMagenta
-                        "comment" -> Icons.AutoMirrored.Filled.Chat to NeonCyan
-                        "follow", "follow_request" -> Icons.Filled.PersonAdd to ElectricViolet
-                        "share" -> Icons.Filled.Share to AmberGold
-                        "live" -> Icons.Filled.LiveTv to PulseMagenta
-                        else -> Icons.Filled.CheckCircle to EmeraldLive
-                    }
-                    Surface(
-                        shape = MaterialTheme.shapes.medium,
-                        color = if (!notif.isRead) {
-                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.25f)
-                        } else {
-                            MaterialTheme.colorScheme.surface
-                        },
-                        tonalElevation = if (!notif.isRead) 3.dp else 1.dp,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable {
-                                if (notif.actorId.isNotBlank()) {
-                                    onOpenUserProfile(notif.actorId)
-                                }
-                            }
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding)
+                .navigationBarsPadding()
+        ) {
+            if (!notifEnabled) {
+                Surface(
+                    shape = MaterialTheme.shapes.medium,
+                    color = ElectricViolet.copy(alpha = 0.14f),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Row(
-                            modifier = Modifier.padding(12.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                        Icon(
+                            imageVector = Icons.Filled.NotificationsActive,
+                            contentDescription = null,
+                            tint = NeonCyan,
+                            modifier = Modifier.size(26.dp)
+                        )
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = vString(R.string.notif_permission_title),
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = vString(R.string.notif_banner_subtitle),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Button(
+                            onClick = {
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                                    !LocalNotificationHelper.hasNotificationPermission(context)
+                                ) {
+                                    permLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                } else {
+                                    LocalNotificationHelper.openAppNotificationSettings(context)
+                                }
+                            },
+                            modifier = Modifier.testTag("notifications_enable_banner_btn")
                         ) {
-                            VyoraAvatar(
-                                avatarUrl = notif.actorAvatarUrl,
-                                name = notif.actorUsername,
-                                size = 46.dp
-                            )
-                            Spacer(modifier = Modifier.width(12.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "@${notif.actorUsername}",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.Bold
+                            Text(vString(R.string.notif_permission_allow))
+                        }
+                    }
+                }
+            }
+
+            if (notifications.isEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .weight(1f),
+                    contentAlignment = Alignment.Center
+                ) {
+                    VyoraEmptyState(
+                        icon = Icons.Filled.Notifications,
+                        title = vString(R.string.notifications_title),
+                        subtitle = vString(R.string.notifications_empty_subtitle)
+                    )
+                }
+            } else {
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f),
+                    contentPadding = PaddingValues(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    items(notifications, key = { it.id }) { notif ->
+                        val typeIcon = when (notif.type) {
+                            "like" -> Icons.Filled.Favorite to PulseMagenta
+                            "comment" -> Icons.AutoMirrored.Filled.Chat to NeonCyan
+                            "message" -> Icons.AutoMirrored.Filled.Chat to NeonCyan
+                            "follow", "follow_request" -> Icons.Filled.PersonAdd to ElectricViolet
+                            "share" -> Icons.Filled.Share to AmberGold
+                            "live" -> Icons.Filled.LiveTv to PulseMagenta
+                            "video" -> Icons.Filled.Videocam to NeonCyan
+                            else -> Icons.Filled.CheckCircle to EmeraldLive
+                        }
+                        Surface(
+                            shape = MaterialTheme.shapes.medium,
+                            color = if (!notif.isRead) {
+                                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.25f)
+                            } else {
+                                MaterialTheme.colorScheme.surface
+                            },
+                            tonalElevation = if (!notif.isRead) 3.dp else 1.dp,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    when (notif.type) {
+                                        "live" -> if (notif.targetId.isNotBlank()) {
+                                            onOpenLiveStream(notif.targetId)
+                                        } else if (notif.actorId.isNotBlank()) {
+                                            onOpenUserProfile(notif.actorId)
+                                        }
+                                        "message" -> if (notif.targetId.isNotBlank() && notif.actorId.isNotBlank()) {
+                                            onOpenChat(notif.targetId, notif.actorId)
+                                        } else if (notif.actorId.isNotBlank()) {
+                                            onOpenUserProfile(notif.actorId)
+                                        }
+                                        else -> if (notif.actorId.isNotBlank()) {
+                                            onOpenUserProfile(notif.actorId)
+                                        }
+                                    }
+                                }
+                                .testTag("notification_card_${notif.id}")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(12.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                VyoraAvatar(
+                                    avatarUrl = notif.actorAvatarUrl,
+                                    name = notif.actorUsername,
+                                    size = 46.dp
                                 )
-                                Text(
-                                    text = notif.message,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Icon(
-                                imageVector = typeIcon.first,
-                                contentDescription = notif.type,
-                                tint = typeIcon.second,
-                                modifier = Modifier.size(22.dp)
-                            )
-                            if (!notif.isRead) {
+                                Spacer(modifier = Modifier.width(12.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "@${notif.actorUsername}",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    Text(
+                                        text = notif.message,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
                                 Spacer(modifier = Modifier.width(8.dp))
-                                Box(
-                                    modifier = Modifier
-                                        .size(8.dp)
-                                        .clip(CircleShape)
-                                        .background(NeonCyan)
+                                Icon(
+                                    imageVector = typeIcon.first,
+                                    contentDescription = notif.type,
+                                    tint = typeIcon.second,
+                                    modifier = Modifier.size(22.dp)
                                 )
+                                if (!notif.isRead) {
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Box(
+                                        modifier = Modifier
+                                            .size(8.dp)
+                                            .clip(CircleShape)
+                                            .background(NeonCyan)
+                                    )
+                                }
                             }
                         }
                     }

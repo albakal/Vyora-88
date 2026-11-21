@@ -77,6 +77,8 @@ import androidx.media3.exoplayer.ExoPlayer
 import coil.compose.AsyncImage
 import com.example.R
 import com.example.data.model.SoundTrack
+import com.example.data.model.TrendingSong
+import com.example.ui.theme.AmberGold
 import com.example.ui.theme.ElectricViolet
 import com.example.ui.theme.EmeraldLive
 import com.example.ui.theme.NeonCyan
@@ -241,6 +243,7 @@ fun ReportDialog(
 @Composable
 fun SoundPickerBottomSheet(
     sounds: List<SoundTrack>,
+    trendingSongs: List<TrendingSong> = emptyList(),
     cloudSounds: List<SoundTrack> = emptyList(),
     isLoadingCloud: Boolean = false,
     cloudError: String? = null,
@@ -250,7 +253,7 @@ fun SoundPickerBottomSheet(
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
-    var selectedTab by remember { mutableIntStateOf(0) } // 0 = Free Cloud, 1 = Platform, 2 = My Audio
+    var selectedTab by remember { mutableIntStateOf(0) } // 0 = Cloud Trending, 1 = Platform, 2 = My Audio
     var cloudQuery by remember { mutableStateOf("") }
     var previewingId by remember { mutableStateOf<String?>(null) }
 
@@ -275,6 +278,29 @@ fun SoundPickerBottomSheet(
     LaunchedEffect(cloudQuery) {
         delay(350L)
         onSearchCloud(cloudQuery)
+    }
+
+    val mergedTrendingSounds = remember(trendingSongs, cloudSounds, cloudQuery) {
+        val q = cloudQuery.trim().lowercase()
+        val curatedMatches = trendingSongs
+            .filter { it.isActive }
+            .filter {
+                q.isEmpty() ||
+                    it.title.lowercase().contains(q) ||
+                    it.artist.lowercase().contains(q) ||
+                    it.genre.lowercase().contains(q)
+            }
+            .mapIndexed { idx, song ->
+                val rank = if (song.trendRank > 0L) song.trendRank.toInt() else idx + 1
+                Triple(song.toSoundTrack(), rank, true)
+            }
+        val cloudOffset = curatedMatches.size
+        val liveCloudMatches = cloudSounds
+            .filter { cloud -> curatedMatches.none { it.first.id == cloud.id } }
+            .mapIndexed { idx, sound ->
+                Triple(sound, cloudOffset + idx + 1, false)
+            }
+        curatedMatches + liveCloudMatches
     }
 
     val audioFilePicker = rememberLauncherForActivityResult(
@@ -314,7 +340,7 @@ fun SoundPickerBottomSheet(
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Text(
-                text = vString(R.string.sounds_library),
+                text = vString(R.string.trending_songs_title),
                 style = MaterialTheme.typography.titleLarge,
                 fontWeight = FontWeight.Bold
             )
@@ -346,7 +372,7 @@ fun SoundPickerBottomSheet(
                 Tab(
                     selected = selectedTab == 0,
                     onClick = { selectedTab = 0 },
-                    text = { Text(vString(R.string.audio_tab_cloud_free), maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                    text = { Text(vString(R.string.trending_songs_tab), maxLines = 1, overflow = TextOverflow.Ellipsis) }
                 )
                 Tab(
                     selected = selectedTab == 1,
@@ -374,7 +400,7 @@ fun SoundPickerBottomSheet(
                         ) {
                             Icon(Icons.Filled.Cloud, contentDescription = null, tint = EmeraldLive, modifier = Modifier.size(18.dp))
                             Text(
-                                text = vString(R.string.audio_cloud_free_badge),
+                                text = vString(R.string.trending_songs_badge),
                                 style = MaterialTheme.typography.labelMedium,
                                 color = EmeraldLive,
                                 fontWeight = FontWeight.SemiBold
@@ -400,13 +426,13 @@ fun SoundPickerBottomSheet(
                             .height(260.dp)
                     ) {
                         when {
-                            isLoadingCloud -> {
+                            isLoadingCloud && mergedTrendingSounds.isEmpty() -> {
                                 CircularProgressIndicator(
                                     color = NeonCyan,
                                     modifier = Modifier.align(Alignment.Center)
                                 )
                             }
-                            cloudError != null -> {
+                            cloudError != null && mergedTrendingSounds.isEmpty() -> {
                                 Column(
                                     modifier = Modifier.align(Alignment.Center),
                                     horizontalAlignment = Alignment.CenterHorizontally,
@@ -420,7 +446,7 @@ fun SoundPickerBottomSheet(
                                     }
                                 }
                             }
-                            cloudSounds.isEmpty() -> {
+                            mergedTrendingSounds.isEmpty() -> {
                                 Text(
                                     text = vString(R.string.audio_no_results),
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -430,9 +456,10 @@ fun SoundPickerBottomSheet(
                             }
                             else -> {
                                 LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    items(cloudSounds, key = { it.id }) { sound ->
+                                    items(mergedTrendingSounds, key = { it.first.id }) { (sound, rank, _) ->
                                         SoundTrackRow(
                                             sound = sound,
+                                            trendRank = rank,
                                             isPlaying = previewingId == sound.id,
                                             onTogglePlay = { togglePreview(sound) },
                                             onSelect = {
@@ -543,6 +570,7 @@ fun SoundPickerBottomSheet(
 @Composable
 private fun SoundTrackRow(
     sound: SoundTrack,
+    trendRank: Int? = null,
     isPlaying: Boolean,
     onTogglePlay: () -> Unit,
     onSelect: () -> Unit
@@ -560,6 +588,21 @@ private fun SoundTrackRow(
             modifier = Modifier.padding(10.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
+            if (trendRank != null) {
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = if (trendRank <= 3) AmberGold.copy(alpha = 0.22f) else ElectricViolet.copy(alpha = 0.18f),
+                    modifier = Modifier.padding(end = 6.dp)
+                ) {
+                    Text(
+                        text = "#$trendRank",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = if (trendRank <= 3) AmberGold else NeonCyan,
+                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp)
+                    )
+                }
+            }
             IconButton(
                 onClick = onTogglePlay,
                 enabled = sound.audioUrl.isNotBlank(),

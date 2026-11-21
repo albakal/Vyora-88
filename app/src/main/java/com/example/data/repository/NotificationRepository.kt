@@ -3,11 +3,13 @@ package com.example.data.repository
 import android.content.Context
 import com.example.R
 import com.example.data.model.AppNotification
+import com.example.data.model.UserProfile
 import com.example.data.remote.FirestoreErrorHandler
 import com.example.data.remote.OperationType
 import com.google.firebase.Timestamp
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.DocumentSnapshot
+import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
@@ -15,6 +17,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.tasks.await
+import java.util.UUID
 
 class NotificationRepository(
     private val db: FirebaseFirestore,
@@ -68,4 +71,84 @@ class NotificationRepository(
         if (err is CancellationException) throw err
         FirestoreErrorHandler.handleFirestoreError(err as Exception, OperationType.UPDATE, "notifications", auth)
     }
+
+    companion object {
+        private const val MAX_EPOCH_MS = 9_999_999_999_999L
+
+        /**
+         * Reverse-timestamp ASCII document ID ensures lexicographical queries with .limit(50)
+         * always return the newest notifications first without needing a composite index.
+         */
+        fun newNotificationId(nowMs: Long = System.currentTimeMillis()): String {
+            val revTs = (MAX_EPOCH_MS - nowMs).coerceAtLeast(0L)
+            val suffix = UUID.randomUUID().toString().replace("-", "").take(12)
+            return "${revTs.toString().padStart(13, '0')}_$suffix"
+        }
+
+        suspend fun fanOutToFollowers(
+            db: FirebaseFirestore,
+            actor: UserProfile,
+            type: String,
+            targetId: String,
+            message: String
+        ) {
+            val actorUid = actor.userId
+            if (actorUid.isBlank()) return
+            runCatching {
+                val followerIds = linkedSetOf<String>()
+
+                // Own followers subcollection (readable by owner per security rules)
+                runCatching {
+                    val followersSnap = db.collection("users").document(actorUid)
+                        .collection("followers")
+                        .limit(150)
+                        .get()
+                        .await()
+                    followersSnap.documents.forEach { doc ->
+                        val fId = doc.getString("userId")?.takeIf { it.isNotBlank() } ?: doc.id
+                        if (fId.isNotBlank() && fId != actorUid) followerIds.add(fId)
+                    }
+                }
+
+                // Also include accepted follow_requests targeting this creator if any exist
+                runCatching {
+                    val reqSnap = db.collection("follow_requests")
+                        .whereEqualTo("targetId", actorUid)
+                        .limit(100)
+                        .get()
+                        .await()
+                    reqSnap.documents.forEach { doc ->
+                        if (doc.getString("status") == "accepted") {
+                            val reqId = doc.getString("requesterId").orEmpty()
+                            if (reqId.isNotBlank() && reqId != actorUid) followerIds.add(reqId)
+                        }
+                    }
+                }
+
+                if (followerIds.isEmpty()) return@runCatching
+
+                val nowMs = System.currentTimeMillis()
+                val batch = db.batch()
+                followerIds.take(200).forEach { recipientId ->
+                    val notifRef = db.collection("notifications").document(newNotificationId(nowMs))
+                    batch.set(
+                        notifRef,
+                        mapOf(
+                            "recipientId" to recipientId,
+                            "actorId" to actorUid,
+                            "actorUsername" to actor.username.ifBlank { "creator_${actorUid.take(6)}" }.take(50),
+                            "actorAvatarUrl" to actor.avatarUrl.take(2000),
+                            "type" to type.take(40),
+                            "targetId" to targetId.take(128),
+                            "message" to message.take(400),
+                            "isRead" to false,
+                            "createdAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                }
+                batch.commit().await()
+            }
+        }
+    }
 }
+

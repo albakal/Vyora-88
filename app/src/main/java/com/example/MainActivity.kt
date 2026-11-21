@@ -30,7 +30,10 @@ import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Group
 import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Person
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
@@ -38,6 +41,7 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -124,7 +128,7 @@ object VyoraRoutes {
     const val CREATE = "create"
     const val DISCOVER = "discover"
     const val NOTIFICATIONS = "notifications"
-    const val WALLET = "wallet"
+    const val WALLET = "wallet?topUp={topUp}"
     const val EARN_WITH_US = "earn_with_us"
     const val ADMIN = "admin"
     const val LIVE_LOBBY = "live_lobby"
@@ -133,6 +137,7 @@ object VyoraRoutes {
     const val USER_PROFILE = "user_profile/{userId}"
     const val SOUND = "sound?id={soundId}&title={soundTitle}"
 
+    fun wallet(topUp: Boolean = false) = "wallet?topUp=$topUp"
     fun liveRoom(streamId: String, isHost: Boolean) = "live_room/${Uri.encode(streamId)}/$isHost"
     fun chat(convId: String, peerId: String) = "chat/${Uri.encode(convId)}/${Uri.encode(peerId)}"
     fun userProfile(userId: String) = "user_profile/${Uri.encode(userId)}"
@@ -140,8 +145,15 @@ object VyoraRoutes {
         "sound?id=${Uri.encode(soundId)}&title=${Uri.encode(soundTitle)}"
 }
 
+data class PendingNotificationNav(
+    val type: String,
+    val targetId: String,
+    val actorId: String
+)
+
 class MainActivity : ComponentActivity() {
     private val pendingInviteReferralCode = MutableStateFlow("")
+    private val pendingNotificationNav = MutableStateFlow<PendingNotificationNav?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -151,6 +163,7 @@ class MainActivity : ComponentActivity() {
         }
         LocalNotificationHelper.ensureChannel(this)
         captureInviteReferralIntent(intent)
+        captureNotificationIntent(intent)
 
         setContent {
             val context = LocalContext.current
@@ -162,6 +175,7 @@ class MainActivity : ComponentActivity() {
             val currentUser by remember(auth) { observeFirebaseAuthUser(auth) }
                 .collectAsStateWithLifecycle(initialValue = auth.currentUser)
             val incomingReferral by pendingInviteReferralCode.collectAsStateWithLifecycle()
+            val incomingNotifNav by pendingNotificationNav.collectAsStateWithLifecycle()
 
             LaunchedEffect(incomingReferral) {
                 val code = incomingReferral
@@ -229,7 +243,8 @@ class MainActivity : ComponentActivity() {
                                         backendRepo = FirebaseBackendRepository(firestore, firebaseAuth),
                                         earnRepo = EarnProgramRepository(firestore, firebaseAuth),
                                         deviceIntegrityHelper = DeviceIntegrityHelper(appCtx),
-                                        prefsRepo = prefsRepo
+                                        prefsRepo = prefsRepo,
+                                        appContext = appCtx
                                     )
                                 }
                             }
@@ -246,6 +261,8 @@ class MainActivity : ComponentActivity() {
                         VyoraAuthenticatedApp(
                             viewModel = vm,
                             prefs = prefs,
+                            pendingNotificationNav = incomingNotifNav,
+                            onConsumeNotificationNav = { pendingNotificationNav.value = null },
                             onChangeLanguage = { lang ->
                                 scope.launch {
                                     prefsRepo.setLanguage(lang)
@@ -269,6 +286,7 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         captureInviteReferralIntent(intent)
+        captureNotificationIntent(intent)
     }
 
     private fun captureInviteReferralIntent(intent: Intent?) {
@@ -277,12 +295,23 @@ class MainActivity : ComponentActivity() {
             pendingInviteReferralCode.value = code
         }
     }
+
+    private fun captureNotificationIntent(intent: Intent?) {
+        val type = intent?.getStringExtra(LocalNotificationHelper.EXTRA_NOTIF_TYPE).orEmpty()
+        val targetId = intent?.getStringExtra(LocalNotificationHelper.EXTRA_TARGET_ID).orEmpty()
+        val actorId = intent?.getStringExtra(LocalNotificationHelper.EXTRA_ACTOR_ID).orEmpty()
+        if (type.isNotBlank() || targetId.isNotBlank() || actorId.isNotBlank()) {
+            pendingNotificationNav.value = PendingNotificationNav(type, targetId, actorId)
+        }
+    }
 }
 
 @Composable
 private fun VyoraAuthenticatedApp(
     viewModel: VyoraAppViewModel,
     prefs: AppPreferences,
+    pendingNotificationNav: PendingNotificationNav?,
+    onConsumeNotificationNav: () -> Unit,
     onChangeLanguage: (String) -> Unit,
     onChangeTheme: (String) -> Unit
 ) {
@@ -294,12 +323,70 @@ private fun VyoraAuthenticatedApp(
 
     val snackbarHostState = remember { SnackbarHostState() }
     val toastMessage by viewModel.toastMessage.collectAsStateWithLifecycle()
-    val notifications by viewModel.notifications.collectAsStateWithLifecycle()
+
+    var showNotifPromptDialog by remember { mutableStateOf(false) }
+    var notifPermissionRejectedTwice by remember { mutableStateOf(false) }
+    var promptCheckedOnLaunch by remember { mutableStateOf(false) }
+
+    val notifPermLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            showNotifPromptDialog = false
+            notifPermissionRejectedTwice = false
+            LocalNotificationHelper.ensureChannel(context)
+        } else {
+            notifPermissionRejectedTwice = true
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        if (!promptCheckedOnLaunch) {
+            promptCheckedOnLaunch = true
+            if (!LocalNotificationHelper.areNotificationsEnabled(context)) {
+                showNotifPromptDialog = true
+            }
+        }
+    }
+
+    LaunchedEffect(pendingNotificationNav) {
+        val nav = pendingNotificationNav ?: return@LaunchedEffect
+        when (nav.type) {
+            "live" -> {
+                if (nav.targetId.isNotBlank()) {
+                    navController.navigate(VyoraRoutes.liveRoom(nav.targetId, isHost = false))
+                } else {
+                    navController.navigate(VyoraRoutes.LIVE_LOBBY)
+                }
+            }
+            "message" -> {
+                if (nav.targetId.isNotBlank() && nav.actorId.isNotBlank()) {
+                    navController.navigate(VyoraRoutes.chat(nav.targetId, nav.actorId))
+                } else {
+                    navController.navigate(VyoraRoutes.MESSAGES)
+                }
+            }
+            "video", "follow", "follow_request", "like", "comment", "share" -> {
+                if (nav.actorId.isNotBlank()) {
+                    navController.navigate(VyoraRoutes.userProfile(nav.actorId))
+                } else {
+                    navController.navigate(VyoraRoutes.HOME)
+                }
+            }
+            else -> navController.navigate(VyoraRoutes.NOTIFICATIONS)
+        }
+        onConsumeNotificationNav()
+    }
 
     DisposableEffect(lifecycleOwner, viewModel) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
-                Lifecycle.Event.ON_RESUME -> viewModel.onAppForegroundChanged(true)
+                Lifecycle.Event.ON_RESUME -> {
+                    viewModel.onAppForegroundChanged(true)
+                    if (LocalNotificationHelper.areNotificationsEnabled(context)) {
+                        showNotifPromptDialog = false
+                    }
+                }
                 Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> viewModel.onAppForegroundChanged(false)
                 else -> Unit
             }
@@ -314,22 +401,6 @@ private fun VyoraAuthenticatedApp(
         }
     }
 
-    val notifPermLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestPermission()
-    ) { /* optional notification alerts */ }
-
-    LaunchedEffect(Unit) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            val granted = ContextCompat.checkSelfPermission(
-                context,
-                Manifest.permission.POST_NOTIFICATIONS
-            ) == PackageManager.PERMISSION_GRANTED
-            if (!granted) {
-                notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-            }
-        }
-    }
-
     LaunchedEffect(toastMessage) {
         val msg = toastMessage
         if (!msg.isNullOrBlank()) {
@@ -338,24 +409,60 @@ private fun VyoraAuthenticatedApp(
         }
     }
 
-    var seenNotifIds by remember { mutableStateOf<Set<String>?>(null) }
-    LaunchedEffect(notifications) {
-        val currentIds = notifications.map { it.id }.toSet()
-        val previous = seenNotifIds
-        if (previous == null) {
-            seenNotifIds = currentIds
-        } else {
-            val newlyArrived = notifications.filter { it.id !in previous && !it.isRead }
-            newlyArrived.take(2).forEach { notif ->
-                LocalNotificationHelper.showNotification(
-                    context = context,
-                    id = notif.id.hashCode(),
-                    title = "@${notif.actorUsername}",
-                    body = notif.message
+    if (showNotifPromptDialog) {
+        AlertDialog(
+            onDismissRequest = { showNotifPromptDialog = false },
+            icon = {
+                Icon(
+                    imageVector = Icons.Filled.NotificationsActive,
+                    contentDescription = null,
+                    tint = NeonCyan,
+                    modifier = Modifier.size(34.dp)
                 )
+            },
+            title = { Text(vString(R.string.notif_permission_title)) },
+            text = {
+                Text(
+                    text = if (notifPermissionRejectedTwice) {
+                        vString(R.string.notif_permission_settings_body)
+                    } else {
+                        vString(R.string.notif_permission_body)
+                    }
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                            !LocalNotificationHelper.hasNotificationPermission(context) &&
+                            !notifPermissionRejectedTwice
+                        ) {
+                            notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                        } else {
+                            showNotifPromptDialog = false
+                            LocalNotificationHelper.openAppNotificationSettings(context)
+                        }
+                    },
+                    modifier = Modifier.testTag("notif_permission_allow_btn")
+                ) {
+                    Text(
+                        if (notifPermissionRejectedTwice || Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+                            vString(R.string.notif_permission_open_settings)
+                        } else {
+                            vString(R.string.notif_permission_allow)
+                        }
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showNotifPromptDialog = false },
+                    modifier = Modifier.testTag("notif_permission_later_btn")
+                ) {
+                    Text(vString(R.string.notif_permission_later))
+                }
             }
-            seenNotifIds = previous + currentIds
-        }
+        )
     }
 
     val topLevelRoutes = setOf(
@@ -410,7 +517,7 @@ private fun VyoraAuthenticatedApp(
                         onOpenUserProfile = { uid -> navController.navigate(VyoraRoutes.userProfile(uid)) },
                         onOpenSoundDetail = { id, title -> navController.navigate(VyoraRoutes.sound(id, title)) },
                         onOpenCreate = { navController.navigate(VyoraRoutes.CREATE) },
-                        onOpenWallet = { navController.navigate(VyoraRoutes.WALLET) }
+                        onOpenWallet = { navController.navigate(VyoraRoutes.wallet()) }
                     )
                 }
 
@@ -437,7 +544,7 @@ private fun VyoraAuthenticatedApp(
                         currentThemeMode = prefs.themeMode,
                         onChangeLanguage = onChangeLanguage,
                         onChangeTheme = onChangeTheme,
-                        onOpenWallet = { navController.navigate(VyoraRoutes.WALLET) },
+                        onOpenWallet = { navController.navigate(VyoraRoutes.wallet()) },
                         onOpenAdmin = { navController.navigate(VyoraRoutes.ADMIN) },
                         onOpenNotifications = { navController.navigate(VyoraRoutes.NOTIFICATIONS) },
                         onOpenChat = { convId, peerId -> navController.navigate(VyoraRoutes.chat(convId, peerId)) },
@@ -469,13 +576,29 @@ private fun VyoraAuthenticatedApp(
                     NotificationsScreen(
                         viewModel = viewModel,
                         onBack = { navController.popBackStack() },
-                        onOpenUserProfile = { uid -> navController.navigate(VyoraRoutes.userProfile(uid)) }
+                        onOpenUserProfile = { uid -> navController.navigate(VyoraRoutes.userProfile(uid)) },
+                        onOpenLiveStream = { streamId ->
+                            navController.navigate(VyoraRoutes.liveRoom(streamId, isHost = false))
+                        },
+                        onOpenChat = { convId, peerId ->
+                            navController.navigate(VyoraRoutes.chat(convId, peerId))
+                        }
                     )
                 }
 
-                composable(VyoraRoutes.WALLET) {
+                composable(
+                    route = VyoraRoutes.WALLET,
+                    arguments = listOf(
+                        navArgument("topUp") {
+                            type = NavType.BoolType
+                            defaultValue = false
+                        }
+                    )
+                ) { entry ->
+                    val openTopUp = entry.arguments?.getBoolean("topUp") ?: false
                     WalletScreen(
                         viewModel = viewModel,
+                        openTopUpInitially = openTopUp,
                         onBack = { navController.popBackStack() },
                         onOpenEarnWithUs = { navController.navigate(VyoraRoutes.EARN_WITH_US) }
                     )
@@ -519,7 +642,11 @@ private fun VyoraAuthenticatedApp(
                         streamId = streamId,
                         isHost = isHost,
                         viewModel = viewModel,
-                        onExit = { navController.popBackStack() }
+                        onExit = { navController.popBackStack() },
+                        onNavigateToWalletTopUp = {
+                            navController.popBackStack()
+                            navController.navigate(VyoraRoutes.wallet(topUp = true))
+                        }
                     )
                 }
 
@@ -552,7 +679,7 @@ private fun VyoraAuthenticatedApp(
                         currentThemeMode = prefs.themeMode,
                         onChangeLanguage = onChangeLanguage,
                         onChangeTheme = onChangeTheme,
-                        onOpenWallet = { navController.navigate(VyoraRoutes.WALLET) },
+                        onOpenWallet = { navController.navigate(VyoraRoutes.wallet()) },
                         onOpenAdmin = { navController.navigate(VyoraRoutes.ADMIN) },
                         onOpenNotifications = { navController.navigate(VyoraRoutes.NOTIFICATIONS) },
                         onOpenChat = { convId, peerId -> navController.navigate(VyoraRoutes.chat(convId, peerId)) },

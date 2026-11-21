@@ -47,6 +47,8 @@ import androidx.compose.material.icons.filled.FiberManualRecord
 import androidx.compose.material.icons.filled.LiveTv
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MicOff
+import androidx.compose.material.icons.filled.PersonRemove
+import androidx.compose.material.icons.filled.SportsEsports
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -89,6 +91,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
+import com.example.data.model.LiveComment
 import com.example.data.model.LiveGift
 import com.example.data.model.LiveGiftCatalog
 import com.example.data.model.LiveGiftItem
@@ -97,6 +100,9 @@ import com.example.live.WebRtcLiveManager
 import com.example.media.FaceFilterPreset
 import com.example.ui.VyoraAppViewModel
 import com.example.ui.components.FaceFilterBar
+import com.example.ui.components.InteractiveGameOverlayCanvas
+import com.example.ui.components.InteractiveGameSelectorBar
+import com.example.ui.components.InteractiveGameType
 import com.example.ui.components.VyoraAvatar
 import com.example.ui.components.VyoraEmptyState
 import com.example.ui.theme.ElectricViolet
@@ -301,7 +307,8 @@ fun LiveRoomScreen(
     streamId: String,
     isHost: Boolean,
     viewModel: VyoraAppViewModel,
-    onExit: () -> Unit
+    onExit: () -> Unit,
+    onNavigateToWalletTopUp: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -309,14 +316,19 @@ fun LiveRoomScreen(
     val comments by viewModel.observeLiveComments(streamId).collectAsStateWithLifecycle(initialValue = emptyList())
     val liveGifts by viewModel.observeLiveGifts(streamId).collectAsStateWithLifecycle(initialValue = emptyList())
     val wallet by viewModel.wallet.collectAsStateWithLifecycle()
+    val giftCatalog by viewModel.giftCatalog.collectAsStateWithLifecycle()
+    val adminSettings by viewModel.adminSettings.collectAsStateWithLifecycle()
     val activeUsers by viewModel.activeUsers.collectAsStateWithLifecycle()
     val followingIds by viewModel.followingIds.collectAsStateWithLifecycle()
 
     var commentText by remember { mutableStateOf("") }
     var isMicMuted by remember { mutableStateOf(false) }
     var showFilters by remember { mutableStateOf(false) }
+    var showGameBar by remember { mutableStateOf(false) }
+    var activeGame by remember { mutableStateOf(InteractiveGameType.NONE) }
     var showGiftSheet by remember { mutableStateOf(false) }
     var sendingGiftId by remember { mutableStateOf<String?>(null) }
+    var kickCandidateComment by remember { mutableStateOf<LiveComment?>(null) }
 
     var bannerGift by remember(streamId) { mutableStateOf<LiveGift?>(null) }
     var lastShownGiftId by remember(streamId) { mutableStateOf<String?>(null) }
@@ -396,10 +408,17 @@ fun LiveRoomScreen(
     val connState by webRtcManager.connectionState.collectAsStateWithLifecycle()
     val hasRemoteVideo by webRtcManager.hasRemoteVideo.collectAsStateWithLifecycle()
     val activeFilter by webRtcManager.filterPreset.collectAsStateWithLifecycle()
+    val detectedFaces by webRtcManager.detectedFaces.collectAsStateWithLifecycle()
     val isRecordingReplay by webRtcManager.isRecordingReplay.collectAsStateWithLifecycle()
     val hasExited = remember(streamId) { AtomicBoolean(false) }
 
-    val handleExit: () -> Unit = {
+    LaunchedEffect(activeGame, isHost) {
+        if (isHost) {
+            webRtcManager.setFaceTrackingEnabled(activeGame == InteractiveGameType.STAR_CATCHER)
+        }
+    }
+
+    val exitLiveRoom: (() -> Unit) -> Unit = { navigateAction ->
         if (hasExited.compareAndSet(false, true)) {
             if (isHost) {
                 val finalized = webRtcManager.stopAndFinalizeReplay()
@@ -413,7 +432,16 @@ fun LiveRoomScreen(
                 viewModel.joinOrLeaveLiveViewer(streamId, -1L)
                 viewModel.removeLivePeerSlot(streamId, viewModel.currentUserId)
             }
-            onExit()
+            navigateAction()
+        }
+    }
+
+    val handleExit: () -> Unit = { exitLiveRoom(onExit) }
+
+    LaunchedEffect(stream?.kickedUserIds, isHost) {
+        if (!isHost && stream != null && viewModel.currentUserId in stream!!.kickedUserIds) {
+            viewModel.showToast(context.getString(R.string.live_you_were_kicked))
+            exitLiveRoom(onExit)
         }
     }
 
@@ -547,6 +575,25 @@ fun LiveRoomScreen(
                     )
                 }
             }
+        }
+
+        // Interactive AR / Mini-Games Layer over LIVE Video
+        if (activeGame != InteractiveGameType.NONE) {
+            InteractiveGameOverlayCanvas(
+                activeGame = activeGame,
+                faces = detectedFaces,
+                onDismissGame = { activeGame = InteractiveGameType.NONE },
+                onChallengePicked = { challenge ->
+                    if (isHost) {
+                        viewModel.sendLiveComment(streamId, "🎯 $challenge")
+                    } else {
+                        viewModel.showToast("🎯 $challenge")
+                    }
+                },
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(top = 110.dp, bottom = 240.dp)
+            )
         }
 
         // Top Bar
@@ -716,18 +763,55 @@ fun LiveRoomScreen(
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 items(comments, key = { it.id }) { comment ->
+                    val canKick = isHost &&
+                        comment.userId.isNotBlank() &&
+                        comment.userId != viewModel.currentUserId &&
+                        comment.userId !in (stream?.kickedUserIds ?: emptyList())
                     Surface(
                         color = Color.Black.copy(alpha = 0.5f),
                         shape = RoundedCornerShape(12.dp)
                     ) {
-                        Text(
-                            text = "@${comment.username}: ${comment.text}",
-                            color = Color.White,
-                            style = MaterialTheme.typography.bodyMedium,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                        ) {
+                            Text(
+                                text = "@${comment.username}: ${comment.text}",
+                                color = Color.White,
+                                style = MaterialTheme.typography.bodyMedium,
+                                modifier = Modifier.weight(1f, fill = false)
+                            )
+                            if (canKick) {
+                                Spacer(modifier = Modifier.width(6.dp))
+                                IconButton(
+                                    onClick = { kickCandidateComment = comment },
+                                    modifier = Modifier
+                                        .size(32.dp)
+                                        .testTag("live_kick_viewer_${comment.userId}")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.PersonRemove,
+                                        contentDescription = vString(R.string.live_kick_viewer_cd),
+                                        tint = PulseMagenta,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
+            }
+
+            AnimatedVisibility(visible = showGameBar) {
+                InteractiveGameSelectorBar(
+                    selectedGame = activeGame,
+                    onSelectGame = { picked ->
+                        activeGame = picked
+                        if (picked == InteractiveGameType.NONE) {
+                            showGameBar = false
+                        }
+                    }
+                )
             }
 
             AnimatedVisibility(visible = isHost && showFilters) {
@@ -756,7 +840,7 @@ fun LiveRoomScreen(
                     shape = RoundedCornerShape(24.dp),
                     modifier = Modifier.weight(1f)
                 )
-                Spacer(modifier = Modifier.width(8.dp))
+                Spacer(modifier = Modifier.width(6.dp))
                 IconButton(
                     onClick = {
                         if (commentText.isNotBlank()) {
@@ -771,10 +855,26 @@ fun LiveRoomScreen(
                 ) {
                     Icon(Icons.AutoMirrored.Filled.Send, contentDescription = vString(R.string.send), tint = Color.White)
                 }
-                Spacer(modifier = Modifier.width(6.dp))
+                Spacer(modifier = Modifier.width(4.dp))
+                IconButton(
+                    onClick = {
+                        showGameBar = !showGameBar
+                        if (showGameBar) showFilters = false
+                    },
+                    modifier = Modifier.testTag("live_toggle_games_btn")
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.SportsEsports,
+                        contentDescription = vString(R.string.games_bar_title),
+                        tint = if (activeGame != InteractiveGameType.NONE || showGameBar) NeonCyan else Color.White
+                    )
+                }
                 if (isHost) {
                     IconButton(
-                        onClick = { showFilters = !showFilters },
+                        onClick = {
+                            showFilters = !showFilters
+                            if (showFilters) showGameBar = false
+                        },
                         modifier = Modifier.testTag("live_toggle_filters_btn")
                     ) {
                         Icon(
@@ -824,26 +924,81 @@ fun LiveRoomScreen(
         }
     }
 
+    kickCandidateComment?.let { target ->
+        AlertDialog(
+            onDismissRequest = { kickCandidateComment = null },
+            title = { Text(vString(R.string.live_kick_confirm_title)) },
+            text = { Text(vString(R.string.live_kick_confirm_body, target.username)) },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        viewModel.kickLiveViewer(streamId, target.userId, target.username)
+                        kickCandidateComment = null
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = PulseMagenta),
+                    modifier = Modifier.testTag("live_kick_confirm_btn")
+                ) {
+                    Text(vString(R.string.live_kick_confirm_action))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { kickCandidateComment = null }) {
+                    Text(vString(R.string.dismiss))
+                }
+            }
+        )
+    }
+
     if (showGiftSheet && !isHost) {
         val activeStream = stream
         if (activeStream != null) {
+            val safeWalletPoints = (wallet?.points ?: 0L).coerceAtLeast(0L)
             LiveGiftBottomSheet(
-                walletPoints = wallet?.points ?: 0L,
+                walletPoints = safeWalletPoints,
+                items = giftCatalog,
+                hostSharePercent = adminSettings.hostGiftSharePercent.coerceIn(0L, 100L),
+                pointValueUsd = adminSettings.pointValueUsd,
                 sendingGiftId = sendingGiftId,
+                onOpenTopUp = {
+                    showGiftSheet = false
+                    exitLiveRoom(onNavigateToWalletTopUp)
+                },
                 onSendGift = { giftItem ->
-                    val currentBalance = wallet?.points ?: 0L
+                    val currentBalance = (wallet?.points ?: 0L).coerceAtLeast(0L)
                     if (currentBalance < giftItem.pointsCost) {
+                        val isAr = context.resources.configuration.locales[0]?.language == "ar"
                         viewModel.showToast(
-                            context.getString(R.string.live_gift_insufficient_points, giftItem.pointsCost.toInt())
+                            context.getString(
+                                R.string.live_gift_redirect_topup,
+                                giftItem.localizedName(isAr),
+                                giftItem.pointsCost.toInt()
+                            )
                         )
+                        showGiftSheet = false
+                        exitLiveRoom(onNavigateToWalletTopUp)
                         return@LiveGiftBottomSheet
                     }
                     sendingGiftId = giftItem.id
                     scope.launch {
-                        viewModel.sendLiveGift(activeStream, giftItem).onSuccess {
-                            showGiftSheet = false
-                        }
+                        val result = viewModel.sendLiveGift(activeStream, giftItem)
                         sendingGiftId = null
+                        result.onSuccess {
+                            showGiftSheet = false
+                        }.onFailure { err ->
+                            val msg = err.localizedMessage.orEmpty()
+                            if (msg.startsWith("INSUFFICIENT_BALANCE")) {
+                                val isAr = context.resources.configuration.locales[0]?.language == "ar"
+                                viewModel.showToast(
+                                    context.getString(
+                                        R.string.live_gift_redirect_topup,
+                                        giftItem.localizedName(isAr),
+                                        giftItem.pointsCost.toInt()
+                                    )
+                                )
+                                showGiftSheet = false
+                                exitLiveRoom(onNavigateToWalletTopUp)
+                            }
+                        }
                     }
                 },
                 onDismiss = { if (sendingGiftId == null) showGiftSheet = false }
@@ -856,11 +1011,18 @@ fun LiveRoomScreen(
 @Composable
 private fun LiveGiftBottomSheet(
     walletPoints: Long,
+    items: List<LiveGiftItem>,
+    hostSharePercent: Long,
+    pointValueUsd: Double,
     sendingGiftId: String?,
+    onOpenTopUp: () -> Unit,
     onSendGift: (LiveGiftItem) -> Unit,
     onDismiss: () -> Unit
 ) {
     val isArabic = LocalLayoutDirection.current == LayoutDirection.Rtl
+    val appSharePercent = (100L - hostSharePercent).coerceIn(0L, 100L)
+    val catalogItems = items.ifEmpty { LiveGiftCatalog.items }
+
     ModalBottomSheet(onDismissRequest = onDismiss) {
         Column(
             modifier = Modifier
@@ -881,14 +1043,36 @@ private fun LiveGiftBottomSheet(
                 )
                 Surface(
                     shape = RoundedCornerShape(12.dp),
-                    color = ElectricViolet.copy(alpha = 0.2f)
+                    color = ElectricViolet.copy(alpha = 0.2f),
+                    modifier = Modifier.clickable(enabled = sendingGiftId == null) { onOpenTopUp() }
                 ) {
                     Text(
-                        text = vString(R.string.live_gift_balance, walletPoints.toInt()),
+                        text = vString(R.string.live_gift_balance, walletPoints.coerceAtLeast(0L).toInt()),
                         style = MaterialTheme.typography.labelLarge,
                         color = NeonCyan,
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
                     )
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = vString(R.string.live_gift_split_info, hostSharePercent.toInt(), appSharePercent.toInt()),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = EmeraldLive,
+                    modifier = Modifier.weight(1f)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                TextButton(
+                    onClick = onOpenTopUp,
+                    enabled = sendingGiftId == null,
+                    modifier = Modifier.testTag("live_gift_topup_btn")
+                ) {
+                    Text(vString(R.string.live_gift_topup_cta), color = NeonCyan, fontWeight = FontWeight.Bold)
                 }
             }
 
@@ -898,12 +1082,13 @@ private fun LiveGiftBottomSheet(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(250.dp)
+                    .height(260.dp)
             ) {
-                items(LiveGiftCatalog.items, key = { it.id }) { item ->
+                items(catalogItems, key = { it.id }) { item ->
                     val canAfford = walletPoints >= item.pointsCost
                     val isSendingThis = sendingGiftId == item.id
                     val accent = Color(item.accentHex)
+                    val usdCost = (item.pointsCost * pointValueUsd).coerceAtLeast(0.0)
 
                     Surface(
                         shape = RoundedCornerShape(16.dp),
@@ -916,14 +1101,14 @@ private fun LiveGiftBottomSheet(
                             .testTag("live_gift_item_${item.id}")
                     ) {
                         Column(
-                            modifier = Modifier.padding(vertical = 12.dp, horizontal = 8.dp),
+                            modifier = Modifier.padding(vertical = 10.dp, horizontal = 8.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
                             if (isSendingThis) {
-                                CircularProgressIndicator(modifier = Modifier.size(28.dp), strokeWidth = 2.dp, color = accent)
+                                CircularProgressIndicator(modifier = Modifier.size(26.dp), strokeWidth = 2.dp, color = accent)
                             } else {
-                                Text(text = item.emoji, fontSize = 28.sp)
+                                Text(text = item.emoji, fontSize = 26.sp)
                             }
                             Text(
                                 text = item.localizedName(isArabic),
@@ -940,9 +1125,14 @@ private fun LiveGiftBottomSheet(
                                     style = MaterialTheme.typography.labelSmall,
                                     color = if (canAfford) accent else MaterialTheme.colorScheme.onSurfaceVariant,
                                     fontWeight = FontWeight.Bold,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
                                 )
                             }
+                            Text(
+                                text = String.format(java.util.Locale.US, "$%.2f", usdCost),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                         }
                     }
                 }

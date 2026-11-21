@@ -2,6 +2,7 @@ package com.example.data.repository
 
 import android.content.Context
 import com.example.R
+import com.example.data.model.GiftSplitCalculator
 import com.example.data.model.LiveComment
 import com.example.data.model.LiveGift
 import com.example.data.model.LiveGiftItem
@@ -265,9 +266,18 @@ class LiveRepository(
                 "likesCount" to 0L,
                 "giftsCount" to 0L,
                 "giftsPointsTotal" to 0L,
+                "kickedUserIds" to emptyList<String>(),
                 "startedAt" to FieldValue.serverTimestamp()
             )
         ).await()
+
+        NotificationRepository.fanOutToFollowers(
+            db = db,
+            actor = host,
+            type = "live",
+            targetId = streamId,
+            message = resolvedTitle
+        )
 
         val snap = streamRef.get().await()
         snap.toObject(LiveStream::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
@@ -282,7 +292,8 @@ class LiveRepository(
                 viewerCount = 1L,
                 likesCount = 0L,
                 giftsCount = 0L,
-                giftsPointsTotal = 0L
+                giftsPointsTotal = 0L,
+                kickedUserIds = emptyList()
             )
     }.onFailure { err ->
         if (err is CancellationException) throw err
@@ -352,7 +363,8 @@ class LiveRepository(
         stream: LiveStream,
         sender: UserProfile,
         gift: LiveGiftItem,
-        pointValueUsd: Double
+        pointValueUsd: Double,
+        hostSharePercent: Long = 75L
     ): Result<LiveGift> = runCatching {
         val uid = requireUid()
         require(stream.hostId.isNotBlank() && stream.hostId != uid) {
@@ -365,28 +377,42 @@ class LiveRepository(
         val giftRef = streamRef.collection("gifts").document(giftRecordId)
         val senderTxRef = senderWalletRef.collection("transactions").document(UUID.randomUUID().toString().replace("-", ""))
         val hostTxRef = hostWalletRef.collection("transactions").document(UUID.randomUUID().toString().replace("-", ""))
+        val appRevenueRef = db.collection("app_revenue").document(giftRecordId)
 
-        val cost = gift.pointsCost
-        val safePointUsd = pointValueUsd.coerceIn(0.001, 0.2)
-        val amountUsd = ((cost * safePointUsd) * 100.0).toLong() / 100.0
+        val split = GiftSplitCalculator.calculateSplit(
+            pointsCost = gift.pointsCost,
+            pointValueUsd = pointValueUsd,
+            hostSharePercent = hostSharePercent
+        )
+        val cost = split.grossPoints
         val cleanSenderUsername = sender.username.ifBlank { "viewer_${uid.take(6)}" }.take(50)
 
         db.runTransaction { tx ->
             val streamSnap = tx.get(streamRef)
+            val senderWalletSnap = tx.get(senderWalletRef)
+            val hostWalletSnap = tx.get(hostWalletRef)
+
             require(streamSnap.exists() && streamSnap.getBoolean("isActive") == true) {
                 "انتهى البث المباشر"
             }
-            val senderWalletSnap = tx.get(senderWalletRef)
-            val currentPoints = senderWalletSnap.getLong("points") ?: 0L
-            val currentBalanceUsd = senderWalletSnap.getDouble("balanceUsd") ?: 0.0
+
+            val currentPoints = (senderWalletSnap.getLong("points") ?: 0L).coerceAtLeast(0L)
+            val currentBalanceUsd = (senderWalletSnap.getDouble("balanceUsd") ?: 0.0).coerceAtLeast(0.0)
             require(senderWalletSnap.exists() && currentPoints >= cost) {
-                "رصيد النقاط غير كافٍ (${currentPoints} / $cost)"
+                "INSUFFICIENT_BALANCE:$currentPoints:$cost"
             }
 
             val curGiftsCount = streamSnap.getLong("giftsCount") ?: 0L
             val curGiftsPoints = streamSnap.getLong("giftsPointsTotal") ?: 0L
-            val newSenderPoints = currentPoints - cost
-            val newSenderUsd = (currentBalanceUsd - amountUsd).coerceAtLeast(0.0)
+            val newSenderPoints = (currentPoints - cost).coerceAtLeast(0L)
+            val newSenderUsd = Math.round(((currentBalanceUsd - split.grossAmountUsd).coerceAtLeast(0.0)) * 10000.0) / 10000.0
+
+            val curHostPoints = (hostWalletSnap.getLong("points") ?: 0L).coerceAtLeast(0L)
+            val curHostUsd = (hostWalletSnap.getDouble("balanceUsd") ?: 0.0).coerceAtLeast(0.0)
+            val curHostTotalUsd = (hostWalletSnap.getDouble("totalEarnedUsd") ?: 0.0).coerceAtLeast(0.0)
+            val newHostPoints = curHostPoints + split.hostPointsEarned
+            val newHostUsd = Math.round((curHostUsd + split.hostAmountUsd) * 10000.0) / 10000.0
+            val newHostTotalUsd = Math.round((curHostTotalUsd + split.hostAmountUsd) * 10000.0) / 10000.0
 
             tx.set(
                 giftRef,
@@ -396,11 +422,18 @@ class LiveRepository(
                     "senderUsername" to cleanSenderUsername,
                     "senderAvatarUrl" to sender.avatarUrl.take(2000),
                     "hostId" to stream.hostId,
-                    "giftId" to gift.id,
-                    "giftName" to gift.nameAr.take(80),
+                    "giftId" to gift.id.take(60),
+                    "giftName" to gift.nameAr.ifBlank { gift.nameEn }.take(80),
                     "giftEmoji" to gift.emoji.take(20),
                     "pointsCost" to cost,
-                    "amountUsd" to amountUsd,
+                    "amountUsd" to split.grossAmountUsd,
+                    "grossAmountUsd" to split.grossAmountUsd,
+                    "hostSharePercent" to split.hostSharePercent,
+                    "hostPointsEarned" to split.hostPointsEarned,
+                    "hostAmountUsd" to split.hostAmountUsd,
+                    "appSharePercent" to split.appSharePercent,
+                    "appPointsEarned" to split.appPointsEarned,
+                    "appAmountUsd" to split.appAmountUsd,
                     "createdAt" to FieldValue.serverTimestamp()
                 )
             )
@@ -418,7 +451,7 @@ class LiveRepository(
                     "userId" to uid,
                     "type" to "live_gift_sent",
                     "pointsDelta" to -cost,
-                    "amountDelta" to -amountUsd,
+                    "amountDelta" to -split.grossAmountUsd,
                     "description" to "إرسال هدية ${gift.emoji} ${gift.nameAr} إلى @${stream.hostUsername}".take(300),
                     "streamId" to stream.id,
                     "giftId" to giftRecordId,
@@ -426,28 +459,58 @@ class LiveRepository(
                     "createdAt" to FieldValue.serverTimestamp()
                 )
             )
-            tx.update(
-                hostWalletRef,
-                mapOf(
-                    "points" to FieldValue.increment(cost),
-                    "balanceUsd" to FieldValue.increment(amountUsd),
-                    "totalEarnedUsd" to FieldValue.increment(amountUsd),
-                    "lastGiftStreamId" to stream.id,
-                    "lastGiftId" to giftRecordId,
-                    "updatedAt" to FieldValue.serverTimestamp()
+            if (hostWalletSnap.exists()) {
+                tx.update(
+                    hostWalletRef,
+                    mapOf(
+                        "points" to newHostPoints,
+                        "balanceUsd" to newHostUsd,
+                        "totalEarnedUsd" to newHostTotalUsd,
+                        "lastGiftStreamId" to stream.id,
+                        "lastGiftId" to giftRecordId,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
                 )
-            )
+            } else {
+                tx.set(
+                    hostWalletRef,
+                    mapOf(
+                        "userId" to stream.hostId,
+                        "points" to split.hostPointsEarned,
+                        "balanceUsd" to split.hostAmountUsd,
+                        "totalEarnedUsd" to split.hostAmountUsd,
+                        "lastGiftStreamId" to stream.id,
+                        "lastGiftId" to giftRecordId,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            }
             tx.set(
                 hostTxRef,
                 mapOf(
                     "userId" to stream.hostId,
                     "type" to "live_gift_received",
-                    "pointsDelta" to cost,
-                    "amountDelta" to amountUsd,
-                    "description" to "هدية ${gift.emoji} ${gift.nameAr} من @$cleanSenderUsername".take(300),
+                    "pointsDelta" to split.hostPointsEarned,
+                    "amountDelta" to split.hostAmountUsd,
+                    "description" to "هدية ${gift.emoji} ${gift.nameAr} من @$cleanSenderUsername (${split.hostSharePercent}%)".take(300),
                     "streamId" to stream.id,
                     "giftId" to giftRecordId,
                     "status" to "completed",
+                    "createdAt" to FieldValue.serverTimestamp()
+                )
+            )
+            tx.set(
+                appRevenueRef,
+                mapOf(
+                    "giftId" to giftRecordId,
+                    "streamId" to stream.id,
+                    "senderId" to uid,
+                    "hostId" to stream.hostId,
+                    "grossPoints" to cost,
+                    "hostPoints" to split.hostPointsEarned,
+                    "appPointsEarned" to split.appPointsEarned,
+                    "appSharePercent" to split.appSharePercent,
+                    "amountUsd" to split.appAmountUsd,
                     "createdAt" to FieldValue.serverTimestamp()
                 )
             )
@@ -468,14 +531,76 @@ class LiveRepository(
             senderAvatarUrl = sender.avatarUrl,
             hostId = stream.hostId,
             giftId = gift.id,
-            giftName = gift.nameAr,
+            giftName = gift.nameAr.ifBlank { gift.nameEn },
             giftEmoji = gift.emoji,
             pointsCost = cost,
-            amountUsd = amountUsd
+            amountUsd = split.grossAmountUsd,
+            grossAmountUsd = split.grossAmountUsd,
+            hostSharePercent = split.hostSharePercent,
+            hostPointsEarned = split.hostPointsEarned,
+            hostAmountUsd = split.hostAmountUsd,
+            appSharePercent = split.appSharePercent,
+            appPointsEarned = split.appPointsEarned,
+            appAmountUsd = split.appAmountUsd
         )
     }.onFailure { err ->
         if (err is CancellationException) throw err
         FirestoreErrorHandler.handleFirestoreError(err as Exception, OperationType.WRITE, "live_streams/${stream.id}/gifts", auth)
+    }
+
+    suspend fun kickViewer(
+        streamId: String,
+        targetUserId: String,
+        targetUsername: String,
+        actor: UserProfile
+    ): Result<Unit> = runCatching {
+        val uid = requireUid()
+        require(targetUserId.isNotBlank() && targetUserId != uid) {
+            "Cannot kick host"
+        }
+        val streamRef = db.collection("live_streams").document(streamId)
+        db.runTransaction { tx ->
+            val snap = tx.get(streamRef)
+            require(snap.exists() && snap.getString("hostId") == uid) {
+                "Only stream host can remove viewers"
+            }
+            @Suppress("UNCHECKED_CAST")
+            val existingKicked = (snap.get("kickedUserIds") as? List<*>)
+                ?.filterIsInstance<String>()
+                .orEmpty()
+            val updatedKicked = (existingKicked + targetUserId).distinct().take(200)
+            val curViewers = snap.getLong("viewerCount") ?: 1L
+            val nextViewers = if (targetUserId !in existingKicked && curViewers > 1L) curViewers - 1L else curViewers
+            tx.update(
+                streamRef,
+                mapOf(
+                    "kickedUserIds" to updatedKicked,
+                    "viewerCount" to nextViewers
+                )
+            )
+        }.await()
+
+        runCatching {
+            streamRef.collection("peers").document(targetUserId).delete().await()
+        }
+
+        val cleanTarget = targetUsername.ifBlank { targetUserId.take(6) }.take(50)
+        runCatching {
+            val commentId = UUID.randomUUID().toString().replace("-", "")
+            streamRef.collection("comments").document(commentId).set(
+                mapOf(
+                    "streamId" to streamId,
+                    "userId" to uid,
+                    "username" to actor.username.ifBlank { "Host" }.take(50),
+                    "text" to "⛔ تم طرد @$cleanTarget من البث",
+                    "createdAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+        }
+        Unit
+    }.onFailure { err ->
+        if (err is CancellationException) throw err
+        FirestoreErrorHandler.handleFirestoreError(err as Exception, OperationType.UPDATE, "live_streams/$streamId", auth)
     }
 
     suspend fun endStream(streamId: String): Result<Unit> = runCatching {

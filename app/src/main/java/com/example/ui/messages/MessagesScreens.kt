@@ -281,8 +281,10 @@ fun ChatRoomScreen(
         }
     }
 
-    DisposableEffect(Unit) {
+    DisposableEffect(conversationId, viewModel) {
+        viewModel.setActiveChatConversation(conversationId)
         onDispose {
+            viewModel.setActiveChatConversation(null)
             try {
                 mediaRecorder?.release()
             } catch (_: Exception) {

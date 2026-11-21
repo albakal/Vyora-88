@@ -168,6 +168,7 @@
     <string name="dismiss">Dismiss</string>
     <string name="remove_content">Remove Video</string>
     <string name="admin_earn_tab">Earn With Us</string>
+    <string name="admin_gifts_trends_tab">Gifts &amp; Trends</string>
 
     <!-- Earn With Us Program -->
     <string name="earn_program_title">Earn With Us</string>
@@ -290,4 +291,86 @@
     <string name="video_published_toast">Video published successfully!</string>
     <string name="audio_no_results">No cloud audio tracks matched your search.</string>
     <string name="watch_user_videos_hint">Swipe up or down to watch all videos</string>
+
+    <!-- Cloud Trending Songs Library -->
+    <string name="trending_songs_title">Trending Songs</string>
+    <string name="trending_songs_tab">Trending</string>
+    <string name="trending_songs_badge">Live Cloud Trends • Auto-updated with zero app updates needed</string>
+    <string name="trending_rank_label">#%1$d</string>
+
+    <!-- Wallet Top-Up (Vodafone Cash & InstaPay), Non-Negative Balance & Revenue Split -->
+    <string name="wallet_topup_title">Top Up Wallet</string>
+    <string name="wallet_topup_subtitle">Recharge your wallet balance using Vodafone Cash or InstaPay to send live gifts.</string>
+    <string name="wallet_topup_method_vfc">Vodafone Cash</string>
+    <string name="wallet_topup_method_instapay">InstaPay</string>
+    <string name="wallet_topup_method_auto">Auto Payment Link</string>
+    <string name="wallet_topup_amount_egp_label">Top-Up Amount (EGP)</string>
+    <string name="wallet_topup_reference_label">Sender Phone / InstaPay / Transfer Ref</string>
+    <string name="wallet_topup_converted">Equals $%1$.2f USD (%2$d Points)</string>
+    <string name="wallet_topup_submit">Submit Top-Up Request</string>
+    <string name="wallet_topup_submitted">Top-up request submitted and queued for verification!</string>
+    <string name="wallet_topup_transfer_to">Transfer to:</string>
+    <string name="wallet_topup_copy">Copy</string>
+    <string name="wallet_topup_copied">Copied to clipboard</string>
+    <string name="wallet_topup_open_link">Pay Online (Zero Fees)</string>
+    <string name="wallet_topup_my_requests">My Top-Up Requests</string>
+    <string name="wallet_topup_no_config">Transfer details have not been configured by the platform admin yet.</string>
+    <string name="live_gift_redirect_topup">Insufficient balance for %1$s (%2$d pts). Redirecting to Wallet Top-Up…</string>
+    <string name="live_gift_topup_cta">Top Up Wallet</string>
+    <string name="live_gift_split_info">Creator receives %1$d%% • Platform fee %2$d%%</string>
+
+    <!-- Admin Economy, Revenue, Gift & Trending Managers -->
+    <string name="admin_economy_title">Economy, Split &amp; Payment Settings</string>
+    <string name="admin_usd_egp_rate">USD to EGP Exchange Rate</string>
+    <string name="admin_host_share_percent">Creator Gift Share (%1$d%% Creator / %2$d%% App)</string>
+    <string name="admin_vfc_number">Vodafone Cash Receiver Number</string>
+    <string name="admin_instapay_handle">InstaPay Address / Handle</string>
+    <string name="admin_instapay_link">InstaPay Direct Link (https://...)</string>
+    <string name="admin_auto_gateway_url">Automated Payment Gateway Link (https://...)</string>
+    <string name="admin_topups_section">Wallet Top-Up Requests</string>
+    <string name="admin_gifts_section">Gift Catalog &amp; Pricing</string>
+    <string name="admin_trends_section">Cloud Trending Songs Manager</string>
+    <string name="admin_revenue_section">App Gift Commission Revenue (%1$d%%)</string>
+    <string name="admin_revenue_total">Total App Profit: %1$d pts ($%2$.2f USD)</string>
+    <string name="admin_seed_gifts">Restore Default Gifts</string>
+    <string name="admin_add_update_gift">Add / Update Gift</string>
+    <string name="admin_add_update_song">Publish Trending Song</string>
+
+    <!-- Current Updated APK Export -->
+    <string name="export_current_apk_btn">Export Current App APK (With Latest Updates)</string>
+    <string name="export_current_apk_success">Exported %1$s — ready to share or install!</string>
+    <string name="export_current_apk_failed">Could not export current APK: %1$s</string>
+
+    <!-- Phone Notifications & Permission Prompt -->
+    <string name="notif_permission_title">Enable Real-Time Alerts</string>
+    <string name="notif_permission_body">Get instant phone notifications when creators you follow post a new video, go LIVE, or send you a message.</string>
+    <string name="notif_permission_settings_body">Notifications are currently disabled in system settings. Open app notification settings to turn them on.</string>
+    <string name="notif_permission_allow">Allow Notifications</string>
+    <string name="notif_permission_open_settings">Open Settings</string>
+    <string name="notif_permission_later">Later</string>
+    <string name="notif_banner_subtitle">Turn on alerts so you never miss followed videos, LIVEs, or chats.</string>
+    <string name="notifications_empty_subtitle">New videos, LIVEs, messages, likes, and followers will appear here.</string>
+    <string name="notif_push_video_title">%1$s posted a new video 🎬</string>
+    <string name="notif_push_video_body">Tap to watch the new video now.</string>
+    <string name="notif_push_live_title">🔴 %1$s is LIVE now!</string>
+    <string name="notif_push_live_body">Tap to join the live broadcast.</string>
+    <string name="notif_push_message_title">💬 New message from %1$s</string>
+    <string name="notif_push_follow_title">👤 %1$s</string>
+
+    <!-- Interactive Games & Host Kick / Recording Fix -->
+    <string name="games_bar_title">Interactive Mini-Games</string>
+    <string name="game_head_tracking_on">Head Track On</string>
+    <string name="game_drag_to_play">Drag to Move</string>
+    <string name="game_final_score">Score: %1$d pts</string>
+    <string name="game_play_again">Play Again</string>
+    <string name="game_wheel_hint">Tap SPIN for a live creator challenge!</string>
+    <string name="live_kick_viewer_cd">Kick viewer from broadcast</string>
+    <string name="live_kick_confirm_title">Remove Viewer?</string>
+    <string name="live_kick_confirm_body">Are you sure you want to kick @%1$s from this LIVE broadcast?</string>
+    <string name="live_kick_confirm_action">Kick Viewer</string>
+    <string name="live_kick_success">@%1$s was removed from the broadcast</string>
+    <string name="live_kick_failed">Could not remove viewer</string>
+    <string name="live_you_were_kicked">You have been removed from this LIVE broadcast by the host.</string>
+    <string name="recording_flip_blocked">Stop recording before switching the camera</string>
+    <string name="recording_start_error">Could not start recording. Please try again.</string>
 </resources>

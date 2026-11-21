@@ -84,7 +84,7 @@ class CloudAudioAndLiveFeaturesTest {
 
     @Test
     fun `live gift catalog matches atomic firestore rule allowed prices and live models`() {
-        val expectedAllowedPoints = setOf(10L, 25L, 50L, 100L, 250L, 500L)
+        val expectedAllowedPoints = setOf(5L, 10L, 25L, 50L, 100L, 250L, 500L)
         assertEquals(expectedAllowedPoints, LiveGiftCatalog.items.map { it.pointsCost }.toSet())
         LiveGiftCatalog.items.forEach { item ->
             assertTrue(item.localizedName(isArabic = true).isNotBlank())

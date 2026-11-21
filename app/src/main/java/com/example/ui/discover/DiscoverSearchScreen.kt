@@ -79,6 +79,8 @@ fun DiscoverSearchScreen(
     val users by viewModel.activeUsers.collectAsStateWithLifecycle()
     val hashtags by viewModel.hashtags.collectAsStateWithLifecycle()
     val sounds by viewModel.sounds.collectAsStateWithLifecycle()
+    val trendingSongs by viewModel.trendingSongs.collectAsStateWithLifecycle()
+    val cloudAudioTracks by viewModel.cloudAudioTracks.collectAsStateWithLifecycle()
     val profile by viewModel.currentUserProfile.collectAsStateWithLifecycle()
 
     var query by remember { mutableStateOf("") }
@@ -86,6 +88,12 @@ fun DiscoverSearchScreen(
 
     val allVideos = (feedState as? UiState.Success)?.data ?: emptyList()
     val userInterests = profile?.interests ?: emptyList()
+
+    val combinedTrends = remember(trendingSongs, cloudAudioTracks) {
+        val curated = trendingSongs.filter { it.isActive }.map { it.toSoundTrack() }
+        val extra = cloudAudioTracks.filter { c -> curated.none { it.id == c.id } }
+        curated + extra
+    }
 
     val filteredVideos = remember(allVideos, query, selectedFilter, userInterests) {
         val q = query.trim().lowercase()
@@ -177,6 +185,42 @@ fun DiscoverSearchScreen(
                                 leadingIcon = { Icon(Icons.Filled.Tag, contentDescription = null, modifier = Modifier.size(16.dp)) },
                                 label = { Text("${tag.tag} (${tag.videosCount})") }
                             )
+                        }
+                    }
+                }
+            }
+
+            if (combinedTrends.isNotEmpty()) {
+                item {
+                    Text(vString(R.string.trending_songs_title), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    Spacer(modifier = Modifier.height(8.dp))
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        items(combinedTrends.take(15).withIndex().toList(), key = { it.value.id }) { (idx, song) ->
+                            Surface(
+                                shape = MaterialTheme.shapes.medium,
+                                color = ElectricViolet.copy(alpha = 0.22f),
+                                modifier = Modifier
+                                    .width(190.dp)
+                                    .clickable { onOpenSoundDetail(song.id, song.title) }
+                                    .testTag("discover_trending_song_${song.id}")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "#${idx + 1}",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = NeonCyan,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(song.title, style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Text(song.artist, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    }
+                                }
+                            }
                         }
                     }
                 }

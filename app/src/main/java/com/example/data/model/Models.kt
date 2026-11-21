@@ -160,6 +160,7 @@ data class LiveStream(
     val likesCount: Long = 0L,
     val giftsCount: Long = 0L,
     val giftsPointsTotal: Long = 0L,
+    val kickedUserIds: List<String> = emptyList(),
     @ServerTimestamp val startedAt: Timestamp? = null,
     val endedAt: Timestamp? = null
 )
@@ -187,6 +188,13 @@ data class LiveGift(
     val giftEmoji: String = "",
     val pointsCost: Long = 10L,
     val amountUsd: Double = 0.0,
+    val grossAmountUsd: Double = 0.0,
+    val hostSharePercent: Long = 75L,
+    val hostPointsEarned: Long = 0L,
+    val hostAmountUsd: Double = 0.0,
+    val appSharePercent: Long = 25L,
+    val appPointsEarned: Long = 0L,
+    val appAmountUsd: Double = 0.0,
     @ServerTimestamp val createdAt: Timestamp? = null
 )
 
@@ -196,21 +204,154 @@ data class LiveGiftItem(
     val nameEn: String,
     val emoji: String,
     val pointsCost: Long,
-    val accentHex: Long
+    val accentHex: Long,
+    val sortOrder: Long = 0L
 ) {
     fun localizedName(isArabic: Boolean): String = if (isArabic) nameAr else nameEn
 }
 
 object LiveGiftCatalog {
     val items: List<LiveGiftItem> = listOf(
-        LiveGiftItem("rose", "وردة", "Rose", "🌹", 10L, 0xFFEC4899L),
-        LiveGiftItem("coffee", "قهوة", "Coffee", "☕", 25L, 0xFFF59E0BL),
-        LiveGiftItem("mic", "مايك ذهبي", "Golden Mic", "🎤", 50L, 0xFF22D3EEL),
-        LiveGiftItem("firework", "ألعاب نارية", "Firework", "🎆", 100L, 0xFF8B5CF6L),
-        LiveGiftItem("crown", "تاج ملكي", "Royal Crown", "👑", 250L, 0xFFFACC15L),
-        LiveGiftItem("rocket", "صاروخ الماس", "Diamond Rocket", "🚀", 500L, 0xFF10B981L)
+        LiveGiftItem("spark", "شرارة", "Spark", "✨", 5L, 0xFF38BDF8L, 1L),
+        LiveGiftItem("rose", "وردة", "Rose", "🌹", 10L, 0xFFEC4899L, 2L),
+        LiveGiftItem("coffee", "قهوة", "Coffee", "☕", 25L, 0xFFF59E0BL, 3L),
+        LiveGiftItem("mic", "مايك ذهبي", "Golden Mic", "🎤", 50L, 0xFF22D3EEL, 4L),
+        LiveGiftItem("firework", "ألعاب نارية", "Firework", "🎆", 100L, 0xFF8B5CF6L, 5L),
+        LiveGiftItem("crown", "تاج ملكي", "Royal Crown", "👑", 250L, 0xFFFACC15L, 6L),
+        LiveGiftItem("rocket", "صاروخ الماس", "Diamond Rocket", "🚀", 500L, 0xFF10B981L, 7L)
     )
 }
+
+@IgnoreExtraProperties
+data class GiftCatalogEntry(
+    @DocumentId val id: String = "",
+    val nameAr: String = "",
+    val nameEn: String = "",
+    val emoji: String = "🎁",
+    val pointsCost: Long = 10L,
+    val accentHex: Long = 0xFFEC4899L,
+    val sortOrder: Long = 0L,
+    @get:PropertyName("isActive") val isActive: Boolean = true,
+    val updatedBy: String = "",
+    @ServerTimestamp val updatedAt: Timestamp? = null
+) {
+    fun toLiveGiftItem(): LiveGiftItem = LiveGiftItem(
+        id = id.ifBlank { nameEn.lowercase().replace(" ", "_") },
+        nameAr = nameAr.ifBlank { nameEn },
+        nameEn = nameEn.ifBlank { nameAr },
+        emoji = emoji.ifBlank { "🎁" },
+        pointsCost = pointsCost.coerceAtLeast(1L),
+        accentHex = if (accentHex != 0L) accentHex else 0xFFEC4899L,
+        sortOrder = sortOrder
+    )
+}
+
+data class GiftSplitBreakdown(
+    val grossPoints: Long,
+    val grossAmountUsd: Double,
+    val hostSharePercent: Long,
+    val hostPointsEarned: Long,
+    val hostAmountUsd: Double,
+    val appSharePercent: Long,
+    val appPointsEarned: Long,
+    val appAmountUsd: Double
+)
+
+object GiftSplitCalculator {
+    private fun round4(value: Double): Double =
+        Math.round(value * 10000.0) / 10000.0
+
+    fun calculateSplit(
+        pointsCost: Long,
+        pointValueUsd: Double,
+        hostSharePercent: Long = 75L
+    ): GiftSplitBreakdown {
+        val safeCost = pointsCost.coerceAtLeast(1L)
+        val safePointUsd = pointValueUsd.coerceIn(0.0001, 1.0)
+        val safeHostPct = hostSharePercent.coerceIn(0L, 100L)
+        val safeAppPct = 100L - safeHostPct
+
+        val grossUsd = round4(safeCost * safePointUsd)
+        val hostPts = Math.round(safeCost * (safeHostPct / 100.0)).coerceIn(0L, safeCost)
+        val appPts = safeCost - hostPts
+
+        val hostUsd = round4(grossUsd * (safeHostPct / 100.0))
+        val appUsd = round4((grossUsd - hostUsd).coerceAtLeast(0.0))
+
+        return GiftSplitBreakdown(
+            grossPoints = safeCost,
+            grossAmountUsd = grossUsd,
+            hostSharePercent = safeHostPct,
+            hostPointsEarned = hostPts,
+            hostAmountUsd = hostUsd,
+            appSharePercent = safeAppPct,
+            appPointsEarned = appPts,
+            appAmountUsd = appUsd
+        )
+    }
+}
+
+@IgnoreExtraProperties
+data class TrendingSong(
+    @DocumentId val id: String = "",
+    val title: String = "",
+    val artist: String = "",
+    val audioUrl: String = "",
+    val coverUrl: String = "",
+    val genre: String = "Trending",
+    val durationSec: Long = 30L,
+    val trendRank: Long = 1L,
+    val usesCount: Long = 0L,
+    @get:PropertyName("isActive") val isActive: Boolean = true,
+    @get:PropertyName("isFeatured") val isFeatured: Boolean = true,
+    val addedBy: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+) {
+    fun toSoundTrack(): SoundTrack = SoundTrack(
+        id = id,
+        title = title,
+        artist = artist,
+        audioUrl = audioUrl,
+        coverUrl = coverUrl,
+        durationSec = durationSec.coerceIn(1L, 600L),
+        isLicensed = true,
+        creatorId = addedBy.ifBlank { "trending_cloud" },
+        usesCount = usesCount
+    )
+}
+
+@IgnoreExtraProperties
+data class TopUpRequest(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val username: String = "",
+    val method: String = "vodafone_cash",
+    val amountEgp: Double = 0.0,
+    val amountUsd: Double = 0.0,
+    val pointsRequested: Long = 0L,
+    val senderReference: String = "",
+    val status: String = "pending",
+    val reviewedBy: String = "",
+    val reviewNote: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+@IgnoreExtraProperties
+data class AppRevenueEntry(
+    @DocumentId val id: String = "",
+    val giftId: String = "",
+    val streamId: String = "",
+    val senderId: String = "",
+    val hostId: String = "",
+    val grossPoints: Long = 0L,
+    val hostPoints: Long = 0L,
+    val appPointsEarned: Long = 0L,
+    val appSharePercent: Long = 25L,
+    val amountUsd: Double = 0.0,
+    @ServerTimestamp val createdAt: Timestamp? = null
+)
 
 @IgnoreExtraProperties
 data class ModerationReport(
@@ -266,7 +407,9 @@ data class WithdrawalRequest(
 data class AdminSettings(
     @DocumentId val id: String = "",
     val pointValueUsd: Double = 0.01,
+    val usdToEgpRate: Double = 50.0,
     val minWithdrawalUsd: Double = 10.0,
+    val hostGiftSharePercent: Long = 75L,
     val rewardsEnabled: Boolean = true,
     val maxVideoDurationSec: Long = 180L,
     val watchWheelEnabled: Boolean = true,
@@ -278,12 +421,33 @@ data class AdminSettings(
     val cloudinaryCloudName: String = "",
     val cloudinaryUploadPreset: String = "",
     val apkDownloadUrl: String = "",
+    val vodafoneCashNumber: String = "",
+    val instaPayHandle: String = "",
+    val instaPayPaymentLink: String = "",
+    val autoPaymentGatewayUrl: String = "",
     val updatedBy: String = "",
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
     fun resolvedApkDownloadUrl(): String {
         val trimmed = apkDownloadUrl.trim()
         return if (trimmed.startsWith("https://")) trimmed else DEFAULT_APK_DOWNLOAD_URL
+    }
+
+    fun usdForEgp(egpAmount: Double): Double {
+        val safeRate = usdToEgpRate.coerceIn(1.0, 5000.0)
+        return Math.round((egpAmount.coerceAtLeast(0.0) / safeRate) * 100.0) / 100.0
+    }
+
+    fun pointsForEgp(egpAmount: Double): Long {
+        val usd = usdForEgp(egpAmount)
+        val safePointUsd = pointValueUsd.coerceIn(0.0001, 1.0)
+        return Math.round(usd / safePointUsd).coerceAtLeast(0L)
+    }
+
+    fun egpForPoints(points: Long): Double {
+        val safeRate = usdToEgpRate.coerceIn(1.0, 5000.0)
+        val safePointUsd = pointValueUsd.coerceIn(0.0001, 1.0)
+        return Math.round(points.coerceAtLeast(0L) * safePointUsd * safeRate * 100.0) / 100.0
     }
 
     companion object {
