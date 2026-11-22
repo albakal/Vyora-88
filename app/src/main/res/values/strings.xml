@@ -373,4 +373,46 @@
     <string name="live_you_were_kicked">You have been removed from this LIVE broadcast by the host.</string>
     <string name="recording_flip_blocked">Stop recording before switching the camera</string>
     <string name="recording_start_error">Could not start recording. Please try again.</string>
+
+    <!-- Moderators & Specialties -->
+    <string name="mod_spec_users">Users &amp; Points</string>
+    <string name="mod_spec_reports">Reports &amp; Content</string>
+    <string name="mod_spec_finance">Top-Ups &amp; Withdrawals</string>
+    <string name="mod_spec_earn">Earn Program</string>
+    <string name="mod_spec_trends_gifts">Songs &amp; Gifts</string>
+    <string name="mod_spec_settings">Platform Settings</string>
+    <string name="admin_moderators_section">Moderators &amp; Specialties</string>
+    <string name="admin_pick_user_optional">Quick-pick registered user (optional)</string>
+    <string name="admin_role_moderator">Moderator</string>
+    <string name="admin_role_super">Super Admin</string>
+    <string name="admin_select_specialties">Moderator Specialties</string>
+    <string name="admin_edit_specialties">Edit Specialties</string>
+    <string name="admin_add_moderator_btn">Save Role &amp; Specialties</string>
+    <string name="admin_super_only_notice">Role assignment and specialty changes are restricted to primary Super Admins.</string>
+    <string name="admin_select_specialty_error">Select at least one specialty for this moderator.</string>
+    <string name="admin_role_updated">Role &amp; specialties updated</string>
+
+    <!-- Cloud Trending Audio Categories -->
+    <string name="audio_cat_all">All</string>
+    <string name="audio_cat_egyptian">Egyptian</string>
+    <string name="audio_cat_arabic">Arabic</string>
+    <string name="audio_cat_foreign">Foreign</string>
+    <string name="audio_cat_supplications">Supplications</string>
+    <string name="audio_category_label">Cloud Category</string>
+
+    <!-- Friends Full-Screen Feed & Top Suggestions -->
+    <string name="friends_empty_title">No friend videos yet</string>
+    <string name="friends_empty_subtitle">Follow creators from suggestions above to watch their full-screen videos here.</string>
+    <string name="friends_follow_requests_badge">%1$d requests</string>
+    <string name="friends_search_no_users">No matching creators found</string>
+
+    <!-- Admin Payment Data Confirmation -->
+    <string name="admin_payment_data_title">Payment &amp; Top-Up Details</string>
+    <string name="admin_payment_data_hint">Add or modify payment details below to enable saving.</string>
+    <string name="admin_save_payment_btn">Save Payment Details</string>
+    <string name="admin_payment_confirm_title">Confirm Saving Payment Details?</string>
+    <string name="admin_payment_confirm_body">The following payment details will be saved for all users:\n\n%1$s</string>
+    <string name="admin_payment_saved_toast">Payment details saved successfully</string>
+    <string name="confirm_action">Confirm</string>
+    <string name="cancel_action">Cancel</string>
 </resources>

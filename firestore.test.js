@@ -960,4 +960,138 @@ test("Creators can fan-out reverse-timestamp video and live notifications to fol
   await assertSucceeds(bob.collection("notifications").where("recipientId", "==", BOB_UID).get());
 });
 
+test("Super Admin assigns moderator specialties cleanly and moderators cannot exceed specialties or escalate role", async () => {
+  const superAdmin = dbFor(testEnv.authenticatedContext("admin_1", { email: ADMIN_EMAIL, email_verified: true }));
+  const alice = dbFor(testEnv.authenticatedContext(ALICE_UID, { email: "alice@example.com", email_verified: true }));
+  const bob = dbFor(testEnv.authenticatedContext(BOB_UID, { email: "bob@example.com", email_verified: true }));
+
+  // Alice (regular user) cannot assign roles
+  await assertFails(
+    alice.collection("admins").doc(ALICE_UID).set({
+      userId: ALICE_UID,
+      email: "alice@example.com",
+      role: "super_admin",
+      permissions: ["users", "reports", "finance", "earn", "trends_gifts", "settings"],
+      assignedBy: ALICE_UID,
+      updatedAt: pastTimestamp(),
+    })
+  );
+
+  // Super Admin assigns Alice as Moderator with only ['reports', 'trends_gifts']
+  await assertSucceeds(
+    superAdmin.collection("admins").doc(ALICE_UID).set({
+      userId: ALICE_UID,
+      email: "alice@example.com",
+      username: "alice",
+      displayName: "Alice Mod",
+      role: "moderator",
+      permissions: ["reports", "trends_gifts"],
+      assignedBy: "admin_1",
+      createdAt: pastTimestamp(),
+      updatedAt: pastTimestamp(),
+    })
+  );
+
+  // Bob submits a report and a topup_request
+  await assertSucceeds(
+    bob.collection("reports").doc("rep_mod_1").set({
+      reporterId: BOB_UID,
+      targetType: "video",
+      targetId: "vid_mod_1",
+      reason: "Spam",
+      details: "Test spam report",
+      status: "pending",
+      reviewedBy: "",
+      createdAt: pastTimestamp(),
+      updatedAt: pastTimestamp(),
+    })
+  );
+  await assertSucceeds(
+    bob.collection("topup_requests").doc("topup_mod_1").set({
+      userId: BOB_UID,
+      username: "bob",
+      method: "instapay",
+      amountEgp: 100.0,
+      amountUsd: 2.0,
+      pointsRequested: 200,
+      senderReference: "bob@instapay",
+      status: "pending",
+      reviewedBy: "",
+      reviewNote: "",
+      createdAt: pastTimestamp(),
+      updatedAt: pastTimestamp(),
+    })
+  );
+
+  // Moderator Alice can list dashboard collections and perform permitted actions ('reports', 'trends_gifts')
+  await assertSucceeds(alice.collection("reports").get());
+  await assertSucceeds(
+    alice.collection("reports").doc("rep_mod_1").update({
+      status: "approved",
+      reviewedBy: ALICE_UID,
+      updatedAt: pastTimestamp(),
+    })
+  );
+  await assertSucceeds(
+    alice.collection("trending_songs").doc("song_dua_1").set({
+      title: "دعاء الفرج",
+      artist: "المنشد",
+      audioUrl: "https://archive.org/download/sample/dua.mp3",
+      genre: "Supplications",
+      durationSec: 40,
+      trendRank: 1,
+      usesCount: 0,
+      isActive: true,
+      isFeatured: true,
+      addedBy: ALICE_UID,
+      createdAt: pastTimestamp(),
+      updatedAt: pastTimestamp(),
+    })
+  );
+
+  // Moderator Alice is BLOCKED from actions outside her specialties ('finance', 'settings')
+  await assertFails(
+    alice.collection("topup_requests").doc("topup_mod_1").update({
+      status: "approved",
+      reviewedBy: ALICE_UID,
+      reviewNote: "Unauthorized finance override",
+      updatedAt: pastTimestamp(),
+    })
+  );
+  await assertFails(
+    alice.collection("admin_settings").doc("global").set({
+      pointValueUsd: 0.01,
+      minWithdrawalUsd: 10.0,
+      rewardsEnabled: true,
+      maxVideoDurationSec: 180,
+      watchWheelEnabled: true,
+      watchWheelCycleSec: 30,
+      watchWheelPointsPerCycle: 5,
+      watchWheelDailyCapCycles: 60,
+      vodafoneCashNumber: "01099999999",
+      updatedBy: ALICE_UID,
+      updatedAt: pastTimestamp(),
+    })
+  );
+
+  // Moderator Alice CANNOT escalate her own role or add another moderator
+  await assertFails(
+    alice.collection("admins").doc(ALICE_UID).update({
+      role: "super_admin",
+      permissions: ["users", "reports", "finance", "earn", "trends_gifts", "settings"],
+    })
+  );
+  await assertFails(
+    alice.collection("admins").doc(BOB_UID).set({
+      userId: BOB_UID,
+      email: "bob@example.com",
+      role: "moderator",
+      permissions: ["finance"],
+      assignedBy: ALICE_UID,
+      createdAt: pastTimestamp(),
+      updatedAt: pastTimestamp(),
+    })
+  );
+});
+
 

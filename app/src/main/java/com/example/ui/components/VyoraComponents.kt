@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -36,6 +37,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -78,6 +80,7 @@ import coil.compose.AsyncImage
 import com.example.R
 import com.example.data.model.SoundTrack
 import com.example.data.model.TrendingSong
+import com.example.media.CloudSongCategory
 import com.example.ui.theme.AmberGold
 import com.example.ui.theme.ElectricViolet
 import com.example.ui.theme.EmeraldLive
@@ -245,9 +248,10 @@ fun SoundPickerBottomSheet(
     sounds: List<SoundTrack>,
     trendingSongs: List<TrendingSong> = emptyList(),
     cloudSounds: List<SoundTrack> = emptyList(),
+    selectedCategory: CloudSongCategory = CloudSongCategory.ALL,
     isLoadingCloud: Boolean = false,
     cloudError: String? = null,
-    onSearchCloud: (String) -> Unit = {},
+    onSearchCloud: (String, CloudSongCategory) -> Unit = { _, _ -> },
     onSelectSound: (SoundTrack?) -> Unit,
     onCreateSound: (title: String, artist: String, audioUri: Uri?, durationSec: Long) -> Unit,
     onDismiss: () -> Unit
@@ -255,6 +259,7 @@ fun SoundPickerBottomSheet(
     val context = LocalContext.current
     var selectedTab by remember { mutableIntStateOf(0) } // 0 = Cloud Trending, 1 = Platform, 2 = My Audio
     var cloudQuery by remember { mutableStateOf("") }
+    var activeCategory by remember(selectedCategory) { mutableStateOf(selectedCategory) }
     var previewingId by remember { mutableStateOf<String?>(null) }
 
     var newTitle by remember { mutableStateOf("") }
@@ -275,15 +280,15 @@ fun SoundPickerBottomSheet(
         }
     }
 
-    LaunchedEffect(cloudQuery) {
-        delay(350L)
-        onSearchCloud(cloudQuery)
+    LaunchedEffect(cloudQuery, activeCategory) {
+        delay(280L)
+        onSearchCloud(cloudQuery, activeCategory)
     }
 
-    val mergedTrendingSounds = remember(trendingSongs, cloudSounds, cloudQuery) {
+    val mergedTrendingSounds = remember(trendingSongs, cloudSounds, cloudQuery, activeCategory) {
         val q = cloudQuery.trim().lowercase()
         val curatedMatches = trendingSongs
-            .filter { it.isActive }
+            .filter { it.isActive && activeCategory.matchesGenre(it.genre) }
             .filter {
                 q.isEmpty() ||
                     it.title.lowercase().contains(q) ||
@@ -408,6 +413,22 @@ fun SoundPickerBottomSheet(
                         }
                     }
 
+                    LazyRow(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("cloud_audio_categories_row"),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        items(CloudSongCategory.entries) { cat ->
+                            FilterChip(
+                                selected = activeCategory == cat,
+                                onClick = { activeCategory = cat },
+                                label = { Text(vString(cat.labelResId), maxLines = 1) },
+                                modifier = Modifier.testTag("audio_cat_chip_${cat.id}")
+                            )
+                        }
+                    }
+
                     OutlinedTextField(
                         value = cloudQuery,
                         onValueChange = { cloudQuery = it },
@@ -423,7 +444,7 @@ fun SoundPickerBottomSheet(
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(260.dp)
+                            .height(240.dp)
                     ) {
                         when {
                             isLoadingCloud && mergedTrendingSounds.isEmpty() -> {
@@ -439,7 +460,7 @@ fun SoundPickerBottomSheet(
                                     verticalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
                                     Text(cloudError, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
-                                    OutlinedButton(onClick = { onSearchCloud(cloudQuery) }) {
+                                    OutlinedButton(onClick = { onSearchCloud(cloudQuery, activeCategory) }) {
                                         Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
                                         Spacer(modifier = Modifier.width(6.dp))
                                         Text(vString(R.string.retry))
@@ -635,8 +656,17 @@ private fun SoundTrackRow(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
+                val subLine = buildString {
+                    append(sound.artist)
+                    append(" • ")
+                    append("${sound.durationSec}s")
+                    if (sound.category.isNotBlank()) {
+                        append(" • ")
+                        append(sound.category)
+                    }
+                }
                 Text(
-                    text = "${sound.artist} • ${sound.durationSec}s",
+                    text = subLine,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,

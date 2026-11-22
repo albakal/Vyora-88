@@ -370,4 +370,46 @@
     <string name="live_you_were_kicked">تم إخراجك من هذا البث المباشر بواسطة المذيع.</string>
     <string name="recording_flip_blocked">أوقف التسجيل أولاً قبل تبديل الكاميرا</string>
     <string name="recording_start_error">تعذر بدء التسجيل، يرجى المحاولة مرة أخرى.</string>
+
+    <!-- Moderators & Specialties -->
+    <string name="mod_spec_users">المستخدمون والنقاط</string>
+    <string name="mod_spec_reports">البلاغات والمحتوى</string>
+    <string name="mod_spec_finance">الشحن والسحب والأرباح</string>
+    <string name="mod_spec_earn">برنامج اربح معنا</string>
+    <string name="mod_spec_trends_gifts">الأغاني والهدايا</string>
+    <string name="mod_spec_settings">إعدادات المنصة</string>
+    <string name="admin_moderators_section">إضافة المشرفين وتحديد الاختصاصات</string>
+    <string name="admin_pick_user_optional">اختر مستخدماً مسجلاً بسرعة (اختياري)</string>
+    <string name="admin_role_moderator">مشرف باختصاصات</string>
+    <string name="admin_role_super">أدمن كامل</string>
+    <string name="admin_select_specialties">حدد اختصاصات المشرف</string>
+    <string name="admin_edit_specialties">تعديل الاختصاصات</string>
+    <string name="admin_add_moderator_btn">حفظ المشرف والاختصاصات</string>
+    <string name="admin_super_only_notice">تعيين المشرفين وتحديد اختصاصاتهم متاح للمسؤول الرئيسي (Super Admin) فقط.</string>
+    <string name="admin_select_specialty_error">اختر اختصاصاً واحداً على الأقل للمشرف.</string>
+    <string name="admin_role_updated">تم حفظ المشرف والاختصاصات بنجاح</string>
+
+    <!-- Cloud Trending Audio Categories -->
+    <string name="audio_cat_all">الكل</string>
+    <string name="audio_cat_egyptian">أغاني مصرية</string>
+    <string name="audio_cat_arabic">أغاني عربية</string>
+    <string name="audio_cat_foreign">أغاني أجنبية</string>
+    <string name="audio_cat_supplications">أدعية دينية</string>
+    <string name="audio_category_label">التصنيف السحابي</string>
+
+    <!-- Friends Full-Screen Feed & Top Suggestions -->
+    <string name="friends_empty_title">لا توجد فيديوهات من الأصدقاء بعد</string>
+    <string name="friends_empty_subtitle">تابع المبدعين من الاقتراحات بالأعلى لمشاهدة فيديوهاتهم هنا بملء الشاشة.</string>
+    <string name="friends_follow_requests_badge">%1$d طلب متابعة</string>
+    <string name="friends_search_no_users">لم يتم العثور على مستخدمين مطابقين</string>
+
+    <!-- Admin Payment Data Confirmation -->
+    <string name="admin_payment_data_title">بيانات الدفع وشحن المحفظة</string>
+    <string name="admin_payment_data_hint">أضف أو عدّل بيانات الدفع لتفعيل زر الحفظ.</string>
+    <string name="admin_save_payment_btn">حفظ بيانات الدفع</string>
+    <string name="admin_payment_confirm_title">تأكيد حفظ بيانات الدفع؟</string>
+    <string name="admin_payment_confirm_body">سيتم حفظ بيانات الدفع التالية وتفعيلها لجميع المستخدمين:\n\n%1$s</string>
+    <string name="admin_payment_saved_toast">تم حفظ بيانات الدفع بنجاح</string>
+    <string name="confirm_action">تأكيد</string>
+    <string name="cancel_action">إلغاء</string>
 </resources>

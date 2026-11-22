@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -27,11 +28,14 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudQueue
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.LiveTv
 import androidx.compose.material.icons.filled.MusicNote
+import androidx.compose.material.icons.filled.Payment
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Stars
 import androidx.compose.material3.AlertDialog
@@ -79,10 +83,12 @@ import com.example.R
 import com.example.data.model.AdminSettings
 import com.example.data.model.AppRevenueEntry
 import com.example.data.model.GiftCatalogEntry
+import com.example.data.model.ModeratorSpecialty
 import com.example.data.model.TrendingSong
 import com.example.data.model.UserProfile
 import com.example.earn.EarnLogic
 import com.example.media.ApkExportHelper
+import com.example.media.CloudSongCategory
 import com.example.media.formatCompactCount
 import com.example.ui.VyoraAppViewModel
 import com.example.ui.components.VyoraAvatar
@@ -106,6 +112,7 @@ fun AdminDashboardScreen(
 ) {
     val scope = rememberCoroutineScope()
     val isAdmin by viewModel.isAdmin.collectAsStateWithLifecycle()
+    val adminAccess by viewModel.adminAccess.collectAsStateWithLifecycle()
     val users by viewModel.adminUsers.collectAsStateWithLifecycle()
     val videos by viewModel.adminVideos.collectAsStateWithLifecycle()
     val reports by viewModel.adminReports.collectAsStateWithLifecycle()
@@ -137,7 +144,8 @@ fun AdminDashboardScreen(
             )
         }
     ) { padding ->
-        if (!isAdmin) {
+        val hasConsoleAccess = isAdmin || adminAccess.hasAccess
+        if (!hasConsoleAccess) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -159,27 +167,40 @@ fun AdminDashboardScreen(
                 .padding(padding)
                 .navigationBarsPadding()
         ) {
-            val tabs = listOf(
-                vString(R.string.admin_overview),
-                vString(R.string.admin_users),
-                vString(R.string.admin_reports),
-                vString(R.string.admin_withdrawals),
-                vString(R.string.admin_settings_tab),
-                vString(R.string.admin_earn_tab),
-                vString(R.string.admin_gifts_trends_tab)
-            )
-            ScrollableTabRow(selectedTabIndex = selectedTab, edgePadding = 12.dp) {
-                tabs.forEachIndexed { idx, label ->
+            val overviewLabel = vString(R.string.admin_overview)
+            val usersLabel = vString(R.string.admin_users)
+            val reportsLabel = vString(R.string.admin_reports)
+            val financeLabel = vString(R.string.admin_withdrawals)
+            val settingsLabel = vString(R.string.admin_settings_tab)
+            val earnLabel = vString(R.string.admin_earn_tab)
+            val trendsLabel = vString(R.string.admin_gifts_trends_tab)
+
+            val tabItems = remember(adminAccess, overviewLabel, usersLabel, reportsLabel, financeLabel, settingsLabel, earnLabel, trendsLabel) {
+                buildList {
+                    add("overview" to overviewLabel)
+                    if (adminAccess.canAccess(ModeratorSpecialty.USERS)) add("users" to usersLabel)
+                    if (adminAccess.canAccess(ModeratorSpecialty.REPORTS)) add("reports" to reportsLabel)
+                    if (adminAccess.canAccess(ModeratorSpecialty.FINANCE)) add("finance" to financeLabel)
+                    if (adminAccess.canAccess(ModeratorSpecialty.SETTINGS) || adminAccess.isSuperAdmin) add("settings" to settingsLabel)
+                    if (adminAccess.canAccess(ModeratorSpecialty.EARN)) add("earn" to earnLabel)
+                    if (adminAccess.canAccess(ModeratorSpecialty.TRENDS_GIFTS)) add("trends" to trendsLabel)
+                }
+            }
+            val safeTabIndex = selectedTab.coerceIn(0, (tabItems.size - 1).coerceAtLeast(0))
+            val activeTabKey = tabItems.getOrNull(safeTabIndex)?.first ?: "overview"
+
+            ScrollableTabRow(selectedTabIndex = safeTabIndex, edgePadding = 12.dp) {
+                tabItems.forEachIndexed { idx, (_, label) ->
                     Tab(
-                        selected = selectedTab == idx,
+                        selected = safeTabIndex == idx,
                         onClick = { selectedTab = idx },
                         text = { Text(label) }
                     )
                 }
             }
 
-            when (selectedTab) {
-                0 -> {
+            when (activeTabKey) {
+                "overview" -> {
                     val activeVideos = videos.filter { it.status == "active" }
                     val totalViews = activeVideos.sumOf { it.viewsCount }
                     val pendingReports = reports.count { it.status == "pending" }
@@ -193,6 +214,46 @@ fun AdminDashboardScreen(
                         contentPadding = PaddingValues(16.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
+                        item {
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = ElectricViolet.copy(alpha = 0.14f),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Text(
+                                        text = if (adminAccess.isSuperAdmin) {
+                                            vString(R.string.admin_role_super)
+                                        } else {
+                                            vString(R.string.admin_role_moderator)
+                                        },
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = NeonCyan
+                                    )
+                                    if (!adminAccess.isSuperAdmin && adminAccess.permissions.isNotEmpty()) {
+                                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            items(adminAccess.permissions.toList(), key = { "my_spec_${it.key}" }) { spec ->
+                                                Surface(
+                                                    shape = RoundedCornerShape(8.dp),
+                                                    color = MaterialTheme.colorScheme.surface
+                                                ) {
+                                                    Text(
+                                                        text = vString(spec.labelResId),
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
                         item {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -256,6 +317,7 @@ fun AdminDashboardScreen(
                                     }
                                     Switch(
                                         checked = settings.watchWheelEnabled,
+                                        enabled = adminAccess.canAccess(ModeratorSpecialty.SETTINGS),
                                         onCheckedChange = { checked ->
                                             viewModel.adminUpdateWatchWheelSettings(enabled = checked)
                                         },
@@ -394,7 +456,7 @@ fun AdminDashboardScreen(
                     }
                 }
 
-                1 -> {
+                "users" -> {
                     val filteredUsers = remember(users, userSearch) {
                         val q = userSearch.trim().lowercase().removePrefix("@")
                         if (q.isEmpty()) users else users.filter {
@@ -483,7 +545,7 @@ fun AdminDashboardScreen(
                     }
                 }
 
-                2 -> {
+                "reports" -> {
                     LazyColumn(
                         modifier = Modifier.fillMaxSize(),
                         contentPadding = PaddingValues(16.dp),
@@ -582,7 +644,7 @@ fun AdminDashboardScreen(
                     }
                 }
 
-                3 -> {
+                "finance" -> {
                     LazyColumn(
                         modifier = Modifier.fillMaxSize(),
                         contentPadding = PaddingValues(16.dp),
@@ -739,7 +801,12 @@ fun AdminDashboardScreen(
                     }
                 }
 
-                4 -> {
+                "settings" -> {
+                    val context = LocalContext.current
+                    val invalidUrlMsg = vString(R.string.admin_apk_url_invalid)
+                    val selectSpecialtyErrMsg = vString(R.string.admin_select_specialty_error)
+                    val canEditSettings = adminAccess.canAccess(ModeratorSpecialty.SETTINGS)
+
                     var pointValue by remember(settings.pointValueUsd) { mutableStateOf(settings.pointValueUsd.toString()) }
                     var usdToEgpRateInput by remember(settings.usdToEgpRate) { mutableStateOf(settings.usdToEgpRate.toString()) }
                     var minWithdraw by remember(settings.minWithdrawalUsd) { mutableStateOf(settings.minWithdrawalUsd.toString()) }
@@ -749,6 +816,7 @@ fun AdminDashboardScreen(
                     var instaPayHandleInput by remember(settings.instaPayHandle) { mutableStateOf(settings.instaPayHandle) }
                     var instaPayLinkInput by remember(settings.instaPayPaymentLink) { mutableStateOf(settings.instaPayPaymentLink) }
                     var autoGatewayInput by remember(settings.autoPaymentGatewayUrl) { mutableStateOf(settings.autoPaymentGatewayUrl) }
+                    var showPaymentConfirmDialog by remember { mutableStateOf(false) }
                     var rewardsEnabled by remember(settings.rewardsEnabled) { mutableStateOf(settings.rewardsEnabled) }
 
                     var watchWheelEnabled by remember(settings.watchWheelEnabled) { mutableStateOf(settings.watchWheelEnabled) }
@@ -770,6 +838,12 @@ fun AdminDashboardScreen(
 
                     var newAdminUid by remember { mutableStateOf("") }
                     var newAdminEmail by remember { mutableStateOf("") }
+                    var newAdminUsername by remember { mutableStateOf("") }
+                    var newAdminDisplayName by remember { mutableStateOf("") }
+                    var selectedRoleType by remember { mutableStateOf("moderator") }
+                    var selectedSpecialties by remember {
+                        mutableStateOf(setOf(ModeratorSpecialty.REPORTS, ModeratorSpecialty.USERS))
+                    }
 
                     LaunchedEffect(settings) {
                         pointValue = settings.pointValueUsd.toString()
@@ -793,286 +867,506 @@ fun AdminDashboardScreen(
                         apkDownloadUrlInput = settings.resolvedApkDownloadUrl()
                     }
 
+                    if (showPaymentConfirmDialog) {
+                        val summaryLines = buildList {
+                            if (vodafoneCashInput.isNotBlank()) add("• Vodafone Cash: ${vodafoneCashInput.trim()}")
+                            if (instaPayHandleInput.isNotBlank()) add("• InstaPay: ${instaPayHandleInput.trim()}")
+                            if (instaPayLinkInput.isNotBlank()) add("• InstaPay Link: ${instaPayLinkInput.trim()}")
+                            if (autoGatewayInput.isNotBlank()) add("• Auto Gateway: ${autoGatewayInput.trim()}")
+                        }.ifEmpty { listOf("• Clear payment details") }.joinToString("\n")
+
+                        AlertDialog(
+                            onDismissRequest = { showPaymentConfirmDialog = false },
+                            title = { Text(vString(R.string.admin_payment_confirm_title), fontWeight = FontWeight.Bold) },
+                            text = { Text(vString(R.string.admin_payment_confirm_body, summaryLines)) },
+                            confirmButton = {
+                                Button(
+                                    onClick = {
+                                        viewModel.adminSavePaymentSettings(
+                                            vodafoneCashNumber = vodafoneCashInput,
+                                            instaPayHandle = instaPayHandleInput,
+                                            instaPayPaymentLink = instaPayLinkInput,
+                                            autoPaymentGatewayUrl = autoGatewayInput
+                                        )
+                                        showPaymentConfirmDialog = false
+                                    },
+                                    colors = ButtonDefaults.buttonColors(containerColor = EmeraldLive, contentColor = Color.Black),
+                                    modifier = Modifier.testTag("admin_payment_confirm_btn")
+                                ) {
+                                    Text(vString(R.string.confirm_action), fontWeight = FontWeight.Bold)
+                                }
+                            },
+                            dismissButton = {
+                                TextButton(
+                                    onClick = { showPaymentConfirmDialog = false },
+                                    modifier = Modifier.testTag("admin_payment_cancel_btn")
+                                ) {
+                                    Text(vString(R.string.cancel_action))
+                                }
+                            },
+                            modifier = Modifier.testTag("admin_payment_confirm_dialog")
+                        )
+                    }
+
                     LazyColumn(
                         modifier = Modifier.fillMaxSize(),
                         contentPadding = PaddingValues(16.dp),
                         verticalArrangement = Arrangement.spacedBy(14.dp)
                     ) {
-                        item {
-                            val hostPct = hostShareFloat.toInt().coerceIn(0, 100)
-                            val appPct = 100 - hostPct
-                            Card(
-                                shape = MaterialTheme.shapes.large,
-                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
-                            ) {
-                                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                                    Text(vString(R.string.admin_economy_title), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                                    OutlinedTextField(
-                                        value = pointValue,
-                                        onValueChange = { pointValue = it },
-                                        label = { Text("Point Value (USD)") },
-                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                                        singleLine = true,
-                                        modifier = Modifier.fillMaxWidth()
-                                    )
-                                    OutlinedTextField(
-                                        value = usdToEgpRateInput,
-                                        onValueChange = { usdToEgpRateInput = it },
-                                        label = { Text(vString(R.string.admin_usd_egp_rate)) },
-                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                                        singleLine = true,
-                                        modifier = Modifier.fillMaxWidth()
-                                    )
-                                    Text(
-                                        text = vString(R.string.admin_host_share_percent, hostPct, appPct),
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = EmeraldLive,
-                                        fontWeight = FontWeight.SemiBold
-                                    )
-                                    Slider(
-                                        value = hostShareFloat,
-                                        onValueChange = { hostShareFloat = it },
-                                        valueRange = 0f..100f
-                                    )
-                                    OutlinedTextField(
-                                        value = vodafoneCashInput,
-                                        onValueChange = { vodafoneCashInput = it },
-                                        label = { Text(vString(R.string.admin_vfc_number)) },
-                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
-                                        singleLine = true,
-                                        modifier = Modifier.fillMaxWidth()
-                                    )
-                                    OutlinedTextField(
-                                        value = instaPayHandleInput,
-                                        onValueChange = { instaPayHandleInput = it },
-                                        label = { Text(vString(R.string.admin_instapay_handle)) },
-                                        singleLine = true,
-                                        modifier = Modifier.fillMaxWidth()
-                                    )
-                                    OutlinedTextField(
-                                        value = instaPayLinkInput,
-                                        onValueChange = { instaPayLinkInput = it },
-                                        label = { Text(vString(R.string.admin_instapay_link)) },
-                                        singleLine = true,
-                                        modifier = Modifier.fillMaxWidth()
-                                    )
-                                    OutlinedTextField(
-                                        value = autoGatewayInput,
-                                        onValueChange = { autoGatewayInput = it },
-                                        label = { Text(vString(R.string.admin_auto_gateway_url)) },
-                                        singleLine = true,
-                                        modifier = Modifier.fillMaxWidth()
-                                    )
-                                    OutlinedTextField(
-                                        value = minWithdraw,
-                                        onValueChange = { minWithdraw = it },
-                                        label = { Text("Minimum Withdrawal (USD)") },
-                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                                        singleLine = true,
-                                        modifier = Modifier.fillMaxWidth()
-                                    )
-                                    OutlinedTextField(
-                                        value = maxDuration,
-                                        onValueChange = { maxDuration = it },
-                                        label = { Text("Max Video Duration (sec)") },
-                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                                        singleLine = true,
-                                        modifier = Modifier.fillMaxWidth()
-                                    )
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Text("Creator View Rewards Enabled", style = MaterialTheme.typography.bodyLarge)
-                                        Switch(checked = rewardsEnabled, onCheckedChange = { rewardsEnabled = it })
-                                    }
-                                    Button(
-                                        onClick = {
-                                            viewModel.adminSaveEconomyAndPayments(
-                                                pointValueUsd = pointValue.toDoubleOrNull() ?: 0.01,
-                                                usdToEgpRate = usdToEgpRateInput.toDoubleOrNull() ?: 50.0,
-                                                minWithdrawalUsd = minWithdraw.toDoubleOrNull() ?: 10.0,
-                                                hostGiftSharePercent = hostPct.toLong(),
-                                                rewardsEnabled = rewardsEnabled,
-                                                maxVideoDurationSec = maxDuration.toLongOrNull() ?: 180L,
-                                                vodafoneCashNumber = vodafoneCashInput,
-                                                instaPayHandle = instaPayHandleInput,
-                                                instaPayPaymentLink = instaPayLinkInput,
-                                                autoPaymentGatewayUrl = autoGatewayInput
-                                            )
-                                        },
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .testTag("admin_save_economy_button")
-                                    ) {
-                                        Text(vString(R.string.save_changes))
-                                    }
-                                }
-                            }
-                        }
+                        if (canEditSettings) {
+                            item {
+                                val hasAnyPaymentData = vodafoneCashInput.isNotBlank() ||
+                                    instaPayHandleInput.isNotBlank() ||
+                                    instaPayLinkInput.isNotBlank() ||
+                                    autoGatewayInput.isNotBlank()
+                                val savedHasAnyPaymentData = settings.vodafoneCashNumber.isNotBlank() ||
+                                    settings.instaPayHandle.isNotBlank() ||
+                                    settings.instaPayPaymentLink.isNotBlank() ||
+                                    settings.autoPaymentGatewayUrl.isNotBlank()
+                                val isPaymentModified = vodafoneCashInput.trim() != settings.vodafoneCashNumber.trim() ||
+                                    instaPayHandleInput.trim() != settings.instaPayHandle.trim() ||
+                                    instaPayLinkInput.trim() != settings.instaPayPaymentLink.trim() ||
+                                    autoGatewayInput.trim() != settings.autoPaymentGatewayUrl.trim()
+                                val canSavePayment = isPaymentModified && (hasAnyPaymentData || savedHasAnyPaymentData)
 
-                        item {
-                            Card(
-                                shape = MaterialTheme.shapes.large,
-                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
-                            ) {
-                                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                                    Text(
-                                        text = vString(R.string.watch_wheel_admin_title),
-                                        style = MaterialTheme.typography.titleMedium,
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Text(
-                                            text = vString(R.string.watch_wheel_admin_toggle),
-                                            style = MaterialTheme.typography.bodyLarge,
-                                            modifier = Modifier.weight(1f)
-                                        )
-                                        Switch(
-                                            checked = watchWheelEnabled,
-                                            onCheckedChange = { checked ->
-                                                watchWheelEnabled = checked
-                                                viewModel.adminUpdateWatchWheelSettings(
-                                                    enabled = checked,
-                                                    cycleSec = watchWheelCycleSec.toLongOrNull() ?: settings.watchWheelCycleSec,
-                                                    pointsPerCycle = watchWheelPoints.toLongOrNull() ?: settings.watchWheelPointsPerCycle,
-                                                    dailyCapCycles = watchWheelDailyCap.toLongOrNull() ?: settings.watchWheelDailyCapCycles
-                                                )
-                                            },
-                                            modifier = Modifier.testTag("admin_watch_wheel_switch")
-                                        )
-                                    }
-                                    OutlinedTextField(
-                                        value = watchWheelCycleSec,
-                                        onValueChange = { watchWheelCycleSec = it },
-                                        label = { Text(vString(R.string.watch_wheel_admin_cycle_sec)) },
-                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                                        singleLine = true,
-                                        modifier = Modifier.fillMaxWidth()
-                                    )
-                                    OutlinedTextField(
-                                        value = watchWheelPoints,
-                                        onValueChange = { watchWheelPoints = it },
-                                        label = { Text(vString(R.string.watch_wheel_admin_points)) },
-                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                                        singleLine = true,
-                                        modifier = Modifier.fillMaxWidth()
-                                    )
-                                    OutlinedTextField(
-                                        value = watchWheelDailyCap,
-                                        onValueChange = { watchWheelDailyCap = it },
-                                        label = { Text(vString(R.string.watch_wheel_admin_daily_cap)) },
-                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                                        singleLine = true,
-                                        modifier = Modifier.fillMaxWidth()
-                                    )
-                                    Button(
-                                        onClick = {
-                                            viewModel.adminUpdateWatchWheelSettings(
-                                                enabled = watchWheelEnabled,
-                                                cycleSec = watchWheelCycleSec.toLongOrNull() ?: 30L,
-                                                pointsPerCycle = watchWheelPoints.toLongOrNull() ?: 5L,
-                                                dailyCapCycles = watchWheelDailyCap.toLongOrNull() ?: 60L
+                                Card(
+                                    shape = MaterialTheme.shapes.large,
+                                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+                                ) {
+                                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Icon(Icons.Filled.Payment, contentDescription = null, tint = EmeraldLive)
+                                            Spacer(modifier = Modifier.width(8.dp))
+                                            Text(
+                                                text = vString(R.string.admin_payment_data_title),
+                                                style = MaterialTheme.typography.titleMedium,
+                                                fontWeight = FontWeight.Bold
                                             )
-                                        },
-                                        colors = ButtonDefaults.buttonColors(containerColor = ElectricViolet),
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .testTag("admin_save_watch_wheel_button")
-                                    ) {
-                                        Text(vString(R.string.watch_wheel_admin_save))
-                                    }
-                                }
-                            }
-                        }
-
-                        item {
-                            Card(
-                                shape = MaterialTheme.shapes.large,
-                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
-                            ) {
-                                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                    Text(
-                                        text = vString(R.string.r2_admin_monitor_title),
-                                        style = MaterialTheme.typography.titleMedium,
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                    ) {
-                                        FilterChip(
-                                            selected = selectedStorageTab == "cloudinary",
-                                            onClick = { selectedStorageTab = "cloudinary" },
-                                            label = { Text(vString(R.string.storage_mode_cloudinary), maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                                            modifier = Modifier.weight(1f)
-                                        )
-                                        FilterChip(
-                                            selected = selectedStorageTab == "worker_s3",
-                                            onClick = { selectedStorageTab = "worker_s3" },
-                                            label = { Text(vString(R.string.storage_mode_worker_s3), maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                                            modifier = Modifier.weight(1f)
-                                        )
-                                    }
-                                    if (selectedStorageTab == "cloudinary") {
+                                        }
                                         Text(
-                                            text = vString(R.string.cloudinary_setup_hint),
+                                            text = vString(R.string.admin_payment_data_hint),
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
                                         OutlinedTextField(
-                                            value = cloudinaryCloudName,
-                                            onValueChange = { cloudinaryCloudName = it },
-                                            label = { Text(vString(R.string.cloudinary_cloud_name_label)) },
-                                            placeholder = { Text("dxyz123abc") },
+                                            value = vodafoneCashInput,
+                                            onValueChange = { vodafoneCashInput = it },
+                                            label = { Text(vString(R.string.admin_vfc_number)) },
+                                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
                                             singleLine = true,
                                             modifier = Modifier
                                                 .fillMaxWidth()
-                                                .testTag("admin_cloudinary_cloud_name_input")
+                                                .testTag("admin_vfc_number_input")
                                         )
                                         OutlinedTextField(
-                                            value = cloudinaryPreset,
-                                            onValueChange = { cloudinaryPreset = it },
-                                            label = { Text(vString(R.string.cloudinary_upload_preset_label)) },
-                                            placeholder = { Text("vyora_unsigned") },
+                                            value = instaPayHandleInput,
+                                            onValueChange = { instaPayHandleInput = it },
+                                            label = { Text(vString(R.string.admin_instapay_handle)) },
                                             singleLine = true,
                                             modifier = Modifier
                                                 .fillMaxWidth()
-                                                .testTag("admin_cloudinary_preset_input")
+                                                .testTag("admin_instapay_handle_input")
+                                        )
+                                        OutlinedTextField(
+                                            value = instaPayLinkInput,
+                                            onValueChange = { instaPayLinkInput = it },
+                                            label = { Text(vString(R.string.admin_instapay_link)) },
+                                            singleLine = true,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .testTag("admin_instapay_link_input")
+                                        )
+                                        OutlinedTextField(
+                                            value = autoGatewayInput,
+                                            onValueChange = { autoGatewayInput = it },
+                                            label = { Text(vString(R.string.admin_auto_gateway_url)) },
+                                            singleLine = true,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .testTag("admin_auto_gateway_input")
                                         )
                                         Button(
-                                            onClick = { viewModel.adminUpdateCloudinaryConfig(cloudinaryCloudName, cloudinaryPreset) },
+                                            onClick = {
+                                                val linkTrim = instaPayLinkInput.trim()
+                                                val gwTrim = autoGatewayInput.trim()
+                                                if ((linkTrim.isNotEmpty() && !linkTrim.startsWith("https://")) ||
+                                                    (gwTrim.isNotEmpty() && !gwTrim.startsWith("https://"))
+                                                ) {
+                                                    viewModel.showToast(invalidUrlMsg)
+                                                } else {
+                                                    showPaymentConfirmDialog = true
+                                                }
+                                            },
+                                            enabled = canSavePayment,
                                             colors = ButtonDefaults.buttonColors(containerColor = EmeraldLive, contentColor = Color.Black),
                                             modifier = Modifier
                                                 .fillMaxWidth()
-                                                .testTag("admin_save_cloudinary_button")
+                                                .testTag("admin_save_payment_button")
                                         ) {
-                                            Text(vString(R.string.cloudinary_save_button))
+                                            Text(vString(R.string.admin_save_payment_btn), fontWeight = FontWeight.Bold)
                                         }
-                                    } else {
+                                    }
+                                }
+                            }
+
+                            item {
+                                val hostPct = hostShareFloat.toInt().coerceIn(0, 100)
+                                val appPct = 100 - hostPct
+                                Card(
+                                    shape = MaterialTheme.shapes.large,
+                                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+                                ) {
+                                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                        Text(vString(R.string.admin_economy_title), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                                         OutlinedTextField(
-                                            value = r2SignerUrl,
-                                            onValueChange = { r2SignerUrl = it },
-                                            label = { Text(vString(R.string.r2_admin_worker_url_label)) },
-                                            placeholder = { Text("https://vyora-b2-signer.your-subdomain.workers.dev") },
+                                            value = pointValue,
+                                            onValueChange = { pointValue = it },
+                                            label = { Text("Point Value (USD)") },
+                                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                            singleLine = true,
+                                            modifier = Modifier.fillMaxWidth()
+                                        )
+                                        OutlinedTextField(
+                                            value = usdToEgpRateInput,
+                                            onValueChange = { usdToEgpRateInput = it },
+                                            label = { Text(vString(R.string.admin_usd_egp_rate)) },
+                                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                            singleLine = true,
+                                            modifier = Modifier.fillMaxWidth()
+                                        )
+                                        Text(
+                                            text = vString(R.string.admin_host_share_percent, hostPct, appPct),
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = EmeraldLive,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                        Slider(
+                                            value = hostShareFloat,
+                                            onValueChange = { hostShareFloat = it },
+                                            valueRange = 0f..100f
+                                        )
+                                        OutlinedTextField(
+                                            value = minWithdraw,
+                                            onValueChange = { minWithdraw = it },
+                                            label = { Text("Minimum Withdrawal (USD)") },
+                                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                            singleLine = true,
+                                            modifier = Modifier.fillMaxWidth()
+                                        )
+                                        OutlinedTextField(
+                                            value = maxDuration,
+                                            onValueChange = { maxDuration = it },
+                                            label = { Text("Max Video Duration (sec)") },
+                                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                            singleLine = true,
+                                            modifier = Modifier.fillMaxWidth()
+                                        )
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text("Creator View Rewards Enabled", style = MaterialTheme.typography.bodyLarge)
+                                            Switch(checked = rewardsEnabled, onCheckedChange = { rewardsEnabled = it })
+                                        }
+                                        Button(
+                                            onClick = {
+                                                viewModel.adminSaveEconomyAndPayments(
+                                                    pointValueUsd = pointValue.toDoubleOrNull() ?: 0.01,
+                                                    usdToEgpRate = usdToEgpRateInput.toDoubleOrNull() ?: 50.0,
+                                                    minWithdrawalUsd = minWithdraw.toDoubleOrNull() ?: 10.0,
+                                                    hostGiftSharePercent = hostPct.toLong(),
+                                                    rewardsEnabled = rewardsEnabled,
+                                                    maxVideoDurationSec = maxDuration.toLongOrNull() ?: 180L,
+                                                    vodafoneCashNumber = vodafoneCashInput,
+                                                    instaPayHandle = instaPayHandleInput,
+                                                    instaPayPaymentLink = instaPayLinkInput,
+                                                    autoPaymentGatewayUrl = autoGatewayInput
+                                                )
+                                            },
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .testTag("admin_save_economy_button")
+                                        ) {
+                                            Text(vString(R.string.save_changes))
+                                        }
+                                    }
+                                }
+                            }
+
+                            item {
+                                Card(
+                                    shape = MaterialTheme.shapes.large,
+                                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+                                ) {
+                                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                        Text(
+                                            text = vString(R.string.watch_wheel_admin_title),
+                                            style = MaterialTheme.typography.titleMedium,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text(
+                                                text = vString(R.string.watch_wheel_admin_toggle),
+                                                style = MaterialTheme.typography.bodyLarge,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                            Switch(
+                                                checked = watchWheelEnabled,
+                                                onCheckedChange = { checked ->
+                                                    watchWheelEnabled = checked
+                                                    viewModel.adminUpdateWatchWheelSettings(
+                                                        enabled = checked,
+                                                        cycleSec = watchWheelCycleSec.toLongOrNull() ?: settings.watchWheelCycleSec,
+                                                        pointsPerCycle = watchWheelPoints.toLongOrNull() ?: settings.watchWheelPointsPerCycle,
+                                                        dailyCapCycles = watchWheelDailyCap.toLongOrNull() ?: settings.watchWheelDailyCapCycles
+                                                    )
+                                                },
+                                                modifier = Modifier.testTag("admin_watch_wheel_switch")
+                                            )
+                                        }
+                                        OutlinedTextField(
+                                            value = watchWheelCycleSec,
+                                            onValueChange = { watchWheelCycleSec = it },
+                                            label = { Text(vString(R.string.watch_wheel_admin_cycle_sec)) },
+                                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                            singleLine = true,
+                                            modifier = Modifier.fillMaxWidth()
+                                        )
+                                        OutlinedTextField(
+                                            value = watchWheelPoints,
+                                            onValueChange = { watchWheelPoints = it },
+                                            label = { Text(vString(R.string.watch_wheel_admin_points)) },
+                                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                            singleLine = true,
+                                            modifier = Modifier.fillMaxWidth()
+                                        )
+                                        OutlinedTextField(
+                                            value = watchWheelDailyCap,
+                                            onValueChange = { watchWheelDailyCap = it },
+                                            label = { Text(vString(R.string.watch_wheel_admin_daily_cap)) },
+                                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                            singleLine = true,
+                                            modifier = Modifier.fillMaxWidth()
+                                        )
+                                        Button(
+                                            onClick = {
+                                                viewModel.adminUpdateWatchWheelSettings(
+                                                    enabled = watchWheelEnabled,
+                                                    cycleSec = watchWheelCycleSec.toLongOrNull() ?: 30L,
+                                                    pointsPerCycle = watchWheelPoints.toLongOrNull() ?: 5L,
+                                                    dailyCapCycles = watchWheelDailyCap.toLongOrNull() ?: 60L
+                                                )
+                                            },
+                                            colors = ButtonDefaults.buttonColors(containerColor = ElectricViolet),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .testTag("admin_save_watch_wheel_button")
+                                        ) {
+                                            Text(vString(R.string.watch_wheel_admin_save))
+                                        }
+                                    }
+                                }
+                            }
+
+                            item {
+                                Card(
+                                    shape = MaterialTheme.shapes.large,
+                                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+                                ) {
+                                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                        Text(
+                                            text = vString(R.string.r2_admin_monitor_title),
+                                            style = MaterialTheme.typography.titleMedium,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            FilterChip(
+                                                selected = selectedStorageTab == "cloudinary",
+                                                onClick = { selectedStorageTab = "cloudinary" },
+                                                label = { Text(vString(R.string.storage_mode_cloudinary), maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                            FilterChip(
+                                                selected = selectedStorageTab == "worker_s3",
+                                                onClick = { selectedStorageTab = "worker_s3" },
+                                                label = { Text(vString(R.string.storage_mode_worker_s3), maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                        }
+                                        if (selectedStorageTab == "cloudinary") {
+                                            Text(
+                                                text = vString(R.string.cloudinary_setup_hint),
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                            OutlinedTextField(
+                                                value = cloudinaryCloudName,
+                                                onValueChange = { cloudinaryCloudName = it },
+                                                label = { Text(vString(R.string.cloudinary_cloud_name_label)) },
+                                                placeholder = { Text("dxyz123abc") },
+                                                singleLine = true,
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .testTag("admin_cloudinary_cloud_name_input")
+                                            )
+                                            OutlinedTextField(
+                                                value = cloudinaryPreset,
+                                                onValueChange = { cloudinaryPreset = it },
+                                                label = { Text(vString(R.string.cloudinary_upload_preset_label)) },
+                                                placeholder = { Text("vyora_unsigned") },
+                                                singleLine = true,
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .testTag("admin_cloudinary_preset_input")
+                                            )
+                                            Button(
+                                                onClick = { viewModel.adminUpdateCloudinaryConfig(cloudinaryCloudName, cloudinaryPreset) },
+                                                colors = ButtonDefaults.buttonColors(containerColor = EmeraldLive, contentColor = Color.Black),
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .testTag("admin_save_cloudinary_button")
+                                            ) {
+                                                Text(vString(R.string.cloudinary_save_button))
+                                            }
+                                        } else {
+                                            OutlinedTextField(
+                                                value = r2SignerUrl,
+                                                onValueChange = { r2SignerUrl = it },
+                                                label = { Text(vString(R.string.r2_admin_worker_url_label)) },
+                                                placeholder = { Text("https://vyora-b2-signer.your-subdomain.workers.dev") },
+                                                singleLine = true,
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .testTag("admin_r2_worker_url_input")
+                                            )
+                                            Button(
+                                                onClick = { viewModel.adminUpdateR2SignerBaseUrl(r2SignerUrl) },
+                                                colors = ButtonDefaults.buttonColors(containerColor = NeonCyan, contentColor = Color.Black),
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .testTag("admin_save_r2_url_button")
+                                            ) {
+                                                Text(vString(R.string.r2_admin_save_url))
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            item {
+                                Card(
+                                    shape = MaterialTheme.shapes.large,
+                                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+                                ) {
+                                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Icon(Icons.Filled.Download, contentDescription = null, tint = NeonCyan)
+                                            Spacer(modifier = Modifier.width(8.dp))
+                                            Text(
+                                                text = vString(R.string.admin_apk_url_title),
+                                                style = MaterialTheme.typography.titleMedium,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                        }
+                                        Text(
+                                            text = vString(R.string.admin_apk_url_hint),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                        OutlinedTextField(
+                                            value = apkDownloadUrlInput,
+                                            onValueChange = { apkDownloadUrlInput = it },
+                                            label = { Text(vString(R.string.admin_apk_url_label)) },
+                                            placeholder = { Text(AdminSettings.DEFAULT_APK_DOWNLOAD_URL) },
                                             singleLine = true,
                                             modifier = Modifier
                                                 .fillMaxWidth()
-                                                .testTag("admin_r2_worker_url_input")
+                                                .testTag("admin_apk_download_url_input")
+                                        )
+                                        Text(
+                                            text = vString(R.string.admin_apk_url_current, settings.resolvedApkDownloadUrl()),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = EmeraldLive,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis
                                         )
                                         Button(
-                                            onClick = { viewModel.adminUpdateR2SignerBaseUrl(r2SignerUrl) },
+                                            onClick = {
+                                                val candidate = apkDownloadUrlInput.trim()
+                                                if (candidate.isNotEmpty() && !candidate.startsWith("https://")) {
+                                                    viewModel.showToast(invalidUrlMsg)
+                                                } else {
+                                                    viewModel.adminUpdateApkDownloadUrl(candidate)
+                                                }
+                                            },
                                             colors = ButtonDefaults.buttonColors(containerColor = NeonCyan, contentColor = Color.Black),
                                             modifier = Modifier
                                                 .fillMaxWidth()
-                                                .testTag("admin_save_r2_url_button")
+                                                .testTag("admin_save_apk_url_button")
                                         ) {
-                                            Text(vString(R.string.r2_admin_save_url))
+                                            Text(vString(R.string.admin_apk_url_save))
+                                        }
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            OutlinedButton(
+                                                onClick = {
+                                                    apkDownloadUrlInput = AdminSettings.DEFAULT_APK_DOWNLOAD_URL
+                                                    viewModel.adminUpdateApkDownloadUrl("")
+                                                },
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .testTag("admin_reset_apk_url_button")
+                                            ) {
+                                                Text(vString(R.string.admin_apk_url_reset), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            }
+                                            OutlinedButton(
+                                                onClick = {
+                                                    val targetUrl = apkDownloadUrlInput.trim()
+                                                        .takeIf { it.startsWith("https://") }
+                                                        ?: settings.resolvedApkDownloadUrl()
+                                                    if (!EarnLogic.openExternalUrl(context, targetUrl)) {
+                                                        viewModel.showToast(invalidUrlMsg)
+                                                    }
+                                                },
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .testTag("admin_test_apk_url_button")
+                                            ) {
+                                                Icon(Icons.Filled.Link, contentDescription = null, modifier = Modifier.size(16.dp))
+                                                Spacer(modifier = Modifier.width(4.dp))
+                                                Text(vString(R.string.admin_apk_url_test), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            }
+                                        }
+                                        Button(
+                                            onClick = {
+                                                scope.launch {
+                                                    ApkExportHelper.exportAndShareCurrentApk(context)
+                                                        .onSuccess { fileName ->
+                                                            viewModel.showToast(context.getString(R.string.export_current_apk_success, fileName))
+                                                        }
+                                                        .onFailure { err ->
+                                                            viewModel.showToast(context.getString(R.string.export_current_apk_failed, err.localizedMessage ?: "Error"))
+                                                        }
+                                                }
+                                            },
+                                            colors = ButtonDefaults.buttonColors(containerColor = EmeraldLive, contentColor = Color.Black),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .testTag("admin_export_current_apk_button")
+                                        ) {
+                                            Icon(Icons.Filled.Share, contentDescription = null, modifier = Modifier.size(18.dp))
+                                            Spacer(modifier = Modifier.width(8.dp))
+                                            Text(vString(R.string.export_current_apk_btn), fontWeight = FontWeight.Bold)
                                         }
                                     }
                                 }
@@ -1080,163 +1374,186 @@ fun AdminDashboardScreen(
                         }
 
                         item {
-                            val context = LocalContext.current
-                            val invalidUrlMsg = vString(R.string.admin_apk_url_invalid)
                             Card(
                                 shape = MaterialTheme.shapes.large,
                                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
                             ) {
                                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                     Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Icon(Icons.Filled.Download, contentDescription = null, tint = NeonCyan)
+                                        Icon(Icons.Filled.Security, contentDescription = null, tint = ElectricViolet)
                                         Spacer(modifier = Modifier.width(8.dp))
                                         Text(
-                                            text = vString(R.string.admin_apk_url_title),
+                                            text = vString(R.string.admin_moderators_section),
                                             style = MaterialTheme.typography.titleMedium,
                                             fontWeight = FontWeight.Bold
                                         )
                                     }
-                                    Text(
-                                        text = vString(R.string.admin_apk_url_hint),
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                    OutlinedTextField(
-                                        value = apkDownloadUrlInput,
-                                        onValueChange = { apkDownloadUrlInput = it },
-                                        label = { Text(vString(R.string.admin_apk_url_label)) },
-                                        placeholder = { Text(AdminSettings.DEFAULT_APK_DOWNLOAD_URL) },
-                                        singleLine = true,
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .testTag("admin_apk_download_url_input")
-                                    )
-                                    Text(
-                                        text = vString(R.string.admin_apk_url_current, settings.resolvedApkDownloadUrl()),
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = EmeraldLive,
-                                        maxLines = 2,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    Button(
-                                        onClick = {
-                                            val candidate = apkDownloadUrlInput.trim()
-                                            if (candidate.isNotEmpty() && !candidate.startsWith("https://")) {
-                                                viewModel.showToast(invalidUrlMsg)
-                                            } else {
-                                                viewModel.adminUpdateApkDownloadUrl(candidate)
-                                            }
-                                        },
-                                        colors = ButtonDefaults.buttonColors(containerColor = NeonCyan, contentColor = Color.Black),
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .testTag("admin_save_apk_url_button")
-                                    ) {
-                                        Text(vString(R.string.admin_apk_url_save))
-                                    }
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                    ) {
-                                        OutlinedButton(
-                                            onClick = {
-                                                apkDownloadUrlInput = AdminSettings.DEFAULT_APK_DOWNLOAD_URL
-                                                viewModel.adminUpdateApkDownloadUrl("")
-                                            },
-                                            modifier = Modifier
-                                                .weight(1f)
-                                                .testTag("admin_reset_apk_url_button")
-                                        ) {
-                                            Text(vString(R.string.admin_apk_url_reset), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                        }
-                                        OutlinedButton(
-                                            onClick = {
-                                                val targetUrl = apkDownloadUrlInput.trim()
-                                                    .takeIf { it.startsWith("https://") }
-                                                    ?: settings.resolvedApkDownloadUrl()
-                                                if (!EarnLogic.openExternalUrl(context, targetUrl)) {
-                                                    viewModel.showToast(invalidUrlMsg)
+                                    if (!adminAccess.isSuperAdmin) {
+                                        Text(
+                                            text = vString(R.string.admin_super_only_notice),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = AmberGold
+                                        )
+                                    } else {
+                                        if (users.isNotEmpty()) {
+                                            Text(
+                                                text = vString(R.string.admin_pick_user_optional),
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                            LazyRow(
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .testTag("admin_moderator_user_picker")
+                                            ) {
+                                                items(users.take(25), key = { "pick_${it.userId}" }) { candidate ->
+                                                    val existingRole = adminRoles.firstOrNull { it.userId == candidate.userId }
+                                                    FilterChip(
+                                                        selected = newAdminUid == candidate.userId,
+                                                        onClick = {
+                                                            newAdminUid = candidate.userId
+                                                            newAdminUsername = candidate.username
+                                                            newAdminDisplayName = candidate.displayName
+                                                            if (existingRole != null) {
+                                                                newAdminEmail = existingRole.email
+                                                                selectedRoleType = existingRole.role
+                                                                selectedSpecialties = ModeratorSpecialty.fromKeys(existingRole.permissions)
+                                                                    .ifEmpty { setOf(ModeratorSpecialty.REPORTS) }
+                                                            }
+                                                        },
+                                                        label = {
+                                                            Text(
+                                                                "@${candidate.username}",
+                                                                maxLines = 1,
+                                                                overflow = TextOverflow.Ellipsis
+                                                            )
+                                                        }
+                                                    )
                                                 }
-                                            },
-                                            modifier = Modifier
-                                                .weight(1f)
-                                                .testTag("admin_test_apk_url_button")
-                                        ) {
-                                            Icon(Icons.Filled.Link, contentDescription = null, modifier = Modifier.size(16.dp))
-                                            Spacer(modifier = Modifier.width(4.dp))
-                                            Text(vString(R.string.admin_apk_url_test), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                        }
-                                    }
-                                    Button(
-                                        onClick = {
-                                            scope.launch {
-                                                ApkExportHelper.exportAndShareCurrentApk(context)
-                                                    .onSuccess { fileName ->
-                                                        viewModel.showToast(context.getString(R.string.export_current_apk_success, fileName))
-                                                    }
-                                                    .onFailure { err ->
-                                                        viewModel.showToast(context.getString(R.string.export_current_apk_failed, err.localizedMessage ?: "Error"))
-                                                    }
                                             }
-                                        },
-                                        colors = ButtonDefaults.buttonColors(containerColor = EmeraldLive, contentColor = Color.Black),
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .testTag("admin_export_current_apk_button")
-                                    ) {
-                                        Icon(Icons.Filled.Share, contentDescription = null, modifier = Modifier.size(18.dp))
-                                        Spacer(modifier = Modifier.width(8.dp))
-                                        Text(vString(R.string.export_current_apk_btn), fontWeight = FontWeight.Bold)
-                                    }
-                                }
-                            }
-                        }
+                                        }
 
-                        item {
-                            Card(
-                                shape = MaterialTheme.shapes.large,
-                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
-                            ) {
-                                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                    Text("Assign Admin / Moderator", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                                    OutlinedTextField(
-                                        value = newAdminUid,
-                                        onValueChange = { newAdminUid = it },
-                                        label = { Text("Target User UID") },
-                                        singleLine = true,
-                                        modifier = Modifier.fillMaxWidth()
-                                    )
-                                    OutlinedTextField(
-                                        value = newAdminEmail,
-                                        onValueChange = { newAdminEmail = it },
-                                        label = { Text("User Email") },
-                                        singleLine = true,
-                                        modifier = Modifier.fillMaxWidth()
-                                    )
-                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        OutlinedButton(
-                                            onClick = {
-                                                if (newAdminUid.isNotBlank()) {
-                                                    viewModel.adminAssignRole(newAdminUid.trim(), newAdminEmail.trim(), "moderator")
-                                                    newAdminUid = ""
-                                                    newAdminEmail = ""
-                                                }
-                                            },
-                                            modifier = Modifier.weight(1f)
+                                        OutlinedTextField(
+                                            value = newAdminUid,
+                                            onValueChange = { newAdminUid = it },
+                                            label = { Text("Target User UID") },
+                                            singleLine = true,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .testTag("admin_mod_uid_input")
+                                        )
+                                        OutlinedTextField(
+                                            value = newAdminEmail,
+                                            onValueChange = { newAdminEmail = it },
+                                            label = { Text("User Email (optional)") },
+                                            singleLine = true,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .testTag("admin_mod_email_input")
+                                        )
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                                         ) {
-                                            Text("Add Moderator")
+                                            FilterChip(
+                                                selected = selectedRoleType == "moderator",
+                                                onClick = { selectedRoleType = "moderator" },
+                                                label = { Text(vString(R.string.admin_role_moderator)) },
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .testTag("admin_role_chip_moderator")
+                                            )
+                                            FilterChip(
+                                                selected = selectedRoleType == "super_admin",
+                                                onClick = { selectedRoleType = "super_admin" },
+                                                label = { Text(vString(R.string.admin_role_super)) },
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .testTag("admin_role_chip_super")
+                                            )
                                         }
+
+                                        if (selectedRoleType == "moderator") {
+                                            Text(
+                                                text = vString(R.string.admin_select_specialties),
+                                                style = MaterialTheme.typography.labelLarge,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = NeonCyan
+                                            )
+                                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                                ModeratorSpecialty.entries.chunked(2).forEach { rowSpecs ->
+                                                    Row(
+                                                        modifier = Modifier.fillMaxWidth(),
+                                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                                    ) {
+                                                        rowSpecs.forEach { spec ->
+                                                            val checked = spec in selectedSpecialties
+                                                            FilterChip(
+                                                                selected = checked,
+                                                                onClick = {
+                                                                    selectedSpecialties = if (checked) {
+                                                                        selectedSpecialties - spec
+                                                                    } else {
+                                                                        selectedSpecialties + spec
+                                                                    }
+                                                                },
+                                                                leadingIcon = if (checked) {
+                                                                    { Icon(Icons.Filled.Check, contentDescription = null, modifier = Modifier.size(16.dp)) }
+                                                                } else null,
+                                                                label = {
+                                                                    Text(
+                                                                        text = vString(spec.labelResId),
+                                                                        maxLines = 1,
+                                                                        overflow = TextOverflow.Ellipsis
+                                                                    )
+                                                                },
+                                                                modifier = Modifier
+                                                                    .weight(1f)
+                                                                    .testTag("admin_spec_chip_${spec.key}")
+                                                            )
+                                                        }
+                                                        if (rowSpecs.size == 1) {
+                                                            Spacer(modifier = Modifier.weight(1f))
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+
                                         Button(
                                             onClick = {
-                                                if (newAdminUid.isNotBlank()) {
-                                                    viewModel.adminAssignRole(newAdminUid.trim(), newAdminEmail.trim(), "super_admin")
+                                                val uid = newAdminUid.trim()
+                                                if (uid.isBlank()) {
+                                                    viewModel.showToast("Target User UID required")
+                                                } else if (selectedRoleType == "moderator" && selectedSpecialties.isEmpty()) {
+                                                    viewModel.showToast(selectSpecialtyErrMsg)
+                                                } else {
+                                                    val matchedUser = users.firstOrNull { it.userId == uid }
+                                                    viewModel.adminAssignRole(
+                                                        targetUid = uid,
+                                                        email = newAdminEmail.trim(),
+                                                        role = selectedRoleType,
+                                                        username = newAdminUsername.ifBlank { matchedUser?.username.orEmpty() },
+                                                        displayName = newAdminDisplayName.ifBlank { matchedUser?.displayName.orEmpty() },
+                                                        permissions = if (selectedRoleType == "super_admin") {
+                                                            ModeratorSpecialty.entries.map { it.key }
+                                                        } else {
+                                                            selectedSpecialties.map { it.key }
+                                                        }
+                                                    )
                                                     newAdminUid = ""
                                                     newAdminEmail = ""
+                                                    newAdminUsername = ""
+                                                    newAdminDisplayName = ""
                                                 }
                                             },
-                                            modifier = Modifier.weight(1f)
+                                            colors = ButtonDefaults.buttonColors(containerColor = ElectricViolet),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .testTag("admin_save_moderator_btn")
                                         ) {
-                                            Text("Add Admin")
+                                            Text(vString(R.string.admin_add_moderator_btn), fontWeight = FontWeight.Bold)
                                         }
                                     }
                                 }
@@ -1244,23 +1561,76 @@ fun AdminDashboardScreen(
                         }
 
                         items(adminRoles, key = { it.userId }) { role ->
+                            val roleSpecs = ModeratorSpecialty.fromKeys(role.permissions)
                             Surface(
                                 shape = MaterialTheme.shapes.medium,
                                 color = MaterialTheme.colorScheme.surface,
                                 tonalElevation = 1.dp,
                                 modifier = Modifier.fillMaxWidth()
                             ) {
-                                Row(
+                                Column(
                                     modifier = Modifier.padding(12.dp),
-                                    verticalAlignment = Alignment.CenterVertically
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(role.email.ifBlank { role.userId }, style = MaterialTheme.typography.titleSmall)
-                                        Text("${role.role.uppercase()} • ${role.userId}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            val titleLabel = when {
+                                                role.username.isNotBlank() && role.displayName.isNotBlank() ->
+                                                    "${role.displayName} (@${role.username})"
+                                                role.username.isNotBlank() -> "@${role.username}"
+                                                role.email.isNotBlank() -> role.email
+                                                else -> role.userId
+                                            }
+                                            Text(titleLabel, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                                            Text(
+                                                text = "${role.role.uppercase()} • ${role.email.ifBlank { role.userId }}",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                        if (adminAccess.isSuperAdmin) {
+                                            IconButton(
+                                                onClick = {
+                                                    newAdminUid = role.userId
+                                                    newAdminEmail = role.email
+                                                    newAdminUsername = role.username
+                                                    newAdminDisplayName = role.displayName
+                                                    selectedRoleType = role.role
+                                                    selectedSpecialties = roleSpecs.ifEmpty {
+                                                        setOf(ModeratorSpecialty.REPORTS)
+                                                    }
+                                                },
+                                                modifier = Modifier.testTag("admin_edit_role_${role.userId}")
+                                            ) {
+                                                Icon(Icons.Filled.Edit, contentDescription = vString(R.string.admin_edit_specialties), tint = NeonCyan)
+                                            }
+                                            if (role.userId != viewModel.currentUserId) {
+                                                IconButton(
+                                                    onClick = { viewModel.adminRemoveRole(role.userId) },
+                                                    modifier = Modifier.testTag("admin_delete_role_${role.userId}")
+                                                ) {
+                                                    Icon(Icons.Filled.Delete, contentDescription = "Remove Role", tint = CrimsonError)
+                                                }
+                                            }
+                                        }
                                     }
-                                    if (role.userId != viewModel.currentUserId) {
-                                        IconButton(onClick = { viewModel.adminRemoveRole(role.userId) }) {
-                                            Icon(Icons.Filled.Delete, contentDescription = "Remove Role", tint = CrimsonError)
+                                    if (role.role != "super_admin" && roleSpecs.isNotEmpty()) {
+                                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            items(roleSpecs.toList(), key = { "${role.userId}_${it.key}" }) { spec ->
+                                                Surface(
+                                                    shape = RoundedCornerShape(8.dp),
+                                                    color = ElectricViolet.copy(alpha = 0.16f)
+                                                ) {
+                                                    Text(
+                                                        text = vString(spec.labelResId),
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = NeonCyan,
+                                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                                    )
+                                                }
+                                            }
                                         }
                                     }
                                 }
@@ -1269,7 +1639,7 @@ fun AdminDashboardScreen(
                     }
                 }
 
-                5 -> {
+                "earn" -> {
                     AdminEarnSection(viewModel = viewModel)
                 }
 
@@ -1578,11 +1948,24 @@ private fun AdminGiftsTrendsAndRevenueSection(
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
+                    LazyRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        items(CloudSongCategory.entries.filter { it != CloudSongCategory.ALL }, key = { "adm_cat_${it.id}" }) { cat ->
+                            FilterChip(
+                                selected = songGenre.equals(cat.genreTag, ignoreCase = true),
+                                onClick = { songGenre = cat.genreTag },
+                                label = { Text(vString(cat.labelResId)) },
+                                modifier = Modifier.testTag("admin_song_cat_${cat.id}")
+                            )
+                        }
+                    }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedTextField(
                             value = songGenre,
                             onValueChange = { songGenre = it },
-                            label = { Text("Genre") },
+                            label = { Text("Genre / Category") },
                             singleLine = true,
                             modifier = Modifier.weight(1f)
                         )
@@ -1648,7 +2031,7 @@ private fun AdminGiftsTrendsAndRevenueSection(
                     Text("#${song.trendRank} ", color = AmberGold, fontWeight = FontWeight.Bold)
                     Column(modifier = Modifier.weight(1f)) {
                         Text(song.title, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text("${song.artist} • ${song.usesCount} uses", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("[${song.genre}] • ${song.artist} • ${song.usesCount} uses", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     IconButton(onClick = { viewModel.adminDeleteTrendingSong(song.id) }) {
                         Icon(Icons.Filled.Delete, contentDescription = "Delete Trending Song", tint = CrimsonError)

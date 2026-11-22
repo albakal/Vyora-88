@@ -1,6 +1,7 @@
 package com.example.media
 
 import android.content.Context
+import com.example.R
 import com.example.data.model.SoundTrack
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -18,6 +19,33 @@ import java.net.URLEncoder
 import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
 
+enum class CloudSongCategory(
+    val id: String,
+    val genreTag: String,
+    val labelResId: Int
+) {
+    ALL("all", "Trending", R.string.audio_cat_all),
+    EGYPTIAN("egyptian", "Egyptian", R.string.audio_cat_egyptian),
+    ARABIC("arabic", "Arabic", R.string.audio_cat_arabic),
+    FOREIGN("foreign", "Foreign", R.string.audio_cat_foreign),
+    SUPPLICATIONS("supplications", "Supplications", R.string.audio_cat_supplications);
+
+    fun matchesGenre(rawGenre: String): Boolean {
+        if (this == ALL) return true
+        val g = rawGenre.trim().lowercase()
+        return when (this) {
+            ALL -> true
+            EGYPTIAN -> g.contains("egypt") || g.contains("مصر") || g.contains("شعبي") || g.contains("مهرجان")
+            ARABIC -> g.contains("arab") || g.contains("عرب") || g.contains("خليج") || g.contains("طرب")
+            FOREIGN -> g.contains("foreign") || g.contains("pop") || g.contains("hip") ||
+                g.contains("global") || g.contains("أجنب") || g.contains("انجليز") || g.contains("english")
+            SUPPLICATIONS -> g.contains("supplic") || g.contains("dua") || g.contains("islamic") ||
+                g.contains("nasheed") || g.contains("quran") || g.contains("دعاء") ||
+                g.contains("أدعية") || g.contains("ادعيه") || g.contains("دين") || g.contains("ابتهال")
+        }
+    }
+}
+
 data class ArchiveAudioDoc(
     val identifier: String,
     val title: String,
@@ -32,47 +60,247 @@ data class ArchiveResolvedMp3(
 )
 
 /**
- * 100% Free, Zero-Credit-Card Cloud Trending Music & Audio Library:
- * 1. Audius Public Discovery API (/v1/tracks/trending & /v1/tracks/search) for live trending songs
- *    without API keys or billing cards.
- * 2. Internet Archive CC/PD audio catalog as an open resilient fallback.
+ * 100% Free, Zero-Credit-Card, No-API-Key Cloud Trending Music & Supplications Library:
+ * 1. Deezer Public Editorial Charts & Search API (Egypt Top Chart / Global Chart / Arabic / Dua).
+ * 2. Apple iTunes Public Search API (country=eg / us, instant HTTPS AAC/M4A previews).
+ * 3. Audius Public Discovery API (/v1/tracks/trending & /v1/tracks/search).
+ * 4. Internet Archive Open Public Audio Catalog (especially rich for Islamic supplications / أدعية).
  */
 object CloudAudioRepository {
 
     private const val AUDIUS_DISCOVERY_BASE = "https://discoveryprovider.audius.co"
+    private const val DEEZER_API_BASE = "https://api.deezer.com"
+    private const val ITUNES_API_BASE = "https://itunes.apple.com"
 
     private val client by lazy {
         OkHttpClient.Builder()
-            .connectTimeout(20, TimeUnit.SECONDS)
-            .readTimeout(45, TimeUnit.SECONDS)
+            .connectTimeout(18, TimeUnit.SECONDS)
+            .readTimeout(35, TimeUnit.SECONDS)
             .followRedirects(true)
             .build()
     }
 
-    suspend fun fetchTrendingCloudAudio(query: String = "", limit: Int = 15): Result<List<SoundTrack>> =
-        withContext(Dispatchers.IO) {
-            runCatching {
-                val cleanQuery = query.trim()
-                val audiusList = runCatching {
-                    val url = if (cleanQuery.isBlank()) {
-                        "$AUDIUS_DISCOVERY_BASE/v1/tracks/trending?app_name=VYORA&limit=${limit.coerceIn(1, 20)}"
-                    } else {
-                        val enc = URLEncoder.encode(cleanQuery, "UTF-8")
-                        "$AUDIUS_DISCOVERY_BASE/v1/tracks/search?query=$enc&app_name=VYORA&limit=${limit.coerceIn(1, 20)}"
+    suspend fun fetchTrendingCloudAudio(
+        query: String = "",
+        category: CloudSongCategory = CloudSongCategory.ALL,
+        limit: Int = 20
+    ): Result<List<SoundTrack>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val cleanQuery = query.trim()
+            val safeLimit = limit.coerceIn(4, 24)
+
+            if (cleanQuery.isNotBlank()) {
+                return@runCatching fetchForQuery(cleanQuery, category, safeLimit)
+            }
+
+            coroutineScope {
+                when (category) {
+                    CloudSongCategory.EGYPTIAN -> {
+                        val deezerChart = async {
+                            fetchDeezerChart(81, CloudSongCategory.EGYPTIAN.genreTag, 14)
+                        }
+                        val deezerSearch = async {
+                            fetchDeezerSearch("اغاني مصرية ترند", CloudSongCategory.EGYPTIAN.genreTag, 10)
+                        }
+                        val itunesEg = async {
+                            fetchItunesSearch("عمرو دياب تامر حسني ويجز", "eg", CloudSongCategory.EGYPTIAN.genreTag, 10)
+                        }
+                        mergeDistinct(deezerChart.await(), itunesEg.await(), deezerSearch.await())
+                            .take(safeLimit)
                     }
-                    parseAudiusTrendingJson(fetchText(url))
-                }.getOrDefault(emptyList())
-
-                if (audiusList.size >= 4) {
-                    return@runCatching audiusList
+                    CloudSongCategory.ARABIC -> {
+                        val deezerChart = async {
+                            fetchDeezerChart(16, CloudSongCategory.ARABIC.genreTag, 12)
+                        }
+                        val deezerArabic = async {
+                            fetchDeezerSearch("اغاني عربية ترند", CloudSongCategory.ARABIC.genreTag, 12)
+                        }
+                        val itunesAr = async {
+                            fetchItunesSearch("arabic trending hits", "eg", CloudSongCategory.ARABIC.genreTag, 10)
+                        }
+                        mergeDistinct(deezerArabic.await(), itunesAr.await(), deezerChart.await())
+                            .take(safeLimit)
+                    }
+                    CloudSongCategory.FOREIGN -> {
+                        val deezerGlobal = async {
+                            fetchDeezerChart(0, CloudSongCategory.FOREIGN.genreTag, 12)
+                        }
+                        val audiusTrend = async {
+                            fetchAudiusTrending(CloudSongCategory.FOREIGN.genreTag, 10)
+                        }
+                        val itunesGlobal = async {
+                            fetchItunesSearch("top trending pop hits", "us", CloudSongCategory.FOREIGN.genreTag, 10)
+                        }
+                        mergeDistinct(deezerGlobal.await(), audiusTrend.await(), itunesGlobal.await())
+                            .take(safeLimit)
+                    }
+                    CloudSongCategory.SUPPLICATIONS -> {
+                        val itunesDua = async {
+                            fetchItunesSearch("دعاء ادعية اسلامية العفاسي", "eg", CloudSongCategory.SUPPLICATIONS.genreTag, 12)
+                        }
+                        val deezerDua = async {
+                            fetchDeezerSearch("أدعية دينية إسلامية", CloudSongCategory.SUPPLICATIONS.genreTag, 10)
+                        }
+                        val archiveDua = async {
+                            searchFreeCloudAudio(
+                                query = "dua OR supplication OR دعاء OR ادعية",
+                                limit = 8,
+                                categoryLabel = CloudSongCategory.SUPPLICATIONS.genreTag
+                            ).getOrDefault(emptyList())
+                        }
+                        mergeDistinct(itunesDua.await(), deezerDua.await(), archiveDua.await())
+                            .take(safeLimit)
+                    }
+                    CloudSongCategory.ALL -> {
+                        val eg = async { fetchDeezerChart(81, CloudSongCategory.EGYPTIAN.genreTag, 7) }
+                        val ar = async { fetchDeezerSearch("اغاني عربية ترند", CloudSongCategory.ARABIC.genreTag, 6) }
+                        val fg = async { fetchDeezerChart(0, CloudSongCategory.FOREIGN.genreTag, 6) }
+                        val dua = async {
+                            fetchItunesSearch("دعاء العفاسي النقشبندي", "eg", CloudSongCategory.SUPPLICATIONS.genreTag, 5)
+                        }
+                        val audius = async { fetchAudiusTrending(CloudSongCategory.FOREIGN.genreTag, 5) }
+                        interleaveLists(
+                            listOf(eg.await(), ar.await(), fg.await(), dua.await(), audius.await())
+                        ).distinctBy { it.id }.take(safeLimit)
+                    }
                 }
-
-                val archiveFallback = searchFreeCloudAudio(cleanQuery, limit).getOrDefault(emptyList())
-                (audiusList + archiveFallback).distinctBy { it.id }
             }
         }
+    }
 
-    fun parseAudiusTrendingJson(json: String): List<SoundTrack> {
+    private suspend fun fetchForQuery(
+        cleanQuery: String,
+        category: CloudSongCategory,
+        limit: Int
+    ): List<SoundTrack> = coroutineScope {
+        val catLabel = if (category == CloudSongCategory.ALL) "Trending" else category.genreTag
+        val effectiveQuery = when (category) {
+            CloudSongCategory.SUPPLICATIONS -> "$cleanQuery دعاء"
+            CloudSongCategory.EGYPTIAN -> "$cleanQuery مصر"
+            else -> cleanQuery
+        }
+        val country = if (category == CloudSongCategory.FOREIGN) "us" else "eg"
+        val deezer = async { fetchDeezerSearch(effectiveQuery, catLabel, 10) }
+        val itunes = async { fetchItunesSearch(effectiveQuery, country, catLabel, 10) }
+        val audius = async { fetchAudiusSearch(cleanQuery, catLabel, 8) }
+        val merged = mergeDistinct(deezer.await(), itunes.await(), audius.await())
+        if (merged.size >= 4) {
+            merged.take(limit)
+        } else {
+            val archive = searchFreeCloudAudio(cleanQuery, 8, catLabel).getOrDefault(emptyList())
+            mergeDistinct(merged, archive).take(limit)
+        }
+    }
+
+    private fun fetchDeezerChart(chartId: Int, categoryLabel: String, limit: Int): List<SoundTrack> =
+        runCatching {
+            val url = "$DEEZER_API_BASE/chart/$chartId/tracks?limit=${limit.coerceIn(1, 25)}"
+            parseDeezerTracksJson(fetchText(url), categoryLabel)
+        }.getOrDefault(emptyList())
+
+    private fun fetchDeezerSearch(query: String, categoryLabel: String, limit: Int): List<SoundTrack> =
+        runCatching {
+            val enc = URLEncoder.encode(query, "UTF-8")
+            val url = "$DEEZER_API_BASE/search?q=$enc&limit=${limit.coerceIn(1, 25)}"
+            parseDeezerTracksJson(fetchText(url), categoryLabel)
+        }.getOrDefault(emptyList())
+
+    private fun fetchItunesSearch(
+        term: String,
+        country: String,
+        categoryLabel: String,
+        limit: Int
+    ): List<SoundTrack> = runCatching {
+        val enc = URLEncoder.encode(term, "UTF-8")
+        val url = "$ITUNES_API_BASE/search?term=$enc&media=music&entity=song&country=$country&limit=${limit.coerceIn(1, 25)}"
+        parseItunesTracksJson(fetchText(url), categoryLabel)
+    }.getOrDefault(emptyList())
+
+    private fun fetchAudiusTrending(categoryLabel: String, limit: Int): List<SoundTrack> =
+        runCatching {
+            val url = "$AUDIUS_DISCOVERY_BASE/v1/tracks/trending?app_name=VYORA&limit=${limit.coerceIn(1, 20)}"
+            parseAudiusTrendingJson(fetchText(url), categoryLabel)
+        }.getOrDefault(emptyList())
+
+    private fun fetchAudiusSearch(query: String, categoryLabel: String, limit: Int): List<SoundTrack> =
+        runCatching {
+            val enc = URLEncoder.encode(query, "UTF-8")
+            val url = "$AUDIUS_DISCOVERY_BASE/v1/tracks/search?query=$enc&app_name=VYORA&limit=${limit.coerceIn(1, 20)}"
+            parseAudiusTrendingJson(fetchText(url), categoryLabel)
+        }.getOrDefault(emptyList())
+
+    fun parseDeezerTracksJson(json: String, categoryLabel: String = "Trending"): List<SoundTrack> {
+        val root = JSONObject(json)
+        val data = root.optJSONArray("data") ?: return emptyList()
+        val result = ArrayList<SoundTrack>(data.length())
+        for (i in 0 until data.length()) {
+            val item = data.optJSONObject(i) ?: continue
+            val trackId = item.optLong("id", 0L)
+            if (trackId <= 0L) continue
+            val preview = item.optString("preview").trim()
+            if (!preview.startsWith("https://")) continue
+            val title = item.optString("title_short").trim()
+                .ifBlank { item.optString("title").trim() }
+            if (title.isEmpty()) continue
+            val artist = item.optJSONObject("artist")?.optString("name")?.trim()
+                ?.takeIf { it.isNotEmpty() } ?: "Trending Artist"
+            val album = item.optJSONObject("album")
+            val coverUrl = album?.optString("cover_medium")?.trim()
+                ?.ifBlank { album.optString("cover").trim() }.orEmpty()
+            val rank = item.optLong("rank", 0L).coerceAtLeast(0L)
+            result.add(
+                SoundTrack(
+                    id = "dz_$trackId",
+                    title = title.take(150),
+                    artist = artist.take(120),
+                    audioUrl = preview,
+                    coverUrl = coverUrl.take(2000),
+                    durationSec = 30L,
+                    isLicensed = true,
+                    creatorId = "deezer_cloud",
+                    usesCount = rank,
+                    category = categoryLabel
+                )
+            )
+        }
+        return result
+    }
+
+    fun parseItunesTracksJson(json: String, categoryLabel: String = "Trending"): List<SoundTrack> {
+        val root = JSONObject(json)
+        val results = root.optJSONArray("results") ?: return emptyList()
+        val list = ArrayList<SoundTrack>(results.length())
+        for (i in 0 until results.length()) {
+            val item = results.optJSONObject(i) ?: continue
+            val trackId = item.optLong("trackId", 0L)
+            if (trackId <= 0L) continue
+            val preview = item.optString("previewUrl").trim()
+            if (!preview.startsWith("https://")) continue
+            val title = item.optString("trackName").trim()
+            if (title.isEmpty()) continue
+            val artist = item.optString("artistName").trim().ifBlank { "Trending Artist" }
+            val coverUrl = item.optString("artworkUrl100").trim()
+            val millis = item.optLong("trackTimeMillis", 30_000L)
+            val dur = (millis / 1000L).coerceIn(15L, 30L)
+            list.add(
+                SoundTrack(
+                    id = "it_$trackId",
+                    title = title.take(150),
+                    artist = artist.take(120),
+                    audioUrl = preview,
+                    coverUrl = coverUrl.take(2000),
+                    durationSec = dur,
+                    isLicensed = true,
+                    creatorId = "itunes_cloud",
+                    usesCount = 0L,
+                    category = categoryLabel
+                )
+            )
+        }
+        return list
+    }
+
+    fun parseAudiusTrendingJson(json: String, categoryLabel: String = "Foreign"): List<SoundTrack> {
         val root = JSONObject(json)
         val data = root.optJSONArray("data") ?: return emptyList()
         val result = ArrayList<SoundTrack>(data.length())
@@ -102,57 +330,62 @@ object CloudAudioRepository {
                     durationSec = duration,
                     isLicensed = true,
                     creatorId = "audius_trending",
-                    usesCount = playCount
+                    usesCount = playCount,
+                    category = categoryLabel
                 )
             )
         }
         return result
     }
 
-    suspend fun searchFreeCloudAudio(query: String, limit: Int = 14): Result<List<SoundTrack>> =
-        withContext(Dispatchers.IO) {
-            runCatching {
-                val cleanQuery = query.trim()
-                val baseFilter = "mediatype:audio AND (licenseurl:*creativecommons* OR licenseurl:*publicdomain*) AND format:MP3"
-                val qExpr = if (cleanQuery.isBlank()) {
-                    "$baseFilter AND (subject:music OR subject:instrumental OR subject:beat OR subject:ambient)"
-                } else {
-                    "$baseFilter AND (title:($cleanQuery) OR creator:($cleanQuery) OR subject:($cleanQuery))"
-                }
-                val encodedQ = URLEncoder.encode(qExpr, "UTF-8")
-                val searchUrl =
-                    "https://archive.org/advancedsearch.php?q=$encodedQ" +
-                        "&fl%5B%5D=identifier&fl%5B%5D=title&fl%5B%5D=creator&fl%5B%5D=downloads" +
-                        "&sort%5B%5D=downloads+desc&rows=${limit.coerceIn(1, 20)}&page=1&output=json"
+    suspend fun searchFreeCloudAudio(
+        query: String,
+        limit: Int = 14,
+        categoryLabel: String = "Archive"
+    ): Result<List<SoundTrack>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val cleanQuery = query.trim()
+            val baseFilter = "mediatype:audio AND (licenseurl:*creativecommons* OR licenseurl:*publicdomain*) AND format:MP3"
+            val qExpr = if (cleanQuery.isBlank()) {
+                "$baseFilter AND (subject:music OR subject:instrumental OR subject:beat OR subject:ambient)"
+            } else {
+                "$baseFilter AND (title:($cleanQuery) OR creator:($cleanQuery) OR subject:($cleanQuery))"
+            }
+            val encodedQ = URLEncoder.encode(qExpr, "UTF-8")
+            val searchUrl =
+                "https://archive.org/advancedsearch.php?q=$encodedQ" +
+                    "&fl%5B%5D=identifier&fl%5B%5D=title&fl%5B%5D=creator&fl%5B%5D=downloads" +
+                    "&sort%5B%5D=downloads+desc&rows=${limit.coerceIn(1, 20)}&page=1&output=json"
 
-                val searchJson = fetchText(searchUrl)
-                val docs = parseArchiveSearchJson(searchJson)
+            val searchJson = fetchText(searchUrl)
+            val docs = parseArchiveSearchJson(searchJson)
 
-                val sem = Semaphore(4)
-                coroutineScope {
-                    docs.map { doc ->
-                        async {
-                            sem.withPermit {
-                                val metaJson = runCatching {
-                                    fetchText("https://archive.org/metadata/${URLEncoder.encode(doc.identifier, "UTF-8")}/files")
-                                }.getOrNull() ?: return@withPermit null
-                                val mp3 = parseArchiveBestMp3(doc.identifier, metaJson) ?: return@withPermit null
-                                SoundTrack(
-                                    id = "ia_${doc.identifier}",
-                                    title = doc.title.ifBlank { doc.identifier }.take(120),
-                                    artist = doc.creator.ifBlank { "Archive.org CC Audio" }.take(90),
-                                    audioUrl = mp3.downloadUrl,
-                                    durationSec = mp3.durationSec.coerceIn(10L, 300L),
-                                    isLicensed = true,
-                                    creatorId = "archive_org",
-                                    usesCount = doc.downloads.coerceAtLeast(0L)
-                                )
-                            }
+            val sem = Semaphore(4)
+            coroutineScope {
+                docs.map { doc ->
+                    async {
+                        sem.withPermit {
+                            val metaJson = runCatching {
+                                fetchText("https://archive.org/metadata/${URLEncoder.encode(doc.identifier, "UTF-8")}/files")
+                            }.getOrNull() ?: return@withPermit null
+                            val mp3 = parseArchiveBestMp3(doc.identifier, metaJson) ?: return@withPermit null
+                            SoundTrack(
+                                id = "ia_${doc.identifier}",
+                                title = doc.title.ifBlank { doc.identifier }.take(120),
+                                artist = doc.creator.ifBlank { "Archive.org CC Audio" }.take(90),
+                                audioUrl = mp3.downloadUrl,
+                                durationSec = mp3.durationSec.coerceIn(10L, 300L),
+                                isLicensed = true,
+                                creatorId = "archive_org",
+                                usesCount = doc.downloads.coerceAtLeast(0L),
+                                category = categoryLabel
+                            )
                         }
-                    }.awaitAll().filterNotNull()
-                }
+                    }
+                }.awaitAll().filterNotNull()
             }
         }
+    }
 
     suspend fun downloadAudioToCache(context: Context, audioUrl: String): Result<File> =
         withContext(Dispatchers.IO) {
@@ -163,11 +396,17 @@ object CloudAudioRepository {
                 }
                 val cacheDir = File(context.applicationContext.cacheDir, "vyora_audio_cache").apply { mkdirs() }
                 val key = sha256(cleanUrl).take(24)
-                val targetFile = File(cacheDir, "track_$key.mp3")
-                if (targetFile.exists() && targetFile.length() > 4096L) {
-                    return@runCatching targetFile
+                val urlExt = when {
+                    cleanUrl.contains(".m4a", ignoreCase = true) || cleanUrl.contains(".mp4", ignoreCase = true) -> "m4a"
+                    else -> "mp3"
                 }
+                val existingM4a = File(cacheDir, "track_$key.m4a")
+                val existingMp3 = File(cacheDir, "track_$key.mp3")
+                if (existingM4a.exists() && existingM4a.length() > 4096L) return@runCatching existingM4a
+                if (existingMp3.exists() && existingMp3.length() > 4096L) return@runCatching existingMp3
+
                 val tmpFile = File(cacheDir, "track_${key}.tmp")
+                var resolvedExt = urlExt
                 val req = Request.Builder()
                     .url(cleanUrl)
                     .header("User-Agent", "VYORA-Android/1.0")
@@ -176,6 +415,12 @@ object CloudAudioRepository {
                 client.newCall(req).execute().use { resp ->
                     if (!resp.isSuccessful) {
                         throw IllegalStateException("Audio download failed (HTTP ${resp.code})")
+                    }
+                    val contentType = resp.header("Content-Type").orEmpty().lowercase()
+                    if (contentType.contains("mp4") || contentType.contains("m4a") || contentType.contains("aac")) {
+                        resolvedExt = "m4a"
+                    } else if (contentType.contains("mpeg") || contentType.contains("mp3")) {
+                        resolvedExt = "mp3"
                     }
                     val body = resp.body ?: throw IllegalStateException("Empty audio stream")
                     body.byteStream().use { input ->
@@ -194,6 +439,7 @@ object CloudAudioRepository {
                     tmpFile.delete()
                     throw IllegalStateException("Downloaded audio file is empty")
                 }
+                val targetFile = File(cacheDir, "track_${key}.$resolvedExt")
                 if (targetFile.exists()) targetFile.delete()
                 if (!tmpFile.renameTo(targetFile)) {
                     tmpFile.copyTo(targetFile, overwrite = true)
@@ -230,13 +476,13 @@ object CloudAudioRepository {
     fun parseArchiveBestMp3(identifier: String, metadataJson: String): ArchiveResolvedMp3? {
         val root = JSONObject(metadataJson)
         val files = root.optJSONArray("result") ?: root.optJSONArray("files") ?: return null
-        val candidates = ArrayList<Triple<String, Long, Long>>() // name, sizeBytes, durationSec
+        val candidates = ArrayList<Triple<String, Long, Long>>()
         for (i in 0 until files.length()) {
             val f = files.optJSONObject(i) ?: continue
             val name = f.optString("name").trim()
             if (!name.endsWith(".mp3", ignoreCase = true)) continue
             val sizeBytes = f.optString("size").toLongOrNull() ?: f.optLong("size", 0L)
-            if (sizeBytes > 18L * 1024L * 1024L) continue // keep light & fast for short video mixing
+            if (sizeBytes > 18L * 1024L * 1024L) continue
             val rawLength = f.optString("length").trim()
             val durationSec = parseDurationSeconds(rawLength)
             if (durationSec in 5L..420L || rawLength.isEmpty()) {
@@ -268,6 +514,20 @@ object CloudAudioRepository {
         }
     }
 
+    private fun mergeDistinct(vararg lists: List<SoundTrack>): List<SoundTrack> =
+        lists.asList().flatten().distinctBy { it.id }
+
+    private fun interleaveLists(lists: List<List<SoundTrack>>): List<SoundTrack> {
+        val out = mutableListOf<SoundTrack>()
+        val maxLen = lists.maxOfOrNull { it.size } ?: 0
+        for (i in 0 until maxLen) {
+            for (list in lists) {
+                if (i < list.size) out.add(list[i])
+            }
+        }
+        return out
+    }
+
     private fun fetchText(url: String): String {
         val req = Request.Builder()
             .url(url)
@@ -287,3 +547,4 @@ object CloudAudioRepository {
         return digest.joinToString("") { "%02x".format(it) }
     }
 }
+

@@ -2,6 +2,7 @@ package com.example.data.model
 
 import com.google.firebase.Timestamp
 import com.google.firebase.firestore.DocumentId
+import com.google.firebase.firestore.Exclude
 import com.google.firebase.firestore.IgnoreExtraProperties
 import com.google.firebase.firestore.PropertyName
 import com.google.firebase.firestore.ServerTimestamp
@@ -105,6 +106,7 @@ data class SoundTrack(
     @get:PropertyName("isLicensed") val isLicensed: Boolean = true,
     val creatorId: String = "",
     val usesCount: Long = 0L,
+    @get:Exclude val category: String = "",
     @ServerTimestamp val createdAt: Timestamp? = null
 )
 
@@ -317,7 +319,8 @@ data class TrendingSong(
         durationSec = durationSec.coerceIn(1L, 600L),
         isLicensed = true,
         creatorId = addedBy.ifBlank { "trending_cloud" },
-        usesCount = usesCount
+        usesCount = usesCount,
+        category = genre
     )
 }
 
@@ -473,12 +476,46 @@ data class WatchWheelClaimResult(
     val walletPoints: Long = 0L
 )
 
+enum class ModeratorSpecialty(
+    val key: String,
+    val labelResId: Int
+) {
+    USERS("users", com.example.R.string.mod_spec_users),
+    REPORTS("reports", com.example.R.string.mod_spec_reports),
+    FINANCE("finance", com.example.R.string.mod_spec_finance),
+    EARN("earn", com.example.R.string.mod_spec_earn),
+    TRENDS_GIFTS("trends_gifts", com.example.R.string.mod_spec_trends_gifts),
+    SETTINGS("settings", com.example.R.string.mod_spec_settings);
+
+    companion object {
+        fun fromKey(raw: String): ModeratorSpecialty? =
+            entries.firstOrNull { it.key.equals(raw.trim(), ignoreCase = true) }
+
+        fun fromKeys(keys: List<String>): Set<ModeratorSpecialty> =
+            keys.mapNotNull { fromKey(it) }.toSet()
+    }
+}
+
+data class AdminAccessState(
+    val hasAccess: Boolean = false,
+    val isSuperAdmin: Boolean = false,
+    val role: String = "",
+    val permissions: Set<ModeratorSpecialty> = emptySet()
+) {
+    fun canAccess(specialty: ModeratorSpecialty): Boolean =
+        hasAccess && (isSuperAdmin || specialty in permissions)
+}
+
 @IgnoreExtraProperties
 data class AdminRole(
     @DocumentId val id: String = "",
     val userId: String = "",
     val email: String = "",
+    val username: String = "",
+    val displayName: String = "",
     val role: String = "moderator",
+    val permissions: List<String> = emptyList(),
     val assignedBy: String = "",
-    @ServerTimestamp val createdAt: Timestamp? = null
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
 )

@@ -1,7 +1,11 @@
 package com.example.ui.friends
 
+import android.content.Intent
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -9,31 +13,41 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.pager.VerticalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Group
+import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -41,41 +55,96 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
+import com.example.data.model.UserProfile
+import com.example.data.model.VideoPost
+import com.example.media.VyoraPlayerPool
 import com.example.ui.UiState
 import com.example.ui.VyoraAppViewModel
+import com.example.ui.components.ReportDialog
 import com.example.ui.components.VyoraAvatar
 import com.example.ui.components.VyoraEmptyState
-import com.example.ui.discover.DiscoverVideoTile
+import com.example.ui.feed.CommentsBottomSheet
+import com.example.ui.feed.ShareAndDownloadBottomSheet
+import com.example.ui.feed.VideoFeedItem
 import com.example.ui.theme.ElectricViolet
 import com.example.ui.theme.NeonCyan
+import com.example.ui.theme.PulseMagenta
 import com.example.ui.theme.vString
 import kotlinx.coroutines.launch
 
 @Composable
 fun FriendsScreen(
     viewModel: VyoraAppViewModel,
+    isScreenActive: Boolean = true,
     onOpenUserProfile: (String) -> Unit,
-    onOpenChat: (String, String) -> Unit
+    onOpenChat: (String, String) -> Unit,
+    onOpenSoundDetail: (String, String) -> Unit = { _, _ -> },
+    onOpenCreate: () -> Unit = {}
 ) {
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
+
     val users by viewModel.activeUsers.collectAsStateWithLifecycle()
     val followingIds by viewModel.followingIds.collectAsStateWithLifecycle()
     val blockedIds by viewModel.blockedIds.collectAsStateWithLifecycle()
     val followRequests by viewModel.followRequests.collectAsStateWithLifecycle()
     val feedState by viewModel.feedVideos.collectAsStateWithLifecycle()
+    val bookmarkedIds by viewModel.bookmarkedIds.collectAsStateWithLifecycle()
+    val likedVideoIds by viewModel.likedVideoIds.collectAsStateWithLifecycle()
+    val downloadProgress by viewModel.downloadProgress.collectAsStateWithLifecycle()
 
     var searchQuery by remember { mutableStateOf("") }
+    var showRequestsDrawer by remember { mutableStateOf(false) }
 
-    val filteredUsers = remember(users, searchQuery, blockedIds) {
+    val playerPool = remember(context) { VyoraPlayerPool(context) }
+    var commentTargetVideo by remember { mutableStateOf<VideoPost?>(null) }
+    var shareTargetVideo by remember { mutableStateOf<VideoPost?>(null) }
+    var reportTargetVideo by remember { mutableStateOf<VideoPost?>(null) }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) {
+                playerPool.pauseAll()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            playerPool.releaseAll()
+        }
+    }
+
+    LaunchedEffect(isScreenActive) {
+        if (!isScreenActive) {
+            playerPool.pauseAll()
+        }
+    }
+
+    val suggestedUsers = remember(users, followingIds, blockedIds) {
+        val eligible = users.filter { it.userId != viewModel.currentUserId && it.userId !in blockedIds }
+        val notFollowing = eligible.filter { it.userId !in followingIds }
+        val alreadyFollowing = eligible.filter { it.userId in followingIds }
+        notFollowing + alreadyFollowing
+    }
+
+    val filteredSearchUsers = remember(users, searchQuery, blockedIds) {
         val q = searchQuery.trim().lowercase().removePrefix("@")
-        users.filter { it.userId != viewModel.currentUserId && it.userId !in blockedIds }
-            .filter { q.isEmpty() || it.username.lowercase().contains(q) || it.displayName.lowercase().contains(q) }
+        if (q.isEmpty()) emptyList()
+        else users.filter { it.userId != viewModel.currentUserId && it.userId !in blockedIds }
+            .filter { it.username.lowercase().contains(q) || it.displayName.lowercase().contains(q) }
     }
 
     val friendsVideos = remember(feedState, followingIds, blockedIds) {
@@ -83,145 +152,468 @@ fun FriendsScreen(
         all.filter { it.userId in followingIds && it.userId !in blockedIds }
     }
 
-    LazyColumn(
+    Box(
         modifier = Modifier
             .fillMaxSize()
-            .statusBarsPadding(),
-        contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp)
+            .background(Color.Black)
     ) {
-        item {
-            Text(
-                text = vString(R.string.nav_friends),
-                style = MaterialTheme.typography.headlineMedium,
-                fontWeight = FontWeight.Bold
-            )
-            Spacer(modifier = Modifier.height(10.dp))
-            OutlinedTextField(
-                value = searchQuery,
-                onValueChange = { searchQuery = it },
-                leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
-                placeholder = { Text(vString(R.string.search_hint)) },
-                singleLine = true,
-                shape = RoundedCornerShape(16.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("friends_search_input")
-            )
-        }
-
-        if (followRequests.isNotEmpty()) {
-            item {
-                Text(vString(R.string.follow_requests_title), style = MaterialTheme.typography.titleMedium, color = NeonCyan)
-            }
-            items(followRequests, key = { it.id }) { req ->
-                Card(
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Row(
-                        modifier = Modifier.padding(12.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        VyoraAvatar(avatarUrl = req.requesterAvatarUrl, name = req.requesterUsername, size = 44.dp)
-                        Spacer(modifier = Modifier.width(12.dp))
-                        Text("@${req.requesterUsername}", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
-                        IconButton(onClick = { viewModel.respondToFollowRequest(req, true) }) {
-                            Icon(Icons.Filled.Check, contentDescription = vString(R.string.accept), tint = NeonCyan)
-                        }
-                        IconButton(onClick = { viewModel.respondToFollowRequest(req, false) }) {
-                            Icon(Icons.Filled.Close, contentDescription = vString(R.string.reject), tint = MaterialTheme.colorScheme.error)
-                        }
-                    }
+        when (feedState) {
+            is UiState.Loading -> {
+                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator(color = NeonCyan)
                 }
             }
-        }
-
-        item {
-            Text(vString(R.string.suggestions_title), style = MaterialTheme.typography.titleMedium)
-        }
-
-        if (filteredUsers.isEmpty()) {
-            item {
-                VyoraEmptyState(
-                    icon = Icons.Filled.Group,
-                    title = vString(R.string.suggestions_title),
-                    subtitle = "New creators joining VYORA will appear here."
-                )
-            }
-        } else {
-            items(filteredUsers, key = { it.userId }) { user ->
-                val isFollowing = user.userId in followingIds
-                Surface(
-                    shape = MaterialTheme.shapes.medium,
-                    color = MaterialTheme.colorScheme.surface,
-                    tonalElevation = 2.dp,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { onOpenUserProfile(user.userId) }
-                ) {
-                    Row(
-                        modifier = Modifier.padding(12.dp),
-                        verticalAlignment = Alignment.CenterVertically
+            else -> {
+                if (friendsVideos.isEmpty()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(top = 185.dp, start = 20.dp, end = 20.dp),
+                        contentAlignment = Alignment.Center
                     ) {
-                        VyoraAvatar(avatarUrl = user.avatarUrl, name = user.displayName, size = 48.dp)
-                        Spacer(modifier = Modifier.width(12.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(user.displayName, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text(
-                                "@${user.username} • ${user.followersCount} ${vString(R.string.followers_label)}",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1
-                            )
-                        }
-                        IconButton(onClick = {
-                            scope.launch {
-                                val convId = viewModel.openConversationWith(user.userId)
-                                if (convId != null) {
-                                    onOpenChat(convId, user.userId)
-                                }
-                            }
-                        }) {
-                            Icon(Icons.AutoMirrored.Filled.Chat, contentDescription = vString(R.string.nav_messages), tint = ElectricViolet)
-                        }
-                        if (isFollowing) {
-                            OutlinedButton(onClick = { viewModel.followOrUnfollow(user) }) {
-                                Text(vString(R.string.following_label))
-                            }
-                        } else {
-                            Button(onClick = { viewModel.followOrUnfollow(user) }) {
-                                Icon(Icons.Filled.PersonAdd, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text(vString(R.string.follow))
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        if (friendsVideos.isNotEmpty()) {
-            item {
-                Spacer(modifier = Modifier.height(6.dp))
-                Text(vString(R.string.friends_feed), style = MaterialTheme.typography.titleMedium)
-            }
-            val chunked = friendsVideos.chunked(2)
-            items(chunked) { row ->
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    row.forEach { video ->
-                        DiscoverVideoTile(
-                            video = video,
-                            onClick = { onOpenUserProfile(video.userId) },
-                            modifier = Modifier.weight(1f)
+                        VyoraEmptyState(
+                            icon = Icons.Filled.Group,
+                            title = vString(R.string.friends_empty_title),
+                            subtitle = vString(R.string.friends_empty_subtitle),
+                            actionLabel = vString(R.string.studio_record_video),
+                            onAction = onOpenCreate
                         )
                     }
-                    if (row.size == 1) Spacer(modifier = Modifier.weight(1f))
+                } else {
+                    val pagerState = rememberPagerState(pageCount = { friendsVideos.size })
+
+                    LaunchedEffect(pagerState.currentPage, friendsVideos, isScreenActive) {
+                        val currentVideo = friendsVideos.getOrNull(pagerState.currentPage)
+                        if (currentVideo != null && isScreenActive) {
+                            playerPool.pauseAllExcept(currentVideo.id)
+                            viewModel.recordView(currentVideo.id)
+                            val nextVideo = friendsVideos.getOrNull(pagerState.currentPage + 1)
+                            if (nextVideo != null) {
+                                playerPool.preloadNext(nextVideo.id, nextVideo.videoUrl)
+                            }
+                        } else {
+                            playerPool.pauseAll()
+                        }
+                    }
+
+                    VerticalPager(
+                        state = pagerState,
+                        key = { pageIndex -> friendsVideos.getOrNull(pageIndex)?.id ?: pageIndex },
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .testTag("friends_video_vertical_pager"),
+                        beyondViewportPageCount = 1
+                    ) { pageIndex ->
+                        val video = friendsVideos[pageIndex]
+                        val isPageFocused = isScreenActive && pagerState.currentPage == pageIndex
+                        val isBookmarked = video.id in bookmarkedIds
+                        val isLiked = video.id in likedVideoIds
+                        val isFollowing = video.userId in followingIds
+
+                        VideoFeedItem(
+                            video = video,
+                            playerPool = playerPool,
+                            isFocused = isPageFocused,
+                            isOwnVideo = video.userId == viewModel.currentUserId,
+                            isFollowing = isFollowing,
+                            isBookmarked = isBookmarked,
+                            isLiked = isLiked,
+                            onFocusedPlaybackChanged = {},
+                            onToggleLike = { likeOnly -> viewModel.toggleLike(video, likeOnly = likeOnly) },
+                            onToggleBookmark = { viewModel.toggleBookmark(video.id) },
+                            onOpenComments = { commentTargetVideo = video },
+                            onShare = { shareTargetVideo = video },
+                            onFollowCreator = {
+                                val target = users.firstOrNull { it.userId == video.userId }
+                                if (target != null) viewModel.followOrUnfollow(target)
+                            },
+                            onOpenProfile = { onOpenUserProfile(video.userId) },
+                            onOpenSound = { onOpenSoundDetail(video.soundId, video.soundTitle) },
+                            onReport = { reportTargetVideo = video }
+                        )
+                    }
+                }
+            }
+        }
+
+        // Top Gradient Scrim + Search Bar + Horizontal Follow Suggestions Row Directly Below Search Bar
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(
+                    Brush.verticalGradient(
+                        listOf(
+                            Color.Black.copy(alpha = 0.84f),
+                            Color.Black.copy(alpha = 0.56f),
+                            Color.Transparent
+                        )
+                    )
+                )
+                .statusBarsPadding()
+                .padding(top = 8.dp, bottom = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedTextField(
+                    value = searchQuery,
+                    onValueChange = { searchQuery = it },
+                    leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null, tint = Color.White) },
+                    trailingIcon = {
+                        if (searchQuery.isNotEmpty()) {
+                            IconButton(onClick = { searchQuery = "" }) {
+                                Icon(Icons.Filled.Close, contentDescription = vString(R.string.dismiss), tint = Color.White)
+                            }
+                        }
+                    },
+                    placeholder = {
+                        Text(
+                            text = vString(R.string.search_hint),
+                            color = Color.White.copy(alpha = 0.72f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    },
+                    singleLine = true,
+                    shape = RoundedCornerShape(16.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedTextColor = Color.White,
+                        unfocusedTextColor = Color.White,
+                        focusedContainerColor = Color(0x9912121D),
+                        unfocusedContainerColor = Color(0x8812121D),
+                        focusedBorderColor = NeonCyan,
+                        unfocusedBorderColor = Color.White.copy(alpha = 0.28f),
+                        cursorColor = NeonCyan
+                    ),
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("friends_search_input")
+                )
+
+                if (followRequests.isNotEmpty()) {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = Color(0xCC1B1730),
+                        modifier = Modifier
+                            .border(1.dp, NeonCyan.copy(alpha = 0.6f), RoundedCornerShape(14.dp))
+                            .clickable { showRequestsDrawer = !showRequestsDrawer }
+                            .testTag("friends_follow_requests_toggle")
+                    ) {
+                        Box(modifier = Modifier.padding(12.dp), contentAlignment = Alignment.Center) {
+                            BadgedBox(badge = {
+                                Badge(containerColor = PulseMagenta) {
+                                    Text("${followRequests.size}", color = Color.White)
+                                }
+                            }) {
+                                Icon(
+                                    imageVector = Icons.Filled.Notifications,
+                                    contentDescription = vString(R.string.follow_requests_title),
+                                    tint = NeonCyan
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (showRequestsDrawer && followRequests.isNotEmpty()) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = Color(0xE813131F),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = vString(R.string.follow_requests_title),
+                            style = MaterialTheme.typography.titleSmall,
+                            color = NeonCyan,
+                            fontWeight = FontWeight.Bold
+                        )
+                        followRequests.take(4).forEach { req ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                VyoraAvatar(avatarUrl = req.requesterAvatarUrl, name = req.requesterUsername, size = 36.dp)
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = "@${req.requesterUsername}",
+                                    color = Color.White,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                IconButton(onClick = { viewModel.respondToFollowRequest(req, true) }) {
+                                    Icon(Icons.Filled.Check, contentDescription = vString(R.string.accept), tint = NeonCyan)
+                                }
+                                IconButton(onClick = { viewModel.respondToFollowRequest(req, false) }) {
+                                    Icon(Icons.Filled.Close, contentDescription = vString(R.string.reject), tint = MaterialTheme.colorScheme.error)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (searchQuery.isNotBlank()) {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = Color(0xEA12121D),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp)
+                        .heightIn(max = 260.dp)
+                ) {
+                    if (filteredSearchUsers.isEmpty()) {
+                        Box(modifier = Modifier.padding(16.dp), contentAlignment = Alignment.Center) {
+                            Text(
+                                text = vString(R.string.friends_search_no_users),
+                                color = Color.White.copy(alpha = 0.72f),
+                                style = MaterialTheme.typography.bodyMedium
+                            )
+                        }
+                    } else {
+                        LazyColumn(
+                            contentPadding = PaddingValues(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            items(filteredSearchUsers, key = { "fsearch_${it.userId}" }) { user ->
+                                val isFollowing = user.userId in followingIds
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable { onOpenUserProfile(user.userId) }
+                                        .padding(vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    VyoraAvatar(avatarUrl = user.avatarUrl, name = user.displayName, size = 40.dp)
+                                    Spacer(modifier = Modifier.width(10.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = user.displayName,
+                                            color = Color.White,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = "@${user.username}",
+                                            color = Color.White.copy(alpha = 0.72f),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            maxLines = 1
+                                        )
+                                    }
+                                    IconButton(onClick = {
+                                        scope.launch {
+                                            val convId = viewModel.openConversationWith(user.userId)
+                                            if (convId != null) onOpenChat(convId, user.userId)
+                                        }
+                                    }) {
+                                        Icon(Icons.AutoMirrored.Filled.Chat, contentDescription = vString(R.string.nav_messages), tint = ElectricViolet)
+                                    }
+                                    Button(
+                                        onClick = { viewModel.followOrUnfollow(user) },
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = if (isFollowing) Color(0xFF2D2D3F) else ElectricViolet,
+                                            contentColor = Color.White
+                                        ),
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                                        modifier = Modifier.heightIn(min = 38.dp)
+                                    ) {
+                                        Text(
+                                            text = if (isFollowing) vString(R.string.following_label) else vString(R.string.follow),
+                                            style = MaterialTheme.typography.labelMedium
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            } else if (suggestedUsers.isNotEmpty()) {
+                // Horizontal Follow Suggestions Row right beneath the search bar
+                Text(
+                    text = vString(R.string.suggestions_title),
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = Color.White.copy(alpha = 0.92f),
+                    modifier = Modifier.padding(horizontal = 14.dp)
+                )
+                LazyRow(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("friends_suggestions_row"),
+                    contentPadding = PaddingValues(horizontal = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    items(suggestedUsers, key = { "fsug_${it.userId}" }) { user ->
+                        val isFollowing = user.userId in followingIds
+                        FriendsOverlaySuggestionCard(
+                            user = user,
+                            isFollowing = isFollowing,
+                            onOpenProfile = { onOpenUserProfile(user.userId) },
+                            onToggleFollow = { viewModel.followOrUnfollow(user) },
+                            onOpenChat = {
+                                scope.launch {
+                                    val convId = viewModel.openConversationWith(user.userId)
+                                    if (convId != null) onOpenChat(convId, user.userId)
+                                }
+                            }
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    if (commentTargetVideo != null) {
+        CommentsBottomSheet(
+            video = commentTargetVideo!!,
+            viewModel = viewModel,
+            onDismiss = { commentTargetVideo = null }
+        )
+    }
+
+    if (shareTargetVideo != null) {
+        val target = shareTargetVideo!!
+        ShareAndDownloadBottomSheet(
+            video = target,
+            downloadProgress = downloadProgress,
+            onShareLink = {
+                viewModel.recordShare(target)
+                val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                    type = "text/plain"
+                    putExtra(Intent.EXTRA_TEXT, "${target.caption}\n${target.videoUrl}")
+                }
+                context.startActivity(Intent.createChooser(sendIntent, "Share via VYORA"))
+                shareTargetVideo = null
+            },
+            onDownloadWithWatermark = {
+                viewModel.downloadWatermarkedVideo(context, target)
+            },
+            onDismiss = { shareTargetVideo = null }
+        )
+    }
+
+    if (reportTargetVideo != null) {
+        val target = reportTargetVideo!!
+        ReportDialog(
+            onDismiss = { reportTargetVideo = null },
+            onSubmit = { reason, details ->
+                viewModel.submitReport("video", target.id, reason, details)
+                reportTargetVideo = null
+            }
+        )
+    }
+}
+
+@Composable
+private fun FriendsOverlaySuggestionCard(
+    user: UserProfile,
+    isFollowing: Boolean,
+    onOpenProfile: () -> Unit,
+    onToggleFollow: () -> Unit,
+    onOpenChat: () -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = Color(0xCC141422),
+        modifier = Modifier
+            .width(154.dp)
+            .border(1.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(14.dp))
+            .clickable { onOpenProfile() }
+            .testTag("friends_suggestion_card_${user.userId}")
+    ) {
+        Column(
+            modifier = Modifier.padding(10.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                VyoraAvatar(avatarUrl = user.avatarUrl, name = user.displayName, size = 38.dp)
+                Spacer(modifier = Modifier.width(8.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = user.displayName,
+                        style = MaterialTheme.typography.labelLarge,
+                        color = Color.White,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = "@${user.username}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color.White.copy(alpha = 0.72f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (isFollowing) {
+                    OutlinedButton(
+                        onClick = onToggleFollow,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(34.dp)
+                    ) {
+                        Text(
+                            text = vString(R.string.following_label),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color.White,
+                            maxLines = 1
+                        )
+                    }
+                } else {
+                    Button(
+                        onClick = onToggleFollow,
+                        colors = ButtonDefaults.buttonColors(containerColor = ElectricViolet, contentColor = Color.White),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(34.dp)
+                    ) {
+                        Icon(Icons.Filled.PersonAdd, contentDescription = null, modifier = Modifier.size(13.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(vString(R.string.follow), style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                    }
+                }
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = Color.White.copy(alpha = 0.12f),
+                    modifier = Modifier
+                        .size(34.dp)
+                        .clickable { onOpenChat() }
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.Chat,
+                            contentDescription = vString(R.string.nav_messages),
+                            tint = NeonCyan,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
                 }
             }
         }
     }
 }
+

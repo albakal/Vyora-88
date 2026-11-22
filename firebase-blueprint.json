@@ -386,14 +386,18 @@
     },
     "AdminRole": {
       "title": "AdminRole",
-      "description": "Role-based access control document.",
+      "description": "Role-based access control document with assignable moderator specialties.",
       "type": "object",
       "properties": {
         "userId": { "type": "string" },
         "email": { "type": "string" },
-        "role": { "type": "string" },
+        "username": { "type": "string" },
+        "displayName": { "type": "string" },
+        "role": { "type": "string", "enum": ["super_admin", "moderator"] },
+        "permissions": { "type": "array" },
         "assignedBy": { "type": "string" },
-        "createdAt": { "type": "string", "format": "date-time" }
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["userId", "email", "role", "createdAt"]
     },

@@ -47,6 +47,27 @@ service cloud.firestore {
       );
     }
 
+    function isSuperAdmin() {
+      return isSignedIn() && (
+        isVerifiedAdminEmail() ||
+        (
+          exists(/databases/$(database)/documents/admins/$(request.auth.uid)) &&
+          get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.role == 'super_admin'
+        )
+      );
+    }
+
+    function hasAdminPermission(perm) {
+      return isSuperAdmin() || (
+        isSignedIn() &&
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid)) &&
+        (
+          !('permissions' in get(/databases/$(database)/documents/admins/$(request.auth.uid)).data) ||
+          perm in get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.permissions
+        )
+      );
+    }
+
     function isValidTimestamp(ts) {
       return ts is timestamp && ts <= request.time;
     }
@@ -320,7 +341,10 @@ service cloud.firestore {
     function isValidAdminRole(data) {
       return data.userId is string && isValidId(data.userId) &&
              data.email is string && data.email.size() <= 200 &&
-             data.role is string && data.role.size() >= 1 && data.role.size() <= 40 &&
+             (!('username' in data) || data.username == null || (data.username is string && data.username.size() <= 50)) &&
+             (!('displayName' in data) || data.displayName == null || (data.displayName is string && data.displayName.size() <= 80)) &&
+             data.role is string && data.role in ['super_admin', 'moderator'] &&
+             (!('permissions' in data) || (data.permissions is list && data.permissions.size() <= 15 && (data.permissions.size() == 0 || data.permissions[0] is string))) &&
              (!('assignedBy' in data) || data.assignedBy == null || (data.assignedBy is string && data.assignedBy.size() <= 128));
     }
 
@@ -444,7 +468,7 @@ service cloud.firestore {
 
     match /profiles/{userId} {
       allow get: if isSignedIn() && isValidId(userId);
-      allow list: if isSignedIn() && (existing().isBanned == false || isVerifiedAdminEmail());
+      allow list: if isSignedIn() && (existing().isBanned == false || isAdmin());
 
       allow create: if isSignedIn() &&
                        isValidId(userId) &&
@@ -569,7 +593,7 @@ service cloud.firestore {
       allow get: if isSignedIn() && isValidId(videoId) &&
                     (resource == null || existing().status == 'active' || existing().userId == request.auth.uid || isAdmin());
       allow list: if isSignedIn() &&
-                     (existing().status == 'active' || existing().userId == request.auth.uid || isVerifiedAdminEmail());
+                     (existing().status == 'active' || existing().userId == request.auth.uid || isAdmin());
 
       allow create: if isSignedIn() && isValidId(videoId) &&
                        incoming().userId == request.auth.uid &&
@@ -742,7 +766,7 @@ service cloud.firestore {
 
     match /live_streams/{streamId} {
       allow get: if isSignedIn() && isValidId(streamId);
-      allow list: if isSignedIn() && (existing().isActive == true || existing().hostId == request.auth.uid || isVerifiedAdminEmail());
+      allow list: if isSignedIn() && (existing().isActive == true || existing().hostId == request.auth.uid || isAdmin());
       allow create: if isSignedIn() && isValidId(streamId) &&
                        incoming().hostId == request.auth.uid &&
                        incoming().isActive == true &&
@@ -828,13 +852,13 @@ service cloud.firestore {
 
     match /reports/{reportId} {
       allow get: if isSignedIn() && isValidId(reportId) && (existing().reporterId == request.auth.uid || isAdmin());
-      allow list: if isSignedIn() && (existing().reporterId == request.auth.uid || isVerifiedAdminEmail());
+      allow list: if isSignedIn() && (existing().reporterId == request.auth.uid || isAdmin());
       allow create: if isSignedIn() && isValidId(reportId) &&
                        incoming().reporterId == request.auth.uid &&
                        incoming().status == 'pending' &&
                        isValidTimestamp(incoming().createdAt) &&
                        isValidReport(incoming());
-      allow update: if isAdmin() && isValidId(reportId) &&
+      allow update: if hasAdminPermission('reports') && isValidId(reportId) &&
                        isValidReport(incoming()) &&
                        existing().status == 'pending' &&
                        incoming().status in ['approved', 'dismissed'] &&
@@ -913,13 +937,13 @@ service cloud.firestore {
 
     match /withdrawals/{withdrawalId} {
       allow get: if isSignedIn() && isValidId(withdrawalId) && (existing().userId == request.auth.uid || isAdmin());
-      allow list: if isSignedIn() && (existing().userId == request.auth.uid || isVerifiedAdminEmail());
+      allow list: if isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
       allow create: if isSignedIn() && isValidId(withdrawalId) &&
                        incoming().userId == request.auth.uid &&
                        incoming().status == 'pending' &&
                        isValidTimestamp(incoming().createdAt) &&
                        isValidWithdrawal(incoming());
-      allow update: if isAdmin() && isValidId(withdrawalId) &&
+      allow update: if hasAdminPermission('finance') && isValidId(withdrawalId) &&
                        isValidWithdrawal(incoming()) &&
                        existing().status == 'pending' &&
                        incoming().status in ['approved', 'rejected'] &&
@@ -931,16 +955,17 @@ service cloud.firestore {
     match /admin_settings/{settingId} {
       allow get: if isSignedIn() && isValidId(settingId);
       allow list: if false;
-      allow create, update: if isAdmin() && isValidId(settingId) &&
-                               (settingId != 'global' || isValidAdminSettings(incoming())) &&
-                               (settingId != 'earn_program' || isValidEarnConfig(incoming()));
+      allow create, update: if isValidId(settingId) &&
+                               (settingId != 'global' || (hasAdminPermission('settings') && isValidAdminSettings(incoming()))) &&
+                               (settingId != 'earn_program' || (hasAdminPermission('earn') && isValidEarnConfig(incoming()))) &&
+                               ((settingId in ['global', 'earn_program']) || isSuperAdmin());
     }
 
     match /admins/{userId} {
       allow get: if isSignedIn() && isValidId(userId) && (isOwner(userId) || isAdmin());
-      allow list: if isSignedIn() && isVerifiedAdminEmail();
-      allow create, update: if isAdmin() && isValidId(userId) && isValidAdminRole(incoming()) && incoming().userId == userId;
-      allow delete: if isAdmin() && isValidId(userId);
+      allow list: if isSignedIn() && isAdmin();
+      allow create, update: if isSuperAdmin() && isValidId(userId) && isValidAdminRole(incoming()) && incoming().userId == userId;
+      allow delete: if isSuperAdmin() && isValidId(userId);
     }
 
     match /watch_wheel_daily/{docId} {
@@ -971,7 +996,7 @@ service cloud.firestore {
       allow list: if isSignedIn() && (
         existing().userId == request.auth.uid ||
         existing().referredByUid == request.auth.uid ||
-        isVerifiedAdminEmail()
+        isAdmin()
       );
       allow create: if isSignedIn() && isValidId(userId) &&
                        isOwner(userId) &&
@@ -982,7 +1007,7 @@ service cloud.firestore {
       allow update: if isSignedIn() && isValidId(userId) &&
                        isValidEarnAccount(incoming()) &&
                        incoming().userId == existing().userId && (
-                         isAdmin() ||
+                         hasAdminPermission('earn') ||
                          (
                            isOwner(userId) &&
                            incoming().status != 'approved' &&
@@ -1002,7 +1027,7 @@ service cloud.firestore {
 
     match /earn_devices/{deviceFingerprint} {
       allow get: if isSignedIn() && isValidId(deviceFingerprint);
-      allow list: if isSignedIn() && isVerifiedAdminEmail();
+      allow list: if isSignedIn() && isAdmin();
       allow create: if isSignedIn() && isValidId(deviceFingerprint) &&
                        incoming().deviceFingerprint == deviceFingerprint &&
                        incoming().firstUserId == request.auth.uid &&
@@ -1013,7 +1038,7 @@ service cloud.firestore {
                        isValidEarnDevice(incoming()) &&
                        incoming().deviceFingerprint == existing().deviceFingerprint &&
                        incoming().firstUserId == existing().firstUserId && (
-                         isAdmin() ||
+                         hasAdminPermission('earn') ||
                          (
                            incoming().adminDecision == existing().adminDecision &&
                            (!('adminNote' in existing()) || incoming().adminNote == existing().adminNote)
@@ -1023,43 +1048,43 @@ service cloud.firestore {
 
     match /earn_payout_logs/{logId} {
       allow get: if isSignedIn() && isValidId(logId) && (existing().userId == request.auth.uid || isAdmin());
-      allow list: if isSignedIn() && (existing().userId == request.auth.uid || isVerifiedAdminEmail());
-      allow create: if isAdmin() && isValidId(logId) && isValidEarnPayoutLog(incoming());
+      allow list: if isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
+      allow create: if hasAdminPermission('earn') && isValidId(logId) && isValidEarnPayoutLog(incoming());
       allow update, delete: if false;
     }
 
     match /trending_songs/{songId} {
       allow get: if isSignedIn() && isValidId(songId);
-      allow list: if isSignedIn() && (existing().isActive == true || isVerifiedAdminEmail());
-      allow create: if isAdmin() && isValidId(songId) && isValidTrendingSong(incoming()) && isValidTimestamp(incoming().createdAt);
+      allow list: if isSignedIn() && (existing().isActive == true || isAdmin());
+      allow create: if hasAdminPermission('trends_gifts') && isValidId(songId) && isValidTrendingSong(incoming()) && isValidTimestamp(incoming().createdAt);
       allow update: if isSignedIn() && isValidId(songId) && isValidTrendingSong(incoming()) && (
-        isAdmin() ||
+        hasAdminPermission('trends_gifts') ||
         (
           existing().isActive == true &&
           incoming().diff(existing()).affectedKeys().hasOnly(['usesCount', 'updatedAt']) &&
           incoming().usesCount == existing().usesCount + 1
         )
       );
-      allow delete: if isAdmin() && isValidId(songId);
+      allow delete: if hasAdminPermission('trends_gifts') && isValidId(songId);
     }
 
     match /gift_catalog/{giftId} {
       allow get: if isSignedIn() && isValidId(giftId);
-      allow list: if isSignedIn() && (existing().isActive == true || isVerifiedAdminEmail());
-      allow create, update: if isAdmin() && isValidId(giftId) && isValidGiftCatalogEntry(incoming());
-      allow delete: if isAdmin() && isValidId(giftId);
+      allow list: if isSignedIn() && (existing().isActive == true || isAdmin());
+      allow create, update: if hasAdminPermission('trends_gifts') && isValidId(giftId) && isValidGiftCatalogEntry(incoming());
+      allow delete: if hasAdminPermission('trends_gifts') && isValidId(giftId);
     }
 
     match /topup_requests/{requestId} {
       allow get: if isSignedIn() && isValidId(requestId) &&
                     (existing().userId == request.auth.uid || isAdmin());
-      allow list: if isSignedIn() && (existing().userId == request.auth.uid || isVerifiedAdminEmail());
+      allow list: if isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
       allow create: if isSignedIn() && isValidId(requestId) &&
                        incoming().userId == request.auth.uid &&
                        incoming().status == 'pending' &&
                        isValidTimestamp(incoming().createdAt) &&
                        isValidTopUpRequest(incoming());
-      allow update: if isAdmin() && isValidId(requestId) &&
+      allow update: if hasAdminPermission('finance') && isValidId(requestId) &&
                        isValidTopUpRequest(incoming()) &&
                        existing().status == 'pending' &&
                        incoming().status in ['approved', 'rejected'] &&
@@ -1075,7 +1100,7 @@ service cloud.firestore {
 
     match /app_revenue/{entryId} {
       allow get: if isAdmin() && isValidId(entryId);
-      allow list: if isSignedIn() && isVerifiedAdminEmail();
+      allow list: if isSignedIn() && isAdmin();
       allow create: if isSignedIn() && isValidId(entryId) &&
                        entryId == incoming().giftId &&
                        incoming().senderId == request.auth.uid &&

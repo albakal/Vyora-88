@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.pager.VerticalPager
 import androidx.compose.foundation.pager.rememberPagerState
@@ -41,6 +42,7 @@ import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.VideoLibrary
@@ -83,6 +85,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.credentials.CredentialManager
 import androidx.lifecycle.Lifecycle
@@ -124,6 +127,7 @@ fun ProfileScreen(
     onOpenNotifications: () -> Unit,
     onOpenChat: (String, String) -> Unit,
     onOpenEarnWithUs: () -> Unit = {},
+    onOpenUserProfile: (String) -> Unit = {},
     onBack: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
@@ -135,6 +139,7 @@ fun ProfileScreen(
     val activeUsers by viewModel.activeUsers.collectAsStateWithLifecycle()
     val isAdmin by viewModel.isAdmin.collectAsStateWithLifecycle()
     val followingIds by viewModel.followingIds.collectAsStateWithLifecycle()
+    val blockedIds by viewModel.blockedIds.collectAsStateWithLifecycle()
     val bookmarkedIds by viewModel.bookmarkedIds.collectAsStateWithLifecycle()
     val bookmarkedVideos by viewModel.bookmarkedVideos.collectAsStateWithLifecycle()
     val profileVideos by viewModel.observeProfileVideos(targetUserId).collectAsStateWithLifecycle(initialValue = emptyList())
@@ -308,6 +313,97 @@ fun ProfileScreen(
                                 Icon(Icons.Filled.AccountBalanceWallet, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Text(vString(R.string.wallet_earnings))
+                            }
+                        }
+                        val profileSuggestions = remember(activeUsers, followingIds, blockedIds) {
+                            val eligible = activeUsers.filter {
+                                it.userId != viewModel.currentUserId && it.userId !in blockedIds
+                            }
+                            val unfollowed = eligible.filter { it.userId !in followingIds }
+                            if (unfollowed.isNotEmpty()) unfollowed else eligible
+                        }
+                        if (profileSuggestions.isNotEmpty()) {
+                            Spacer(modifier = Modifier.height(12.dp))
+                            Text(
+                                text = vString(R.string.suggestions_title),
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.align(Alignment.Start)
+                            )
+                            Spacer(modifier = Modifier.height(8.dp))
+                            LazyRow(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("profile_suggestions_row"),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                items(profileSuggestions, key = { "psug_${it.userId}" }) { suggested ->
+                                    val isFollowingSuggested = suggested.userId in followingIds
+                                    Surface(
+                                        shape = RoundedCornerShape(14.dp),
+                                        color = MaterialTheme.colorScheme.surface,
+                                        tonalElevation = 2.dp,
+                                        modifier = Modifier
+                                            .width(138.dp)
+                                            .border(
+                                                1.dp,
+                                                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
+                                                RoundedCornerShape(14.dp)
+                                            )
+                                            .clickable { onOpenUserProfile(suggested.userId) }
+                                            .testTag("profile_suggestion_card_${suggested.userId}")
+                                    ) {
+                                        Column(
+                                            modifier = Modifier.padding(10.dp),
+                                            horizontalAlignment = Alignment.CenterHorizontally,
+                                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            VyoraAvatar(
+                                                avatarUrl = suggested.avatarUrl,
+                                                name = suggested.displayName,
+                                                size = 48.dp
+                                            )
+                                            Text(
+                                                text = suggested.displayName,
+                                                style = MaterialTheme.typography.labelLarge,
+                                                fontWeight = FontWeight.SemiBold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Text(
+                                                text = "@${suggested.username}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            if (isFollowingSuggested) {
+                                                OutlinedButton(
+                                                    onClick = { viewModel.followOrUnfollow(suggested) },
+                                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .height(34.dp)
+                                                ) {
+                                                    Text(vString(R.string.following_label), style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                                                }
+                                            } else {
+                                                Button(
+                                                    onClick = { viewModel.followOrUnfollow(suggested) },
+                                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .height(34.dp)
+                                                ) {
+                                                    Icon(Icons.Filled.PersonAdd, contentDescription = null, modifier = Modifier.size(13.dp))
+                                                    Spacer(modifier = Modifier.width(4.dp))
+                                                    Text(vString(R.string.follow), style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
                         Spacer(modifier = Modifier.height(8.dp))

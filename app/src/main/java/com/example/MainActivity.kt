@@ -472,7 +472,7 @@ private fun VyoraAuthenticatedApp(
         VyoraRoutes.PROFILE
     )
     val showBottomBar = currentRoute in topLevelRoutes
-    val isDarkFeedBar = currentRoute == VyoraRoutes.HOME
+    val isDarkFeedBar = currentRoute == VyoraRoutes.HOME || currentRoute == VyoraRoutes.FRIENDS
 
     Scaffold(
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
@@ -524,8 +524,11 @@ private fun VyoraAuthenticatedApp(
                 composable(VyoraRoutes.FRIENDS) {
                     FriendsScreen(
                         viewModel = viewModel,
+                        isScreenActive = currentRoute == VyoraRoutes.FRIENDS,
                         onOpenUserProfile = { uid -> navController.navigate(VyoraRoutes.userProfile(uid)) },
-                        onOpenChat = { convId, peerId -> navController.navigate(VyoraRoutes.chat(convId, peerId)) }
+                        onOpenChat = { convId, peerId -> navController.navigate(VyoraRoutes.chat(convId, peerId)) },
+                        onOpenSoundDetail = { id, title -> navController.navigate(VyoraRoutes.sound(id, title)) },
+                        onOpenCreate = { navController.navigate(VyoraRoutes.CREATE) }
                     )
                 }
 
@@ -548,7 +551,8 @@ private fun VyoraAuthenticatedApp(
                         onOpenAdmin = { navController.navigate(VyoraRoutes.ADMIN) },
                         onOpenNotifications = { navController.navigate(VyoraRoutes.NOTIFICATIONS) },
                         onOpenChat = { convId, peerId -> navController.navigate(VyoraRoutes.chat(convId, peerId)) },
-                        onOpenEarnWithUs = { navController.navigate(VyoraRoutes.EARN_WITH_US) }
+                        onOpenEarnWithUs = { navController.navigate(VyoraRoutes.EARN_WITH_US) },
+                        onOpenUserProfile = { uid -> navController.navigate(VyoraRoutes.userProfile(uid)) }
                     )
                 }
 
@@ -683,6 +687,7 @@ private fun VyoraAuthenticatedApp(
                         onOpenAdmin = { navController.navigate(VyoraRoutes.ADMIN) },
                         onOpenNotifications = { navController.navigate(VyoraRoutes.NOTIFICATIONS) },
                         onOpenChat = { convId, peerId -> navController.navigate(VyoraRoutes.chat(convId, peerId)) },
+                        onOpenUserProfile = { uid -> navController.navigate(VyoraRoutes.userProfile(uid)) },
                         onBack = { navController.popBackStack() }
                     )
                 }

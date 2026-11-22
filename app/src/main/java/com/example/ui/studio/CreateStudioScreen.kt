@@ -735,13 +735,15 @@ fun CreateStudioScreen(
     }
 
     if (showSoundPicker) {
+        val selectedCategory by viewModel.selectedAudioCategory.collectAsStateWithLifecycle()
         SoundPickerBottomSheet(
             sounds = sounds,
             trendingSongs = trendingSongs,
             cloudSounds = cloudSounds,
+            selectedCategory = selectedCategory,
             isLoadingCloud = isLoadingCloud,
             cloudError = cloudError,
-            onSearchCloud = { query -> viewModel.searchCloudAudioLibrary(query) },
+            onSearchCloud = { query, cat -> viewModel.searchCloudAudioLibrary(query, cat) },
             onSelectSound = { selectedSound = it },
             onCreateSound = { title, artist, uri, dur ->
                 viewModel.createSoundTrack(context, title, artist, uri, dur) { created ->

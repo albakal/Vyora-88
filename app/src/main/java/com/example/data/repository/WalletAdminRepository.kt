@@ -2,6 +2,7 @@ package com.example.data.repository
 
 import android.content.Context
 import com.example.R
+import com.example.data.model.AdminAccessState
 import com.example.data.model.AdminRole
 import com.example.data.model.AdminSettings
 import com.example.data.model.AppRevenueEntry
@@ -9,6 +10,7 @@ import com.example.data.model.GiftCatalogEntry
 import com.example.data.model.LiveGiftCatalog
 import com.example.data.model.LiveStream
 import com.example.data.model.ModerationReport
+import com.example.data.model.ModeratorSpecialty
 import com.example.data.model.TopUpRequest
 import com.example.data.model.UserProfile
 import com.example.data.model.VideoPost
@@ -98,18 +100,45 @@ class WalletAdminRepository(
                 emit(AdminSettings(id = "global"))
             }
 
-    suspend fun checkIsAdmin(uid: String, email: String?): Boolean {
+    suspend fun checkAdminAccess(uid: String, email: String?): AdminAccessState {
         val verified = auth.currentUser?.isEmailVerified == true
         val isPrimaryAdmin = verified && (
             email.equals("mahmoudomran324@gmail.com", ignoreCase = true) ||
                 email.equals("omranyehya210@gmail.com", ignoreCase = true)
             )
-        if (isPrimaryAdmin) return true
+        if (isPrimaryAdmin) {
+            return AdminAccessState(
+                hasAccess = true,
+                isSuperAdmin = true,
+                role = "super_admin",
+                permissions = ModeratorSpecialty.entries.toSet()
+            )
+        }
 
-        return runCatching {
-            db.collection("admins").document(uid).get().await().exists()
-        }.getOrDefault(false)
+        val roleDoc = runCatching {
+            db.collection("admins").document(uid).get().await()
+        }.getOrNull() ?: return AdminAccessState()
+
+        if (!roleDoc.exists()) return AdminAccessState()
+        val parsed = roleDoc.toObject(AdminRole::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+        val normalizedRole = parsed?.role?.trim()?.lowercase().orEmpty()
+        val isSuper = normalizedRole == "super_admin" || normalizedRole == "admin"
+        val resolvedSpecs = if (isSuper) {
+            ModeratorSpecialty.entries.toSet()
+        } else {
+            val mapped = ModeratorSpecialty.fromKeys(parsed?.permissions.orEmpty())
+            mapped.ifEmpty { setOf(ModeratorSpecialty.REPORTS) }
+        }
+        return AdminAccessState(
+            hasAccess = true,
+            isSuperAdmin = isSuper,
+            role = parsed?.role?.ifBlank { "moderator" } ?: "moderator",
+            permissions = resolvedSpecs
+        )
     }
+
+    suspend fun checkIsAdmin(uid: String, email: String?): Boolean =
+        checkAdminAccess(uid, email).hasAccess
 
     suspend fun submitReport(
         targetType: String,
@@ -324,6 +353,36 @@ class WalletAdminRepository(
             minWithdrawalUsd = minWithdrawalUsd.coerceAtLeast(1.0),
             rewardsEnabled = rewardsEnabled,
             maxVideoDurationSec = maxVideoDurationSec.coerceIn(15L, 300L)
+        )
+        db.collection("admin_settings").document("global")
+            .set(buildSettingsMap(updated, adminUid)).await()
+        Unit
+    }.onFailure { err ->
+        if (err is CancellationException) throw err
+        FirestoreErrorHandler.handleFirestoreError(err as Exception, OperationType.WRITE, "admin_settings/global", auth)
+    }
+
+    suspend fun savePaymentSettings(
+        vodafoneCashNumber: String,
+        instaPayHandle: String,
+        instaPayPaymentLink: String,
+        autoPaymentGatewayUrl: String
+    ): Result<Unit> = runCatching {
+        val adminUid = requireUid()
+        val cleanInstaLink = instaPayPaymentLink.trim().take(500)
+        val cleanAutoUrl = autoPaymentGatewayUrl.trim().take(500)
+        require(cleanInstaLink.isEmpty() || cleanInstaLink.startsWith("https://")) {
+            "InstaPay link must start with https://"
+        }
+        require(cleanAutoUrl.isEmpty() || cleanAutoUrl.startsWith("https://")) {
+            "Automated payment gateway URL must start with https://"
+        }
+        val current = getCurrentGlobalSettings()
+        val updated = current.copy(
+            vodafoneCashNumber = vodafoneCashNumber.trim().take(40),
+            instaPayHandle = instaPayHandle.trim().take(120),
+            instaPayPaymentLink = cleanInstaLink,
+            autoPaymentGatewayUrl = cleanAutoUrl
         )
         db.collection("admin_settings").document("global")
             .set(buildSettingsMap(updated, adminUid)).await()
@@ -715,17 +774,45 @@ class WalletAdminRepository(
                 emit(emptyList())
             }
 
-    suspend fun assignAdminRole(targetUid: String, email: String, role: String): Result<Unit> = runCatching {
+    suspend fun assignAdminRole(
+        targetUid: String,
+        email: String,
+        role: String,
+        username: String = "",
+        displayName: String = "",
+        permissions: List<String> = emptyList()
+    ): Result<Unit> = runCatching {
         val adminUid = requireUid()
-        db.collection("admins").document(targetUid).set(
-            mapOf(
-                "userId" to targetUid,
-                "email" to email.trim().take(200),
-                "role" to role.ifBlank { "moderator" }.take(40),
-                "assignedBy" to adminUid,
-                "createdAt" to FieldValue.serverTimestamp()
-            )
-        ).await()
+        val cleanUid = targetUid.trim()
+        require(cleanUid.isNotEmpty()) { "Target User UID is required" }
+        val normalizedRole = if (role.trim().lowercase() == "super_admin") "super_admin" else "moderator"
+        val resolvedPermissions = if (normalizedRole == "super_admin") {
+            ModeratorSpecialty.entries.map { it.key }
+        } else {
+            permissions
+                .mapNotNull { ModeratorSpecialty.fromKey(it)?.key }
+                .distinct()
+                .ifEmpty { throw IllegalArgumentException("Select at least one moderator specialty") }
+        }
+        val docRef = db.collection("admins").document(cleanUid)
+        val existingSnap = runCatching { docRef.get().await() }.getOrNull()
+        val payload = hashMapOf<String, Any>(
+            "userId" to cleanUid,
+            "email" to email.trim().take(200),
+            "username" to username.trim().take(50),
+            "displayName" to displayName.trim().take(80),
+            "role" to normalizedRole,
+            "permissions" to resolvedPermissions,
+            "assignedBy" to adminUid,
+            "updatedAt" to FieldValue.serverTimestamp()
+        )
+        val existingCreated = existingSnap?.getTimestamp("createdAt")
+        if (existingCreated != null) {
+            payload["createdAt"] = existingCreated
+        } else {
+            payload["createdAt"] = FieldValue.serverTimestamp()
+        }
+        docRef.set(payload).await()
         Unit
     }.onFailure { err ->
         if (err is CancellationException) throw err

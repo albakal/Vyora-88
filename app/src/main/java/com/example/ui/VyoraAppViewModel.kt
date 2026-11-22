@@ -7,6 +7,7 @@ import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.R
+import com.example.data.model.AdminAccessState
 import com.example.data.model.AdminRole
 import com.example.data.model.AdminSettings
 import com.example.data.model.AppNotification
@@ -52,6 +53,7 @@ import com.example.data.repository.WalletAdminRepository
 import com.example.earn.EarnLogic
 import com.example.live.IceCandidatePayload
 import com.example.media.CloudAudioRepository
+import com.example.media.CloudSongCategory
 import com.example.media.FaceFilterPreset
 import com.example.media.LocalNotificationHelper
 import com.example.media.VideoAudioMixer
@@ -114,6 +116,9 @@ class VyoraAppViewModel(
     private val _isAdmin = MutableStateFlow(false)
     val isAdmin: StateFlow<Boolean> = _isAdmin.asStateFlow()
 
+    private val _adminAccess = MutableStateFlow(AdminAccessState())
+    val adminAccess: StateFlow<AdminAccessState> = _adminAccess.asStateFlow()
+
     private val _toastMessage = MutableStateFlow<String?>(null)
     val toastMessage: StateFlow<String?> = _toastMessage.asStateFlow()
 
@@ -156,6 +161,9 @@ class VyoraAppViewModel(
 
     private val _cloudAudioTracks = MutableStateFlow<List<SoundTrack>>(emptyList())
     val cloudAudioTracks: StateFlow<List<SoundTrack>> = _cloudAudioTracks.asStateFlow()
+
+    private val _selectedAudioCategory = MutableStateFlow(CloudSongCategory.ALL)
+    val selectedAudioCategory: StateFlow<CloudSongCategory> = _selectedAudioCategory.asStateFlow()
 
     private val _isLoadingCloudAudio = MutableStateFlow(false)
     val isLoadingCloudAudio: StateFlow<Boolean> = _isLoadingCloudAudio.asStateFlow()
@@ -325,7 +333,9 @@ class VyoraAppViewModel(
                     displayName = user.displayName,
                     avatarUrl = user.photoUrl?.toString()
                 )
-                val adminStatus = walletAdminRepo.checkIsAdmin(user.uid, user.email)
+                val accessState = walletAdminRepo.checkAdminAccess(user.uid, user.email)
+                _adminAccess.value = accessState
+                val adminStatus = accessState.hasAccess
                 _isAdmin.value = adminStatus
                 refreshAccountingSync()
 
@@ -655,12 +665,16 @@ class VyoraAppViewModel(
             emit(emptyList())
         }
 
-    fun searchCloudAudioLibrary(query: String) {
+    fun searchCloudAudioLibrary(
+        query: String,
+        category: CloudSongCategory = _selectedAudioCategory.value
+    ) {
+        _selectedAudioCategory.value = category
         cloudAudioSearchJob?.cancel()
         cloudAudioSearchJob = viewModelScope.launch {
             _isLoadingCloudAudio.value = true
             _cloudAudioError.value = null
-            CloudAudioRepository.fetchTrendingCloudAudio(query)
+            CloudAudioRepository.fetchTrendingCloudAudio(query = query, category = category)
                 .onSuccess { list ->
                     _cloudAudioTracks.value = list
                 }
@@ -1356,6 +1370,27 @@ class VyoraAppViewModel(
         }
     }
 
+    fun adminSavePaymentSettings(
+        vodafoneCashNumber: String,
+        instaPayHandle: String,
+        instaPayPaymentLink: String,
+        autoPaymentGatewayUrl: String
+    ) {
+        viewModelScope.launch {
+            walletAdminRepo.savePaymentSettings(
+                vodafoneCashNumber = vodafoneCashNumber,
+                instaPayHandle = instaPayHandle,
+                instaPayPaymentLink = instaPayPaymentLink,
+                autoPaymentGatewayUrl = autoPaymentGatewayUrl
+            ).onSuccess {
+                _toastMessage.value = appContext?.getString(R.string.admin_payment_saved_toast)
+                    ?: "تم حفظ بيانات الدفع بنجاح"
+            }.onFailure {
+                _toastMessage.value = it.localizedMessage
+            }
+        }
+    }
+
     fun adminSaveEconomyAndPayments(
         pointValueUsd: Double,
         usdToEgpRate: Double,
@@ -1510,11 +1545,28 @@ class VyoraAppViewModel(
         }
     }
 
-    fun adminAssignRole(targetUid: String, email: String, role: String) {
+    fun adminAssignRole(
+        targetUid: String,
+        email: String,
+        role: String,
+        username: String = "",
+        displayName: String = "",
+        permissions: List<String> = emptyList()
+    ) {
         viewModelScope.launch {
-            walletAdminRepo.assignAdminRole(targetUid, email, role)
-                .onSuccess { _toastMessage.value = "Admin role updated" }
-                .onFailure { _toastMessage.value = it.localizedMessage }
+            walletAdminRepo.assignAdminRole(
+                targetUid = targetUid,
+                email = email,
+                role = role,
+                username = username,
+                displayName = displayName,
+                permissions = permissions
+            ).onSuccess {
+                _toastMessage.value = appContext?.getString(R.string.admin_role_updated)
+                    ?: "تم حفظ المشرف والاختصاصات بنجاح"
+            }.onFailure {
+                _toastMessage.value = it.localizedMessage
+            }
         }
     }
 
