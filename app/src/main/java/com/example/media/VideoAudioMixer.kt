@@ -12,11 +12,14 @@ import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.common.audio.BaseAudioProcessor
+import androidx.media3.common.MimeTypes
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.effect.BitmapOverlay
 import androidx.media3.effect.OverlayEffect
+import androidx.media3.effect.Presentation
 import androidx.media3.effect.StaticOverlaySettings
 import androidx.media3.transformer.Composition
+import androidx.media3.transformer.DefaultEncoderFactory
 import androidx.media3.transformer.EditedMediaItem
 import androidx.media3.transformer.EditedMediaItemSequence
 import androidx.media3.transformer.Effects
@@ -24,6 +27,7 @@ import androidx.media3.transformer.ExportException
 import androidx.media3.transformer.ExportResult
 import androidx.media3.transformer.ProgressHolder
 import androidx.media3.transformer.Transformer
+import androidx.media3.transformer.VideoEncoderSettings
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
@@ -127,6 +131,8 @@ object VideoAudioMixer {
             null
         }
 
+        val needsDownscale = minOf(probe.width, probe.height) > VyoraVideoCompressor.DEFAULT_SHORT_SIDE_PX
+
         try {
             exportCompositionOnMain(
                 context = appCtx,
@@ -136,6 +142,7 @@ object VideoAudioMixer {
                 musicUri = resolvedAudioUri,
                 musicVolume = musicVolume,
                 filterOverlayBitmap = filterBitmap,
+                downscaleTo720p = needsDownscale,
                 outputFile = outputFile,
                 onProgress = onProgress
             )
@@ -224,17 +231,21 @@ object VideoAudioMixer {
         musicUri: Uri?,
         musicVolume: Float,
         filterOverlayBitmap: Bitmap?,
+        downscaleTo720p: Boolean,
         outputFile: File,
         onProgress: (Int) -> Unit
     ) = withContext(Dispatchers.Main) {
-        val videoEffects = if (filterOverlayBitmap != null) {
-            val settings = StaticOverlaySettings.Builder()
-                .setOverlayFrameAnchor(0f, 0f)
-                .setBackgroundFrameAnchor(0f, 0f)
-                .build()
-            listOf(OverlayEffect(listOf(BitmapOverlay.createStaticBitmapOverlay(filterOverlayBitmap, settings))))
-        } else {
-            emptyList()
+        val videoEffects = buildList {
+            if (downscaleTo720p) {
+                add(Presentation.createForShortSide(VyoraVideoCompressor.DEFAULT_SHORT_SIDE_PX))
+            }
+            if (filterOverlayBitmap != null) {
+                val settings = StaticOverlaySettings.Builder()
+                    .setOverlayFrameAnchor(0f, 0f)
+                    .setBackgroundFrameAnchor(0f, 0f)
+                    .build()
+                add(OverlayEffect(listOf(BitmapOverlay.createStaticBitmapOverlay(filterOverlayBitmap, settings))))
+            }
         }
 
         val removeOriginalAudio = !hasOriginalAudio || originalVolume <= 0.01f
@@ -281,7 +292,17 @@ object VideoAudioMixer {
 
         suspendCancellableCoroutine<Unit> { cont ->
             var finished = false
+            val encoderFactory = DefaultEncoderFactory.Builder(context)
+                .setRequestedVideoEncoderSettings(
+                    VideoEncoderSettings.Builder()
+                        .setBitrate(VyoraVideoCompressor.DEFAULT_TARGET_BITRATE_BPS)
+                        .build()
+                )
+                .setEnableFallback(true)
+                .build()
             val transformer = Transformer.Builder(context)
+                .setVideoMimeType(MimeTypes.VIDEO_H264)
+                .setEncoderFactory(encoderFactory)
                 .addListener(object : Transformer.Listener {
                     override fun onCompleted(comp: Composition, exportResult: ExportResult) {
                         finished = true

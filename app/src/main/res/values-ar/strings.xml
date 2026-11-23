@@ -556,4 +556,32 @@
     <string name="ad_admin_cpi_label">خصم كل ظهور (نقاط)</string>
     <string name="ad_admin_created_toast">تم إنشاء وتفعيل الإعلان من الإدارة!</string>
     <string name="ad_admin_edit_dialog_title">التحكم الكامل في الإعلان</string>
+
+    <!-- Video Compression, Explore Motion & Sound Extraction -->
+    <string name="video_compressing_progress">جاري ضغط وتجهيز الفيديو قبل الرفع (%1$d%%)...</string>
+    <string name="video_compression_badge">الضغط الذكي للفيديو مفعّل تلقائياً (720p)</string>
+    <string name="video_compression_saved">تم ضغط الفيديو: %1$s ← %2$s (-%3$d%%)</string>
+    <string name="explore_tab_label">إكسبلور</string>
+    <string name="explore_spotlight_title">واجهة الإكسبلور المتحركة</string>
+    <string name="explore_trending_badge">ترند إكسبلور</string>
+    <string name="explore_category_all">الكل</string>
+    <string name="explore_category_trending">الرائج 🔥</string>
+    <string name="explore_category_latest">الأحدث ✨</string>
+    <string name="explore_category_sounds">أصوات الترند 🎵</string>
+    <string name="explore_category_interests">اهتماماتك 💡</string>
+    <string name="explore_category_live_replays">إعادات البث 🔴</string>
+    <string name="explore_open_reel_hint">اضغط للمشاهدة في وضع الإكسبلور</string>
+    <string name="extract_sound_btn">استخراج الصوت وعمل ترند</string>
+    <string name="extract_sound_short">استخدام الصوت</string>
+    <string name="extract_sound_dialog_title">استخراج صوت الفيديو لعمل ترند</string>
+    <string name="extract_sound_name_label">اسم صوت الترند</string>
+    <string name="extract_sound_confirm_btn">استخراج واستخدام في الاستوديو</string>
+    <string name="extracting_sound_progress">جاري استخراج الصوت (%1$d%%)...</string>
+    <string name="sound_extracted_ready_toast">تم استخراج الصوت! صوّر أو ارفع فيديو لعمل ترند بهذا الصوت.</string>
+    <string name="sound_extract_failed_toast">تعذر استخراج الصوت: %1$s</string>
+    <string name="sound_trend_badge">ترند نشط • %1$d فيديو</string>
+    <string name="sound_preview_play">استماع للصوت</string>
+    <string name="sound_preview_pause">إيقاف الصوت</string>
+    <string name="sound_join_trend_btn">استخدام الصوت والمشاركة في الترند</string>
+    <string name="studio_preselected_sound_notice">تم تجهيز صوت الترند: %1$s</string>
 </resources>

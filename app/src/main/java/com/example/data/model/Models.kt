@@ -150,6 +150,8 @@ data class SoundTrack(
     val artist: String = "",
     val audioUrl: String = "",
     val coverUrl: String = "",
+    val sourceVideoId: String = "",
+    val sourceCreatorUsername: String = "",
     val durationSec: Long = 30L,
     @get:PropertyName("isLicensed") val isLicensed: Boolean = true,
     val creatorId: String = "",

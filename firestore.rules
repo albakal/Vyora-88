@@ -196,6 +196,8 @@ service cloud.firestore {
              data.artist is string && data.artist.size() <= 120 &&
              (!('audioUrl' in data) || data.audioUrl == null || (data.audioUrl is string && data.audioUrl.size() <= 2000)) &&
              (!('coverUrl' in data) || data.coverUrl == null || (data.coverUrl is string && data.coverUrl.size() <= 2000)) &&
+             (!('sourceVideoId' in data) || data.sourceVideoId == null || (data.sourceVideoId is string && data.sourceVideoId.size() <= 128)) &&
+             (!('sourceCreatorUsername' in data) || data.sourceCreatorUsername == null || (data.sourceCreatorUsername is string && data.sourceCreatorUsername.size() <= 50)) &&
              data.durationSec is int && data.durationSec >= 1 && data.durationSec <= 300 &&
              data.isLicensed is bool &&
              data.creatorId is string && isValidId(data.creatorId) &&
@@ -777,7 +779,10 @@ service cloud.firestore {
                        incoming().creatorId == existing().creatorId && (
                          existing().creatorId == request.auth.uid ||
                          isAdmin() ||
-                         incoming().diff(existing()).affectedKeys().hasOnly(['usesCount'])
+                         (
+                           incoming().diff(existing()).affectedKeys().hasOnly(['usesCount']) &&
+                           incoming().usesCount == existing().usesCount + 1
+                         )
                        );
     }
 

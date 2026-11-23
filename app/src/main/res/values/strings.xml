@@ -559,4 +559,32 @@
     <string name="ad_admin_cpi_label">Cost Per View (pts)</string>
     <string name="ad_admin_created_toast">Admin ad created &amp; activated!</string>
     <string name="ad_admin_edit_dialog_title">Full Admin Ad Control</string>
+
+    <!-- Video Compression, Explore Motion & Sound Extraction -->
+    <string name="video_compressing_progress">Compressing &amp; optimizing video (%1$d%%)...</string>
+    <string name="video_compression_badge">Auto Video Compression Active (720p Smart Encode)</string>
+    <string name="video_compression_saved">Compressed: %1$s → %2$s (-%3$d%%)</string>
+    <string name="explore_tab_label">Explore</string>
+    <string name="explore_spotlight_title">Explore Motion Spotlight</string>
+    <string name="explore_trending_badge">EXPLORE TREND</string>
+    <string name="explore_category_all">All</string>
+    <string name="explore_category_trending">Trending 🔥</string>
+    <string name="explore_category_latest">Newest ✨</string>
+    <string name="explore_category_sounds">Trend Sounds 🎵</string>
+    <string name="explore_category_interests">For You 💡</string>
+    <string name="explore_category_live_replays">Live Replays 🔴</string>
+    <string name="explore_open_reel_hint">Tap to watch in Explore Reel</string>
+    <string name="extract_sound_btn">Extract Sound &amp; Start Trend</string>
+    <string name="extract_sound_short">Use Sound</string>
+    <string name="extract_sound_dialog_title">Extract Video Sound for Trend</string>
+    <string name="extract_sound_name_label">Trend Sound Name</string>
+    <string name="extract_sound_confirm_btn">Extract &amp; Use in Studio</string>
+    <string name="extracting_sound_progress">Extracting audio track (%1$d%%)...</string>
+    <string name="sound_extracted_ready_toast">Audio extracted! Record or upload a video to grow this trend.</string>
+    <string name="sound_extract_failed_toast">Could not extract audio: %1$s</string>
+    <string name="sound_trend_badge">Active Trend • %1$d videos</string>
+    <string name="sound_preview_play">Preview Sound</string>
+    <string name="sound_preview_pause">Pause Sound</string>
+    <string name="sound_join_trend_btn">Use Sound &amp; Join Trend</string>
+    <string name="studio_preselected_sound_notice">Trend Sound Loaded: %1$s</string>
 </resources>

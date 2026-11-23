@@ -656,28 +656,49 @@ class VideoRepository(
         FirestoreErrorHandler.handleFirestoreError(err as Exception, OperationType.UPDATE, "videos/${video.id}", auth)
     }
 
+    suspend fun findSoundForVideo(videoId: String): SoundTrack? = runCatching {
+        requireUid()
+        val cleanId = videoId.trim()
+        if (cleanId.isBlank()) return@runCatching null
+        val snap = db.collection("sounds")
+            .whereEqualTo("sourceVideoId", cleanId)
+            .limit(1)
+            .get()
+            .await()
+        snap.documents.firstOrNull()
+            ?.toObject(SoundTrack::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+    }.onFailure { err ->
+        if (err is CancellationException) throw err
+        FirestoreErrorHandler.handleFirestoreError(err as Exception, OperationType.LIST, "sounds", auth)
+    }.getOrNull()
+
     suspend fun createSoundTrack(
         title: String,
         artist: String,
         audioUrl: String,
         durationSec: Long,
-        isLicensed: Boolean
+        isLicensed: Boolean,
+        coverUrl: String = "",
+        sourceVideoId: String = "",
+        sourceCreatorUsername: String = "",
+        initialUsesCount: Long = 0L
     ): Result<String> = runCatching {
         val uid = requireUid()
         val soundId = UUID.randomUUID().toString().replace("-", "")
-        db.collection("sounds").document(soundId).set(
-            mapOf(
-                "title" to title.trim().take(150),
-                "artist" to artist.trim().take(120),
-                "audioUrl" to audioUrl.trim().take(2000),
-                "coverUrl" to "",
-                "durationSec" to durationSec.coerceIn(1L, 300L),
-                "isLicensed" to isLicensed,
-                "creatorId" to uid,
-                "usesCount" to 0L,
-                "createdAt" to FieldValue.serverTimestamp()
-            )
-        ).await()
+        val payload = buildMap<String, Any> {
+            put("title", title.trim().take(150))
+            put("artist", artist.trim().take(120))
+            put("audioUrl", audioUrl.trim().take(2000))
+            put("coverUrl", coverUrl.trim().take(2000))
+            if (sourceVideoId.isNotBlank()) put("sourceVideoId", sourceVideoId.trim().take(128))
+            if (sourceCreatorUsername.isNotBlank()) put("sourceCreatorUsername", sourceCreatorUsername.trim().take(50))
+            put("durationSec", durationSec.coerceIn(1L, 300L))
+            put("isLicensed", isLicensed)
+            put("creatorId", uid)
+            put("usesCount", initialUsesCount.coerceAtLeast(0L))
+            put("createdAt", FieldValue.serverTimestamp())
+        }
+        db.collection("sounds").document(soundId).set(payload).await()
         soundId
     }.onFailure { err ->
         if (err is CancellationException) throw err

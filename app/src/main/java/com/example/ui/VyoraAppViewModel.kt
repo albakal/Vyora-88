@@ -62,7 +62,10 @@ import com.example.media.CloudSongCategory
 import com.example.media.FaceFilterPreset
 import com.example.media.LocalNotificationHelper
 import com.example.media.VideoAudioMixer
+import com.example.media.VideoCompressionReport
 import com.example.media.VideoWatermarkDownloader
+import com.example.media.VyoraAudioExtractor
+import com.example.media.VyoraVideoCompressor
 import com.example.security.DeviceIntegrityHelper
 import com.example.security.DeviceIntegrityInfo
 import com.example.ui.feed.WatchWheelLogic
@@ -165,6 +168,15 @@ class VyoraAppViewModel(
 
     private val _downloadProgress = MutableStateFlow<Int?>(null)
     val downloadProgress: StateFlow<Int?> = _downloadProgress.asStateFlow()
+
+    private val _videoPrepLabel = MutableStateFlow<String?>(null)
+    val videoPrepLabel: StateFlow<String?> = _videoPrepLabel.asStateFlow()
+
+    private val _preselectedStudioSound = MutableStateFlow<SoundTrack?>(null)
+    val preselectedStudioSound: StateFlow<SoundTrack?> = _preselectedStudioSound.asStateFlow()
+
+    private val _soundExtractionProgress = MutableStateFlow<Int?>(null)
+    val soundExtractionProgress: StateFlow<Int?> = _soundExtractionProgress.asStateFlow()
 
     private val _cloudAudioTracks = MutableStateFlow<List<SoundTrack>>(emptyList())
     val cloudAudioTracks: StateFlow<List<SoundTrack>> = _cloudAudioTracks.asStateFlow()
@@ -702,6 +714,123 @@ class VyoraAppViewModel(
 
     fun clearUploadState() {
         _uploadState.value = null
+        _videoPrepLabel.value = null
+    }
+
+    fun setPreselectedStudioSound(sound: SoundTrack?) {
+        _preselectedStudioSound.value = sound
+    }
+
+    fun consumePreselectedStudioSound() {
+        _preselectedStudioSound.value = null
+    }
+
+    fun extractAndUseVideoSound(
+        context: Context,
+        video: VideoPost,
+        customTitle: String = "",
+        onReady: (SoundTrack) -> Unit
+    ) {
+        if (_soundExtractionProgress.value != null) return
+        val appCtx = context.applicationContext
+        viewModelScope.launch {
+            _soundExtractionProgress.value = 2
+            try {
+                // 1. Reuse existing standalone sound if this video already uses one
+                if (video.soundId.isNotBlank()) {
+                    val existingInMemory = sounds.value.firstOrNull { it.id == video.soundId && it.audioUrl.isNotBlank() }
+                    if (existingInMemory != null) {
+                        _preselectedStudioSound.value = existingInMemory
+                        _soundExtractionProgress.value = null
+                        onReady(existingInMemory)
+                        return@launch
+                    }
+                }
+
+                // 2. Reuse previously extracted trend sound for the same source video
+                val existingExtracted = videoRepo.findSoundForVideo(video.id)
+                if (existingExtracted != null && existingExtracted.audioUrl.isNotBlank()) {
+                    _preselectedStudioSound.value = existingExtracted
+                    _soundExtractionProgress.value = null
+                    onReady(existingExtracted)
+                    return@launch
+                }
+
+                // 3. Extract AAC (.m4a) audio on-device from the published video via Media3
+                val extractedRes = VyoraAudioExtractor.extractAudioFromVideoUrl(
+                    context = appCtx,
+                    videoId = video.id,
+                    videoUrl = video.videoUrl,
+                    onProgress = { pct ->
+                        _soundExtractionProgress.value = (pct * 0.72).toInt().coerceIn(2, 72)
+                    }
+                )
+                if (extractedRes.isFailure) {
+                    val reason = extractedRes.exceptionOrNull()?.localizedMessage ?: "Error"
+                    _toastMessage.value = appCtx.getString(R.string.sound_extract_failed_toast, reason)
+                    return@launch
+                }
+
+                val extracted = extractedRes.getOrThrow()
+                try {
+                    _soundExtractionProgress.value = 80
+                    val uploadedAudioUrl = storageRepo.uploadMediaFile(
+                        userId = currentUserId,
+                        folder = "sounds",
+                        uri = extracted.audioUri,
+                        extension = "m4a"
+                    ).getOrElse { err ->
+                        val reason = err.localizedMessage ?: "Upload failed"
+                        _toastMessage.value = appCtx.getString(R.string.sound_extract_failed_toast, reason)
+                        return@launch
+                    }
+
+                    _soundExtractionProgress.value = 92
+                    val creatorTag = video.creatorUsername.ifBlank { "vyora" }
+                    val fallbackTitle = video.soundTitle
+                        .takeIf { it.isNotBlank() && !it.startsWith("Original Sound", ignoreCase = true) }
+                        ?: "صوت @$creatorTag"
+                    val finalTitle = customTitle.trim().ifBlank { fallbackTitle }.take(150)
+                    val artistName = "@$creatorTag".take(120)
+
+                    videoRepo.createSoundTrack(
+                        title = finalTitle,
+                        artist = artistName,
+                        audioUrl = uploadedAudioUrl,
+                        durationSec = extracted.durationSec,
+                        isLicensed = true,
+                        coverUrl = video.thumbnailUrl,
+                        sourceVideoId = video.id,
+                        sourceCreatorUsername = creatorTag,
+                        initialUsesCount = 1L
+                    ).onSuccess { newSoundId ->
+                        val createdTrack = SoundTrack(
+                            id = newSoundId,
+                            title = finalTitle,
+                            artist = artistName,
+                            audioUrl = uploadedAudioUrl,
+                            coverUrl = video.thumbnailUrl,
+                            sourceVideoId = video.id,
+                            sourceCreatorUsername = creatorTag,
+                            durationSec = extracted.durationSec,
+                            isLicensed = true,
+                            creatorId = currentUserId,
+                            usesCount = 1L
+                        )
+                        _preselectedStudioSound.value = createdTrack
+                        _toastMessage.value = appCtx.getString(R.string.sound_extracted_ready_toast)
+                        onReady(createdTrack)
+                    }.onFailure { err ->
+                        val reason = err.localizedMessage ?: "Firestore error"
+                        _toastMessage.value = appCtx.getString(R.string.sound_extract_failed_toast, reason)
+                    }
+                } finally {
+                    runCatching { extracted.audioFile.delete() }
+                }
+            } finally {
+                _soundExtractionProgress.value = null
+            }
+        }
     }
 
     fun observeComments(videoId: String) = videoRepo.observeComments(videoId)
@@ -954,6 +1083,7 @@ class VyoraAppViewModel(
             }
 
             _uploadState.value = UploadStatus.Progress(2)
+            _videoPrepLabel.value = appCtx.getString(R.string.video_compressing_progress, 2)
             val composedUriResult = VideoAudioMixer.composeVideoIfNeeded(
                 context = appCtx,
                 inputVideoUri = videoUri,
@@ -962,21 +1092,46 @@ class VyoraAppViewModel(
                 originalVolume = originalVolume,
                 musicVolume = musicVolume,
                 onProgress = { mixPct ->
-                    _uploadState.value = UploadStatus.Progress((2 + mixPct * 0.18).toInt().coerceIn(2, 20))
+                    val overall = (2 + mixPct * 0.22).toInt().coerceIn(2, 24)
+                    _uploadState.value = UploadStatus.Progress(overall)
+                    _videoPrepLabel.value = appCtx.getString(R.string.video_compressing_progress, mixPct)
                 }
             )
             if (composedUriResult.isFailure) {
                 val msg = composedUriResult.exceptionOrNull()?.localizedMessage
                     ?: "تعذر دمج الصوت أو الفلتر مع الفيديو"
                 _toastMessage.value = msg
+                _videoPrepLabel.value = null
                 _uploadState.value = UploadStatus.Failed(msg)
                 return@launch
             }
-            val finalVideoUri = composedUriResult.getOrThrow()
-            val composedTempFile = if (finalVideoUri != videoUri && finalVideoUri.scheme == "file") {
-                finalVideoUri.path?.let { File(it) }
+            val composedUri = composedUriResult.getOrThrow()
+            var finalVideoUri = composedUri
+            val tempFilesToClean = mutableListOf<File>()
+            if (composedUri != videoUri && composedUri.scheme == "file") {
+                composedUri.path?.let { tempFilesToClean.add(File(it)) }
             } else {
-                null
+                val compressionRes = VyoraVideoCompressor.compressForUpload(
+                    context = appCtx,
+                    inputUri = videoUri,
+                    onProgress = { cmpPct ->
+                        val overall = (2 + cmpPct * 0.22).toInt().coerceIn(2, 24)
+                        _uploadState.value = UploadStatus.Progress(overall)
+                        _videoPrepLabel.value = appCtx.getString(R.string.video_compressing_progress, cmpPct)
+                    }
+                )
+                compressionRes.onSuccess { report ->
+                    finalVideoUri = report.outputUri
+                    report.tempFile?.let { tempFilesToClean.add(it) }
+                    if (report.wasCompressed && report.savedPercent() > 0) {
+                        _videoPrepLabel.value = appCtx.getString(
+                            R.string.video_compression_saved,
+                            VideoCompressionReport.formatBytesCompact(report.originalBytes),
+                            VideoCompressionReport.formatBytesCompact(report.compressedBytes),
+                            report.savedPercent()
+                        )
+                    }
+                }
             }
 
             try {
@@ -984,11 +1139,7 @@ class VyoraAppViewModel(
                     .collect { status ->
                         when (status) {
                             is UploadStatus.Progress -> {
-                                val scaled = if (composedTempFile != null) {
-                                    (20 + (status.percent * 0.80).toInt()).coerceIn(20, 99)
-                                } else {
-                                    status.percent
-                                }
+                                val scaled = (24 + (status.percent * 0.76).toInt()).coerceIn(24, 99)
                                 _uploadState.value = UploadStatus.Progress(scaled)
                             }
                             is UploadStatus.Completed -> {
@@ -1006,22 +1157,25 @@ class VyoraAppViewModel(
                                     isLiveReplay = false
                                 ).onSuccess {
                                     _toastMessage.value = appCtx.getString(R.string.video_published_toast)
+                                    _videoPrepLabel.value = null
                                     retryFeed()
                                     refreshEarnDashboard()
                                     onPublished()
                                 }.onFailure { e ->
                                     val msg = e.localizedMessage ?: "Failed to save video"
                                     _toastMessage.value = msg
+                                    _videoPrepLabel.value = null
                                     _uploadState.value = UploadStatus.Failed(msg)
                                 }
                             }
                             is UploadStatus.Failed -> {
+                                _videoPrepLabel.value = null
                                 _uploadState.value = status
                             }
                         }
                     }
             } finally {
-                runCatching { composedTempFile?.delete() }
+                tempFilesToClean.forEach { file -> runCatching { file.delete() } }
             }
         }
     }
@@ -1138,21 +1292,38 @@ class VyoraAppViewModel(
         val actor = resolveCurrentProfile() ?: return
         viewModelScope.launch {
             var mediaUrl = ""
-            if (mediaUri != null) {
-                val ext = when (type) {
-                    "video" -> "mp4"
-                    "audio" -> "m4a"
-                    else -> "jpg"
+            var tempChatVideoFile: File? = null
+            try {
+                if (mediaUri != null) {
+                    val ext = when (type) {
+                        "video" -> "mp4"
+                        "audio" -> "m4a"
+                        else -> "jpg"
+                    }
+                    val uploadSourceUri = if (type == "video" && appContext != null) {
+                        val compressed = VyoraVideoCompressor.compressForUpload(
+                            context = appContext,
+                            inputUri = mediaUri,
+                            targetShortSide = VyoraVideoCompressor.CHAT_SHORT_SIDE_PX,
+                            targetBitrateBps = VyoraVideoCompressor.CHAT_TARGET_BITRATE_BPS
+                        ).getOrNull()
+                        tempChatVideoFile = compressed?.tempFile
+                        compressed?.outputUri ?: mediaUri
+                    } else {
+                        mediaUri
+                    }
+                    val uploaded = storageRepo.uploadMediaFile(currentUserId, "chat_media", uploadSourceUri, ext)
+                    if (uploaded.isFailure) {
+                        _toastMessage.value = uploaded.exceptionOrNull()?.localizedMessage ?: "Media upload failed"
+                        return@launch
+                    }
+                    mediaUrl = uploaded.getOrThrow()
                 }
-                val uploaded = storageRepo.uploadMediaFile(currentUserId, "chat_media", mediaUri, ext)
-                if (uploaded.isFailure) {
-                    _toastMessage.value = uploaded.exceptionOrNull()?.localizedMessage ?: "Media upload failed"
-                    return@launch
-                }
-                mediaUrl = uploaded.getOrThrow()
+                chatRepo.sendMessage(conversationId, participantIds, actor, type, text, mediaUrl, audioDurationMs)
+                    .onFailure { _toastMessage.value = it.localizedMessage }
+            } finally {
+                runCatching { tempChatVideoFile?.delete() }
             }
-            chatRepo.sendMessage(conversationId, participantIds, actor, type, text, mediaUrl, audioDurationMs)
-                .onFailure { _toastMessage.value = it.localizedMessage }
         }
     }
 
@@ -1223,35 +1394,42 @@ class VyoraAppViewModel(
                     }
                 }.getOrDefault(10L)
 
-                val replayUri = Uri.fromFile(replayFile)
+                val rawReplayUri = Uri.fromFile(replayFile)
+                val compressedReport = VyoraVideoCompressor.compressForUpload(appCtx, rawReplayUri).getOrNull()
+                val uploadReplayUri = compressedReport?.outputUri ?: rawReplayUri
+                val tempCompressedFile = compressedReport?.tempFile
                 val cleanTitle = streamTitle.trim().ifBlank { appCtx.getString(R.string.live_replay_default_caption) }
                 val caption = "$cleanTitle #live"
 
-                storageRepo.uploadVideoWithThumbnail(appCtx, currentUserId, replayUri, null)
-                    .collect { status ->
-                        if (status is UploadStatus.Completed) {
-                            videoRepo.publishVideo(
-                                creator = creator,
-                                videoUrl = status.downloadUrl,
-                                thumbnailUrl = status.thumbnailUrl,
-                                caption = caption,
-                                soundId = "",
-                                soundTitle = "Live Broadcast - @${creator.username}",
-                                durationSec = durationSec,
-                                contentHash = status.contentHash,
-                                fileSizeBytes = status.fileSizeBytes,
-                                isLiveReplay = true
-                            ).onSuccess {
-                                _toastMessage.value = appCtx.getString(R.string.live_replay_published_toast)
-                                retryFeed()
-                                refreshEarnDashboard()
-                            }.onFailure { err ->
-                                _toastMessage.value = err.localizedMessage
+                try {
+                    storageRepo.uploadVideoWithThumbnail(appCtx, currentUserId, uploadReplayUri, null)
+                        .collect { status ->
+                            if (status is UploadStatus.Completed) {
+                                videoRepo.publishVideo(
+                                    creator = creator,
+                                    videoUrl = status.downloadUrl,
+                                    thumbnailUrl = status.thumbnailUrl,
+                                    caption = caption,
+                                    soundId = "",
+                                    soundTitle = "Live Broadcast - @${creator.username}",
+                                    durationSec = durationSec,
+                                    contentHash = status.contentHash,
+                                    fileSizeBytes = status.fileSizeBytes,
+                                    isLiveReplay = true
+                                ).onSuccess {
+                                    _toastMessage.value = appCtx.getString(R.string.live_replay_published_toast)
+                                    retryFeed()
+                                    refreshEarnDashboard()
+                                }.onFailure { err ->
+                                    _toastMessage.value = err.localizedMessage
+                                }
+                            } else if (status is UploadStatus.Failed) {
+                                _toastMessage.value = status.message
                             }
-                        } else if (status is UploadStatus.Failed) {
-                            _toastMessage.value = status.message
                         }
-                    }
+                } finally {
+                    runCatching { tempCompressedFile?.delete() }
+                }
             } finally {
                 runCatching { replayFile.delete() }
             }
@@ -2072,18 +2250,40 @@ class VyoraAppViewModel(
         return when (mediaType) {
             "video" -> {
                 if (videoUri != null) {
-                    var uploadedUrl = ""
-                    storageRepo.uploadVideoWithThumbnail(
+                    _adUploadState.value = UploadStatus.Progress(2)
+                    val compressed = VyoraVideoCompressor.compressForUpload(
                         context = context,
-                        userId = currentUserId,
-                        videoUri = videoUri
-                    ).collect { status ->
-                        _adUploadState.value = status
-                        when (status) {
-                            is UploadStatus.Completed -> uploadedUrl = status.downloadUrl
-                            is UploadStatus.Failed -> _toastMessage.value = status.message
-                            else -> Unit
+                        inputUri = videoUri,
+                        onProgress = { cmpPct ->
+                            _adUploadState.value = UploadStatus.Progress((2 + cmpPct * 0.22).toInt().coerceIn(2, 24))
                         }
+                    ).getOrNull()
+                    val uploadUri = compressed?.outputUri ?: videoUri
+                    val tempCompressed = compressed?.tempFile
+                    var uploadedUrl = ""
+                    try {
+                        storageRepo.uploadVideoWithThumbnail(
+                            context = context,
+                            userId = currentUserId,
+                            videoUri = uploadUri
+                        ).collect { status ->
+                            when (status) {
+                                is UploadStatus.Progress -> {
+                                    val scaled = (24 + (status.percent * 0.76).toInt()).coerceIn(24, 99)
+                                    _adUploadState.value = UploadStatus.Progress(scaled)
+                                }
+                                is UploadStatus.Completed -> {
+                                    _adUploadState.value = status
+                                    uploadedUrl = status.downloadUrl
+                                }
+                                is UploadStatus.Failed -> {
+                                    _adUploadState.value = status
+                                    _toastMessage.value = status.message
+                                }
+                            }
+                        }
+                    } finally {
+                        runCatching { tempCompressed?.delete() }
                     }
                     uploadedUrl.takeIf { it.isNotBlank() }
                 } else {

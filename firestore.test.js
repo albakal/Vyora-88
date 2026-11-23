@@ -1507,6 +1507,47 @@ test("Ad campaigns support user edit/delete, until-balance-depleted spend, uploa
   await assertSucceeds(alice.collection("ad_campaigns").doc("ad_dep_1").delete());
 });
 
+test("Sounds: extracted video sound trend creation, single usesCount increment, and tamper denial", async () => {
+  const alice = dbFor(testEnv.authenticatedContext(ALICE_UID));
+  const bob = dbFor(testEnv.authenticatedContext(BOB_UID));
+
+  await assertSucceeds(
+    alice.collection("sounds").doc("ext_snd_1").set({
+      title: "Trend Sound @bob",
+      artist: "@bob",
+      audioUrl: "https://res.cloudinary.com/demo/video/upload/v1/sound.m4a",
+      coverUrl: "https://res.cloudinary.com/demo/image/upload/v1/cover.jpg",
+      sourceVideoId: "vid_123",
+      sourceCreatorUsername: "bob",
+      durationSec: 18,
+      isLicensed: true,
+      creatorId: ALICE_UID,
+      usesCount: 1,
+      createdAt: pastTimestamp(),
+    })
+  );
+
+  // Bob joins the extracted trend sound -> allowed +1 increment on usesCount
+  await assertSucceeds(
+    bob.collection("sounds").doc("ext_snd_1").update({
+      usesCount: 2,
+    })
+  );
+
+  // Non-owner Bob cannot overwrite sound title/audioUrl or jump usesCount arbitrarily
+  await assertFails(
+    bob.collection("sounds").doc("ext_snd_1").update({
+      usesCount: 999,
+    })
+  );
+  await assertFails(
+    bob.collection("sounds").doc("ext_snd_1").update({
+      title: "Hijacked Title",
+    })
+  );
+});
+
+
 
 
 

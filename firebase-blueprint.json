@@ -162,6 +162,8 @@
         "artist": { "type": "string" },
         "audioUrl": { "type": "string" },
         "coverUrl": { "type": "string" },
+        "sourceVideoId": { "type": "string" },
+        "sourceCreatorUsername": { "type": "string" },
         "durationSec": { "type": "integer" },
         "isLicensed": { "type": "boolean" },
         "creatorId": { "type": "string" },
