@@ -476,6 +476,12 @@ data class AdminSettings(
     val instaPayHandle: String = "",
     val instaPayPaymentLink: String = "",
     val autoPaymentGatewayUrl: String = "",
+    @get:PropertyName("supportEnabled") val supportEnabled: Boolean = true,
+    @get:PropertyName("supportAiAutoReplyEnabled") val supportAiAutoReplyEnabled: Boolean = true,
+    val supportWelcomeMessage: String = "",
+    @get:PropertyName("adsEnabled") val adsEnabled: Boolean = true,
+    val interstitialAdPricePoints: Long = 100L,
+    val bannerAdPricePoints: Long = 50L,
     val updatedBy: String = "",
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
@@ -567,3 +573,98 @@ data class AdminRole(
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
+
+@IgnoreExtraProperties
+data class SupportTicket(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val username: String = "",
+    val displayName: String = "",
+    val subject: String = "",
+    val status: String = "open", // "open", "ai_replied", "human_active", "resolved"
+    @get:PropertyName("handledByHuman") val handledByHuman: Boolean = false,
+    val assignedModeratorId: String = "",
+    val assignedModeratorName: String = "",
+    val lastMessage: String = "",
+    val lastSenderRole: String = "user", // "user", "ai", "moderator"
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+@IgnoreExtraProperties
+data class SupportMessage(
+    @DocumentId val id: String = "",
+    val ticketId: String = "",
+    val senderId: String = "",
+    val senderName: String = "",
+    val senderRole: String = "user", // "user", "ai", "moderator"
+    val text: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null
+)
+
+@IgnoreExtraProperties
+data class AdCampaign(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val username: String = "",
+    val title: String = "",
+    val details: String = "",
+    val mediaType: String = "template_image", // "video" | "template_image"
+    val mediaUrl: String = "",
+    val templateId: String = "",
+    val adType: String = "banner", // "interstitial" | "banner"
+    val ctaUrl: String = "",
+    val pointsCost: Long = 50L,
+    val amountUsd: Double = 0.5,
+    val status: String = "active", // "active" | "paused" | "rejected"
+    val impressionsCount: Long = 0L,
+    val clicksCount: Long = 0L,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+) {
+    fun resolvedTemplate(): AdTemplateItem? =
+        AdTemplateCatalog.findById(templateId)
+            ?: if (mediaUrl.startsWith("template://")) {
+                AdTemplateCatalog.findById(mediaUrl.removePrefix("template://"))
+            } else null
+}
+
+data class AdTemplateItem(
+    val id: String,
+    val titleEn: String,
+    val titleAr: String,
+    val drawableResId: Int,
+    val accentHex: Long
+) {
+    fun localizedTitle(isArabic: Boolean): String = if (isArabic) titleAr else titleEn
+}
+
+object AdTemplateCatalog {
+    val templates: List<AdTemplateItem> = listOf(
+        AdTemplateItem(
+            id = "neon_sale",
+            titleEn = "Flash Offer • Neon",
+            titleAr = "عرض سريع • نيون",
+            drawableResId = com.example.R.drawable.img_ad_tpl_neon_sale_1795450053732,
+            accentHex = 0xFF06B6D4L
+        ),
+        AdTemplateItem(
+            id = "gold_luxury",
+            titleEn = "VIP Gold • Luxury",
+            titleAr = "بريميوم ذهبي • فاخر",
+            drawableResId = com.example.R.drawable.img_ad_tpl_gold_luxury_1795450053718,
+            accentHex = 0xFFF59E0BL
+        ),
+        AdTemplateItem(
+            id = "magenta_live",
+            titleEn = "Creator Spotlight",
+            titleAr = "إبراز المبدع والمنتج",
+            drawableResId = com.example.R.drawable.img_ad_tpl_magenta_live_1795450054074,
+            accentHex = 0xFFEC4899L
+        )
+    )
+
+    fun findById(id: String): AdTemplateItem? =
+        templates.firstOrNull { it.id.equals(id.trim(), ignoreCase = true) }
+}
+

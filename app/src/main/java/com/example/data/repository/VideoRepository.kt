@@ -261,6 +261,16 @@ class VideoRepository(
         }.sortedByDescending { it.createdAt ?: Timestamp(0, 0) }
     }
 
+    suspend fun fetchVideoByIdAnyStatus(videoId: String): Result<VideoPost?> = runCatching {
+        requireUid()
+        val snap = db.collection("videos").document(videoId.trim()).get().await()
+        if (!snap.exists()) null
+        else snap.toObject(VideoPost::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+    }.onFailure { err ->
+        if (err is CancellationException) throw err
+        FirestoreErrorHandler.handleFirestoreError(err as Exception, OperationType.GET, "videos/$videoId", auth)
+    }
+
     suspend fun publishVideo(
         creator: UserProfile,
         videoUrl: String,

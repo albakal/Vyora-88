@@ -35,6 +35,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ExitToApp
 import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.AdminPanelSettings
+import androidx.compose.material.icons.filled.Campaign
 import androidx.compose.material.icons.filled.CardGiftcard
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
@@ -46,6 +47,7 @@ import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.SupportAgent
 import androidx.compose.material.icons.filled.VideoLibrary
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
@@ -135,6 +137,8 @@ fun ProfileScreen(
     onOpenChat: (String, String) -> Unit,
     onOpenEarnWithUs: () -> Unit = {},
     onOpenUserProfile: (String) -> Unit = {},
+    onOpenSupport: () -> Unit = {},
+    onOpenCreateAd: () -> Unit = {},
     onBack: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
@@ -739,6 +743,48 @@ fun ProfileScreen(
                     Icon(Icons.Filled.Download, contentDescription = null, tint = NeonCyan)
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(vString(R.string.export_current_apk_btn))
+                }
+
+                if (adminSettings.supportEnabled || isAdmin) {
+                    val supportDisabledMsg = vString(R.string.settings_support_disabled)
+                    OutlinedButton(
+                        onClick = {
+                            showSettings = false
+                            if (adminSettings.supportEnabled) {
+                                onOpenSupport()
+                            } else {
+                                viewModel.showToast(supportDisabledMsg)
+                            }
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("settings_support_button")
+                    ) {
+                        Icon(Icons.Filled.SupportAgent, contentDescription = null, tint = NeonCyan)
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(vString(R.string.settings_support_btn))
+                    }
+                }
+
+                if (adminSettings.adsEnabled || isAdmin) {
+                    val adsDisabledMsg = vString(R.string.settings_ads_disabled)
+                    OutlinedButton(
+                        onClick = {
+                            showSettings = false
+                            if (adminSettings.adsEnabled) {
+                                onOpenCreateAd()
+                            } else {
+                                viewModel.showToast(adsDisabledMsg)
+                            }
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("settings_create_ad_button")
+                    ) {
+                        Icon(Icons.Filled.Campaign, contentDescription = null, tint = ElectricViolet)
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(vString(R.string.settings_create_ad_btn))
+                    }
                 }
 
                 Button(

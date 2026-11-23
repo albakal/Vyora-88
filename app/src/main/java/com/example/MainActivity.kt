@@ -82,6 +82,7 @@ import com.example.data.preferences.AppPreferencesRepository
 import com.example.data.remote.EarnProgramRepository
 import com.example.data.remote.FirebaseBackendRepository
 import com.example.data.remote.StorageMediaRepository
+import com.example.data.remote.SupportAiRepository
 import com.example.data.repository.ChatRepository
 import com.example.data.repository.LiveRepository
 import com.example.data.repository.NotificationRepository
@@ -91,11 +92,13 @@ import com.example.data.repository.WalletAdminRepository
 import com.example.earn.EarnLogic
 import com.example.media.LocalNotificationHelper
 import com.example.security.DeviceIntegrityHelper
+import com.example.security.configureAppCheck
 import com.example.ui.VyoraAppViewModel
 import com.example.ui.admin.AdminDashboardScreen
 import com.example.ui.auth.AuthScreen
 import com.example.ui.auth.attemptAutoGoogleSignIn
 import com.example.ui.auth.observeFirebaseAuthUser
+import com.example.ui.components.InterstitialAdDialog
 import com.example.ui.components.InterestsPickerBottomSheet
 import com.example.ui.discover.DiscoverSearchScreen
 import com.example.ui.discover.SoundDetailScreen
@@ -106,7 +109,9 @@ import com.example.ui.live.LiveLobbyScreen
 import com.example.ui.live.LiveRoomScreen
 import com.example.ui.messages.ChatRoomScreen
 import com.example.ui.messages.ConversationsListScreen
+import com.example.ui.profile.CreateAdScreen
 import com.example.ui.profile.ProfileScreen
+import com.example.ui.profile.SupportScreen
 import com.example.ui.studio.CreateStudioScreen
 import com.example.ui.theme.ElectricViolet
 import com.example.ui.theme.NeonCyan
@@ -132,6 +137,8 @@ object VyoraRoutes {
     const val WALLET = "wallet?topUp={topUp}"
     const val EARN_WITH_US = "earn_with_us"
     const val ADMIN = "admin"
+    const val SUPPORT = "support"
+    const val CREATE_AD = "create_ad"
     const val LIVE_LOBBY = "live_lobby"
     const val LIVE_ROOM = "live_room/{streamId}/{isHost}"
     const val CHAT = "chat/{convId}/{peerId}"
@@ -158,6 +165,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        configureAppCheck(this, intent)
         enableEdgeToEdge()
         if (FirebaseApp.getApps(this).isEmpty()) {
             FirebaseApp.initializeApp(this)
@@ -243,6 +251,7 @@ class MainActivity : ComponentActivity() {
                                         storageRepo = StorageMediaRepository(appCtx, firebaseAuth),
                                         backendRepo = FirebaseBackendRepository(firestore, firebaseAuth),
                                         earnRepo = EarnProgramRepository(firestore, firebaseAuth),
+                                        supportRepo = SupportAiRepository(firestore, firebaseAuth),
                                         deviceIntegrityHelper = DeviceIntegrityHelper(appCtx),
                                         prefsRepo = prefsRepo,
                                         appContext = appCtx
@@ -325,11 +334,15 @@ private fun VyoraAuthenticatedApp(
     val snackbarHostState = remember { SnackbarHostState() }
     val toastMessage by viewModel.toastMessage.collectAsStateWithLifecycle()
     val currentUserProfile by viewModel.currentUserProfile.collectAsStateWithLifecycle()
+    val activeAds by viewModel.activeAds.collectAsStateWithLifecycle()
+    val adminSettings by viewModel.adminSettings.collectAsStateWithLifecycle()
 
     var showNotifPromptDialog by remember { mutableStateOf(false) }
     var notifPermissionRejectedTwice by remember { mutableStateOf(false) }
     var promptCheckedOnLaunch by remember { mutableStateOf(false) }
     var interestsSheetDismissedThisSession by remember { mutableStateOf(false) }
+    var shownInterstitialIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var pendingInterstitialAd by remember { mutableStateOf<com.example.data.model.AdCampaign?>(null) }
 
     val notifPermLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -489,6 +502,28 @@ private fun VyoraAuthenticatedApp(
         )
     }
 
+    LaunchedEffect(currentRoute, activeAds, adminSettings.adsEnabled) {
+        val eligibleRoutes = setOf(VyoraRoutes.DISCOVER, VyoraRoutes.EARN_WITH_US, VyoraRoutes.NOTIFICATIONS)
+        if (adminSettings.adsEnabled && currentRoute in eligibleRoutes && pendingInterstitialAd == null) {
+            val nextAd = activeAds.firstOrNull {
+                it.adType == "interstitial" && it.status == "active" && it.id !in shownInterstitialIds
+            }
+            if (nextAd != null) {
+                shownInterstitialIds = shownInterstitialIds + nextAd.id
+                pendingInterstitialAd = nextAd
+            }
+        }
+    }
+
+    pendingInterstitialAd?.let { interstitial ->
+        InterstitialAdDialog(
+            ad = interstitial,
+            onImpression = { viewModel.recordAdImpression(it) },
+            onAdClick = { viewModel.recordAdClick(it.id) },
+            onDismiss = { pendingInterstitialAd = null }
+        )
+    }
+
     val topLevelRoutes = setOf(
         VyoraRoutes.HOME,
         VyoraRoutes.FRIENDS,
@@ -576,7 +611,9 @@ private fun VyoraAuthenticatedApp(
                         onOpenNotifications = { navController.navigate(VyoraRoutes.NOTIFICATIONS) },
                         onOpenChat = { convId, peerId -> navController.navigate(VyoraRoutes.chat(convId, peerId)) },
                         onOpenEarnWithUs = { navController.navigate(VyoraRoutes.EARN_WITH_US) },
-                        onOpenUserProfile = { uid -> navController.navigate(VyoraRoutes.userProfile(uid)) }
+                        onOpenUserProfile = { uid -> navController.navigate(VyoraRoutes.userProfile(uid)) },
+                        onOpenSupport = { navController.navigate(VyoraRoutes.SUPPORT) },
+                        onOpenCreateAd = { navController.navigate(VyoraRoutes.CREATE_AD) }
                     )
                 }
 
@@ -647,6 +684,24 @@ private fun VyoraAuthenticatedApp(
                     )
                 }
 
+                composable(VyoraRoutes.SUPPORT) {
+                    SupportScreen(
+                        viewModel = viewModel,
+                        onBack = { navController.popBackStack() }
+                    )
+                }
+
+                composable(VyoraRoutes.CREATE_AD) {
+                    CreateAdScreen(
+                        viewModel = viewModel,
+                        onBack = { navController.popBackStack() },
+                        onNavigateToWalletTopUp = {
+                            navController.popBackStack()
+                            navController.navigate(VyoraRoutes.wallet(topUp = true))
+                        }
+                    )
+                }
+
                 composable(VyoraRoutes.LIVE_LOBBY) {
                     LiveLobbyScreen(
                         viewModel = viewModel,
@@ -712,6 +767,8 @@ private fun VyoraAuthenticatedApp(
                         onOpenNotifications = { navController.navigate(VyoraRoutes.NOTIFICATIONS) },
                         onOpenChat = { convId, peerId -> navController.navigate(VyoraRoutes.chat(convId, peerId)) },
                         onOpenUserProfile = { uid -> navController.navigate(VyoraRoutes.userProfile(uid)) },
+                        onOpenSupport = { navController.navigate(VyoraRoutes.SUPPORT) },
+                        onOpenCreateAd = { navController.navigate(VyoraRoutes.CREATE_AD) },
                         onBack = { navController.popBackStack() }
                     )
                 }

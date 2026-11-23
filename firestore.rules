@@ -325,6 +325,12 @@ service cloud.firestore {
              (!('instaPayHandle' in data) || data.instaPayHandle == null || (data.instaPayHandle is string && data.instaPayHandle.size() <= 120)) &&
              (!('instaPayPaymentLink' in data) || data.instaPayPaymentLink == null || (data.instaPayPaymentLink is string && data.instaPayPaymentLink.size() <= 500 && (data.instaPayPaymentLink == '' || data.instaPayPaymentLink.matches('^https://.*')))) &&
              (!('autoPaymentGatewayUrl' in data) || data.autoPaymentGatewayUrl == null || (data.autoPaymentGatewayUrl is string && data.autoPaymentGatewayUrl.size() <= 500 && (data.autoPaymentGatewayUrl == '' || data.autoPaymentGatewayUrl.matches('^https://.*')))) &&
+             (!('supportEnabled' in data) || data.supportEnabled is bool) &&
+             (!('supportAiAutoReplyEnabled' in data) || data.supportAiAutoReplyEnabled is bool) &&
+             (!('supportWelcomeMessage' in data) || data.supportWelcomeMessage == null || (data.supportWelcomeMessage is string && data.supportWelcomeMessage.size() <= 400)) &&
+             (!('adsEnabled' in data) || data.adsEnabled is bool) &&
+             (!('interstitialAdPricePoints' in data) || (data.interstitialAdPricePoints is int && data.interstitialAdPricePoints >= 1 && data.interstitialAdPricePoints <= 100000)) &&
+             (!('bannerAdPricePoints' in data) || (data.bannerAdPricePoints is int && data.bannerAdPricePoints >= 1 && data.bannerAdPricePoints <= 100000)) &&
              (!('updatedBy' in data) || data.updatedBy == null || (data.updatedBy is string && data.updatedBy.size() <= 128));
     }
 
@@ -463,6 +469,47 @@ service cloud.firestore {
              data.appSharePercent is int && data.appSharePercent >= 0 && data.appSharePercent <= 100 &&
              (data.amountUsd is float || data.amountUsd is int) && data.amountUsd >= 0 &&
              isValidTimestamp(data.createdAt);
+    }
+
+    function isValidSupportTicket(data) {
+      return data.userId is string && isValidId(data.userId) &&
+             (!('username' in data) || data.username == null || (data.username is string && data.username.size() <= 50)) &&
+             (!('displayName' in data) || data.displayName == null || (data.displayName is string && data.displayName.size() <= 80)) &&
+             data.subject is string && data.subject.size() >= 1 && data.subject.size() <= 150 &&
+             data.status is string && data.status in ['open', 'ai_replied', 'human_active', 'resolved'] &&
+             data.handledByHuman is bool &&
+             (!('assignedModeratorId' in data) || data.assignedModeratorId == null || (data.assignedModeratorId is string && data.assignedModeratorId.size() <= 128)) &&
+             (!('assignedModeratorName' in data) || data.assignedModeratorName == null || (data.assignedModeratorName is string && data.assignedModeratorName.size() <= 80)) &&
+             (!('lastMessage' in data) || data.lastMessage == null || (data.lastMessage is string && data.lastMessage.size() <= 2000)) &&
+             data.lastSenderRole is string && data.lastSenderRole in ['user', 'ai', 'moderator'] &&
+             (!('updatedAt' in data) || isValidTimestamp(data.updatedAt));
+    }
+
+    function isValidSupportMessage(data) {
+      return data.ticketId is string && isValidId(data.ticketId) &&
+             data.senderId is string && isValidId(data.senderId) &&
+             (!('senderName' in data) || data.senderName == null || (data.senderName is string && data.senderName.size() <= 80)) &&
+             data.senderRole is string && data.senderRole in ['user', 'ai', 'moderator'] &&
+             data.text is string && data.text.size() >= 1 && data.text.size() <= 2000 &&
+             isValidTimestamp(data.createdAt);
+    }
+
+    function isValidAdCampaign(data) {
+      return data.userId is string && isValidId(data.userId) &&
+             data.username is string && data.username.size() >= 1 && data.username.size() <= 50 &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 120 &&
+             data.details is string && data.details.size() >= 1 && data.details.size() <= 500 &&
+             data.mediaType is string && data.mediaType in ['video', 'template_image'] &&
+             (!('mediaUrl' in data) || data.mediaUrl == null || (data.mediaUrl is string && data.mediaUrl.size() <= 2000)) &&
+             (!('templateId' in data) || data.templateId == null || (data.templateId is string && data.templateId.size() <= 80)) &&
+             data.adType is string && data.adType in ['interstitial', 'banner'] &&
+             (!('ctaUrl' in data) || data.ctaUrl == null || (data.ctaUrl is string && data.ctaUrl.size() <= 500 && (data.ctaUrl == '' || data.ctaUrl.matches('^https://.*')))) &&
+             data.pointsCost is int && data.pointsCost >= 1 && data.pointsCost <= 100000 &&
+             (data.amountUsd is float || data.amountUsd is int) && data.amountUsd >= 0 && data.amountUsd <= 10000 &&
+             data.status is string && data.status in ['active', 'paused', 'rejected'] &&
+             data.impressionsCount is int && data.impressionsCount >= 0 &&
+             data.clicksCount is int && data.clicksCount >= 0 &&
+             (!('updatedAt' in data) || isValidTimestamp(data.updatedAt));
     }
 
     // --- Collection Rules ---
@@ -1115,6 +1162,105 @@ service cloud.firestore {
                        getAfter(/databases/$(database)/documents/live_streams/$(incoming().streamId)/gifts/$(incoming().giftId)).data.pointsCost == incoming().grossPoints &&
                        getAfter(/databases/$(database)/documents/live_streams/$(incoming().streamId)/gifts/$(incoming().giftId)).data.appPointsEarned == incoming().appPointsEarned;
       allow update, delete: if false;
+    }
+
+    match /support_tickets/{ticketId} {
+      allow get: if isSignedIn() && isValidId(ticketId) &&
+                    (resource == null || existing().userId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
+      allow create: if isSignedIn() && isValidId(ticketId) &&
+                       incoming().userId == request.auth.uid &&
+                       incoming().handledByHuman == false &&
+                       incoming().status == 'open' &&
+                       (!('assignedModeratorId' in incoming()) || incoming().assignedModeratorId == '' || incoming().assignedModeratorId == null) &&
+                       incoming().lastSenderRole == 'user' &&
+                       isValidTimestamp(incoming().createdAt) &&
+                       isValidSupportTicket(incoming());
+      allow update: if isSignedIn() && isValidId(ticketId) &&
+                       isValidSupportTicket(incoming()) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt && (
+                         hasAdminPermission('reports') ||
+                         hasAdminPermission('users') ||
+                         (
+                           existing().userId == request.auth.uid &&
+                           incoming().handledByHuman == existing().handledByHuman &&
+                           (!('assignedModeratorId' in incoming()) || incoming().assignedModeratorId == (('assignedModeratorId' in existing()) ? existing().assignedModeratorId : '')) &&
+                           (!('assignedModeratorName' in incoming()) || incoming().assignedModeratorName == (('assignedModeratorName' in existing()) ? existing().assignedModeratorName : '')) &&
+                           incoming().status in ['open', 'ai_replied', 'human_active', 'resolved'] &&
+                           incoming().lastSenderRole in ['user', 'ai'] &&
+                           (incoming().lastSenderRole != 'ai' || existing().handledByHuman == false) &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['status', 'lastMessage', 'lastSenderRole', 'updatedAt'])
+                         )
+                       );
+      allow delete: if isSignedIn() && isValidId(ticketId) &&
+                       (existing().userId == request.auth.uid || hasAdminPermission('reports'));
+
+      match /messages/{messageId} {
+        allow get, list: if isSignedIn() &&
+                           (get(/databases/$(database)/documents/support_tickets/$(ticketId)).data.userId == request.auth.uid || isAdmin());
+        allow create: if isSignedIn() && isValidId(ticketId) && isValidId(messageId) &&
+                         incoming().ticketId == ticketId &&
+                         isValidTimestamp(incoming().createdAt) &&
+                         isValidSupportMessage(incoming()) &&
+                         exists(/databases/$(database)/documents/support_tickets/$(ticketId)) && (
+                           (
+                             get(/databases/$(database)/documents/support_tickets/$(ticketId)).data.userId == request.auth.uid &&
+                             incoming().senderId == request.auth.uid &&
+                             incoming().senderRole in ['user', 'ai'] &&
+                             (incoming().senderRole != 'ai' || get(/databases/$(database)/documents/support_tickets/$(ticketId)).data.handledByHuman == false)
+                           ) ||
+                           (
+                             (hasAdminPermission('reports') || hasAdminPermission('users')) &&
+                             incoming().senderId == request.auth.uid &&
+                             incoming().senderRole == 'moderator'
+                           )
+                         );
+        allow update, delete: if false;
+      }
+    }
+
+    match /ad_campaigns/{adId} {
+      allow get, list: if isSignedIn() &&
+                         (existing().status == 'active' || existing().userId == request.auth.uid || isAdmin());
+      allow create: if isSignedIn() && isValidId(adId) &&
+                       incoming().userId == request.auth.uid &&
+                       incoming().status == 'active' &&
+                       incoming().impressionsCount == 0 &&
+                       incoming().clicksCount == 0 &&
+                       isValidTimestamp(incoming().createdAt) &&
+                       isValidTimestamp(incoming().updatedAt) &&
+                       isValidAdCampaign(incoming()) &&
+                       exists(/databases/$(database)/documents/wallets/$(request.auth.uid)) &&
+                       getAfter(/databases/$(database)/documents/wallets/$(request.auth.uid)).data.points ==
+                         get(/databases/$(database)/documents/wallets/$(request.auth.uid)).data.points - incoming().pointsCost &&
+                       getAfter(/databases/$(database)/documents/wallets/$(request.auth.uid)).data.points >= 0;
+      allow update: if isSignedIn() && isValidId(adId) &&
+                       isValidAdCampaign(incoming()) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().pointsCost == existing().pointsCost && (
+                         hasAdminPermission('finance') ||
+                         hasAdminPermission('reports') ||
+                         (
+                           existing().userId == request.auth.uid &&
+                           existing().status != 'rejected' &&
+                           incoming().status in ['active', 'paused'] &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+                         ) ||
+                         (
+                           existing().status == 'active' &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['impressionsCount', 'updatedAt']) &&
+                           incoming().impressionsCount == existing().impressionsCount + 1
+                         ) ||
+                         (
+                           existing().status == 'active' &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['clicksCount', 'updatedAt']) &&
+                           incoming().clicksCount == existing().clicksCount + 1
+                         )
+                       );
+      allow delete: if isSignedIn() && isValidId(adId) &&
+                       (existing().userId == request.auth.uid || hasAdminPermission('finance') || hasAdminPermission('reports'));
     }
   }
 }

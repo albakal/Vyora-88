@@ -380,6 +380,12 @@
         "instaPayHandle": { "type": "string" },
         "instaPayPaymentLink": { "type": "string" },
         "autoPaymentGatewayUrl": { "type": "string" },
+        "supportEnabled": { "type": "boolean" },
+        "supportAiAutoReplyEnabled": { "type": "boolean" },
+        "supportWelcomeMessage": { "type": "string" },
+        "adsEnabled": { "type": "boolean" },
+        "interstitialAdPricePoints": { "type": "integer" },
+        "bannerAdPricePoints": { "type": "integer" },
         "updatedBy": { "type": "string" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -569,6 +575,64 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["giftId", "streamId", "senderId", "hostId", "grossPoints", "hostPoints", "appPointsEarned", "appSharePercent", "amountUsd", "createdAt"]
+    },
+    "SupportTicket": {
+      "title": "SupportTicket",
+      "description": "User support ticket with Gemini AI initial handling and human moderator handoff.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "username": { "type": "string" },
+        "displayName": { "type": "string" },
+        "subject": { "type": "string" },
+        "status": { "type": "string", "enum": ["open", "ai_replied", "human_active", "resolved"] },
+        "handledByHuman": { "type": "boolean" },
+        "assignedModeratorId": { "type": "string" },
+        "assignedModeratorName": { "type": "string" },
+        "lastMessage": { "type": "string" },
+        "lastSenderRole": { "type": "string", "enum": ["user", "ai", "moderator"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "subject", "status", "handledByHuman", "lastSenderRole", "createdAt"]
+    },
+    "SupportMessage": {
+      "title": "SupportMessage",
+      "description": "Individual message inside a support ticket from user, AI, or moderator.",
+      "type": "object",
+      "properties": {
+        "ticketId": { "type": "string" },
+        "senderId": { "type": "string" },
+        "senderName": { "type": "string" },
+        "senderRole": { "type": "string", "enum": ["user", "ai", "moderator"] },
+        "text": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ticketId", "senderId", "senderRole", "text", "createdAt"]
+    },
+    "AdCampaign": {
+      "title": "AdCampaign",
+      "description": "User-created video or template-image advertisement funded from wallet points.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "username": { "type": "string" },
+        "title": { "type": "string" },
+        "details": { "type": "string" },
+        "mediaType": { "type": "string", "enum": ["video", "template_image"] },
+        "mediaUrl": { "type": "string" },
+        "templateId": { "type": "string" },
+        "adType": { "type": "string", "enum": ["interstitial", "banner"] },
+        "ctaUrl": { "type": "string" },
+        "pointsCost": { "type": "integer" },
+        "amountUsd": { "type": "number" },
+        "status": { "type": "string", "enum": ["active", "paused", "rejected"] },
+        "impressionsCount": { "type": "integer" },
+        "clicksCount": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "username", "title", "details", "mediaType", "adType", "pointsCost", "amountUsd", "status", "impressionsCount", "clicksCount", "createdAt"]
     }
   },
   "firestore": {
@@ -707,6 +771,18 @@
     "/app_revenue/{entryId}": {
       "schema": { "$ref": "#/entities/AppRevenueEntry" },
       "description": "App commission revenue ledger from live gifts."
+    },
+    "/support_tickets/{ticketId}": {
+      "schema": { "$ref": "#/entities/SupportTicket" },
+      "description": "Help and support inquiry threads with AI to moderator handoff."
+    },
+    "/support_tickets/{ticketId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/SupportMessage" },
+      "description": "Messages inside support tickets."
+    },
+    "/ad_campaigns/{adId}": {
+      "schema": { "$ref": "#/entities/AdCampaign" },
+      "description": "User-funded interstitial and fixed banner advertisements."
     }
   }
 }

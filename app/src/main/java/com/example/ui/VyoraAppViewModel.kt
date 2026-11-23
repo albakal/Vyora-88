@@ -7,6 +7,7 @@ import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.R
+import com.example.data.model.AdCampaign
 import com.example.data.model.AdminAccessState
 import com.example.data.model.AdminRole
 import com.example.data.model.AdminSettings
@@ -27,6 +28,8 @@ import com.example.data.model.LiveGiftItem
 import com.example.data.model.LiveStream
 import com.example.data.model.ModerationReport
 import com.example.data.model.SoundTrack
+import com.example.data.model.SupportMessage
+import com.example.data.model.SupportTicket
 import com.example.data.model.TopUpRequest
 import com.example.data.model.TrendingSong
 import com.example.data.model.UserProfile
@@ -42,8 +45,10 @@ import com.example.data.remote.FirebaseBackendRepository
 import com.example.data.remote.FirebaseCloudSummary
 import com.example.data.remote.R2QuotaSummary
 import com.example.data.remote.StorageMediaRepository
+import com.example.data.remote.SupportAiRepository
 import com.example.data.remote.UploadStatus
 import com.example.data.repository.ChatRepository
+import com.example.data.repository.InsufficientWalletBalanceException
 import com.example.data.repository.LivePeerSignaling
 import com.example.data.repository.LiveRepository
 import com.example.data.repository.NotificationRepository
@@ -109,6 +114,7 @@ class VyoraAppViewModel(
     private val storageRepo: StorageMediaRepository,
     private val backendRepo: FirebaseBackendRepository,
     private val earnRepo: EarnProgramRepository,
+    private val supportRepo: SupportAiRepository? = null,
     private val deviceIntegrityHelper: DeviceIntegrityHelper? = null,
     private val prefsRepo: AppPreferencesRepository? = null,
     private val appContext: Context? = null
@@ -171,6 +177,26 @@ class VyoraAppViewModel(
 
     private val _cloudAudioError = MutableStateFlow<String?>(null)
     val cloudAudioError: StateFlow<String?> = _cloudAudioError.asStateFlow()
+
+    private val _inspectingReportedVideo = MutableStateFlow<VideoPost?>(null)
+    val inspectingReportedVideo: StateFlow<VideoPost?> = _inspectingReportedVideo.asStateFlow()
+
+    private val _isLoadingReportedVideo = MutableStateFlow(false)
+    val isLoadingReportedVideo: StateFlow<Boolean> = _isLoadingReportedVideo.asStateFlow()
+
+    private val _isSupportBusy = MutableStateFlow(false)
+    val isSupportBusy: StateFlow<Boolean> = _isSupportBusy.asStateFlow()
+
+    private val _supportAiError = MutableStateFlow<String?>(null)
+    val supportAiError: StateFlow<String?> = _supportAiError.asStateFlow()
+
+    private val _adUploadState = MutableStateFlow<UploadStatus?>(null)
+    val adUploadState: StateFlow<UploadStatus?> = _adUploadState.asStateFlow()
+
+    private val _isPublishingAd = MutableStateFlow(false)
+    val isPublishingAd: StateFlow<Boolean> = _isPublishingAd.asStateFlow()
+
+    private val recordedAdImpressions = HashSet<String>()
 
     private var cachedDeviceIntegrity: DeviceIntegrityInfo? = null
     private var heartbeatJob: Job? = null
@@ -325,6 +351,32 @@ class VyoraAppViewModel(
 
     val adminLiveStreams: StateFlow<List<LiveStream>> = _isAdmin
         .flatMapLatest { admin -> if (admin) walletAdminRepo.observeLiveStreamsAdmin() else flowOf(emptyList()) }
+        .catch { e -> if (e is CancellationException) throw e }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    val mySupportTickets: StateFlow<List<SupportTicket>> =
+        (supportRepo?.observeMyTickets(currentUserId) ?: flowOf(emptyList()))
+            .catch { e -> if (e is CancellationException) throw e }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    val adminSupportTickets: StateFlow<List<SupportTicket>> = _isAdmin
+        .flatMapLatest { admin ->
+            if (admin && supportRepo != null) supportRepo.observeAllTicketsAdmin()
+            else flowOf(emptyList())
+        }
+        .catch { e -> if (e is CancellationException) throw e }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    val activeAds: StateFlow<List<AdCampaign>> = walletAdminRepo.observeActiveAds()
+        .catch { e -> if (e is CancellationException) throw e }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    val myAds: StateFlow<List<AdCampaign>> = walletAdminRepo.observeMyAds(currentUserId)
+        .catch { e -> if (e is CancellationException) throw e }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    val adminAds: StateFlow<List<AdCampaign>> = _isAdmin
+        .flatMapLatest { admin -> if (admin) walletAdminRepo.observeAllAdsAdmin() else flowOf(emptyList()) }
         .catch { e -> if (e is CancellationException) throw e }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
 
@@ -1835,6 +1887,301 @@ class VyoraAppViewModel(
                 .onFailure { err ->
                     _toastMessage.value = err.localizedMessage ?: "تعذر حفظ رابط التحميل"
                 }
+        }
+    }
+
+    fun openReportedVideoPreview(videoId: String) {
+        val cleanId = videoId.trim()
+        if (cleanId.isEmpty()) return
+        val cached = adminVideos.value.firstOrNull { it.id == cleanId }
+            ?: (feedVideos.value as? UiState.Success)?.data?.firstOrNull { it.id == cleanId }
+        if (cached != null) {
+            _inspectingReportedVideo.value = cached
+            return
+        }
+        viewModelScope.launch {
+            _isLoadingReportedVideo.value = true
+            videoRepo.fetchVideoByIdAnyStatus(cleanId)
+                .onSuccess { video ->
+                    if (video != null) {
+                        _inspectingReportedVideo.value = video
+                    } else {
+                        _toastMessage.value = appContext?.getString(R.string.report_video_not_found)
+                            ?: "Reported video no longer exists."
+                    }
+                }
+                .onFailure { err ->
+                    _toastMessage.value = err.localizedMessage ?: "Unable to load reported video"
+                }
+            _isLoadingReportedVideo.value = false
+        }
+    }
+
+    fun closeReportedVideoPreview() {
+        _inspectingReportedVideo.value = null
+    }
+
+    fun observeSupportMessages(ticketId: String): Flow<List<SupportMessage>> =
+        supportRepo?.observeTicketMessages(ticketId) ?: flowOf(emptyList())
+
+    fun clearSupportAiError() {
+        _supportAiError.value = null
+    }
+
+    fun createSupportTicket(
+        subject: String,
+        message: String,
+        onCreated: (String) -> Unit
+    ) {
+        val repo = supportRepo ?: return
+        viewModelScope.launch {
+            _isSupportBusy.value = true
+            _supportAiError.value = null
+            val settings = adminSettings.value
+            repo.createTicketAndReply(
+                senderProfile = currentUserProfile.value,
+                subject = subject,
+                initialMessage = message,
+                aiAutoReplyEnabled = settings.supportAiAutoReplyEnabled,
+                welcomeContext = settings.supportWelcomeMessage
+            ).onSuccess { outcome ->
+                if (!outcome.aiError.isNullOrBlank()) {
+                    _supportAiError.value = outcome.aiError
+                }
+                onCreated(outcome.ticketId)
+            }.onFailure { err ->
+                _supportAiError.value = err.localizedMessage
+                _toastMessage.value = err.localizedMessage ?: "Unable to send inquiry"
+            }
+            _isSupportBusy.value = false
+        }
+    }
+
+    fun sendSupportMessage(ticketId: String, message: String) {
+        val repo = supportRepo ?: return
+        viewModelScope.launch {
+            _isSupportBusy.value = true
+            _supportAiError.value = null
+            val settings = adminSettings.value
+            repo.sendUserMessageAndMaybeAiReply(
+                ticketId = ticketId,
+                senderProfile = currentUserProfile.value,
+                text = message,
+                aiAutoReplyEnabled = settings.supportAiAutoReplyEnabled,
+                welcomeContext = settings.supportWelcomeMessage
+            ).onSuccess { outcome ->
+                if (!outcome.aiError.isNullOrBlank()) {
+                    _supportAiError.value = outcome.aiError
+                }
+            }.onFailure { err ->
+                _supportAiError.value = err.localizedMessage
+                _toastMessage.value = err.localizedMessage ?: "Unable to send message"
+            }
+            _isSupportBusy.value = false
+        }
+    }
+
+    fun moderatorJoinAndReplySupport(ticketId: String, replyText: String) {
+        val repo = supportRepo ?: return
+        viewModelScope.launch {
+            _isSupportBusy.value = true
+            repo.moderatorJoinAndReply(
+                ticketId = ticketId,
+                moderatorProfile = currentUserProfile.value,
+                replyText = replyText
+            ).onSuccess {
+                _toastMessage.value = appContext?.getString(R.string.support_mod_joined_toast)
+                    ?: "تم الانضمام للتذكرة والرد كمُشرف وإيقاف الرد التلقائي"
+            }.onFailure { err ->
+                _toastMessage.value = err.localizedMessage ?: "تعذر إرسال رد المشرف"
+            }
+            _isSupportBusy.value = false
+        }
+    }
+
+    fun resolveSupportTicket(ticketId: String) {
+        val repo = supportRepo ?: return
+        viewModelScope.launch {
+            repo.resolveTicket(ticketId)
+                .onSuccess {
+                    _toastMessage.value = appContext?.getString(R.string.support_resolved_toast)
+                        ?: "تم إغلاق التذكرة"
+                }
+                .onFailure { err ->
+                    _toastMessage.value = err.localizedMessage
+                }
+        }
+    }
+
+    fun adminSaveSupportSettings(
+        supportEnabled: Boolean,
+        aiAutoReplyEnabled: Boolean,
+        welcomeMessage: String
+    ) {
+        viewModelScope.launch {
+            walletAdminRepo.saveSupportSettings(
+                supportEnabled = supportEnabled,
+                supportAiAutoReplyEnabled = aiAutoReplyEnabled,
+                supportWelcomeMessage = welcomeMessage
+            ).onSuccess {
+                _toastMessage.value = appContext?.getString(R.string.support_settings_saved_toast)
+                    ?: "تم حفظ إعدادات الدعم الفني والذكاء الاصطناعي"
+            }.onFailure { err ->
+                _toastMessage.value = err.localizedMessage
+            }
+        }
+    }
+
+    fun adminSaveAdSettings(
+        adsEnabled: Boolean,
+        interstitialAdPricePoints: Long,
+        bannerAdPricePoints: Long
+    ) {
+        viewModelScope.launch {
+            walletAdminRepo.saveAdSettings(
+                adsEnabled = adsEnabled,
+                interstitialAdPricePoints = interstitialAdPricePoints,
+                bannerAdPricePoints = bannerAdPricePoints
+            ).onSuccess {
+                _toastMessage.value = appContext?.getString(R.string.ad_settings_saved_toast)
+                    ?: "تم حفظ أسعار وإعدادات الإعلانات"
+            }.onFailure { err ->
+                _toastMessage.value = err.localizedMessage
+            }
+        }
+    }
+
+    fun clearAdUploadState() {
+        _adUploadState.value = null
+    }
+
+    fun publishUserAd(
+        context: Context,
+        title: String,
+        details: String,
+        adType: String,
+        mediaType: String,
+        videoUri: Uri?,
+        templateId: String,
+        ctaUrl: String,
+        onSuccess: () -> Unit,
+        onInsufficientBalance: () -> Unit
+    ) {
+        viewModelScope.launch {
+            val settings = adminSettings.value
+            val safeCost = if (adType == "interstitial") {
+                settings.interstitialAdPricePoints.coerceIn(1L, 100_000L)
+            } else {
+                settings.bannerAdPricePoints.coerceIn(1L, 100_000L)
+            }
+            val currentPoints = (wallet.value?.points ?: 0L).coerceAtLeast(0L)
+            if (currentPoints < safeCost) {
+                _toastMessage.value = appContext?.getString(
+                    R.string.ad_insufficient_balance_toast,
+                    safeCost.toInt(),
+                    currentPoints.toInt()
+                ) ?: "رصيد المحفظة لا يكفي، سيتم تحويلك لشحن المحفظة"
+                onInsufficientBalance()
+                return@launch
+            }
+
+            _isPublishingAd.value = true
+            try {
+                var resolvedMediaUrl = if (mediaType == "template_image") "template://$templateId" else ""
+                if (mediaType == "video") {
+                    val uri = videoUri ?: run {
+                        _toastMessage.value = appContext?.getString(R.string.ad_pick_video_error)
+                            ?: "اختر فيديو للإعلان أولاً"
+                        _isPublishingAd.value = false
+                        return@launch
+                    }
+                    var uploadedUrl = ""
+                    storageRepo.uploadVideoWithThumbnail(
+                        context = context,
+                        userId = currentUserId,
+                        videoUri = uri
+                    ).collect { status ->
+                        _adUploadState.value = status
+                        when (status) {
+                            is UploadStatus.Completed -> uploadedUrl = status.downloadUrl
+                            is UploadStatus.Failed -> _toastMessage.value = status.message
+                            else -> Unit
+                        }
+                    }
+                    if (uploadedUrl.isBlank()) {
+                        _isPublishingAd.value = false
+                        return@launch
+                    }
+                    resolvedMediaUrl = uploadedUrl
+                }
+
+                val username = currentUserProfile.value?.username.orEmpty()
+                walletAdminRepo.createAdCampaignWithWalletDebit(
+                    username = username,
+                    title = title,
+                    details = details,
+                    mediaType = mediaType,
+                    mediaUrl = resolvedMediaUrl,
+                    templateId = templateId,
+                    adType = adType,
+                    ctaUrl = ctaUrl,
+                    pointsCost = safeCost,
+                    pointValueUsd = settings.pointValueUsd
+                ).onSuccess {
+                    _adUploadState.value = null
+                    _toastMessage.value = appContext?.getString(R.string.ad_published_toast, safeCost.toInt())
+                        ?: "تم خصم $safeCost نقطة ونشر إعلانك بنجاح!"
+                    refreshAccountingSync()
+                    onSuccess()
+                }.onFailure { err ->
+                    if (err is InsufficientWalletBalanceException) {
+                        _toastMessage.value = appContext?.getString(
+                            R.string.ad_insufficient_balance_toast,
+                            err.requiredPoints.toInt(),
+                            err.availablePoints.toInt()
+                        ) ?: "رصيد المحفظة غير كافٍ"
+                        onInsufficientBalance()
+                    } else {
+                        _toastMessage.value = err.localizedMessage ?: "تعذر نشر الإعلان"
+                    }
+                }
+            } finally {
+                _isPublishingAd.value = false
+            }
+        }
+    }
+
+    fun toggleMyAdStatus(ad: AdCampaign) {
+        if (ad.status == "rejected") return
+        val next = if (ad.status == "active") "paused" else "active"
+        viewModelScope.launch {
+            walletAdminRepo.updateAdStatus(ad.id, next)
+                .onFailure { _toastMessage.value = it.localizedMessage }
+        }
+    }
+
+    fun adminUpdateAdStatus(adId: String, nextStatus: String) {
+        viewModelScope.launch {
+            walletAdminRepo.updateAdStatus(adId, nextStatus)
+                .onSuccess {
+                    _toastMessage.value = appContext?.getString(R.string.ad_status_updated_toast)
+                        ?: "تم تحديث حالة الإعلان"
+                }
+                .onFailure { _toastMessage.value = it.localizedMessage }
+        }
+    }
+
+    fun recordAdImpression(adId: String) {
+        if (adId.isBlank() || !recordedAdImpressions.add(adId)) return
+        viewModelScope.launch {
+            walletAdminRepo.recordAdMetric(adId, isClick = false)
+        }
+    }
+
+    fun recordAdClick(adId: String) {
+        if (adId.isBlank()) return
+        viewModelScope.launch {
+            walletAdminRepo.recordAdMetric(adId, isClick = true)
         }
     }
 

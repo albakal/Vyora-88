@@ -33,6 +33,7 @@ import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.LiveTv
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Payment
+import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Security
@@ -130,6 +131,8 @@ fun AdminDashboardScreen(
     val r2Quota by viewModel.r2QuotaSummary.collectAsStateWithLifecycle()
     val r2UsageError by viewModel.r2UsageError.collectAsStateWithLifecycle()
     val isLoadingR2 by viewModel.isLoadingR2Usage.collectAsStateWithLifecycle()
+    val inspectingReportedVideo by viewModel.inspectingReportedVideo.collectAsStateWithLifecycle()
+    val isLoadingReportedVideo by viewModel.isLoadingReportedVideo.collectAsStateWithLifecycle()
 
     var selectedTab by remember { mutableIntStateOf(0) }
     var userSearch by remember { mutableStateOf("") }
@@ -177,13 +180,21 @@ fun AdminDashboardScreen(
             val settingsLabel = vString(R.string.admin_settings_tab)
             val earnLabel = vString(R.string.admin_earn_tab)
             val trendsLabel = vString(R.string.admin_gifts_trends_tab)
+            val supportLabel = vString(R.string.admin_support_tab)
+            val adsLabel = vString(R.string.admin_ads_tab)
 
-            val tabItems = remember(adminAccess, overviewLabel, usersLabel, reportsLabel, financeLabel, settingsLabel, earnLabel, trendsLabel) {
+            val tabItems = remember(adminAccess, overviewLabel, usersLabel, reportsLabel, financeLabel, settingsLabel, earnLabel, trendsLabel, supportLabel, adsLabel) {
                 buildList {
                     add("overview" to overviewLabel)
                     if (adminAccess.canAccess(ModeratorSpecialty.USERS)) add("users" to usersLabel)
                     if (adminAccess.canAccess(ModeratorSpecialty.REPORTS)) add("reports" to reportsLabel)
                     if (adminAccess.canAccess(ModeratorSpecialty.FINANCE)) add("finance" to financeLabel)
+                    if (adminAccess.canAccess(ModeratorSpecialty.REPORTS) || adminAccess.canAccess(ModeratorSpecialty.USERS) || adminAccess.isSuperAdmin) {
+                        add("support" to supportLabel)
+                    }
+                    if (adminAccess.canAccess(ModeratorSpecialty.FINANCE) || adminAccess.canAccess(ModeratorSpecialty.SETTINGS) || adminAccess.isSuperAdmin) {
+                        add("ads" to adsLabel)
+                    }
                     if (adminAccess.canAccess(ModeratorSpecialty.SETTINGS) || adminAccess.isSuperAdmin) add("settings" to settingsLabel)
                     if (adminAccess.canAccess(ModeratorSpecialty.EARN)) add("earn" to earnLabel)
                     if (adminAccess.canAccess(ModeratorSpecialty.TRENDS_GIFTS)) add("trends" to trendsLabel)
@@ -641,8 +652,19 @@ fun AdminDashboardScreen(
                                             Text(rep.details, style = MaterialTheme.typography.bodyMedium)
                                         }
                                         Text("Target ID: ${rep.targetId}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                            if (rep.targetType == "video") {
+                                        if (isLoadingReportedVideo) {
+                                            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                                        }
+                                        if (rep.targetType == "video") {
+                                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                OutlinedButton(
+                                                    onClick = { viewModel.openReportedVideoPreview(rep.targetId) },
+                                                    modifier = Modifier.testTag("watch_reported_video_${rep.id}")
+                                                ) {
+                                                    Icon(Icons.Filled.PlayCircle, contentDescription = null, tint = NeonCyan, modifier = Modifier.size(18.dp))
+                                                    Spacer(modifier = Modifier.width(6.dp))
+                                                    Text(vString(R.string.admin_watch_reported_video_btn))
+                                                }
                                                 Button(
                                                     onClick = {
                                                         viewModel.adminRemoveVideo(rep.targetId)
@@ -655,6 +677,8 @@ fun AdminDashboardScreen(
                                                     Text(vString(R.string.remove_content))
                                                 }
                                             }
+                                        }
+                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                             OutlinedButton(onClick = { viewModel.adminResolveReport(rep.id, "reviewed") }) {
                                                 Text(vString(R.string.approve))
                                             }
@@ -1694,6 +1718,14 @@ fun AdminDashboardScreen(
                     }
                 }
 
+                "support" -> {
+                    AdminSupportSection(viewModel = viewModel, settings = settings)
+                }
+
+                "ads" -> {
+                    AdminAdsSection(viewModel = viewModel, settings = settings)
+                }
+
                 "earn" -> {
                     AdminEarnSection(viewModel = viewModel)
                 }
@@ -1709,6 +1741,14 @@ fun AdminDashboardScreen(
                 }
             }
         }
+    }
+
+    inspectingReportedVideo?.let { reportedVideo ->
+        ReportedVideoPreviewDialog(
+            video = reportedVideo,
+            onRemoveVideo = { viewModel.adminRemoveVideo(it) },
+            onClose = { viewModel.closeReportedVideoPreview() }
+        )
     }
 
     grantTargetUser?.let { target ->

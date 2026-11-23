@@ -1199,5 +1199,211 @@ test("Users can update own interests list while blue verification badge is stric
   );
 });
 
+test("Support tickets enforce ownership, AI-to-human handoff, and moderator reply roles", async () => {
+  const superAdmin = dbFor(testEnv.authenticatedContext("admin_1", { email: ADMIN_EMAIL, email_verified: true }));
+  const alice = dbFor(testEnv.authenticatedContext(ALICE_UID, { email: "alice@example.com", email_verified: true }));
+  const bob = dbFor(testEnv.authenticatedContext(BOB_UID, { email: "bob@example.com", email_verified: true }));
+
+  await assertSucceeds(
+    superAdmin.collection("admins").doc(BOB_UID).set({
+      userId: BOB_UID,
+      email: "bob@example.com",
+      role: "moderator",
+      permissions: ["reports"],
+      assignedBy: "admin_1",
+      createdAt: pastTimestamp(),
+      updatedAt: pastTimestamp(),
+    })
+  );
+
+  await assertSucceeds(
+    alice.collection("support_tickets").doc("ticket_1").set({
+      userId: ALICE_UID,
+      username: "alice",
+      displayName: "Alice",
+      subject: "Wallet top-up question",
+      status: "open",
+      handledByHuman: false,
+      assignedModeratorId: "",
+      assignedModeratorName: "",
+      lastMessage: "How long does top-up take?",
+      lastSenderRole: "user",
+      createdAt: pastTimestamp(),
+      updatedAt: pastTimestamp(),
+    })
+  );
+
+  await assertSucceeds(
+    alice.collection("support_tickets").doc("ticket_1").collection("messages").doc("m1").set({
+      ticketId: "ticket_1",
+      senderId: ALICE_UID,
+      senderName: "Alice",
+      senderRole: "user",
+      text: "How long does top-up take?",
+      createdAt: pastTimestamp(),
+    })
+  );
+  await assertSucceeds(
+    alice.collection("support_tickets").doc("ticket_1").collection("messages").doc("m2").set({
+      ticketId: "ticket_1",
+      senderId: ALICE_UID,
+      senderName: "VYORA AI",
+      senderRole: "ai",
+      text: "Top-ups are usually approved shortly after review.",
+      createdAt: pastTimestamp(),
+    })
+  );
+
+  await assertFails(
+    alice.collection("support_tickets").doc("ticket_1").collection("messages").doc("m_spoof").set({
+      ticketId: "ticket_1",
+      senderId: ALICE_UID,
+      senderName: "Fake Mod",
+      senderRole: "moderator",
+      text: "Approved",
+      createdAt: pastTimestamp(),
+    })
+  );
+
+  await assertSucceeds(
+    bob.collection("support_tickets").doc("ticket_1").update({
+      status: "human_active",
+      handledByHuman: true,
+      assignedModeratorId: BOB_UID,
+      assignedModeratorName: "Mod Bob",
+      lastMessage: "Hi Alice, checking your top-up now.",
+      lastSenderRole: "moderator",
+      updatedAt: pastTimestamp(),
+    })
+  );
+  await assertSucceeds(
+    bob.collection("support_tickets").doc("ticket_1").collection("messages").doc("m3").set({
+      ticketId: "ticket_1",
+      senderId: BOB_UID,
+      senderName: "Mod Bob",
+      senderRole: "moderator",
+      text: "Hi Alice, checking your top-up now.",
+      createdAt: pastTimestamp(),
+    })
+  );
+
+  await assertFails(
+    alice.collection("support_tickets").doc("ticket_1").collection("messages").doc("m4_ai").set({
+      ticketId: "ticket_1",
+      senderId: ALICE_UID,
+      senderName: "VYORA AI",
+      senderRole: "ai",
+      text: "AI trying to override human",
+      createdAt: pastTimestamp(),
+    })
+  );
+});
+
+test("Ad campaigns require atomic wallet deduction with non-negative balance", async () => {
+  const superAdmin = dbFor(testEnv.authenticatedContext("admin_1", { email: ADMIN_EMAIL, email_verified: true }));
+  const alice = dbFor(testEnv.authenticatedContext(ALICE_UID, { email: "alice@example.com", email_verified: true }));
+  const bob = dbFor(testEnv.authenticatedContext(BOB_UID, { email: "bob@example.com", email_verified: true }));
+
+  await assertSucceeds(
+    superAdmin.collection("wallets").doc(ALICE_UID).set({
+      userId: ALICE_UID,
+      points: 200,
+      balanceUsd: 2.0,
+      totalEarnedUsd: 2.0,
+      updatedAt: pastTimestamp(),
+    })
+  );
+
+  await assertFails(
+    alice.collection("ad_campaigns").doc("ad_free").set({
+      userId: ALICE_UID,
+      username: "alice",
+      title: "Free Ad Attempt",
+      details: "Trying to skip payment",
+      mediaType: "template_image",
+      mediaUrl: "template://neon_sale",
+      templateId: "neon_sale",
+      adType: "banner",
+      ctaUrl: "",
+      pointsCost: 50,
+      amountUsd: 0.5,
+      status: "active",
+      impressionsCount: 0,
+      clicksCount: 0,
+      createdAt: pastTimestamp(),
+      updatedAt: pastTimestamp(),
+    })
+  );
+
+  const batch = alice.batch();
+  batch.update(alice.collection("wallets").doc(ALICE_UID), {
+    points: 100,
+    balanceUsd: 1.0,
+    updatedAt: pastTimestamp(),
+  });
+  batch.set(alice.collection("ad_campaigns").doc("ad_1"), {
+    userId: ALICE_UID,
+    username: "alice",
+    title: "Summer Creator Drops",
+    details: "50% off merch today",
+    mediaType: "template_image",
+    mediaUrl: "template://neon_sale",
+    templateId: "neon_sale",
+    adType: "interstitial",
+    ctaUrl: "https://vyora.example/promo",
+    pointsCost: 100,
+    amountUsd: 1.0,
+    status: "active",
+    impressionsCount: 0,
+    clicksCount: 0,
+    createdAt: pastTimestamp(),
+    updatedAt: pastTimestamp(),
+  });
+  batch.set(alice.collection("wallets").doc(ALICE_UID).collection("transactions").doc("tx_ad_1"), {
+    userId: ALICE_UID,
+    type: "ad_spend",
+    pointsDelta: -100,
+    amountDelta: -1.0,
+    description: "Ad campaign: Summer Creator Drops",
+    status: "completed",
+    createdAt: pastTimestamp(),
+  });
+  await assertSucceeds(batch.commit());
+
+  await assertSucceeds(bob.collection("ad_campaigns").doc("ad_1").get());
+  await assertSucceeds(
+    bob.collection("ad_campaigns").doc("ad_1").update({
+      impressionsCount: 1,
+      updatedAt: pastTimestamp(),
+    })
+  );
+
+  const overBudgetBatch = alice.batch();
+  overBudgetBatch.update(alice.collection("wallets").doc(ALICE_UID), {
+    points: -50,
+    balanceUsd: 0.0,
+    updatedAt: pastTimestamp(),
+  });
+  overBudgetBatch.set(alice.collection("ad_campaigns").doc("ad_over"), {
+    userId: ALICE_UID,
+    username: "alice",
+    title: "Too Expensive",
+    details: "Over budget ad",
+    mediaType: "template_image",
+    mediaUrl: "template://gold_luxury",
+    templateId: "gold_luxury",
+    adType: "interstitial",
+    ctaUrl: "",
+    pointsCost: 150,
+    amountUsd: 1.5,
+    status: "active",
+    impressionsCount: 0,
+    clicksCount: 0,
+    createdAt: pastTimestamp(),
+    updatedAt: pastTimestamp(),
+  });
+  await assertFails(overBudgetBatch.commit());
+});
+
 
 

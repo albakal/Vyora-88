@@ -65,6 +65,7 @@ import com.example.data.model.VideoPost
 import com.example.media.formatCompactCount
 import com.example.ui.UiState
 import com.example.ui.VyoraAppViewModel
+import com.example.ui.components.AdBannerCard
 import com.example.ui.components.InterestsPickerBottomSheet
 import com.example.ui.components.VerifiedBlueBadge
 import com.example.ui.components.VyoraAvatar
@@ -88,10 +89,17 @@ fun DiscoverSearchScreen(
     val trendingSongs by viewModel.trendingSongs.collectAsStateWithLifecycle()
     val cloudAudioTracks by viewModel.cloudAudioTracks.collectAsStateWithLifecycle()
     val profile by viewModel.currentUserProfile.collectAsStateWithLifecycle()
+    val activeAds by viewModel.activeAds.collectAsStateWithLifecycle()
+    val adminSettings by viewModel.adminSettings.collectAsStateWithLifecycle()
 
     var query by remember { mutableStateOf("") }
     var selectedFilter by remember { mutableStateOf(0) } // 0 = Most Viewed, 1 = Newest, 2 = Interests
     var showInterestsSheet by remember { mutableStateOf(false) }
+
+    val bannerAd = remember(activeAds, adminSettings.adsEnabled) {
+        if (!adminSettings.adsEnabled) null
+        else activeAds.firstOrNull { it.adType == "banner" && it.status == "active" }
+    }
 
     val allVideos = (feedState as? UiState.Success)?.data ?: emptyList()
     val userInterests = profile?.interests ?: emptyList()
@@ -138,6 +146,22 @@ fun DiscoverSearchScreen(
                     }
                 }
             )
+        },
+        bottomBar = {
+            if (bannerAd != null) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .navigationBarsPadding()
+                        .padding(horizontal = 12.dp, vertical = 8.dp)
+                ) {
+                    AdBannerCard(
+                        ad = bannerAd,
+                        onImpression = { viewModel.recordAdImpression(it) },
+                        onClick = { viewModel.recordAdClick(it.id) }
+                    )
+                }
+            }
         }
     ) { padding ->
         LazyColumn(

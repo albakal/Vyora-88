@@ -2,6 +2,7 @@ package com.example.data.repository
 
 import android.content.Context
 import com.example.R
+import com.example.data.model.AdCampaign
 import com.example.data.model.AdminAccessState
 import com.example.data.model.AdminRole
 import com.example.data.model.AdminSettings
@@ -31,6 +32,11 @@ import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.tasks.await
 import java.util.UUID
+
+class InsufficientWalletBalanceException(
+    val requiredPoints: Long,
+    val availablePoints: Long
+) : IllegalStateException("Insufficient wallet balance: need $requiredPoints pts, have $availablePoints pts")
 
 class WalletAdminRepository(
     private val db: FirebaseFirestore,
@@ -345,6 +351,12 @@ class WalletAdminRepository(
         "instaPayHandle" to settings.instaPayHandle.trim().take(120),
         "instaPayPaymentLink" to settings.instaPayPaymentLink.trim().take(500),
         "autoPaymentGatewayUrl" to settings.autoPaymentGatewayUrl.trim().take(500),
+        "supportEnabled" to settings.supportEnabled,
+        "supportAiAutoReplyEnabled" to settings.supportAiAutoReplyEnabled,
+        "supportWelcomeMessage" to settings.supportWelcomeMessage.trim().take(400),
+        "adsEnabled" to settings.adsEnabled,
+        "interstitialAdPricePoints" to settings.interstitialAdPricePoints.coerceIn(1L, 100_000L),
+        "bannerAdPricePoints" to settings.bannerAdPricePoints.coerceIn(1L, 100_000L),
         "updatedBy" to adminUid,
         "updatedAt" to FieldValue.serverTimestamp()
     )
@@ -842,5 +854,237 @@ class WalletAdminRepository(
     }.onFailure { err ->
         if (err is CancellationException) throw err
         FirestoreErrorHandler.handleFirestoreError(err as Exception, OperationType.DELETE, "admins/$targetUid", auth)
+    }
+
+    suspend fun saveSupportSettings(
+        supportEnabled: Boolean,
+        supportAiAutoReplyEnabled: Boolean,
+        supportWelcomeMessage: String
+    ): Result<Unit> = runCatching {
+        val adminUid = requireUid()
+        val current = getCurrentGlobalSettings()
+        val updated = current.copy(
+            supportEnabled = supportEnabled,
+            supportAiAutoReplyEnabled = supportAiAutoReplyEnabled,
+            supportWelcomeMessage = supportWelcomeMessage.trim().take(400)
+        )
+        db.collection("admin_settings").document("global")
+            .set(buildSettingsMap(updated, adminUid)).await()
+        Unit
+    }.onFailure { err ->
+        if (err is CancellationException) throw err
+        FirestoreErrorHandler.handleFirestoreError(err as Exception, OperationType.WRITE, "admin_settings/global", auth)
+    }
+
+    suspend fun saveAdSettings(
+        adsEnabled: Boolean,
+        interstitialAdPricePoints: Long,
+        bannerAdPricePoints: Long
+    ): Result<Unit> = runCatching {
+        val adminUid = requireUid()
+        val current = getCurrentGlobalSettings()
+        val updated = current.copy(
+            adsEnabled = adsEnabled,
+            interstitialAdPricePoints = interstitialAdPricePoints.coerceIn(1L, 100_000L),
+            bannerAdPricePoints = bannerAdPricePoints.coerceIn(1L, 100_000L)
+        )
+        db.collection("admin_settings").document("global")
+            .set(buildSettingsMap(updated, adminUid)).await()
+        Unit
+    }.onFailure { err ->
+        if (err is CancellationException) throw err
+        FirestoreErrorHandler.handleFirestoreError(err as Exception, OperationType.WRITE, "admin_settings/global", auth)
+    }
+
+    fun observeActiveAds(): Flow<List<AdCampaign>> =
+        db.collection("ad_campaigns")
+            .whereEqualTo("status", "active")
+            .limit(40)
+            .snapshots()
+            .map { snap ->
+                snap.documents.mapNotNull { doc ->
+                    doc.toObject(AdCampaign::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                }.sortedByDescending { it.createdAt ?: Timestamp(0, 0) }
+            }
+            .catch { err ->
+                if (err is CancellationException) throw err
+                FirestoreErrorHandler.handleFirestoreError(err as Exception, OperationType.LIST, "ad_campaigns", auth)
+                emit(emptyList())
+            }
+
+    fun observeMyAds(userId: String): Flow<List<AdCampaign>> =
+        db.collection("ad_campaigns")
+            .whereEqualTo("userId", userId)
+            .snapshots()
+            .map { snap ->
+                snap.documents.mapNotNull { doc ->
+                    doc.toObject(AdCampaign::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                }.sortedByDescending { it.createdAt ?: Timestamp(0, 0) }
+            }
+            .catch { err ->
+                if (err is CancellationException) throw err
+                FirestoreErrorHandler.handleFirestoreError(err as Exception, OperationType.LIST, "ad_campaigns", auth)
+                emit(emptyList())
+            }
+
+    fun observeAllAdsAdmin(): Flow<List<AdCampaign>> =
+        db.collection("ad_campaigns")
+            .limit(100)
+            .snapshots()
+            .map { snap ->
+                snap.documents.mapNotNull { doc ->
+                    doc.toObject(AdCampaign::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                }.sortedByDescending { it.createdAt ?: Timestamp(0, 0) }
+            }
+            .catch { err ->
+                if (err is CancellationException) throw err
+                FirestoreErrorHandler.handleFirestoreError(err as Exception, OperationType.LIST, "ad_campaigns", auth)
+                emit(emptyList())
+            }
+
+    suspend fun createAdCampaignWithWalletDebit(
+        username: String,
+        title: String,
+        details: String,
+        mediaType: String,
+        mediaUrl: String,
+        templateId: String,
+        adType: String,
+        ctaUrl: String,
+        pointsCost: Long,
+        pointValueUsd: Double
+    ): Result<String> = runCatching {
+        val uid = requireUid()
+        val cleanTitle = title.trim().take(120)
+        val cleanDetails = details.trim().take(500)
+        val cleanCta = ctaUrl.trim().take(500)
+        val safeMediaType = if (mediaType == "video") "video" else "template_image"
+        val safeAdType = if (adType == "interstitial") "interstitial" else "banner"
+        val safeCost = pointsCost.coerceIn(1L, 100_000L)
+
+        require(cleanTitle.isNotEmpty() && cleanDetails.isNotEmpty()) {
+            "Ad title and details are required"
+        }
+        require(cleanCta.isEmpty() || cleanCta.startsWith("https://")) {
+            "Destination link must start with https://"
+        }
+        if (safeMediaType == "video") {
+            require(mediaUrl.trim().startsWith("https://")) {
+                "Ad video URL is missing"
+            }
+        }
+
+        val amountUsd = Math.round(safeCost * pointValueUsd.coerceIn(0.0001, 1.0) * 10000.0) / 10000.0
+        val adId = "ad_" + UUID.randomUUID().toString().replace("-", "").take(20)
+        val adRef = db.collection("ad_campaigns").document(adId)
+        val walletRef = db.collection("wallets").document(uid)
+        val txRef = walletRef.collection("transactions").document("tx_$adId")
+
+        db.runTransaction { tx ->
+            val walletSnap = tx.get(walletRef)
+            val currentPoints = if (walletSnap.exists()) {
+                (walletSnap.getLong("points") ?: 0L).coerceAtLeast(0L)
+            } else 0L
+
+            if (!walletSnap.exists() || currentPoints < safeCost) {
+                throw InsufficientWalletBalanceException(
+                    requiredPoints = safeCost,
+                    availablePoints = currentPoints
+                )
+            }
+
+            val curBalanceUsd = (walletSnap.getDouble("balanceUsd") ?: 0.0).coerceAtLeast(0.0)
+            val nextPoints = currentPoints - safeCost
+            val nextUsd = (Math.round((curBalanceUsd - amountUsd).coerceAtLeast(0.0) * 10000.0) / 10000.0)
+                .coerceAtMost(curBalanceUsd)
+
+            tx.update(
+                walletRef,
+                mapOf(
+                    "points" to nextPoints,
+                    "balanceUsd" to nextUsd,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            )
+            tx.set(
+                adRef,
+                mapOf(
+                    "userId" to uid,
+                    "username" to username.ifBlank { "creator_${uid.take(6)}" }.take(50),
+                    "title" to cleanTitle,
+                    "details" to cleanDetails,
+                    "mediaType" to safeMediaType,
+                    "mediaUrl" to mediaUrl.trim().take(2000),
+                    "templateId" to templateId.trim().take(80),
+                    "adType" to safeAdType,
+                    "ctaUrl" to cleanCta,
+                    "pointsCost" to safeCost,
+                    "amountUsd" to amountUsd,
+                    "status" to "active",
+                    "impressionsCount" to 0L,
+                    "clicksCount" to 0L,
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            )
+            tx.set(
+                txRef,
+                mapOf(
+                    "userId" to uid,
+                    "type" to "ad_spend",
+                    "pointsDelta" to -safeCost,
+                    "amountDelta" to -amountUsd,
+                    "description" to "إعلان ممول (${if (safeAdType == "interstitial") "بيني" else "ثابت"}): $cleanTitle".take(300),
+                    "status" to "completed",
+                    "createdAt" to FieldValue.serverTimestamp()
+                )
+            )
+        }.await()
+
+        adId
+    }.onFailure { err ->
+        if (err is CancellationException) throw err
+        if (err !is InsufficientWalletBalanceException) {
+            FirestoreErrorHandler.handleFirestoreError(err as Exception, OperationType.WRITE, "ad_campaigns", auth)
+        }
+    }
+
+    suspend fun updateAdStatus(adId: String, nextStatus: String): Result<Unit> = runCatching {
+        requireUid()
+        val safeStatus = if (nextStatus in listOf("active", "paused", "rejected")) nextStatus else "paused"
+        db.collection("ad_campaigns").document(adId)
+            .update(
+                mapOf(
+                    "status" to safeStatus,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            )
+            .await()
+        Unit
+    }.onFailure { err ->
+        if (err is CancellationException) throw err
+        FirestoreErrorHandler.handleFirestoreError(err as Exception, OperationType.UPDATE, "ad_campaigns/$adId", auth)
+    }
+
+    suspend fun recordAdMetric(adId: String, isClick: Boolean): Result<Unit> = runCatching {
+        requireUid()
+        val adRef = db.collection("ad_campaigns").document(adId)
+        val fieldName = if (isClick) "clicksCount" else "impressionsCount"
+        db.runTransaction { tx ->
+            val snap = tx.get(adRef)
+            if (snap.exists() && snap.getString("status") == "active") {
+                val cur = (snap.getLong(fieldName) ?: 0L).coerceAtLeast(0L)
+                tx.update(
+                    adRef,
+                    mapOf(
+                        fieldName to (cur + 1L),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            }
+        }.await()
+        Unit
+    }.onFailure { err ->
+        if (err is CancellationException) throw err
     }
 }
