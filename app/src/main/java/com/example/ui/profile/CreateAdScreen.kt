@@ -10,12 +10,15 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -25,12 +28,14 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.Campaign
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.VideoLibrary
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -63,10 +68,12 @@ import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import coil.compose.AsyncImage
 import com.example.R
 import com.example.data.model.AdCampaign
 import com.example.data.model.AdTemplateCatalog
@@ -81,7 +88,7 @@ import com.example.ui.theme.NeonCyan
 import com.example.ui.theme.PulseMagenta
 import com.example.ui.theme.vString
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun CreateAdScreen(
     viewModel: VyoraAppViewModel,
@@ -96,27 +103,52 @@ fun CreateAdScreen(
     val isPublishing by viewModel.isPublishingAd.collectAsStateWithLifecycle()
     val uploadState by viewModel.adUploadState.collectAsStateWithLifecycle()
 
-    var mediaType by remember { mutableStateOf("template_image") } // "template_image" | "video"
+    var mediaType by remember { mutableStateOf("template_image") } // "template_image" | "image" | "video"
     var selectedTemplateId by remember { mutableStateOf(AdTemplateCatalog.templates.first().id) }
+    var selectedImageUri by remember { mutableStateOf<Uri?>(null) }
     var selectedVideoUri by remember { mutableStateOf<Uri?>(null) }
     var title by remember { mutableStateOf("") }
     var details by remember { mutableStateOf("") }
     var ctaUrl by remember { mutableStateOf("") }
     var adType by remember { mutableStateOf("banner") } // "banner" | "interstitial"
+    var budgetMode by remember { mutableStateOf("fixed_duration") } // "fixed_duration" | "until_balance_depleted"
+    var durationDaysText by remember { mutableStateOf("1") }
+    var budgetPointsText by remember { mutableStateOf("100") }
+
+    var editingAd by remember { mutableStateOf<AdCampaign?>(null) }
+    var refillingAd by remember { mutableStateOf<AdCampaign?>(null) }
+    var deletingAd by remember { mutableStateOf<AdCampaign?>(null) }
+
+    val imagePicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) selectedImageUri = uri
+    }
 
     val videoPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri ->
-        if (uri != null) {
-            selectedVideoUri = uri
-        }
+        if (uri != null) selectedVideoUri = uri
     }
 
-    val requiredPoints = if (adType == "interstitial") {
+    val baseDailyPrice = if (adType == "interstitial") {
         adminSettings.interstitialAdPricePoints.coerceIn(1L, 100_000L)
     } else {
         adminSettings.bannerAdPricePoints.coerceIn(1L, 100_000L)
     }
+    val cpi = if (adType == "interstitial") {
+        adminSettings.interstitialImpressionCostPoints.coerceIn(1L, 1000L)
+    } else {
+        adminSettings.bannerImpressionCostPoints.coerceIn(1L, 1000L)
+    }
+    val safeDays = (durationDaysText.toLongOrNull() ?: 1L).coerceIn(1L, 365L)
+    val safeBudgetPoints = (budgetPointsText.toLongOrNull() ?: cpi).coerceIn(cpi, 1_000_000L)
+    val requiredPoints = if (budgetMode == "until_balance_depleted") {
+        safeBudgetPoints
+    } else {
+        (baseDailyPrice * safeDays).coerceIn(1L, 1_000_000L)
+    }
+
     val currentPoints = (wallet?.points ?: 0L).coerceAtLeast(0L)
     val currentUsd = wallet?.balanceUsd ?: 0.0
     val hasEnoughBalance = currentPoints >= requiredPoints
@@ -195,13 +227,23 @@ fun CreateAdScreen(
                             fontWeight = FontWeight.Bold
                         )
 
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
                             FilterChip(
                                 selected = mediaType == "template_image",
                                 onClick = { mediaType = "template_image" },
                                 leadingIcon = { Icon(Icons.Filled.Image, contentDescription = null, modifier = Modifier.size(18.dp)) },
                                 label = { Text(vString(R.string.ad_source_template)) },
                                 modifier = Modifier.testTag("ad_source_template_chip")
+                            )
+                            FilterChip(
+                                selected = mediaType == "image",
+                                onClick = { mediaType = "image" },
+                                leadingIcon = { Icon(Icons.Filled.PhotoLibrary, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                                label = { Text(vString(R.string.ad_source_image)) },
+                                modifier = Modifier.testTag("ad_source_image_chip")
                             )
                             FilterChip(
                                 selected = mediaType == "video",
@@ -212,79 +254,118 @@ fun CreateAdScreen(
                             )
                         }
 
-                        if (mediaType == "template_image") {
-                            LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                items(AdTemplateCatalog.templates, key = { it.id }) { tpl ->
-                                    val isSelected = selectedTemplateId == tpl.id
-                                    Column(
-                                        modifier = Modifier
-                                            .width(156.dp)
-                                            .clip(RoundedCornerShape(12.dp))
-                                            .border(
-                                                width = if (isSelected) 2.5.dp else 1.dp,
-                                                color = if (isSelected) NeonCyan else MaterialTheme.colorScheme.outline.copy(alpha = 0.35f),
-                                                shape = RoundedCornerShape(12.dp)
-                                            )
-                                            .clickable { selectedTemplateId = tpl.id }
-                                            .testTag("ad_template_card_${tpl.id}")
-                                    ) {
-                                        Box(
+                        when (mediaType) {
+                            "template_image" -> {
+                                LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    items(AdTemplateCatalog.templates, key = { it.id }) { tpl ->
+                                        val isSelected = selectedTemplateId == tpl.id
+                                        Column(
                                             modifier = Modifier
-                                                .fillMaxWidth()
-                                                .height(86.dp)
-                                        ) {
-                                            Image(
-                                                painter = painterResource(id = tpl.drawableResId),
-                                                contentDescription = tpl.localizedTitle(isArabic),
-                                                contentScale = ContentScale.Crop,
-                                                modifier = Modifier.fillMaxSize()
-                                            )
-                                            if (isSelected) {
-                                                Icon(
-                                                    imageVector = Icons.Filled.CheckCircle,
-                                                    contentDescription = null,
-                                                    tint = NeonCyan,
-                                                    modifier = Modifier
-                                                        .align(Alignment.TopEnd)
-                                                        .padding(6.dp)
-                                                        .size(22.dp)
+                                                .width(156.dp)
+                                                .clip(RoundedCornerShape(12.dp))
+                                                .border(
+                                                    width = if (isSelected) 2.5.dp else 1.dp,
+                                                    color = if (isSelected) NeonCyan else MaterialTheme.colorScheme.outline.copy(alpha = 0.35f),
+                                                    shape = RoundedCornerShape(12.dp)
                                                 )
+                                                .clickable { selectedTemplateId = tpl.id }
+                                                .testTag("ad_template_card_${tpl.id}")
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .height(86.dp)
+                                            ) {
+                                                Image(
+                                                    painter = painterResource(id = tpl.drawableResId),
+                                                    contentDescription = tpl.localizedTitle(isArabic),
+                                                    contentScale = ContentScale.Crop,
+                                                    modifier = Modifier.fillMaxSize()
+                                                )
+                                                if (isSelected) {
+                                                    Icon(
+                                                        imageVector = Icons.Filled.CheckCircle,
+                                                        contentDescription = null,
+                                                        tint = NeonCyan,
+                                                        modifier = Modifier
+                                                            .align(Alignment.TopEnd)
+                                                            .padding(6.dp)
+                                                            .size(22.dp)
+                                                    )
+                                                }
                                             }
+                                            Text(
+                                                text = tpl.localizedTitle(isArabic),
+                                                style = MaterialTheme.typography.labelMedium,
+                                                fontWeight = FontWeight.SemiBold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.padding(8.dp)
+                                            )
                                         }
-                                        Text(
-                                            text = tpl.localizedTitle(isArabic),
-                                            style = MaterialTheme.typography.labelMedium,
-                                            fontWeight = FontWeight.SemiBold,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.padding(8.dp)
-                                        )
                                     }
                                 }
                             }
-                        } else {
-                            OutlinedButton(
-                                onClick = {
-                                    videoPicker.launch(
-                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)
+                            "image" -> {
+                                if (selectedImageUri != null) {
+                                    AsyncImage(
+                                        model = selectedImageUri,
+                                        contentDescription = vString(R.string.ad_image_selected_label),
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(140.dp)
+                                            .clip(RoundedCornerShape(12.dp))
                                     )
-                                },
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(48.dp)
-                                    .testTag("ad_pick_video_btn")
-                            ) {
-                                Icon(Icons.Filled.VideoLibrary, contentDescription = null)
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text(vString(R.string.ad_pick_video_btn))
+                                }
+                                OutlinedButton(
+                                    onClick = {
+                                        imagePicker.launch(
+                                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                        )
+                                    },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(48.dp)
+                                        .testTag("ad_pick_image_btn")
+                                ) {
+                                    Icon(Icons.Filled.PhotoLibrary, contentDescription = null)
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(vString(R.string.ad_pick_image_btn))
+                                }
+                                if (selectedImageUri != null) {
+                                    Text(
+                                        text = vString(R.string.ad_image_selected_label),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = EmeraldLive,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
                             }
-                            if (selectedVideoUri != null) {
-                                Text(
-                                    text = vString(R.string.ad_video_selected_label),
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = EmeraldLive,
-                                    fontWeight = FontWeight.SemiBold
-                                )
+                            "video" -> {
+                                OutlinedButton(
+                                    onClick = {
+                                        videoPicker.launch(
+                                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)
+                                        )
+                                    },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(48.dp)
+                                        .testTag("ad_pick_video_btn")
+                                ) {
+                                    Icon(Icons.Filled.VideoLibrary, contentDescription = null)
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(vString(R.string.ad_pick_video_btn))
+                                }
+                                if (selectedVideoUri != null) {
+                                    Text(
+                                        text = vString(R.string.ad_video_selected_label),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = EmeraldLive,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
                             }
                         }
 
@@ -330,21 +411,110 @@ fun CreateAdScreen(
                                 selected = adType == "banner",
                                 onClick = { adType = "banner" },
                                 label = {
-                                    Text("${vString(R.string.ad_type_banner)} • ${adminSettings.bannerAdPricePoints} pts")
+                                    Text("${vString(R.string.ad_type_banner)} • ${adminSettings.bannerAdPricePoints} pts/d")
                                 },
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
                                     .testTag("ad_type_banner_chip")
                             )
                             FilterChip(
                                 selected = adType == "interstitial",
                                 onClick = { adType = "interstitial" },
                                 label = {
-                                    Text("${vString(R.string.ad_type_interstitial)} • ${adminSettings.interstitialAdPricePoints} pts")
+                                    Text("${vString(R.string.ad_type_interstitial)} • ${adminSettings.interstitialAdPricePoints} pts/d")
                                 },
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
                                     .testTag("ad_type_interstitial_chip")
+                            )
+                        }
+
+                        Text(
+                            text = vString(R.string.ad_budget_mode_label),
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            FilterChip(
+                                selected = budgetMode == "fixed_duration",
+                                onClick = { budgetMode = "fixed_duration" },
+                                label = { Text(vString(R.string.ad_mode_fixed_duration)) },
+                                modifier = Modifier.testTag("ad_mode_fixed_chip")
+                            )
+                            FilterChip(
+                                selected = budgetMode == "until_balance_depleted",
+                                onClick = { budgetMode = "until_balance_depleted" },
+                                label = { Text(vString(R.string.ad_mode_until_depleted)) },
+                                modifier = Modifier.testTag("ad_mode_depleted_chip")
+                            )
+                        }
+
+                        if (budgetMode == "fixed_duration") {
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                listOf(1L, 3L, 7L, 14L, 30L).forEach { days ->
+                                    FilterChip(
+                                        selected = durationDaysText == days.toString(),
+                                        onClick = { durationDaysText = days.toString() },
+                                        label = { Text("${days}d") },
+                                        modifier = Modifier.testTag("ad_duration_${days}d_chip")
+                                    )
+                                }
+                            }
+                            OutlinedTextField(
+                                value = durationDaysText,
+                                onValueChange = { durationDaysText = it.filter { ch -> ch.isDigit() } },
+                                label = { Text(vString(R.string.ad_duration_days_label)) },
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                singleLine = true,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("ad_duration_days_input")
+                            )
+                        } else {
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                listOf(50L, 100L, 250L, 500L).forEach { preset ->
+                                    FilterChip(
+                                        selected = budgetPointsText == preset.toString(),
+                                        onClick = { budgetPointsText = preset.toString() },
+                                        label = { Text("$preset pts") }
+                                    )
+                                }
+                                if (currentPoints >= cpi) {
+                                    FilterChip(
+                                        selected = budgetPointsText == currentPoints.toString(),
+                                        onClick = { budgetPointsText = currentPoints.toString() },
+                                        label = { Text(vString(R.string.ad_use_full_wallet_btn, currentPoints.toInt())) },
+                                        modifier = Modifier.testTag("ad_use_full_wallet_chip")
+                                    )
+                                }
+                            }
+                            OutlinedTextField(
+                                value = budgetPointsText,
+                                onValueChange = { budgetPointsText = it.filter { ch -> ch.isDigit() } },
+                                label = { Text(vString(R.string.ad_budget_points_label)) },
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                singleLine = true,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("ad_budget_points_input")
+                            )
+                            val estViews = (safeBudgetPoints / cpi).coerceAtLeast(1L)
+                            Text(
+                                text = vString(R.string.ad_per_view_cost_info, cpi.toInt(), estViews.toInt()),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = NeonCyan
                             )
                         }
 
@@ -370,8 +540,12 @@ fun CreateAdScreen(
                             LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                         }
 
-                        val canSubmitFields = title.isNotBlank() && details.isNotBlank() &&
-                            (mediaType == "template_image" || selectedVideoUri != null)
+                        val hasValidMedia = when (mediaType) {
+                            "image" -> selectedImageUri != null
+                            "video" -> selectedVideoUri != null
+                            else -> true
+                        }
+                        val canSubmitFields = title.isNotBlank() && details.isNotBlank() && hasValidMedia
 
                         Button(
                             onClick = {
@@ -385,13 +559,18 @@ fun CreateAdScreen(
                                         adType = adType,
                                         mediaType = mediaType,
                                         videoUri = selectedVideoUri,
+                                        imageUri = selectedImageUri,
                                         templateId = if (mediaType == "template_image") selectedTemplateId else "",
                                         ctaUrl = ctaUrl.trim(),
+                                        budgetMode = budgetMode,
+                                        durationDays = safeDays,
+                                        allocatedBudgetPoints = safeBudgetPoints,
                                         onSuccess = {
                                             title = ""
                                             details = ""
                                             ctaUrl = ""
                                             selectedVideoUri = null
+                                            selectedImageUri = null
                                         },
                                         onInsufficientBalance = onNavigateToWalletTopUp
                                     )
@@ -420,7 +599,7 @@ fun CreateAdScreen(
                 }
             }
 
-            if (title.isNotBlank() || details.isNotBlank()) {
+            if (title.isNotBlank() || details.isNotBlank() || selectedImageUri != null) {
                 item {
                     AdBannerCard(
                         ad = AdCampaign(
@@ -429,6 +608,7 @@ fun CreateAdScreen(
                             title = title.ifBlank { vString(R.string.ad_title_label) },
                             details = details.ifBlank { vString(R.string.ad_details_label) },
                             mediaType = mediaType,
+                            mediaUrl = if (mediaType == "image") selectedImageUri?.toString().orEmpty() else "",
                             templateId = if (mediaType == "template_image") selectedTemplateId else "",
                             adType = adType,
                             ctaUrl = ctaUrl.trim()
@@ -448,64 +628,76 @@ fun CreateAdScreen(
             }
 
             items(myAds, key = { it.id }) { ad ->
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = MaterialTheme.colorScheme.surface,
-                    tonalElevation = 2.dp,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(
-                        modifier = Modifier.padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = ad.title,
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.Bold,
-                                modifier = Modifier.weight(1f)
-                            )
-                            Text(
-                                text = "${ad.adType.uppercase()} • ${ad.status.uppercase()}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = if (ad.status == "active") EmeraldLive else AmberGold,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
-                        Text(
-                            text = ad.details,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = vString(R.string.ad_stats_line, ad.impressionsCount.toInt(), ad.clicksCount.toInt()),
-                                style = MaterialTheme.typography.labelMedium,
-                                color = NeonCyan
-                            )
-                            if (ad.status != "rejected") {
-                                OutlinedButton(
-                                    onClick = { viewModel.toggleMyAdStatus(ad) },
-                                    modifier = Modifier.testTag("toggle_my_ad_${ad.id}")
-                                ) {
-                                    Text(
-                                        if (ad.status == "active") vString(R.string.ad_pause_btn)
-                                        else vString(R.string.ad_resume_btn)
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
+                MyAdCampaignCard(
+                    ad = ad,
+                    onToggleStatus = { viewModel.toggleMyAdStatus(ad) },
+                    onEdit = { editingAd = ad },
+                    onTopUpBudget = { refillingAd = ad },
+                    onDelete = { deletingAd = ad }
+                )
             }
         }
+    }
+
+    editingAd?.let { adToEdit ->
+        UserEditAdDialog(
+            ad = adToEdit,
+            isPublishing = isPublishing,
+            uploadState = uploadState,
+            onDismiss = { editingAd = null },
+            onSave = { nextTitle, nextDetails, nextType, nextMediaType, nextVideoUri, nextImageUri, existingUrl, tplId, nextCta, nextMode, nextDays, nextStatus ->
+                viewModel.editUserAd(
+                    context = context,
+                    ad = adToEdit,
+                    title = nextTitle,
+                    details = nextDetails,
+                    adType = nextType,
+                    mediaType = nextMediaType,
+                    videoUri = nextVideoUri,
+                    imageUri = nextImageUri,
+                    existingMediaUrl = existingUrl,
+                    templateId = tplId,
+                    ctaUrl = nextCta,
+                    budgetMode = nextMode,
+                    durationDays = nextDays,
+                    status = nextStatus,
+                    onSuccess = { editingAd = null }
+                )
+            }
+        )
+    }
+
+    refillingAd?.let { adToRefill ->
+        UserTopUpAdBudgetDialog(
+            ad = adToRefill,
+            walletPoints = currentPoints,
+            onDismiss = { refillingAd = null },
+            onConfirm = { addPts ->
+                viewModel.topUpUserAdBudget(
+                    ad = adToRefill,
+                    additionalPoints = addPts,
+                    onSuccess = { refillingAd = null },
+                    onInsufficientBalance = {
+                        refillingAd = null
+                        onNavigateToWalletTopUp()
+                    }
+                )
+            },
+            onGoChargeWallet = {
+                refillingAd = null
+                onNavigateToWalletTopUp()
+            }
+        )
+    }
+
+    deletingAd?.let { adToDelete ->
+        DeleteAdConfirmDialog(
+            adTitle = adToDelete.title,
+            onDismiss = { deletingAd = null },
+            onConfirm = {
+                viewModel.deleteAdCampaign(adToDelete.id)
+                deletingAd = null
+            }
+        )
     }
 }

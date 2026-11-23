@@ -196,7 +196,7 @@ class VyoraAppViewModel(
     private val _isPublishingAd = MutableStateFlow(false)
     val isPublishingAd: StateFlow<Boolean> = _isPublishingAd.asStateFlow()
 
-    private val recordedAdImpressions = HashSet<String>()
+    private val recordedAdImpressionsAtMs = HashMap<String, Long>()
 
     private var cachedDeviceIntegrity: DeviceIntegrityInfo? = null
     private var heartbeatJob: Job? = null
@@ -2035,13 +2035,19 @@ class VyoraAppViewModel(
     fun adminSaveAdSettings(
         adsEnabled: Boolean,
         interstitialAdPricePoints: Long,
-        bannerAdPricePoints: Long
+        bannerAdPricePoints: Long,
+        bannerImpressionCostPoints: Long,
+        interstitialImpressionCostPoints: Long,
+        interstitialCooldownSec: Long
     ) {
         viewModelScope.launch {
             walletAdminRepo.saveAdSettings(
                 adsEnabled = adsEnabled,
                 interstitialAdPricePoints = interstitialAdPricePoints,
-                bannerAdPricePoints = bannerAdPricePoints
+                bannerAdPricePoints = bannerAdPricePoints,
+                bannerImpressionCostPoints = bannerImpressionCostPoints,
+                interstitialImpressionCostPoints = interstitialImpressionCostPoints,
+                interstitialCooldownSec = interstitialCooldownSec
             ).onSuccess {
                 _toastMessage.value = appContext?.getString(R.string.ad_settings_saved_toast)
                     ?: "تم حفظ أسعار وإعدادات الإعلانات"
@@ -2055,6 +2061,62 @@ class VyoraAppViewModel(
         _adUploadState.value = null
     }
 
+    private suspend fun resolveAdMediaUrlForSave(
+        context: Context,
+        mediaType: String,
+        videoUri: Uri?,
+        imageUri: Uri?,
+        existingMediaUrl: String,
+        templateId: String
+    ): String? {
+        return when (mediaType) {
+            "video" -> {
+                if (videoUri != null) {
+                    var uploadedUrl = ""
+                    storageRepo.uploadVideoWithThumbnail(
+                        context = context,
+                        userId = currentUserId,
+                        videoUri = videoUri
+                    ).collect { status ->
+                        _adUploadState.value = status
+                        when (status) {
+                            is UploadStatus.Completed -> uploadedUrl = status.downloadUrl
+                            is UploadStatus.Failed -> _toastMessage.value = status.message
+                            else -> Unit
+                        }
+                    }
+                    uploadedUrl.takeIf { it.isNotBlank() }
+                } else {
+                    existingMediaUrl.takeIf { it.startsWith("https://") }
+                        ?: run {
+                            _toastMessage.value = appContext?.getString(R.string.ad_pick_video_error)
+                                ?: "يرجى اختيار فيديو للإعلان أولاً."
+                            null
+                        }
+                }
+            }
+            "image" -> {
+                if (imageUri != null) {
+                    storageRepo.uploadImage(
+                        userId = currentUserId,
+                        folder = "ads",
+                        uri = imageUri
+                    ).onFailure { err ->
+                        _toastMessage.value = err.localizedMessage ?: "تعذر رفع صورة الإعلان"
+                    }.getOrNull()?.takeIf { it.startsWith("https://") }
+                } else {
+                    existingMediaUrl.takeIf { it.startsWith("https://") }
+                        ?: run {
+                            _toastMessage.value = appContext?.getString(R.string.ad_pick_image_error)
+                                ?: "يرجى اختيار صورة للإعلان أولاً."
+                            null
+                        }
+                }
+            }
+            else -> "template://$templateId"
+        }
+    }
+
     fun publishUserAd(
         context: Context,
         title: String,
@@ -2062,17 +2124,33 @@ class VyoraAppViewModel(
         adType: String,
         mediaType: String,
         videoUri: Uri?,
+        imageUri: Uri?,
         templateId: String,
         ctaUrl: String,
+        budgetMode: String,
+        durationDays: Long,
+        allocatedBudgetPoints: Long,
         onSuccess: () -> Unit,
         onInsufficientBalance: () -> Unit
     ) {
         viewModelScope.launch {
             val settings = adminSettings.value
-            val safeCost = if (adType == "interstitial") {
+            val basePrice = if (adType == "interstitial") {
                 settings.interstitialAdPricePoints.coerceIn(1L, 100_000L)
             } else {
                 settings.bannerAdPricePoints.coerceIn(1L, 100_000L)
+            }
+            val cpi = if (adType == "interstitial") {
+                settings.interstitialImpressionCostPoints.coerceIn(1L, 1000L)
+            } else {
+                settings.bannerImpressionCostPoints.coerceIn(1L, 1000L)
+            }
+            val safeBudgetMode = if (budgetMode == "until_balance_depleted") "until_balance_depleted" else "fixed_duration"
+            val safeDays = durationDays.coerceIn(1L, 365L)
+            val safeCost = if (safeBudgetMode == "until_balance_depleted") {
+                allocatedBudgetPoints.coerceIn(cpi, 1_000_000L)
+            } else {
+                (basePrice * safeDays).coerceIn(1L, 1_000_000L)
             }
             val currentPoints = (wallet.value?.points ?: 0L).coerceAtLeast(0L)
             if (currentPoints < safeCost) {
@@ -2087,33 +2165,14 @@ class VyoraAppViewModel(
 
             _isPublishingAd.value = true
             try {
-                var resolvedMediaUrl = if (mediaType == "template_image") "template://$templateId" else ""
-                if (mediaType == "video") {
-                    val uri = videoUri ?: run {
-                        _toastMessage.value = appContext?.getString(R.string.ad_pick_video_error)
-                            ?: "اختر فيديو للإعلان أولاً"
-                        _isPublishingAd.value = false
-                        return@launch
-                    }
-                    var uploadedUrl = ""
-                    storageRepo.uploadVideoWithThumbnail(
-                        context = context,
-                        userId = currentUserId,
-                        videoUri = uri
-                    ).collect { status ->
-                        _adUploadState.value = status
-                        when (status) {
-                            is UploadStatus.Completed -> uploadedUrl = status.downloadUrl
-                            is UploadStatus.Failed -> _toastMessage.value = status.message
-                            else -> Unit
-                        }
-                    }
-                    if (uploadedUrl.isBlank()) {
-                        _isPublishingAd.value = false
-                        return@launch
-                    }
-                    resolvedMediaUrl = uploadedUrl
-                }
+                val resolvedMediaUrl = resolveAdMediaUrlForSave(
+                    context = context,
+                    mediaType = mediaType,
+                    videoUri = videoUri,
+                    imageUri = imageUri,
+                    existingMediaUrl = "",
+                    templateId = templateId
+                ) ?: return@launch
 
                 val username = currentUserProfile.value?.username.orEmpty()
                 walletAdminRepo.createAdCampaignWithWalletDebit(
@@ -2125,6 +2184,9 @@ class VyoraAppViewModel(
                     templateId = templateId,
                     adType = adType,
                     ctaUrl = ctaUrl,
+                    budgetMode = safeBudgetMode,
+                    durationDays = safeDays,
+                    costPerImpression = cpi,
                     pointsCost = safeCost,
                     pointValueUsd = settings.pointValueUsd
                 ).onSuccess {
@@ -2144,6 +2206,247 @@ class VyoraAppViewModel(
                     } else {
                         _toastMessage.value = err.localizedMessage ?: "تعذر نشر الإعلان"
                     }
+                }
+            } finally {
+                _isPublishingAd.value = false
+            }
+        }
+    }
+
+    fun editUserAd(
+        context: Context,
+        ad: AdCampaign,
+        title: String,
+        details: String,
+        adType: String,
+        mediaType: String,
+        videoUri: Uri?,
+        imageUri: Uri?,
+        existingMediaUrl: String,
+        templateId: String,
+        ctaUrl: String,
+        budgetMode: String,
+        durationDays: Long,
+        status: String,
+        onSuccess: () -> Unit
+    ) {
+        if (ad.status == "rejected") return
+        viewModelScope.launch {
+            _isPublishingAd.value = true
+            try {
+                val resolvedMediaUrl = resolveAdMediaUrlForSave(
+                    context = context,
+                    mediaType = mediaType,
+                    videoUri = videoUri,
+                    imageUri = imageUri,
+                    existingMediaUrl = existingMediaUrl,
+                    templateId = templateId
+                ) ?: return@launch
+
+                val safeDays = if (budgetMode == "fixed_duration") durationDays.coerceIn(1L, 365L) else 0L
+                val updatedExpiresAt = if (budgetMode == "fixed_duration") {
+                    if (ad.budgetMode != "fixed_duration" || safeDays != ad.durationDays || ad.expiresAtMs <= 0L) {
+                        System.currentTimeMillis() + safeDays * 86_400_000L
+                    } else {
+                        ad.expiresAtMs
+                    }
+                } else 0L
+
+                walletAdminRepo.updateUserAdCampaign(
+                    adId = ad.id,
+                    title = title,
+                    details = details,
+                    mediaType = mediaType,
+                    mediaUrl = resolvedMediaUrl,
+                    templateId = templateId,
+                    adType = adType,
+                    ctaUrl = ctaUrl,
+                    budgetMode = budgetMode,
+                    durationDays = safeDays,
+                    expiresAtMs = updatedExpiresAt,
+                    status = status
+                ).onSuccess {
+                    _adUploadState.value = null
+                    _toastMessage.value = appContext?.getString(R.string.ad_updated_toast)
+                        ?: "تم تعديل الإعلان بنجاح"
+                    onSuccess()
+                }.onFailure { err ->
+                    _toastMessage.value = err.localizedMessage ?: "تعذر تعديل الإعلان"
+                }
+            } finally {
+                _isPublishingAd.value = false
+            }
+        }
+    }
+
+    fun topUpUserAdBudget(
+        ad: AdCampaign,
+        additionalPoints: Long,
+        onSuccess: () -> Unit = {},
+        onInsufficientBalance: () -> Unit
+    ) {
+        viewModelScope.launch {
+            val safeAdd = additionalPoints.coerceIn(1L, 500_000L)
+            val currentPoints = (wallet.value?.points ?: 0L).coerceAtLeast(0L)
+            if (currentPoints < safeAdd) {
+                _toastMessage.value = appContext?.getString(
+                    R.string.ad_insufficient_balance_toast,
+                    safeAdd.toInt(),
+                    currentPoints.toInt()
+                ) ?: "رصيد المحفظة لا يكفي"
+                onInsufficientBalance()
+                return@launch
+            }
+            walletAdminRepo.topUpAdBudgetFromWallet(
+                adId = ad.id,
+                additionalPoints = safeAdd,
+                pointValueUsd = adminSettings.value.pointValueUsd
+            ).onSuccess {
+                _toastMessage.value = appContext?.getString(R.string.ad_refilled_toast, safeAdd.toInt())
+                    ?: "تمت إضافة +$safeAdd نقطة إلى رصيد الإعلان!"
+                refreshAccountingSync()
+                onSuccess()
+            }.onFailure { err ->
+                if (err is InsufficientWalletBalanceException) {
+                    onInsufficientBalance()
+                } else {
+                    _toastMessage.value = err.localizedMessage
+                }
+            }
+        }
+    }
+
+    fun deleteAdCampaign(adId: String, onSuccess: () -> Unit = {}) {
+        viewModelScope.launch {
+            walletAdminRepo.deleteAdCampaign(adId)
+                .onSuccess {
+                    _toastMessage.value = appContext?.getString(R.string.ad_deleted_toast)
+                        ?: "تم حذف الإعلان بنجاح"
+                    onSuccess()
+                }
+                .onFailure { _toastMessage.value = it.localizedMessage }
+        }
+    }
+
+    fun adminCreateAd(
+        context: Context,
+        title: String,
+        details: String,
+        adType: String,
+        mediaType: String,
+        videoUri: Uri?,
+        imageUri: Uri?,
+        templateId: String,
+        ctaUrl: String,
+        budgetMode: String,
+        durationDays: Long,
+        pointsRemaining: Long,
+        costPerImpression: Long,
+        onSuccess: () -> Unit
+    ) {
+        viewModelScope.launch {
+            _isPublishingAd.value = true
+            try {
+                val resolvedMediaUrl = resolveAdMediaUrlForSave(
+                    context = context,
+                    mediaType = mediaType,
+                    videoUri = videoUri,
+                    imageUri = imageUri,
+                    existingMediaUrl = "",
+                    templateId = templateId
+                ) ?: return@launch
+
+                val username = currentUserProfile.value?.username.orEmpty().ifBlank { "vyora_admin" }
+                walletAdminRepo.adminCreateAdCampaign(
+                    username = username,
+                    title = title,
+                    details = details,
+                    mediaType = mediaType,
+                    mediaUrl = resolvedMediaUrl,
+                    templateId = templateId,
+                    adType = adType,
+                    ctaUrl = ctaUrl,
+                    budgetMode = budgetMode,
+                    durationDays = durationDays,
+                    pointsRemaining = pointsRemaining,
+                    costPerImpression = costPerImpression,
+                    pointValueUsd = adminSettings.value.pointValueUsd
+                ).onSuccess {
+                    _adUploadState.value = null
+                    _toastMessage.value = appContext?.getString(R.string.ad_admin_created_toast)
+                        ?: "تم إنشاء وتفعيل الإعلان من الإدارة!"
+                    onSuccess()
+                }.onFailure { err ->
+                    _toastMessage.value = err.localizedMessage ?: "تعذر إنشاء الإعلان"
+                }
+            } finally {
+                _isPublishingAd.value = false
+            }
+        }
+    }
+
+    fun adminEditAdFull(
+        context: Context,
+        ad: AdCampaign,
+        title: String,
+        details: String,
+        adType: String,
+        mediaType: String,
+        videoUri: Uri?,
+        imageUri: Uri?,
+        existingMediaUrl: String,
+        templateId: String,
+        ctaUrl: String,
+        budgetMode: String,
+        durationDays: Long,
+        pointsRemaining: Long,
+        costPerImpression: Long,
+        status: String,
+        onSuccess: () -> Unit
+    ) {
+        viewModelScope.launch {
+            _isPublishingAd.value = true
+            try {
+                val resolvedMediaUrl = resolveAdMediaUrlForSave(
+                    context = context,
+                    mediaType = mediaType,
+                    videoUri = videoUri,
+                    imageUri = imageUri,
+                    existingMediaUrl = existingMediaUrl,
+                    templateId = templateId
+                ) ?: return@launch
+
+                val safeDays = if (budgetMode == "fixed_duration") durationDays.coerceIn(1L, 365L) else 0L
+                val updatedExpiresAt = if (budgetMode == "fixed_duration") {
+                    if (ad.budgetMode != "fixed_duration" || safeDays != ad.durationDays || ad.expiresAtMs <= 0L) {
+                        System.currentTimeMillis() + safeDays * 86_400_000L
+                    } else ad.expiresAtMs
+                } else 0L
+
+                walletAdminRepo.adminUpdateAdCampaignFull(
+                    adId = ad.id,
+                    title = title,
+                    details = details,
+                    mediaType = mediaType,
+                    mediaUrl = resolvedMediaUrl,
+                    templateId = templateId,
+                    adType = adType,
+                    ctaUrl = ctaUrl,
+                    budgetMode = budgetMode,
+                    durationDays = safeDays,
+                    expiresAtMs = updatedExpiresAt,
+                    pointsRemaining = pointsRemaining,
+                    costPerImpression = costPerImpression,
+                    pointsCost = maxOf(ad.pointsCost, pointsRemaining),
+                    status = status,
+                    pointValueUsd = adminSettings.value.pointValueUsd
+                ).onSuccess {
+                    _adUploadState.value = null
+                    _toastMessage.value = appContext?.getString(R.string.ad_updated_toast)
+                        ?: "تم تعديل الإعلان بنجاح"
+                    onSuccess()
+                }.onFailure { err ->
+                    _toastMessage.value = err.localizedMessage ?: "تعذر حفظ التعديلات"
                 }
             } finally {
                 _isPublishingAd.value = false
@@ -2172,7 +2475,11 @@ class VyoraAppViewModel(
     }
 
     fun recordAdImpression(adId: String) {
-        if (adId.isBlank() || !recordedAdImpressions.add(adId)) return
+        if (adId.isBlank()) return
+        val now = System.currentTimeMillis()
+        val lastAt = recordedAdImpressionsAtMs[adId] ?: 0L
+        if (now - lastAt < 15_000L) return
+        recordedAdImpressionsAtMs[adId] = now
         viewModelScope.launch {
             walletAdminRepo.recordAdMetric(adId, isClick = false)
         }

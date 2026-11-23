@@ -1405,5 +1405,108 @@ test("Ad campaigns require atomic wallet deduction with non-negative balance", a
   await assertFails(overBudgetBatch.commit());
 });
 
+test("Ad campaigns support user edit/delete, until-balance-depleted spend, uploaded images, and admin full control", async () => {
+  const superAdmin = dbFor(testEnv.authenticatedContext("admin_1", { email: ADMIN_EMAIL, email_verified: true }));
+  const alice = dbFor(testEnv.authenticatedContext(ALICE_UID, { email: "alice@example.com", email_verified: true }));
+  const bob = dbFor(testEnv.authenticatedContext(BOB_UID, { email: "bob@example.com", email_verified: true }));
+
+  await assertSucceeds(
+    superAdmin.collection("wallets").doc(ALICE_UID).set({
+      userId: ALICE_UID,
+      points: 100,
+      balanceUsd: 1.0,
+      totalEarnedUsd: 1.0,
+      updatedAt: pastTimestamp(),
+    })
+  );
+
+  // Alice creates an "until_balance_depleted" uploaded image ad with 4 pts budget and costPerImpression = 2
+  const createBatch = alice.batch();
+  createBatch.update(alice.collection("wallets").doc(ALICE_UID), {
+    points: 96,
+    balanceUsd: 0.96,
+    updatedAt: pastTimestamp(),
+  });
+  createBatch.set(alice.collection("ad_campaigns").doc("ad_dep_1"), {
+    userId: ALICE_UID,
+    username: "alice",
+    title: "Flash Product Photo",
+    details: "Uploaded photo ad",
+    mediaType: "image",
+    mediaUrl: "https://cdn.example/ad_photo.jpg",
+    templateId: "",
+    adType: "interstitial",
+    ctaUrl: "https://vyora.example/shop",
+    budgetMode: "until_balance_depleted",
+    durationDays: 0,
+    expiresAtMs: 0,
+    pointsCost: 4,
+    pointsRemaining: 4,
+    pointsSpentTotal: 0,
+    costPerImpression: 2,
+    amountUsd: 0.04,
+    status: "active",
+    impressionsCount: 0,
+    clicksCount: 0,
+    createdAt: pastTimestamp(),
+    updatedAt: pastTimestamp(),
+  });
+  await assertSucceeds(createBatch.commit());
+
+  // Owner edits title, details, and status cleanly without modifying pointsRemaining
+  await assertSucceeds(
+    alice.collection("ad_campaigns").doc("ad_dep_1").update({
+      title: "Updated Photo Ad",
+      details: "Updated offer copy",
+      status: "active",
+      updatedAt: pastTimestamp(),
+    })
+  );
+
+  // Owner CANNOT inflate pointsRemaining for free
+  await assertFails(
+    alice.collection("ad_campaigns").doc("ad_dep_1").update({
+      pointsRemaining: 9999,
+      updatedAt: pastTimestamp(),
+    })
+  );
+
+  // Bob views the ad -> deducts 2 pts leaving 2 pts remaining (still active)
+  await assertSucceeds(
+    bob.collection("ad_campaigns").doc("ad_dep_1").update({
+      impressionsCount: 1,
+      pointsRemaining: 2,
+      pointsSpentTotal: 2,
+      status: "active",
+      updatedAt: pastTimestamp(),
+    })
+  );
+
+  // Second impression -> deducts 2 pts leaving 0 pts -> status flips to "depleted"
+  await assertSucceeds(
+    bob.collection("ad_campaigns").doc("ad_dep_1").update({
+      impressionsCount: 2,
+      pointsRemaining: 0,
+      pointsSpentTotal: 4,
+      status: "depleted",
+      updatedAt: pastTimestamp(),
+    })
+  );
+
+  // Admin has full control over ads (reactivate + adjust budget/duration)
+  await assertSucceeds(
+    superAdmin.collection("ad_campaigns").doc("ad_dep_1").update({
+      pointsRemaining: 50,
+      status: "active",
+      updatedAt: pastTimestamp(),
+    })
+  );
+
+  // Non-owner Bob cannot delete Alice's ad, whereas Alice (and Admin) can
+  await assertFails(bob.collection("ad_campaigns").doc("ad_dep_1").delete());
+  await assertSucceeds(alice.collection("ad_campaigns").doc("ad_dep_1").delete());
+});
+
+
 
 

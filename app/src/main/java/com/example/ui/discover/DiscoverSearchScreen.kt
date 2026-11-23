@@ -98,7 +98,11 @@ fun DiscoverSearchScreen(
 
     val bannerAd = remember(activeAds, adminSettings.adsEnabled) {
         if (!adminSettings.adsEnabled) null
-        else activeAds.firstOrNull { it.adType == "banner" && it.status == "active" }
+        else {
+            val nowMs = System.currentTimeMillis()
+            val eligible = activeAds.filter { it.adType == "banner" && it.isEligibleToShow(nowMs) }
+            if (eligible.isNotEmpty()) eligible.random() else null
+        }
     }
 
     val allVideos = (feedState as? UiState.Success)?.data ?: emptyList()

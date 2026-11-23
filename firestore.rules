@@ -68,6 +68,29 @@ service cloud.firestore {
       );
     }
 
+    function isAdAdminDoc(adminDoc) {
+      return adminDoc.role == 'super_admin' ||
+             !('permissions' in adminDoc) ||
+             'finance' in adminDoc.permissions ||
+             'reports' in adminDoc.permissions;
+    }
+
+    function hasAdAdminPermission() {
+      return isVerifiedAdminEmail() || (
+        isSignedIn() &&
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid)) &&
+        isAdAdminDoc(get(/databases/$(database)/documents/admins/$(request.auth.uid)).data)
+      );
+    }
+
+    function isValidUntilDepletedAdSpend(oldData, newData, cpi, rem, spent) {
+      return rem >= cpi &&
+             newData.impressionsCount == oldData.impressionsCount + 1 &&
+             newData.pointsRemaining == rem - cpi &&
+             newData.pointsSpentTotal == spent + cpi &&
+             newData.status == ((newData.pointsRemaining >= cpi) ? 'active' : 'depleted');
+    }
+
     function isValidTimestamp(ts) {
       return ts is timestamp && ts <= request.time;
     }
@@ -331,6 +354,9 @@ service cloud.firestore {
              (!('adsEnabled' in data) || data.adsEnabled is bool) &&
              (!('interstitialAdPricePoints' in data) || (data.interstitialAdPricePoints is int && data.interstitialAdPricePoints >= 1 && data.interstitialAdPricePoints <= 100000)) &&
              (!('bannerAdPricePoints' in data) || (data.bannerAdPricePoints is int && data.bannerAdPricePoints >= 1 && data.bannerAdPricePoints <= 100000)) &&
+             (!('bannerImpressionCostPoints' in data) || (data.bannerImpressionCostPoints is int && data.bannerImpressionCostPoints >= 1 && data.bannerImpressionCostPoints <= 1000)) &&
+             (!('interstitialImpressionCostPoints' in data) || (data.interstitialImpressionCostPoints is int && data.interstitialImpressionCostPoints >= 1 && data.interstitialImpressionCostPoints <= 1000)) &&
+             (!('interstitialCooldownSec' in data) || (data.interstitialCooldownSec is int && data.interstitialCooldownSec >= 5 && data.interstitialCooldownSec <= 300)) &&
              (!('updatedBy' in data) || data.updatedBy == null || (data.updatedBy is string && data.updatedBy.size() <= 128));
     }
 
@@ -499,14 +525,20 @@ service cloud.firestore {
              data.username is string && data.username.size() >= 1 && data.username.size() <= 50 &&
              data.title is string && data.title.size() >= 1 && data.title.size() <= 120 &&
              data.details is string && data.details.size() >= 1 && data.details.size() <= 500 &&
-             data.mediaType is string && data.mediaType in ['video', 'template_image'] &&
+             data.mediaType is string && data.mediaType in ['video', 'template_image', 'image'] &&
              (!('mediaUrl' in data) || data.mediaUrl == null || (data.mediaUrl is string && data.mediaUrl.size() <= 2000)) &&
              (!('templateId' in data) || data.templateId == null || (data.templateId is string && data.templateId.size() <= 80)) &&
              data.adType is string && data.adType in ['interstitial', 'banner'] &&
              (!('ctaUrl' in data) || data.ctaUrl == null || (data.ctaUrl is string && data.ctaUrl.size() <= 500 && (data.ctaUrl == '' || data.ctaUrl.matches('^https://.*')))) &&
-             data.pointsCost is int && data.pointsCost >= 1 && data.pointsCost <= 100000 &&
-             (data.amountUsd is float || data.amountUsd is int) && data.amountUsd >= 0 && data.amountUsd <= 10000 &&
-             data.status is string && data.status in ['active', 'paused', 'rejected'] &&
+             (!('budgetMode' in data) || (data.budgetMode is string && data.budgetMode in ['fixed_duration', 'until_balance_depleted'])) &&
+             (!('durationDays' in data) || (data.durationDays is int && data.durationDays >= 0 && data.durationDays <= 365)) &&
+             (!('expiresAtMs' in data) || (data.expiresAtMs is int && data.expiresAtMs >= 0)) &&
+             (!('pointsRemaining' in data) || (data.pointsRemaining is int && data.pointsRemaining >= 0 && data.pointsRemaining <= 1000000)) &&
+             (!('pointsSpentTotal' in data) || (data.pointsSpentTotal is int && data.pointsSpentTotal >= 0 && data.pointsSpentTotal <= 1000000)) &&
+             (!('costPerImpression' in data) || (data.costPerImpression is int && data.costPerImpression >= 1 && data.costPerImpression <= 1000)) &&
+             data.pointsCost is int && data.pointsCost >= 0 && data.pointsCost <= 1000000 &&
+             (data.amountUsd is float || data.amountUsd is int) && data.amountUsd >= 0 && data.amountUsd <= 100000 &&
+             data.status is string && data.status in ['active', 'paused', 'depleted', 'rejected'] &&
              data.impressionsCount is int && data.impressionsCount >= 0 &&
              data.clicksCount is int && data.clicksCount >= 0 &&
              (!('updatedAt' in data) || isValidTimestamp(data.updatedAt));
@@ -1224,43 +1256,88 @@ service cloud.firestore {
       allow get, list: if isSignedIn() &&
                          (existing().status == 'active' || existing().userId == request.auth.uid || isAdmin());
       allow create: if isSignedIn() && isValidId(adId) &&
-                       incoming().userId == request.auth.uid &&
-                       incoming().status == 'active' &&
-                       incoming().impressionsCount == 0 &&
-                       incoming().clicksCount == 0 &&
                        isValidTimestamp(incoming().createdAt) &&
                        isValidTimestamp(incoming().updatedAt) &&
-                       isValidAdCampaign(incoming()) &&
-                       exists(/databases/$(database)/documents/wallets/$(request.auth.uid)) &&
-                       getAfter(/databases/$(database)/documents/wallets/$(request.auth.uid)).data.points ==
-                         get(/databases/$(database)/documents/wallets/$(request.auth.uid)).data.points - incoming().pointsCost &&
-                       getAfter(/databases/$(database)/documents/wallets/$(request.auth.uid)).data.points >= 0;
-      allow update: if isSignedIn() && isValidId(adId) &&
-                       isValidAdCampaign(incoming()) &&
-                       incoming().userId == existing().userId &&
-                       incoming().createdAt == existing().createdAt &&
-                       incoming().pointsCost == existing().pointsCost && (
-                         hasAdminPermission('finance') ||
-                         hasAdminPermission('reports') ||
+                       isValidAdCampaign(incoming()) && (
                          (
-                           existing().userId == request.auth.uid &&
-                           existing().status != 'rejected' &&
-                           incoming().status in ['active', 'paused'] &&
-                           incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+                           incoming().userId == request.auth.uid &&
+                           incoming().status == 'active' &&
+                           incoming().pointsCost >= 1 &&
+                           incoming().impressionsCount == 0 &&
+                           incoming().clicksCount == 0 &&
+                           (!('pointsSpentTotal' in incoming()) || incoming().pointsSpentTotal == 0) &&
+                           exists(/databases/$(database)/documents/wallets/$(request.auth.uid)) &&
+                           getAfter(/databases/$(database)/documents/wallets/$(request.auth.uid)).data.points ==
+                             get(/databases/$(database)/documents/wallets/$(request.auth.uid)).data.points - incoming().pointsCost &&
+                           getAfter(/databases/$(database)/documents/wallets/$(request.auth.uid)).data.points >= 0
+                         ) ||
+                         hasAdAdminPermission()
+                       );
+      allow update: if isSignedIn() && isValidId(adId) &&
+                       incoming().createdAt == existing().createdAt &&
+                       isValidAdCampaign(incoming()) && (
+                         (
+                           incoming().diff(existing()).affectedKeys().hasOnly(['clicksCount', 'updatedAt']) &&
+                           existing().status == 'active' &&
+                           incoming().clicksCount == existing().clicksCount + 1
                          ) ||
                          (
-                           existing().status == 'active' &&
                            incoming().diff(existing()).affectedKeys().hasOnly(['impressionsCount', 'updatedAt']) &&
+                           existing().status == 'active' &&
+                           existing().get('budgetMode', 'fixed_duration') == 'fixed_duration' &&
                            incoming().impressionsCount == existing().impressionsCount + 1
                          ) ||
                          (
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'impressionsCount', 'pointsRemaining', 'pointsSpentTotal', 'status', 'updatedAt'
+                           ]) &&
                            existing().status == 'active' &&
-                           incoming().diff(existing()).affectedKeys().hasOnly(['clicksCount', 'updatedAt']) &&
-                           incoming().clicksCount == existing().clicksCount + 1
-                         )
+                           existing().get('budgetMode', 'fixed_duration') == 'until_balance_depleted' &&
+                           isValidUntilDepletedAdSpend(
+                             existing(),
+                             incoming(),
+                             existing().get('costPerImpression', 1),
+                             existing().get('pointsRemaining', 0),
+                             existing().get('pointsSpentTotal', 0)
+                           )
+                         ) ||
+                         (
+                           existing().userId == request.auth.uid &&
+                           incoming().userId == existing().userId &&
+                           existing().status != 'rejected' &&
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'title', 'details', 'mediaType', 'mediaUrl', 'templateId',
+                             'adType', 'ctaUrl', 'budgetMode', 'durationDays', 'expiresAtMs',
+                             'status', 'updatedAt'
+                           ]) &&
+                           incoming().impressionsCount == existing().impressionsCount &&
+                           incoming().clicksCount == existing().clicksCount &&
+                           incoming().pointsCost == existing().pointsCost &&
+                           incoming().get('pointsRemaining', 0) == existing().get('pointsRemaining', 0) &&
+                           incoming().get('pointsSpentTotal', 0) == existing().get('pointsSpentTotal', 0) &&
+                           incoming().get('costPerImpression', 1) == existing().get('costPerImpression', 1) &&
+                           incoming().status in ['active', 'paused', 'depleted']
+                         ) ||
+                         (
+                           existing().userId == request.auth.uid &&
+                           incoming().userId == existing().userId &&
+                           existing().status != 'rejected' &&
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'pointsRemaining', 'pointsCost', 'amountUsd', 'status', 'updatedAt'
+                           ]) &&
+                           incoming().pointsRemaining > existing().get('pointsRemaining', 0) &&
+                           incoming().pointsCost == existing().pointsCost + (incoming().pointsRemaining - existing().get('pointsRemaining', 0)) &&
+                           exists(/databases/$(database)/documents/wallets/$(request.auth.uid)) &&
+                           getAfter(/databases/$(database)/documents/wallets/$(request.auth.uid)).data.points ==
+                             get(/databases/$(database)/documents/wallets/$(request.auth.uid)).data.points -
+                               (incoming().pointsRemaining - existing().get('pointsRemaining', 0)) &&
+                           getAfter(/databases/$(database)/documents/wallets/$(request.auth.uid)).data.points >= 0 &&
+                           incoming().status in ['active', 'paused']
+                         ) ||
+                         hasAdAdminPermission()
                        );
       allow delete: if isSignedIn() && isValidId(adId) &&
-                       (existing().userId == request.auth.uid || hasAdminPermission('finance') || hasAdminPermission('reports'));
+                       (existing().userId == request.auth.uid || hasAdAdminPermission());
     }
   }
 }

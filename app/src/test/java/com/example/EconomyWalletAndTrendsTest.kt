@@ -3,6 +3,7 @@ package com.example
 import android.content.Context
 import android.content.res.Configuration
 import androidx.test.core.app.ApplicationProvider
+import com.example.data.model.AdCampaign
 import com.example.data.model.AdminSettings
 import com.example.data.model.GiftSplitCalculator
 import com.example.data.model.LiveGiftCatalog
@@ -163,5 +164,48 @@ class EconomyWalletAndTrendsTest {
         assertTrue(arCtx.getString(R.string.trending_songs_title).contains("الترند"))
         assertTrue(arCtx.getString(R.string.wallet_topup_title).contains("المحفظة"))
         assertTrue(arCtx.getString(R.string.export_current_apk_btn).contains("APK"))
+
+        assertTrue(enCtx.getString(R.string.ad_source_image).isNotBlank())
+        assertTrue(enCtx.getString(R.string.ad_mode_until_depleted).isNotBlank())
+        assertTrue(enCtx.getString(R.string.ad_edit_btn).isNotBlank())
+        assertTrue(arCtx.getString(R.string.ad_source_image).contains("صورة"))
+        assertTrue(arCtx.getString(R.string.ad_mode_until_depleted).contains("الرصيد"))
+        assertTrue(arCtx.getString(R.string.ad_edit_btn).contains("تعديل"))
+    }
+
+    @Test
+    fun `ad campaign eligibility enforces active status, fixed expiration, and depleted balance`() {
+        val now = 1_700_000_000_000L
+
+        val fixedActive = AdCampaign(
+            id = "ad_fixed",
+            status = "active",
+            budgetMode = "fixed_duration",
+            durationDays = 7L,
+            expiresAtMs = now + 3_600_000L
+        )
+        assertTrue(fixedActive.isEligibleToShow(now))
+        assertTrue(!fixedActive.isExpired(now))
+
+        val fixedExpired = fixedActive.copy(expiresAtMs = now - 1_000L)
+        assertTrue(fixedExpired.isExpired(now))
+        assertTrue(!fixedExpired.isEligibleToShow(now))
+
+        val depletedEnough = AdCampaign(
+            id = "ad_bal",
+            status = "active",
+            budgetMode = "until_balance_depleted",
+            pointsRemaining = 4L,
+            costPerImpression = 2L
+        )
+        assertTrue(depletedEnough.isEligibleToShow(now))
+        assertTrue(!depletedEnough.isBalanceDepleted())
+
+        val depletedLow = depletedEnough.copy(pointsRemaining = 1L)
+        assertTrue(depletedLow.isBalanceDepleted())
+        assertTrue(!depletedLow.isEligibleToShow(now))
+
+        val paused = depletedEnough.copy(status = "paused")
+        assertTrue(!paused.isEligibleToShow(now))
     }
 }

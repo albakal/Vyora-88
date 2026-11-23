@@ -357,6 +357,9 @@ class WalletAdminRepository(
         "adsEnabled" to settings.adsEnabled,
         "interstitialAdPricePoints" to settings.interstitialAdPricePoints.coerceIn(1L, 100_000L),
         "bannerAdPricePoints" to settings.bannerAdPricePoints.coerceIn(1L, 100_000L),
+        "bannerImpressionCostPoints" to settings.bannerImpressionCostPoints.coerceIn(1L, 1000L),
+        "interstitialImpressionCostPoints" to settings.interstitialImpressionCostPoints.coerceIn(1L, 1000L),
+        "interstitialCooldownSec" to settings.interstitialCooldownSec.coerceIn(5L, 300L),
         "updatedBy" to adminUid,
         "updatedAt" to FieldValue.serverTimestamp()
     )
@@ -879,14 +882,20 @@ class WalletAdminRepository(
     suspend fun saveAdSettings(
         adsEnabled: Boolean,
         interstitialAdPricePoints: Long,
-        bannerAdPricePoints: Long
+        bannerAdPricePoints: Long,
+        bannerImpressionCostPoints: Long,
+        interstitialImpressionCostPoints: Long,
+        interstitialCooldownSec: Long
     ): Result<Unit> = runCatching {
         val adminUid = requireUid()
         val current = getCurrentGlobalSettings()
         val updated = current.copy(
             adsEnabled = adsEnabled,
             interstitialAdPricePoints = interstitialAdPricePoints.coerceIn(1L, 100_000L),
-            bannerAdPricePoints = bannerAdPricePoints.coerceIn(1L, 100_000L)
+            bannerAdPricePoints = bannerAdPricePoints.coerceIn(1L, 100_000L),
+            bannerImpressionCostPoints = bannerImpressionCostPoints.coerceIn(1L, 1000L),
+            interstitialImpressionCostPoints = interstitialImpressionCostPoints.coerceIn(1L, 1000L),
+            interstitialCooldownSec = interstitialCooldownSec.coerceIn(5L, 300L)
         )
         db.collection("admin_settings").document("global")
             .set(buildSettingsMap(updated, adminUid)).await()
@@ -951,6 +960,9 @@ class WalletAdminRepository(
         templateId: String,
         adType: String,
         ctaUrl: String,
+        budgetMode: String,
+        durationDays: Long,
+        costPerImpression: Long,
         pointsCost: Long,
         pointValueUsd: Double
     ): Result<String> = runCatching {
@@ -958,9 +970,20 @@ class WalletAdminRepository(
         val cleanTitle = title.trim().take(120)
         val cleanDetails = details.trim().take(500)
         val cleanCta = ctaUrl.trim().take(500)
-        val safeMediaType = if (mediaType == "video") "video" else "template_image"
+        val safeMediaType = when (mediaType) {
+            "video" -> "video"
+            "image" -> "image"
+            else -> "template_image"
+        }
         val safeAdType = if (adType == "interstitial") "interstitial" else "banner"
-        val safeCost = pointsCost.coerceIn(1L, 100_000L)
+        val safeBudgetMode = if (budgetMode == "until_balance_depleted") "until_balance_depleted" else "fixed_duration"
+        val safeCpi = costPerImpression.coerceIn(1L, 1000L)
+        val safeCost = pointsCost.coerceIn(1L, 1_000_000L)
+        val safeDurationDays = if (safeBudgetMode == "fixed_duration") durationDays.coerceIn(1L, 365L) else 0L
+        val expiresAtMs = if (safeBudgetMode == "fixed_duration") {
+            System.currentTimeMillis() + safeDurationDays * 86_400_000L
+        } else 0L
+        val initialRemaining = if (safeBudgetMode == "until_balance_depleted") safeCost else 0L
 
         require(cleanTitle.isNotEmpty() && cleanDetails.isNotEmpty()) {
             "Ad title and details are required"
@@ -968,9 +991,14 @@ class WalletAdminRepository(
         require(cleanCta.isEmpty() || cleanCta.startsWith("https://")) {
             "Destination link must start with https://"
         }
-        if (safeMediaType == "video") {
+        if (safeMediaType == "video" || safeMediaType == "image") {
             require(mediaUrl.trim().startsWith("https://")) {
-                "Ad video URL is missing"
+                "Ad media URL is missing"
+            }
+        }
+        if (safeBudgetMode == "until_balance_depleted") {
+            require(safeCost >= safeCpi) {
+                "Initial ad budget must cover at least 1 impression ($safeCpi pts)"
             }
         }
 
@@ -1018,6 +1046,12 @@ class WalletAdminRepository(
                     "templateId" to templateId.trim().take(80),
                     "adType" to safeAdType,
                     "ctaUrl" to cleanCta,
+                    "budgetMode" to safeBudgetMode,
+                    "durationDays" to safeDurationDays,
+                    "expiresAtMs" to expiresAtMs,
+                    "pointsRemaining" to initialRemaining,
+                    "pointsSpentTotal" to 0L,
+                    "costPerImpression" to safeCpi,
                     "pointsCost" to safeCost,
                     "amountUsd" to amountUsd,
                     "status" to "active",
@@ -1049,9 +1083,304 @@ class WalletAdminRepository(
         }
     }
 
+    suspend fun adminCreateAdCampaign(
+        username: String,
+        title: String,
+        details: String,
+        mediaType: String,
+        mediaUrl: String,
+        templateId: String,
+        adType: String,
+        ctaUrl: String,
+        budgetMode: String,
+        durationDays: Long,
+        pointsRemaining: Long,
+        costPerImpression: Long,
+        pointValueUsd: Double
+    ): Result<String> = runCatching {
+        val adminUid = requireUid()
+        val cleanTitle = title.trim().take(120)
+        val cleanDetails = details.trim().take(500)
+        val cleanCta = ctaUrl.trim().take(500)
+        val safeMediaType = when (mediaType) {
+            "video" -> "video"
+            "image" -> "image"
+            else -> "template_image"
+        }
+        val safeAdType = if (adType == "interstitial") "interstitial" else "banner"
+        val safeBudgetMode = if (budgetMode == "until_balance_depleted") "until_balance_depleted" else "fixed_duration"
+        val safeCpi = costPerImpression.coerceIn(1L, 1000L)
+        val safeDurationDays = if (safeBudgetMode == "fixed_duration") durationDays.coerceIn(1L, 365L) else 0L
+        val expiresAtMs = if (safeBudgetMode == "fixed_duration") {
+            System.currentTimeMillis() + safeDurationDays * 86_400_000L
+        } else 0L
+        val safeRemaining = if (safeBudgetMode == "until_balance_depleted") {
+            pointsRemaining.coerceIn(safeCpi, 1_000_000L)
+        } else 0L
+
+        require(cleanTitle.isNotEmpty() && cleanDetails.isNotEmpty()) {
+            "Ad title and details are required"
+        }
+        require(cleanCta.isEmpty() || cleanCta.startsWith("https://")) {
+            "Destination link must start with https://"
+        }
+        if (safeMediaType == "video" || safeMediaType == "image") {
+            require(mediaUrl.trim().startsWith("https://")) {
+                "Ad media URL is missing"
+            }
+        }
+
+        val adId = "ad_adm_" + UUID.randomUUID().toString().replace("-", "").take(16)
+        val amountUsd = Math.round(safeRemaining * pointValueUsd.coerceIn(0.0001, 1.0) * 10000.0) / 10000.0
+        db.collection("ad_campaigns").document(adId).set(
+            mapOf(
+                "userId" to adminUid,
+                "username" to username.ifBlank { "vyora_admin" }.take(50),
+                "title" to cleanTitle,
+                "details" to cleanDetails,
+                "mediaType" to safeMediaType,
+                "mediaUrl" to mediaUrl.trim().take(2000),
+                "templateId" to templateId.trim().take(80),
+                "adType" to safeAdType,
+                "ctaUrl" to cleanCta,
+                "budgetMode" to safeBudgetMode,
+                "durationDays" to safeDurationDays,
+                "expiresAtMs" to expiresAtMs,
+                "pointsRemaining" to safeRemaining,
+                "pointsSpentTotal" to 0L,
+                "costPerImpression" to safeCpi,
+                "pointsCost" to safeRemaining,
+                "amountUsd" to amountUsd,
+                "status" to "active",
+                "impressionsCount" to 0L,
+                "clicksCount" to 0L,
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+        ).await()
+        adId
+    }.onFailure { err ->
+        if (err is CancellationException) throw err
+        FirestoreErrorHandler.handleFirestoreError(err as Exception, OperationType.WRITE, "ad_campaigns", auth)
+    }
+
+    suspend fun updateUserAdCampaign(
+        adId: String,
+        title: String,
+        details: String,
+        mediaType: String,
+        mediaUrl: String,
+        templateId: String,
+        adType: String,
+        ctaUrl: String,
+        budgetMode: String,
+        durationDays: Long,
+        expiresAtMs: Long,
+        status: String
+    ): Result<Unit> = runCatching {
+        requireUid()
+        val cleanTitle = title.trim().take(120)
+        val cleanDetails = details.trim().take(500)
+        val cleanCta = ctaUrl.trim().take(500)
+        val safeMediaType = when (mediaType) {
+            "video" -> "video"
+            "image" -> "image"
+            else -> "template_image"
+        }
+        val safeAdType = if (adType == "interstitial") "interstitial" else "banner"
+        val safeBudgetMode = if (budgetMode == "until_balance_depleted") "until_balance_depleted" else "fixed_duration"
+        val safeStatus = if (status in listOf("active", "paused", "depleted")) status else "paused"
+        require(cleanTitle.isNotEmpty() && cleanDetails.isNotEmpty()) {
+            "Ad title and details are required"
+        }
+        require(cleanCta.isEmpty() || cleanCta.startsWith("https://")) {
+            "Destination link must start with https://"
+        }
+        if (safeMediaType == "video" || safeMediaType == "image") {
+            require(mediaUrl.trim().startsWith("https://")) {
+                "Ad media URL is missing"
+            }
+        }
+        db.collection("ad_campaigns").document(adId).update(
+            mapOf(
+                "title" to cleanTitle,
+                "details" to cleanDetails,
+                "mediaType" to safeMediaType,
+                "mediaUrl" to mediaUrl.trim().take(2000),
+                "templateId" to templateId.trim().take(80),
+                "adType" to safeAdType,
+                "ctaUrl" to cleanCta,
+                "budgetMode" to safeBudgetMode,
+                "durationDays" to durationDays.coerceIn(0L, 365L),
+                "expiresAtMs" to expiresAtMs.coerceAtLeast(0L),
+                "status" to safeStatus,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+        ).await()
+        Unit
+    }.onFailure { err ->
+        if (err is CancellationException) throw err
+        FirestoreErrorHandler.handleFirestoreError(err as Exception, OperationType.UPDATE, "ad_campaigns/$adId", auth)
+    }
+
+    suspend fun topUpAdBudgetFromWallet(
+        adId: String,
+        additionalPoints: Long,
+        pointValueUsd: Double
+    ): Result<Unit> = runCatching {
+        val uid = requireUid()
+        val safeAdd = additionalPoints.coerceIn(1L, 500_000L)
+        val addUsd = Math.round(safeAdd * pointValueUsd.coerceIn(0.0001, 1.0) * 10000.0) / 10000.0
+        val adRef = db.collection("ad_campaigns").document(adId)
+        val walletRef = db.collection("wallets").document(uid)
+        val txRef = walletRef.collection("transactions").document(
+            "tx_topup_${adId}_${UUID.randomUUID().toString().replace("-", "").take(8)}"
+        )
+
+        db.runTransaction { tx ->
+            val walletSnap = tx.get(walletRef)
+            val adSnap = tx.get(adRef)
+            val currentPoints = if (walletSnap.exists()) {
+                (walletSnap.getLong("points") ?: 0L).coerceAtLeast(0L)
+            } else 0L
+
+            if (!walletSnap.exists() || currentPoints < safeAdd) {
+                throw InsufficientWalletBalanceException(
+                    requiredPoints = safeAdd,
+                    availablePoints = currentPoints
+                )
+            }
+            require(adSnap.exists()) { "Ad campaign does not exist" }
+
+            val curBalanceUsd = (walletSnap.getDouble("balanceUsd") ?: 0.0).coerceAtLeast(0.0)
+            val nextPoints = currentPoints - safeAdd
+            val nextUsd = (Math.round((curBalanceUsd - addUsd).coerceAtLeast(0.0) * 10000.0) / 10000.0)
+                .coerceAtMost(curBalanceUsd)
+
+            val curRemaining = (adSnap.getLong("pointsRemaining") ?: 0L).coerceAtLeast(0L)
+            val curCost = (adSnap.getLong("pointsCost") ?: 0L).coerceAtLeast(0L)
+            val curAdUsd = (adSnap.getDouble("amountUsd") ?: 0.0).coerceAtLeast(0.0)
+            val curStatus = adSnap.getString("status") ?: "active"
+            val nextAdStatus = if (curStatus == "depleted" || curStatus == "active") "active" else "paused"
+            val adTitle = adSnap.getString("title").orEmpty()
+
+            tx.update(
+                walletRef,
+                mapOf(
+                    "points" to nextPoints,
+                    "balanceUsd" to nextUsd,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            )
+            tx.update(
+                adRef,
+                mapOf(
+                    "pointsRemaining" to (curRemaining + safeAdd),
+                    "pointsCost" to (curCost + safeAdd),
+                    "amountUsd" to (Math.round((curAdUsd + addUsd) * 10000.0) / 10000.0),
+                    "status" to nextAdStatus,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            )
+            tx.set(
+                txRef,
+                mapOf(
+                    "userId" to uid,
+                    "type" to "ad_spend",
+                    "pointsDelta" to -safeAdd,
+                    "amountDelta" to -addUsd,
+                    "description" to "تزويد رصيد إعلان: $adTitle (+$safeAdd نقطة)".take(300),
+                    "status" to "completed",
+                    "createdAt" to FieldValue.serverTimestamp()
+                )
+            )
+        }.await()
+        Unit
+    }.onFailure { err ->
+        if (err is CancellationException) throw err
+        if (err !is InsufficientWalletBalanceException) {
+            FirestoreErrorHandler.handleFirestoreError(err as Exception, OperationType.WRITE, "ad_campaigns/$adId", auth)
+        }
+    }
+
+    suspend fun adminUpdateAdCampaignFull(
+        adId: String,
+        title: String,
+        details: String,
+        mediaType: String,
+        mediaUrl: String,
+        templateId: String,
+        adType: String,
+        ctaUrl: String,
+        budgetMode: String,
+        durationDays: Long,
+        expiresAtMs: Long,
+        pointsRemaining: Long,
+        costPerImpression: Long,
+        pointsCost: Long,
+        status: String,
+        pointValueUsd: Double
+    ): Result<Unit> = runCatching {
+        requireUid()
+        val cleanTitle = title.trim().take(120)
+        val cleanDetails = details.trim().take(500)
+        val cleanCta = ctaUrl.trim().take(500)
+        val safeMediaType = when (mediaType) {
+            "video" -> "video"
+            "image" -> "image"
+            else -> "template_image"
+        }
+        val safeAdType = if (adType == "interstitial") "interstitial" else "banner"
+        val safeBudgetMode = if (budgetMode == "until_balance_depleted") "until_balance_depleted" else "fixed_duration"
+        val safeStatus = if (status in listOf("active", "paused", "depleted", "rejected")) status else "paused"
+        val safeCost = pointsCost.coerceIn(0L, 1_000_000L)
+        val amountUsd = Math.round(safeCost * pointValueUsd.coerceIn(0.0001, 1.0) * 10000.0) / 10000.0
+
+        require(cleanTitle.isNotEmpty() && cleanDetails.isNotEmpty()) {
+            "Ad title and details are required"
+        }
+        require(cleanCta.isEmpty() || cleanCta.startsWith("https://")) {
+            "Destination link must start with https://"
+        }
+
+        db.collection("ad_campaigns").document(adId).update(
+            mapOf(
+                "title" to cleanTitle,
+                "details" to cleanDetails,
+                "mediaType" to safeMediaType,
+                "mediaUrl" to mediaUrl.trim().take(2000),
+                "templateId" to templateId.trim().take(80),
+                "adType" to safeAdType,
+                "ctaUrl" to cleanCta,
+                "budgetMode" to safeBudgetMode,
+                "durationDays" to durationDays.coerceIn(0L, 365L),
+                "expiresAtMs" to expiresAtMs.coerceAtLeast(0L),
+                "pointsRemaining" to pointsRemaining.coerceIn(0L, 1_000_000L),
+                "costPerImpression" to costPerImpression.coerceIn(1L, 1000L),
+                "pointsCost" to safeCost,
+                "amountUsd" to amountUsd,
+                "status" to safeStatus,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+        ).await()
+        Unit
+    }.onFailure { err ->
+        if (err is CancellationException) throw err
+        FirestoreErrorHandler.handleFirestoreError(err as Exception, OperationType.UPDATE, "ad_campaigns/$adId", auth)
+    }
+
+    suspend fun deleteAdCampaign(adId: String): Result<Unit> = runCatching {
+        requireUid()
+        db.collection("ad_campaigns").document(adId).delete().await()
+        Unit
+    }.onFailure { err ->
+        if (err is CancellationException) throw err
+        FirestoreErrorHandler.handleFirestoreError(err as Exception, OperationType.DELETE, "ad_campaigns/$adId", auth)
+    }
+
     suspend fun updateAdStatus(adId: String, nextStatus: String): Result<Unit> = runCatching {
         requireUid()
-        val safeStatus = if (nextStatus in listOf("active", "paused", "rejected")) nextStatus else "paused"
+        val safeStatus = if (nextStatus in listOf("active", "paused", "depleted", "rejected")) nextStatus else "paused"
         db.collection("ad_campaigns").document(adId)
             .update(
                 mapOf(
@@ -1069,18 +1398,51 @@ class WalletAdminRepository(
     suspend fun recordAdMetric(adId: String, isClick: Boolean): Result<Unit> = runCatching {
         requireUid()
         val adRef = db.collection("ad_campaigns").document(adId)
-        val fieldName = if (isClick) "clicksCount" else "impressionsCount"
         db.runTransaction { tx ->
             val snap = tx.get(adRef)
-            if (snap.exists() && snap.getString("status") == "active") {
-                val cur = (snap.getLong(fieldName) ?: 0L).coerceAtLeast(0L)
+            if (!snap.exists() || snap.getString("status") != "active") return@runTransaction
+            if (isClick) {
+                val cur = (snap.getLong("clicksCount") ?: 0L).coerceAtLeast(0L)
                 tx.update(
                     adRef,
                     mapOf(
-                        fieldName to (cur + 1L),
+                        "clicksCount" to (cur + 1L),
                         "updatedAt" to FieldValue.serverTimestamp()
                     )
                 )
+            } else {
+                val mode = snap.getString("budgetMode") ?: "fixed_duration"
+                val curImp = (snap.getLong("impressionsCount") ?: 0L).coerceAtLeast(0L)
+                if (mode == "until_balance_depleted") {
+                    val cpi = (snap.getLong("costPerImpression") ?: 1L).coerceAtLeast(1L)
+                    val rem = (snap.getLong("pointsRemaining") ?: 0L).coerceAtLeast(0L)
+                    val spent = (snap.getLong("pointsSpentTotal") ?: 0L).coerceAtLeast(0L)
+                    if (rem >= cpi) {
+                        val nextRem = rem - cpi
+                        val nextStatus = if (nextRem >= cpi) "active" else "depleted"
+                        tx.update(
+                            adRef,
+                            mapOf(
+                                "impressionsCount" to (curImp + 1L),
+                                "pointsRemaining" to nextRem,
+                                "pointsSpentTotal" to (spent + cpi),
+                                "status" to nextStatus,
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        )
+                    }
+                } else {
+                    val expiresAtMs = snap.getLong("expiresAtMs") ?: 0L
+                    if (expiresAtMs <= 0L || System.currentTimeMillis() <= expiresAtMs) {
+                        tx.update(
+                            adRef,
+                            mapOf(
+                                "impressionsCount" to (curImp + 1L),
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        )
+                    }
+                }
             }
         }.await()
         Unit

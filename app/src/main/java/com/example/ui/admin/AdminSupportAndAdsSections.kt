@@ -446,12 +446,16 @@ private fun AdminSupportReplyDialog(
     )
 }
 
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 fun AdminAdsSection(
     viewModel: VyoraAppViewModel,
     settings: AdminSettings
 ) {
+    val context = androidx.compose.ui.platform.LocalContext.current
     val allAds by viewModel.adminAds.collectAsStateWithLifecycle()
+    val isPublishing by viewModel.isPublishingAd.collectAsStateWithLifecycle()
+    val uploadState by viewModel.adUploadState.collectAsStateWithLifecycle()
 
     var adsEnabled by remember(settings.adsEnabled) { mutableStateOf(settings.adsEnabled) }
     var interstitialPrice by remember(settings.interstitialAdPricePoints) {
@@ -459,6 +463,34 @@ fun AdminAdsSection(
     }
     var bannerPrice by remember(settings.bannerAdPricePoints) {
         mutableStateOf(settings.bannerAdPricePoints.toString())
+    }
+    var bannerImpCost by remember(settings.bannerImpressionCostPoints) {
+        mutableStateOf(settings.bannerImpressionCostPoints.toString())
+    }
+    var interstitialImpCost by remember(settings.interstitialImpressionCostPoints) {
+        mutableStateOf(settings.interstitialImpressionCostPoints.toString())
+    }
+    var cooldownSec by remember(settings.interstitialCooldownSec) {
+        mutableStateOf(settings.interstitialCooldownSec.toString())
+    }
+
+    var searchQuery by remember { mutableStateOf("") }
+    var statusFilter by remember { mutableStateOf("all") }
+    var showCreateDialog by remember { mutableStateOf(false) }
+    var editingAd by remember { mutableStateOf<AdCampaign?>(null) }
+    var previewingAd by remember { mutableStateOf<AdCampaign?>(null) }
+    var deletingAd by remember { mutableStateOf<AdCampaign?>(null) }
+
+    val filteredAds = remember(allAds, searchQuery, statusFilter) {
+        val q = searchQuery.trim().lowercase()
+        allAds.filter { ad ->
+            val statusMatches = statusFilter == "all" || ad.status == statusFilter
+            val queryMatches = q.isEmpty() ||
+                ad.title.lowercase().contains(q) ||
+                ad.details.lowercase().contains(q) ||
+                ad.username.lowercase().contains(q)
+            statusMatches && queryMatches
+        }
     }
 
     LazyColumn(
@@ -502,7 +534,7 @@ fun AdminAdsSection(
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedTextField(
                             value = interstitialPrice,
-                            onValueChange = { interstitialPrice = it },
+                            onValueChange = { interstitialPrice = it.filter { c -> c.isDigit() } },
                             label = { Text(vString(R.string.ad_admin_interstitial_price_label)) },
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                             singleLine = true,
@@ -512,7 +544,7 @@ fun AdminAdsSection(
                         )
                         OutlinedTextField(
                             value = bannerPrice,
-                            onValueChange = { bannerPrice = it },
+                            onValueChange = { bannerPrice = it.filter { c -> c.isDigit() } },
                             label = { Text(vString(R.string.ad_admin_banner_price_label)) },
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                             singleLine = true,
@@ -521,12 +553,47 @@ fun AdminAdsSection(
                                 .testTag("admin_banner_price_input")
                         )
                     }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(
+                            value = interstitialImpCost,
+                            onValueChange = { interstitialImpCost = it.filter { c -> c.isDigit() } },
+                            label = { Text(vString(R.string.ad_admin_per_view_interstitial_label)) },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            singleLine = true,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("admin_interstitial_cpi_input")
+                        )
+                        OutlinedTextField(
+                            value = bannerImpCost,
+                            onValueChange = { bannerImpCost = it.filter { c -> c.isDigit() } },
+                            label = { Text(vString(R.string.ad_admin_per_view_banner_label)) },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            singleLine = true,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("admin_banner_cpi_input")
+                        )
+                    }
+                    OutlinedTextField(
+                        value = cooldownSec,
+                        onValueChange = { cooldownSec = it.filter { c -> c.isDigit() } },
+                        label = { Text(vString(R.string.ad_admin_cooldown_sec_label)) },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("admin_interstitial_cooldown_input")
+                    )
                     Button(
                         onClick = {
                             viewModel.adminSaveAdSettings(
                                 adsEnabled = adsEnabled,
                                 interstitialAdPricePoints = interstitialPrice.toLongOrNull() ?: settings.interstitialAdPricePoints,
-                                bannerAdPricePoints = bannerPrice.toLongOrNull() ?: settings.bannerAdPricePoints
+                                bannerAdPricePoints = bannerPrice.toLongOrNull() ?: settings.bannerAdPricePoints,
+                                bannerImpressionCostPoints = bannerImpCost.toLongOrNull() ?: settings.bannerImpressionCostPoints,
+                                interstitialImpressionCostPoints = interstitialImpCost.toLongOrNull() ?: settings.interstitialImpressionCostPoints,
+                                interstitialCooldownSec = cooldownSec.toLongOrNull() ?: settings.interstitialCooldownSec
                             )
                         },
                         colors = ButtonDefaults.buttonColors(containerColor = AmberGold, contentColor = Color.Black),
@@ -542,19 +609,69 @@ fun AdminAdsSection(
         }
 
         item {
-            Text(
-                text = vString(R.string.ad_admin_campaigns_title, allAds.size),
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = vString(R.string.ad_admin_campaigns_title, filteredAds.size),
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.weight(1f)
+                )
+                Button(
+                    onClick = { showCreateDialog = true },
+                    colors = ButtonDefaults.buttonColors(containerColor = NeonCyan, contentColor = Color.Black),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("admin_create_ad_btn")
+                ) {
+                    Text(vString(R.string.ad_admin_create_btn), fontWeight = FontWeight.Bold)
+                }
+            }
         }
 
-        items(allAds, key = { it.id }) { ad: AdCampaign ->
+        item {
+            OutlinedTextField(
+                value = searchQuery,
+                onValueChange = { searchQuery = it },
+                placeholder = { Text(vString(R.string.ad_admin_search_hint)) },
+                singleLine = true,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("admin_ads_search_input")
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            androidx.compose.foundation.layout.FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                listOf(
+                    "all" to vString(R.string.ad_admin_status_all),
+                    "active" to vString(R.string.ad_admin_status_active),
+                    "paused" to vString(R.string.ad_admin_status_paused),
+                    "depleted" to vString(R.string.ad_admin_status_depleted),
+                    "rejected" to vString(R.string.ad_admin_status_rejected)
+                ).forEach { (key, label) ->
+                    androidx.compose.material3.FilterChip(
+                        selected = statusFilter == key,
+                        onClick = { statusFilter = key },
+                        label = { Text(label) },
+                        modifier = Modifier.testTag("admin_ads_filter_$key")
+                    )
+                }
+            }
+        }
+
+        items(filteredAds, key = { it.id }) { ad: AdCampaign ->
             Surface(
                 shape = RoundedCornerShape(14.dp),
                 color = MaterialTheme.colorScheme.surface,
                 tonalElevation = 2.dp,
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("admin_ad_card_${ad.id}")
             ) {
                 Column(
                     modifier = Modifier.padding(14.dp),
@@ -568,7 +685,7 @@ fun AdminAdsSection(
                         Column(modifier = Modifier.weight(1f)) {
                             Text(ad.title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                             Text(
-                                text = "@${ad.username} • ${ad.adType.uppercase()} • ${ad.pointsCost} pts",
+                                text = "@${ad.username} • ${ad.adType.uppercase()} • ${ad.mediaType.uppercase()}",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = NeonCyan
                             )
@@ -578,31 +695,72 @@ fun AdminAdsSection(
                             style = MaterialTheme.typography.labelSmall,
                             color = when (ad.status) {
                                 "active" -> EmeraldLive
-                                "rejected" -> CrimsonError
+                                "rejected", "depleted" -> CrimsonError
                                 else -> AmberGold
                             },
                             fontWeight = FontWeight.Bold
                         )
                     }
+                    if (ad.mediaType == "image" && ad.mediaUrl.startsWith("https://")) {
+                        coil.compose.AsyncImage(
+                            model = ad.mediaUrl,
+                            contentDescription = ad.title,
+                            contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(92.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                        )
+                    }
                     Text(ad.details, style = MaterialTheme.typography.bodyMedium)
+                    val modeSummary = if (ad.budgetMode == "until_balance_depleted") {
+                        vString(R.string.ad_remaining_balance_line, ad.pointsRemaining.toInt(), ad.pointsCost.toInt()) +
+                            " • ${ad.costPerImpression} pts/view"
+                    } else {
+                        "${vString(R.string.ad_mode_fixed_duration)} (${ad.durationDays}d) • ${ad.pointsCost} pts"
+                    }
+                    Text(modeSummary, style = MaterialTheme.typography.labelSmall, color = AmberGold)
                     Text(
                         text = vString(R.string.ad_stats_line, ad.impressionsCount.toInt(), ad.clicksCount.toInt()),
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    androidx.compose.foundation.layout.FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = { previewingAd = ad },
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("admin_preview_ad_${ad.id}")
+                        ) {
+                            Text(vString(R.string.ad_admin_preview_btn))
+                        }
+                        OutlinedButton(
+                            onClick = { editingAd = ad },
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("admin_edit_ad_${ad.id}")
+                        ) {
+                            Text(vString(R.string.ad_edit_btn))
+                        }
                         if (ad.status != "active") {
                             Button(
                                 onClick = { viewModel.adminUpdateAdStatus(ad.id, "active") },
                                 colors = ButtonDefaults.buttonColors(containerColor = EmeraldLive, contentColor = Color.Black),
-                                modifier = Modifier.testTag("admin_activate_ad_${ad.id}")
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("admin_activate_ad_${ad.id}")
                             ) {
                                 Text(vString(R.string.ad_resume_btn))
                             }
                         } else {
                             OutlinedButton(
                                 onClick = { viewModel.adminUpdateAdStatus(ad.id, "paused") },
-                                modifier = Modifier.testTag("admin_pause_ad_${ad.id}")
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("admin_pause_ad_${ad.id}")
                             ) {
                                 Text(vString(R.string.ad_pause_btn))
                             }
@@ -610,14 +768,122 @@ fun AdminAdsSection(
                         if (ad.status != "rejected") {
                             TextButton(
                                 onClick = { viewModel.adminUpdateAdStatus(ad.id, "rejected") },
-                                modifier = Modifier.testTag("admin_reject_ad_${ad.id}")
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("admin_reject_ad_${ad.id}")
                             ) {
                                 Text(vString(R.string.ad_admin_reject_btn), color = CrimsonError)
                             }
+                        }
+                        TextButton(
+                            onClick = { deletingAd = ad },
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("admin_delete_ad_${ad.id}")
+                        ) {
+                            Text(vString(R.string.ad_delete_btn), color = CrimsonError)
                         }
                     }
                 }
             }
         }
+    }
+
+    if (showCreateDialog) {
+        AdminCreateOrEditAdDialog(
+            initialAd = null,
+            settings = settings,
+            isPublishing = isPublishing,
+            uploadState = uploadState,
+            onDismiss = { showCreateDialog = false },
+            onConfirm = { title, details, adType, mediaType, videoUri, imageUri, _, tplId, ctaUrl, mode, days, remPts, cpi, _ ->
+                viewModel.adminCreateAd(
+                    context = context,
+                    title = title,
+                    details = details,
+                    adType = adType,
+                    mediaType = mediaType,
+                    videoUri = videoUri,
+                    imageUri = imageUri,
+                    templateId = tplId,
+                    ctaUrl = ctaUrl,
+                    budgetMode = mode,
+                    durationDays = days,
+                    pointsRemaining = remPts,
+                    costPerImpression = cpi,
+                    onSuccess = { showCreateDialog = false }
+                )
+            }
+        )
+    }
+
+    editingAd?.let { ad ->
+        AdminCreateOrEditAdDialog(
+            initialAd = ad,
+            settings = settings,
+            isPublishing = isPublishing,
+            uploadState = uploadState,
+            onDismiss = { editingAd = null },
+            onConfirm = { title, details, adType, mediaType, videoUri, imageUri, existingUrl, tplId, ctaUrl, mode, days, remPts, cpi, nextStatus ->
+                viewModel.adminEditAdFull(
+                    context = context,
+                    ad = ad,
+                    title = title,
+                    details = details,
+                    adType = adType,
+                    mediaType = mediaType,
+                    videoUri = videoUri,
+                    imageUri = imageUri,
+                    existingMediaUrl = existingUrl,
+                    templateId = tplId,
+                    ctaUrl = ctaUrl,
+                    budgetMode = mode,
+                    durationDays = days,
+                    pointsRemaining = remPts,
+                    costPerImpression = cpi,
+                    status = nextStatus,
+                    onSuccess = { editingAd = null }
+                )
+            }
+        )
+    }
+
+    previewingAd?.let { ad ->
+        if (ad.adType == "interstitial") {
+            com.example.ui.components.InterstitialAdDialog(
+                ad = ad,
+                onImpression = {},
+                onAdClick = {},
+                onDismiss = { previewingAd = null }
+            )
+        } else {
+            AlertDialog(
+                onDismissRequest = { previewingAd = null },
+                title = { Text(vString(R.string.ad_admin_preview_btn)) },
+                text = {
+                    com.example.ui.components.AdBannerCard(
+                        ad = ad,
+                        onImpression = {},
+                        onClick = {}
+                    )
+                },
+                confirmButton = {
+                    TextButton(onClick = { previewingAd = null }) {
+                        Text(vString(R.string.dismiss))
+                    }
+                }
+            )
+        }
+    }
+
+    deletingAd?.let { ad ->
+        com.example.ui.profile.DeleteAdConfirmDialog(
+            adTitle = ad.title,
+            onDismiss = { deletingAd = null },
+            onConfirm = {
+                viewModel.deleteAdCampaign(ad.id)
+                deletingAd = null
+            }
+        )
     }
 }

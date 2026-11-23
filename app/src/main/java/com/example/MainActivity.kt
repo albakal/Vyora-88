@@ -341,7 +341,10 @@ private fun VyoraAuthenticatedApp(
     var notifPermissionRejectedTwice by remember { mutableStateOf(false) }
     var promptCheckedOnLaunch by remember { mutableStateOf(false) }
     var interestsSheetDismissedThisSession by remember { mutableStateOf(false) }
-    var shownInterstitialIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var interstitialCycleShownIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var lastInterstitialShownAtMs by remember { mutableStateOf(0L) }
+    var previousNavRoute by remember { mutableStateOf<String?>(null) }
+    var navTransitionCount by remember { mutableStateOf(0) }
     var pendingInterstitialAd by remember { mutableStateOf<com.example.data.model.AdCampaign?>(null) }
 
     val notifPermLauncher = rememberLauncherForActivityResult(
@@ -502,14 +505,54 @@ private fun VyoraAuthenticatedApp(
         )
     }
 
-    LaunchedEffect(currentRoute, activeAds, adminSettings.adsEnabled) {
-        val eligibleRoutes = setOf(VyoraRoutes.DISCOVER, VyoraRoutes.EARN_WITH_US, VyoraRoutes.NOTIFICATIONS)
-        if (adminSettings.adsEnabled && currentRoute in eligibleRoutes && pendingInterstitialAd == null) {
-            val nextAd = activeAds.firstOrNull {
-                it.adType == "interstitial" && it.status == "active" && it.id !in shownInterstitialIds
+    LaunchedEffect(currentRoute) {
+        if (currentRoute != null && currentRoute != previousNavRoute) {
+            if (previousNavRoute != null) {
+                navTransitionCount += 1
             }
-            if (nextAd != null) {
-                shownInterstitialIds = shownInterstitialIds + nextAd.id
+            previousNavRoute = currentRoute
+        }
+    }
+
+    LaunchedEffect(currentRoute, navTransitionCount, activeAds, adminSettings.adsEnabled) {
+        val normalizedRoute = currentRoute?.substringBefore("/")?.substringBefore("?")
+        val eligibleRoutes = setOf(
+            VyoraRoutes.HOME,
+            VyoraRoutes.FRIENDS,
+            VyoraRoutes.DISCOVER,
+            VyoraRoutes.PROFILE,
+            "wallet",
+            VyoraRoutes.EARN_WITH_US,
+            VyoraRoutes.NOTIFICATIONS,
+            VyoraRoutes.LIVE_LOBBY,
+            "user_profile",
+            "sound"
+        )
+        val nowMs = System.currentTimeMillis()
+        val cooldownMs = adminSettings.interstitialCooldownSec.coerceIn(5L, 300L) * 1000L
+        if (
+            adminSettings.adsEnabled &&
+            navTransitionCount >= 1 &&
+            normalizedRoute in eligibleRoutes &&
+            pendingInterstitialAd == null &&
+            (nowMs - lastInterstitialShownAtMs) >= cooldownMs
+        ) {
+            val pool = activeAds.filter {
+                it.adType == "interstitial" && it.isEligibleToShow(nowMs)
+            }
+            if (pool.isNotEmpty()) {
+                val unseen = pool.filter { it.id !in interstitialCycleShownIds }
+                val nextAd = if (unseen.isNotEmpty()) {
+                    unseen.random(kotlin.random.Random.Default)
+                } else {
+                    pool.random(kotlin.random.Random.Default)
+                }
+                interstitialCycleShownIds = if (unseen.isNotEmpty()) {
+                    interstitialCycleShownIds + nextAd.id
+                } else {
+                    setOf(nextAd.id)
+                }
+                lastInterstitialShownAtMs = nowMs
                 pendingInterstitialAd = nextAd
             }
         }

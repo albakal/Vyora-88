@@ -482,6 +482,9 @@ data class AdminSettings(
     @get:PropertyName("adsEnabled") val adsEnabled: Boolean = true,
     val interstitialAdPricePoints: Long = 100L,
     val bannerAdPricePoints: Long = 50L,
+    val bannerImpressionCostPoints: Long = 1L,
+    val interstitialImpressionCostPoints: Long = 2L,
+    val interstitialCooldownSec: Long = 25L,
     val updatedBy: String = "",
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
@@ -609,19 +612,34 @@ data class AdCampaign(
     val username: String = "",
     val title: String = "",
     val details: String = "",
-    val mediaType: String = "template_image", // "video" | "template_image"
+    val mediaType: String = "template_image", // "video" | "image" | "template_image"
     val mediaUrl: String = "",
     val templateId: String = "",
     val adType: String = "banner", // "interstitial" | "banner"
     val ctaUrl: String = "",
+    val budgetMode: String = "fixed_duration", // "fixed_duration" | "until_balance_depleted"
+    val durationDays: Long = 1L,
+    val expiresAtMs: Long = 0L,
+    val pointsRemaining: Long = 0L,
+    val pointsSpentTotal: Long = 0L,
+    val costPerImpression: Long = 1L,
     val pointsCost: Long = 50L,
     val amountUsd: Double = 0.5,
-    val status: String = "active", // "active" | "paused" | "rejected"
+    val status: String = "active", // "active" | "paused" | "depleted" | "rejected"
     val impressionsCount: Long = 0L,
     val clicksCount: Long = 0L,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
+    fun isExpired(nowMs: Long = System.currentTimeMillis()): Boolean =
+        budgetMode == "fixed_duration" && expiresAtMs > 0L && nowMs > expiresAtMs
+
+    fun isBalanceDepleted(): Boolean =
+        budgetMode == "until_balance_depleted" && pointsRemaining < costPerImpression.coerceAtLeast(1L)
+
+    fun isEligibleToShow(nowMs: Long = System.currentTimeMillis()): Boolean =
+        status == "active" && !isExpired(nowMs) && !isBalanceDepleted()
+
     fun resolvedTemplate(): AdTemplateItem? =
         AdTemplateCatalog.findById(templateId)
             ?: if (mediaUrl.startsWith("template://")) {

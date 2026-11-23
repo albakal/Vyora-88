@@ -64,6 +64,7 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
+import coil.compose.AsyncImage
 import com.example.R
 import com.example.data.model.AdCampaign
 import com.example.earn.EarnLogic
@@ -164,7 +165,14 @@ fun AdBannerCard(
                 .fillMaxWidth()
                 .height(104.dp)
         ) {
-            if (template != null) {
+            if (ad.mediaType == "image" && (ad.mediaUrl.startsWith("https://") || (ad.id == "preview" && ad.mediaUrl.isNotBlank()))) {
+                AsyncImage(
+                    model = ad.mediaUrl,
+                    contentDescription = ad.title,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            } else if (template != null) {
                 Image(
                     painter = painterResource(id = template.drawableResId),
                     contentDescription = ad.title,
@@ -312,11 +320,18 @@ fun InterstitialAdDialog(
                 .statusBarsPadding()
                 .navigationBarsPadding()
         ) {
-            if (ad.mediaType == "video" && ad.mediaUrl.startsWith("https://")) {
+            if (ad.mediaType == "video" && (ad.mediaUrl.startsWith("https://") || (ad.id == "preview" && ad.mediaUrl.isNotBlank()))) {
                 StandaloneVideoPlayer(
                     videoUrl = ad.mediaUrl,
                     useController = false,
                     loop = true,
+                    modifier = Modifier.fillMaxSize()
+                )
+            } else if (ad.mediaType == "image" && (ad.mediaUrl.startsWith("https://") || (ad.id == "preview" && ad.mediaUrl.isNotBlank()))) {
+                AsyncImage(
+                    model = ad.mediaUrl,
+                    contentDescription = ad.title,
+                    contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize()
                 )
             } else if (template != null) {
