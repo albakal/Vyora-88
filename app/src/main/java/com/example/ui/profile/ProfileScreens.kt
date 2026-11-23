@@ -40,6 +40,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Interests
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.PersonAdd
@@ -47,6 +48,7 @@ import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.VideoLibrary
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -83,9 +85,11 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.credentials.CredentialManager
 import androidx.lifecycle.Lifecycle
@@ -94,6 +98,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import com.example.R
+import com.example.data.model.InterestCatalog
 import com.example.data.model.VideoPost
 import com.example.earn.EarnLogic
 import com.example.media.VyoraPlayerPool
@@ -101,7 +106,9 @@ import com.example.media.formatCompactCount
 import com.example.ui.UiState
 import com.example.ui.VyoraAppViewModel
 import com.example.ui.auth.signOutVyora
+import com.example.ui.components.InterestsPickerBottomSheet
 import com.example.ui.components.ReportDialog
+import com.example.ui.components.VerifiedBlueBadge
 import com.example.ui.components.VyoraAvatar
 import com.example.ui.components.VyoraEmptyState
 import com.example.ui.discover.DiscoverVideoTile
@@ -155,9 +162,11 @@ fun ProfileScreen(
 
     val profile = if (isOwnProfile) myProfile else activeUsers.firstOrNull { it.userId == targetUserId }
     val allVideos = (feedState as? UiState.Success)?.data ?: emptyList()
+    val isArabic = LocalLayoutDirection.current == LayoutDirection.Rtl
 
     var selectedTab by remember { mutableIntStateOf(0) } // 0 = Videos, 1 = Saved
     var showEditProfile by remember { mutableStateOf(false) }
+    var showInterestsSheet by remember { mutableStateOf(false) }
     var showSettings by remember { mutableStateOf(false) }
     var editCaptionVideo by remember { mutableStateOf<VideoPost?>(null) }
     var playerOverlayStartIndex by remember { mutableStateOf<Int?>(null) }
@@ -175,7 +184,17 @@ fun ProfileScreen(
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("@${profile?.username ?: "creator"}", fontWeight = FontWeight.Bold) },
+                title = {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Text("@${profile?.username ?: "creator"}", fontWeight = FontWeight.Bold)
+                        if (profile?.isVerified == true) {
+                            VerifiedBlueBadge(size = 18.dp)
+                        }
+                    }
+                },
                 navigationIcon = {
                     if (onBack != null) {
                         IconButton(onClick = onBack) {
@@ -265,11 +284,19 @@ fun ProfileScreen(
                         }
                     }
                     Spacer(modifier = Modifier.height(12.dp))
-                    Text(
-                        text = profile?.displayName ?: "Creator",
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.Bold
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = profile?.displayName ?: "Creator",
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.Bold
+                        )
+                        if (profile?.isVerified == true) {
+                            VerifiedBlueBadge(size = 20.dp)
+                        }
+                    }
                     if (!profile?.bio.isNullOrBlank()) {
                         Spacer(modifier = Modifier.height(4.dp))
                         Text(
@@ -277,6 +304,46 @@ fun ProfileScreen(
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
+                    }
+                    val currentInterests = profile?.interests.orEmpty()
+                    if (isOwnProfile || currentInterests.isNotEmpty()) {
+                        Spacer(modifier = Modifier.height(10.dp))
+                        LazyRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            if (isOwnProfile) {
+                                item {
+                                    AssistChip(
+                                        onClick = { showInterestsSheet = true },
+                                        leadingIcon = {
+                                            Icon(
+                                                imageVector = Icons.Filled.Interests,
+                                                contentDescription = null,
+                                                tint = NeonCyan,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                        },
+                                        label = {
+                                            Text(
+                                                text = if (currentInterests.isEmpty()) {
+                                                    vString(R.string.interests_edit_btn)
+                                                } else {
+                                                    vString(R.string.interests_my_title)
+                                                }
+                                            )
+                                        },
+                                        modifier = Modifier.testTag("edit_interests_button")
+                                    )
+                                }
+                            }
+                            items(currentInterests) { interestId ->
+                                AssistChip(
+                                    onClick = { if (isOwnProfile) showInterestsSheet = true },
+                                    label = { Text(InterestCatalog.resolveLabel(interestId, isArabic)) }
+                                )
+                            }
+                        }
                     }
                     Spacer(modifier = Modifier.height(16.dp))
                     Row(
@@ -364,13 +431,22 @@ fun ProfileScreen(
                                                 name = suggested.displayName,
                                                 size = 48.dp
                                             )
-                                            Text(
-                                                text = suggested.displayName,
-                                                style = MaterialTheme.typography.labelLarge,
-                                                fontWeight = FontWeight.SemiBold,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                            ) {
+                                                Text(
+                                                    text = suggested.displayName,
+                                                    style = MaterialTheme.typography.labelLarge,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.weight(1f, fill = false)
+                                                )
+                                                if (suggested.isVerified) {
+                                                    VerifiedBlueBadge(size = 13.dp)
+                                                }
+                                            }
                                             Text(
                                                 text = "@${suggested.username}",
                                                 style = MaterialTheme.typography.labelSmall,
@@ -538,10 +614,21 @@ fun ProfileScreen(
         EditProfileDialog(
             profile = profile,
             onDismiss = { showEditProfile = false },
-            onSave = { username, displayName, bio, avatarUri, isPrivate ->
-                viewModel.updateProfile(username, displayName, bio, avatarUri, profile.avatarUrl, isPrivate)
+            onSave = { username, displayName, bio, avatarUri, isPrivate, interests ->
+                viewModel.updateProfile(username, displayName, bio, avatarUri, profile.avatarUrl, isPrivate, interests)
                 showEditProfile = false
             }
+        )
+    }
+
+    if (showInterestsSheet && isOwnProfile) {
+        InterestsPickerBottomSheet(
+            initialSelection = profile?.interests.orEmpty(),
+            onSave = { selected ->
+                viewModel.updateInterests(selected)
+                showInterestsSheet = false
+            },
+            onDismiss = { showInterestsSheet = false }
         )
     }
 
@@ -679,6 +766,7 @@ fun ProfileScreen(
             videos = displayedVideos,
             startIndex = startIdx.coerceIn(0, displayedVideos.lastIndex),
             creatorHandle = profile?.username ?: displayedVideos.firstOrNull()?.creatorUsername.orEmpty(),
+            isCreatorProfileVerified = profile?.isVerified == true,
             viewModel = viewModel,
             onClose = { playerOverlayStartIndex = null }
         )
@@ -697,13 +785,15 @@ private fun ProfileStat(value: String, label: String) {
 private fun EditProfileDialog(
     profile: com.example.data.model.UserProfile,
     onDismiss: () -> Unit,
-    onSave: (String, String, String, Uri?, Boolean) -> Unit
+    onSave: (String, String, String, Uri?, Boolean, List<String>) -> Unit
 ) {
     var username by remember { mutableStateOf(profile.username) }
     var displayName by remember { mutableStateOf(profile.displayName) }
     var bio by remember { mutableStateOf(profile.bio) }
     var isPrivate by remember { mutableStateOf(profile.isPrivate) }
     var pickedAvatarUri by remember { mutableStateOf<Uri?>(null) }
+    var selectedInterests by remember { mutableStateOf(profile.interests) }
+    var showInterestsPicker by remember { mutableStateOf(false) }
 
     val avatarPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri != null) pickedAvatarUri = uri
@@ -782,6 +872,20 @@ private fun EditProfileDialog(
                         .fillMaxWidth()
                         .testTag("edit_bio_input")
                 )
+                OutlinedButton(
+                    onClick = { showInterestsPicker = true },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("dialog_edit_interests_button")
+                ) {
+                    Icon(Icons.Filled.Interests, contentDescription = null, modifier = Modifier.size(16.dp), tint = NeonCyan)
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = "${vString(R.string.interests_edit_btn)} (${selectedInterests.size})",
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -794,7 +898,7 @@ private fun EditProfileDialog(
         },
         confirmButton = {
             Button(
-                onClick = { onSave(username, displayName, bio, pickedAvatarUri, isPrivate) },
+                onClick = { onSave(username, displayName, bio, pickedAvatarUri, isPrivate, selectedInterests) },
                 modifier = Modifier.testTag("save_profile_button")
             ) {
                 Text(vString(R.string.save_changes))
@@ -806,6 +910,17 @@ private fun EditProfileDialog(
             }
         }
     )
+
+    if (showInterestsPicker) {
+        InterestsPickerBottomSheet(
+            initialSelection = selectedInterests,
+            onSave = { picked ->
+                selectedInterests = picked
+                showInterestsPicker = false
+            },
+            onDismiss = { showInterestsPicker = false }
+        )
+    }
 }
 
 @Composable
@@ -813,6 +928,7 @@ private fun ProfileVideosPlayerOverlay(
     videos: List<VideoPost>,
     startIndex: Int,
     creatorHandle: String,
+    isCreatorProfileVerified: Boolean = false,
     viewModel: VyoraAppViewModel,
     onClose: () -> Unit
 ) {
@@ -823,6 +939,7 @@ private fun ProfileVideosPlayerOverlay(
     val likedVideoIds by viewModel.likedVideoIds.collectAsStateWithLifecycle()
     val downloadProgress by viewModel.downloadProgress.collectAsStateWithLifecycle()
     val activeUsers by viewModel.activeUsers.collectAsStateWithLifecycle()
+    val verifiedUserIds by viewModel.verifiedUserIds.collectAsStateWithLifecycle()
 
     val playerPool = remember(context) { VyoraPlayerPool(context) }
     val pagerState = rememberPagerState(initialPage = startIndex, pageCount = { videos.size })
@@ -878,6 +995,7 @@ private fun ProfileVideosPlayerOverlay(
                 isFollowing = video.userId in followingIds,
                 isBookmarked = video.id in bookmarkedIds,
                 isLiked = video.id in likedVideoIds,
+                isCreatorVerified = (video.userId in verifiedUserIds) || isCreatorProfileVerified,
                 onFocusedPlaybackChanged = {},
                 onToggleLike = { likeOnly -> viewModel.toggleLike(video, likeOnly = likeOnly) },
                 onToggleBookmark = { viewModel.toggleBookmark(video.id) },
@@ -918,13 +1036,21 @@ private fun ProfileVideosPlayerOverlay(
                 shape = RoundedCornerShape(16.dp),
                 color = Color.Black.copy(alpha = 0.55f)
             ) {
-                Text(
-                    text = "@$creatorHandle • ${pagerState.currentPage + 1}/${videos.size}",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = Color.White,
-                    fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-                )
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    Text(
+                        text = "@$creatorHandle • ${pagerState.currentPage + 1}/${videos.size}",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = Color.White,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    if (isCreatorProfileVerified) {
+                        VerifiedBlueBadge(size = 15.dp)
+                    }
+                }
             }
             Spacer(modifier = Modifier.size(48.dp))
         }

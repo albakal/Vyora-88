@@ -12,6 +12,7 @@
         "avatarUrl": { "type": "string" },
         "isPrivate": { "type": "boolean" },
         "isBanned": { "type": "boolean" },
+        "isVerified": { "type": "boolean" },
         "followersCount": { "type": "integer" },
         "followingCount": { "type": "integer" },
         "likesCount": { "type": "integer" },

@@ -415,4 +415,23 @@
     <string name="admin_payment_saved_toast">Payment details saved successfully</string>
     <string name="confirm_action">Confirm</string>
     <string name="cancel_action">Cancel</string>
+
+    <!-- User Interests & Blue Verification Badge -->
+    <string name="interests_tab_label">Interests</string>
+    <string name="interests_picker_title">Choose Your Interests</string>
+    <string name="interests_onboarding_title">What do you love watching?</string>
+    <string name="interests_picker_subtitle">Pick your favorite topics from the list to personalize your VYORA feed.</string>
+    <string name="interests_my_title">My Interests</string>
+    <string name="interests_empty_hint">Tap to pick your interests and personalize your videos</string>
+    <string name="interests_edit_btn">Choose Interests</string>
+    <string name="interests_selected_count">%1$d selected</string>
+    <string name="interests_save_btn">Save Interests</string>
+    <string name="interests_saved_toast">Your interests have been saved</string>
+    <string name="interests_skip_btn">Skip for now</string>
+    <string name="verified_badge_cd">Verified account</string>
+    <string name="verified_status_chip">VERIFIED</string>
+    <string name="admin_verify_user_btn">Blue Badge</string>
+    <string name="admin_unverify_user_btn">Remove Badge</string>
+    <string name="admin_user_verified_toast">Blue verification badge granted</string>
+    <string name="admin_user_unverified_toast">Blue verification badge removed</string>
 </resources>

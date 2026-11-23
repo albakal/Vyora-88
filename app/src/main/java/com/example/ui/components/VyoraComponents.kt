@@ -10,11 +10,14 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -22,17 +25,22 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AudioFile
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Cloud
+import androidx.compose.material.icons.filled.Interests
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Report
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Verified
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -67,17 +75,20 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import coil.compose.AsyncImage
 import com.example.R
+import com.example.data.model.InterestCatalog
 import com.example.data.model.SoundTrack
 import com.example.data.model.TrendingSong
 import com.example.media.CloudSongCategory
@@ -86,6 +97,7 @@ import com.example.ui.theme.ElectricViolet
 import com.example.ui.theme.EmeraldLive
 import com.example.ui.theme.NeonCyan
 import com.example.ui.theme.PulseMagenta
+import com.example.ui.theme.VerifiedBlue
 import com.example.ui.theme.vString
 import kotlinx.coroutines.delay
 
@@ -125,6 +137,168 @@ fun VyoraAvatar(
                 color = MaterialTheme.colorScheme.primary,
                 fontWeight = FontWeight.Bold
             )
+        }
+    }
+}
+
+@Composable
+fun VerifiedBlueBadge(
+    modifier: Modifier = Modifier,
+    size: Dp = 16.dp
+) {
+    Icon(
+        imageVector = Icons.Filled.Verified,
+        contentDescription = vString(R.string.verified_badge_cd),
+        tint = VerifiedBlue,
+        modifier = modifier.size(size)
+    )
+}
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+fun InterestsPickerBottomSheet(
+    initialSelection: List<String>,
+    onSave: (List<String>) -> Unit,
+    onDismiss: () -> Unit,
+    isOnboarding: Boolean = false
+) {
+    val isArabic = LocalLayoutDirection.current == LayoutDirection.Rtl
+    var selectedIds by remember(initialSelection) {
+        mutableStateOf(initialSelection.toSet())
+    }
+
+    ModalBottomSheet(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 20.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Surface(
+                    shape = CircleShape,
+                    color = ElectricViolet.copy(alpha = 0.2f),
+                    modifier = Modifier.size(42.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Filled.Interests,
+                            contentDescription = null,
+                            tint = NeonCyan,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = if (isOnboarding) vString(R.string.interests_onboarding_title) else vString(R.string.interests_picker_title),
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = vString(R.string.interests_picker_subtitle),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = NeonCyan.copy(alpha = 0.18f)
+                ) {
+                    Text(
+                        text = vString(R.string.interests_selected_count, selectedIds.size),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = NeonCyan,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                    )
+                }
+            }
+
+            FlowRow(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 320.dp)
+                    .verticalScroll(rememberScrollState())
+                    .testTag("interests_chip_list"),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                InterestCatalog.topics.forEach { topic ->
+                    val isSelected = topic.id in selectedIds
+                    FilterChip(
+                        selected = isSelected,
+                        onClick = {
+                            selectedIds = if (isSelected) {
+                                selectedIds - topic.id
+                            } else if (selectedIds.size < 20) {
+                                selectedIds + topic.id
+                            } else {
+                                selectedIds
+                            }
+                        },
+                        leadingIcon = if (isSelected) {
+                            {
+                                Icon(
+                                    imageVector = Icons.Filled.Check,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                        } else null,
+                        label = {
+                            Text(
+                                text = "${topic.emoji} ${topic.localizedLabel(isArabic)}",
+                                style = MaterialTheme.typography.labelLarge
+                            )
+                        },
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("interest_chip_${topic.id}")
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                if (isOnboarding) {
+                    OutlinedButton(
+                        onClick = onDismiss,
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .testTag("skip_interests_button")
+                    ) {
+                        Text(vString(R.string.interests_skip_btn))
+                    }
+                } else {
+                    OutlinedButton(
+                        onClick = onDismiss,
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .testTag("skip_interests_button")
+                    ) {
+                        Text(vString(R.string.cancel_action))
+                    }
+                }
+                Button(
+                    onClick = { onSave(selectedIds.toList()) },
+                    modifier = Modifier
+                        .weight(1.4f)
+                        .height(48.dp)
+                        .testTag("save_interests_button")
+                ) {
+                    Text(vString(R.string.interests_save_btn))
+                }
+            }
+            Spacer(modifier = Modifier.height(6.dp))
         }
     }
 }

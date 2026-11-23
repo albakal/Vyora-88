@@ -81,6 +81,7 @@ service cloud.firestore {
              (!('avatarUrl' in data) || data.avatarUrl == null || (data.avatarUrl is string && data.avatarUrl.size() <= 2000)) &&
              data.isPrivate is bool &&
              data.isBanned is bool &&
+             (!('isVerified' in data) || data.isVerified is bool) &&
              data.followersCount is int && data.followersCount >= 0 &&
              data.followingCount is int && data.followingCount >= 0 &&
              data.likesCount is int && data.likesCount >= 0 &&
@@ -475,11 +476,12 @@ service cloud.firestore {
                        isOwner(userId) &&
                        incoming().userId == request.auth.uid &&
                        incoming().isBanned == false &&
+                       (!('isVerified' in incoming()) || incoming().isVerified == false) &&
                        incoming().followersCount == 0 &&
                        incoming().followingCount == 0 &&
                        incoming().likesCount == 0 &&
                        incoming().keys().hasAll(['userId', 'username', 'isPrivate', 'isBanned', 'followersCount', 'followingCount', 'likesCount', 'createdAt']) &&
-                       incoming().keys().hasOnly(['userId', 'username', 'displayName', 'bio', 'avatarUrl', 'isPrivate', 'isBanned', 'followersCount', 'followingCount', 'likesCount', 'interests', 'language', 'themeMode', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'username', 'displayName', 'bio', 'avatarUrl', 'isPrivate', 'isBanned', 'isVerified', 'followersCount', 'followingCount', 'likesCount', 'interests', 'language', 'themeMode', 'createdAt', 'updatedAt']) &&
                        isValidTimestamp(incoming().createdAt) &&
                        isValidUserProfile(incoming());
 
@@ -488,10 +490,11 @@ service cloud.firestore {
                        isValidUserProfile(incoming()) &&
                        incoming().userId == existing().userId &&
                        incoming().createdAt == existing().createdAt && (
-                         isAdmin() ||
+                         hasAdminPermission('users') ||
                          (
                            isOwner(userId) &&
                            incoming().isBanned == existing().isBanned &&
+                           (!('isVerified' in incoming()) || incoming().isVerified == (('isVerified' in existing()) ? existing().isVerified : false)) &&
                            incoming().diff(existing()).affectedKeys().hasOnly(['username', 'displayName', 'bio', 'avatarUrl', 'isPrivate', 'interests', 'language', 'themeMode', 'followingCount', 'updatedAt'])
                          ) ||
                          (

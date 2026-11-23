@@ -272,6 +272,22 @@ class WalletAdminRepository(
         FirestoreErrorHandler.handleFirestoreError(err as Exception, OperationType.UPDATE, "profiles/$targetUid", auth)
     }
 
+    suspend fun setUserVerified(targetUid: String, verified: Boolean): Result<Unit> = runCatching {
+        requireUid()
+        db.collection("profiles").document(targetUid)
+            .update(
+                mapOf(
+                    "isVerified" to verified,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            )
+            .await()
+        Unit
+    }.onFailure { err ->
+        if (err is CancellationException) throw err
+        FirestoreErrorHandler.handleFirestoreError(err as Exception, OperationType.UPDATE, "profiles/$targetUid", auth)
+    }
+
     suspend fun removeVideoAdmin(videoId: String): Result<Unit> = runCatching {
         requireUid()
         db.collection("videos").document(videoId)

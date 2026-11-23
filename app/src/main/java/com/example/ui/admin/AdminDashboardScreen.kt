@@ -38,6 +38,7 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Stars
+import androidx.compose.material.icons.filled.Verified
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -91,6 +92,7 @@ import com.example.media.ApkExportHelper
 import com.example.media.CloudSongCategory
 import com.example.media.formatCompactCount
 import com.example.ui.VyoraAppViewModel
+import com.example.ui.components.VerifiedBlueBadge
 import com.example.ui.components.VyoraAvatar
 import com.example.ui.components.VyoraEmptyState
 import com.example.ui.theme.AmberGold
@@ -99,6 +101,7 @@ import com.example.ui.theme.ElectricViolet
 import com.example.ui.theme.EmeraldLive
 import com.example.ui.theme.NeonCyan
 import com.example.ui.theme.PulseMagenta
+import com.example.ui.theme.VerifiedBlue
 import com.example.ui.theme.vString
 import kotlinx.coroutines.launch
 import java.util.Locale
@@ -499,8 +502,36 @@ fun AdminDashboardScreen(
                                         )
                                         Spacer(modifier = Modifier.width(10.dp))
                                         Column(modifier = Modifier.weight(1f)) {
-                                            Text(user.displayName, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                            ) {
+                                                Text(
+                                                    text = user.displayName,
+                                                    style = MaterialTheme.typography.titleSmall,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.weight(1f, fill = false)
+                                                )
+                                                if (user.isVerified) {
+                                                    VerifiedBlueBadge(size = 16.dp)
+                                                }
+                                            }
                                             Text("@${user.username} • ${user.followersCount} followers", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        }
+                                        if (user.isVerified) {
+                                            Surface(
+                                                shape = RoundedCornerShape(8.dp),
+                                                color = VerifiedBlue.copy(alpha = 0.16f)
+                                            ) {
+                                                Text(
+                                                    text = vString(R.string.verified_status_chip),
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = VerifiedBlue,
+                                                    fontWeight = FontWeight.Bold,
+                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                                )
+                                            }
                                         }
                                         if (user.isBanned) {
                                             Surface(
@@ -523,7 +554,27 @@ fun AdminDashboardScreen(
                                         ) {
                                             Icon(Icons.Filled.Stars, contentDescription = null, modifier = Modifier.size(16.dp), tint = AmberGold)
                                             Spacer(modifier = Modifier.width(4.dp))
-                                            Text("Grant Pts")
+                                            Text("Grant Pts", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        }
+                                        OutlinedButton(
+                                            onClick = { viewModel.adminSetUserVerified(user.userId, !user.isVerified) },
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .testTag("admin_toggle_verify_${user.userId}")
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Filled.Verified,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(16.dp),
+                                                tint = if (user.isVerified) MaterialTheme.colorScheme.onSurfaceVariant else VerifiedBlue
+                                            )
+                                            Spacer(modifier = Modifier.width(4.dp))
+                                            Text(
+                                                text = if (user.isVerified) vString(R.string.admin_unverify_user_btn) else vString(R.string.admin_verify_user_btn),
+                                                color = if (user.isVerified) MaterialTheme.colorScheme.onSurface else VerifiedBlue,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
                                         }
                                         if (user.userId != viewModel.currentUserId) {
                                             Button(
@@ -535,7 +586,11 @@ fun AdminDashboardScreen(
                                             ) {
                                                 Icon(Icons.Filled.Block, contentDescription = null, modifier = Modifier.size(16.dp))
                                                 Spacer(modifier = Modifier.width(4.dp))
-                                                Text(if (user.isBanned) vString(R.string.unban_user) else vString(R.string.ban_user))
+                                                Text(
+                                                    text = if (user.isBanned) vString(R.string.unban_user) else vString(R.string.ban_user),
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
                                             }
                                         }
                                     }

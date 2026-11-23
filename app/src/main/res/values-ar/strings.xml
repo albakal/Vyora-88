@@ -412,4 +412,23 @@
     <string name="admin_payment_saved_toast">تم حفظ بيانات الدفع بنجاح</string>
     <string name="confirm_action">تأكيد</string>
     <string name="cancel_action">إلغاء</string>
+
+    <!-- User Interests & Blue Verification Badge -->
+    <string name="interests_tab_label">اهتماماتي</string>
+    <string name="interests_picker_title">اختر اهتماماتك</string>
+    <string name="interests_onboarding_title">ما هي المواضيع التي تفضلها؟</string>
+    <string name="interests_picker_subtitle">اختر اهتماماتك من القائمة لنعرض لك الفيديوهات والمبدعين الأنسب لذوقك.</string>
+    <string name="interests_my_title">اهتماماتي</string>
+    <string name="interests_empty_hint">اضغط لاختيار اهتماماتك وتخصيص صفحتك الرئيسية</string>
+    <string name="interests_edit_btn">اختيار الاهتمامات</string>
+    <string name="interests_selected_count">تم اختيار %1$d</string>
+    <string name="interests_save_btn">حفظ الاهتمامات</string>
+    <string name="interests_saved_toast">تم حفظ اهتماماتك بنجاح</string>
+    <string name="interests_skip_btn">تخطي الآن</string>
+    <string name="verified_badge_cd">حساب موثق بالعلامة الزرقاء</string>
+    <string name="verified_status_chip">موثق ✓</string>
+    <string name="admin_verify_user_btn">علامة زرقاء</string>
+    <string name="admin_unverify_user_btn">إلغاء التوثيق</string>
+    <string name="admin_user_verified_toast">تم منح العلامة الزرقاء للحساب</string>
+    <string name="admin_user_unverified_toast">تمت إزالة العلامة الزرقاء عن الحساب</string>
 </resources>

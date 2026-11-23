@@ -17,7 +17,8 @@ data class AppPreferences(
     val pendingReferralCode: String = "",
     val rewardedWatchDate: String = "",
     val rewardedWatchVideoIds: Set<String> = emptySet(),
-    val clipboardInviteChecked: Boolean = false
+    val clipboardInviteChecked: Boolean = false,
+    val interestsPromptedUids: Set<String> = emptySet()
 )
 
 class AppPreferencesRepository(private val context: Context) {
@@ -27,6 +28,7 @@ class AppPreferencesRepository(private val context: Context) {
     private val keyRewardedWatchDate = stringPreferencesKey("rewarded_watch_date")
     private val keyRewardedWatchVideoIds = stringSetPreferencesKey("rewarded_watch_video_ids")
     private val keyClipboardInviteChecked = booleanPreferencesKey("clipboard_invite_checked")
+    private val keyInterestsPromptedUids = stringSetPreferencesKey("interests_prompted_uids")
 
     val preferencesFlow: Flow<AppPreferences> = context.dataStore.data.map { prefs ->
         AppPreferences(
@@ -35,7 +37,8 @@ class AppPreferencesRepository(private val context: Context) {
             pendingReferralCode = prefs[keyPendingReferral].orEmpty(),
             rewardedWatchDate = prefs[keyRewardedWatchDate].orEmpty(),
             rewardedWatchVideoIds = prefs[keyRewardedWatchVideoIds] ?: emptySet(),
-            clipboardInviteChecked = prefs[keyClipboardInviteChecked] ?: false
+            clipboardInviteChecked = prefs[keyClipboardInviteChecked] ?: false,
+            interestsPromptedUids = prefs[keyInterestsPromptedUids] ?: emptySet()
         )
     }
 
@@ -71,5 +74,13 @@ class AppPreferencesRepository(private val context: Context) {
 
     suspend fun setClipboardInviteChecked() {
         context.dataStore.edit { it[keyClipboardInviteChecked] = true }
+    }
+
+    suspend fun markInterestsPrompted(uid: String) {
+        if (uid.isBlank()) return
+        context.dataStore.edit { prefs ->
+            val existing = prefs[keyInterestsPromptedUids] ?: emptySet()
+            prefs[keyInterestsPromptedUids] = existing + uid
+        }
     }
 }

@@ -16,6 +16,7 @@ val PulseMagenta = Color(0xFFEC4899)
 val EmeraldLive = Color(0xFF10B981)
 val AmberGold = Color(0xFFF59E0B)
 val CrimsonError = Color(0xFFEF4444)
+val VerifiedBlue = Color(0xFF1D9BF0)
 
 val PureMist = Color(0xFFF8FAFC)
 val MutedLavender = Color(0xFF94A3B8)

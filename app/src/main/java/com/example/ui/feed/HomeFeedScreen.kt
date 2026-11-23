@@ -111,6 +111,7 @@ import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import coil.compose.AsyncImage
 import com.example.R
+import com.example.data.model.InterestCatalog
 import com.example.data.model.VideoComment
 import com.example.data.model.VideoPost
 import com.example.media.VyoraPlayerPool
@@ -118,6 +119,7 @@ import com.example.media.formatCompactCount
 import com.example.ui.UiState
 import com.example.ui.VyoraAppViewModel
 import com.example.ui.components.ReportDialog
+import com.example.ui.components.VerifiedBlueBadge
 import com.example.ui.components.VyoraAvatar
 import com.example.ui.components.VyoraEmptyState
 import com.example.ui.theme.ElectricViolet
@@ -148,6 +150,8 @@ fun HomeFeedScreen(
     val downloadProgress by viewModel.downloadProgress.collectAsStateWithLifecycle()
     val notifications by viewModel.notifications.collectAsStateWithLifecycle()
     val activeUsers by viewModel.activeUsers.collectAsStateWithLifecycle()
+    val verifiedUserIds by viewModel.verifiedUserIds.collectAsStateWithLifecycle()
+    val currentUserProfile by viewModel.currentUserProfile.collectAsStateWithLifecycle()
     val adminSettings by viewModel.adminSettings.collectAsStateWithLifecycle()
     val watchWheelState by viewModel.watchWheelState.collectAsStateWithLifecycle()
     val wallet by viewModel.wallet.collectAsStateWithLifecycle()
@@ -238,9 +242,19 @@ fun HomeFeedScreen(
                 )
             }
             is UiState.Success -> {
-                val visibleVideos = remember(state.data, selectedTab, followingIds, blockedIds) {
+                val userInterests = currentUserProfile?.interests.orEmpty()
+                val visibleVideos = remember(state.data, selectedTab, followingIds, blockedIds, userInterests) {
                     val unblocked = state.data.filter { it.userId !in blockedIds }
-                    if (selectedTab == 1) unblocked.filter { it.userId in followingIds } else unblocked
+                    if (selectedTab == 1) {
+                        unblocked.filter { it.userId in followingIds }
+                    } else if (userInterests.isEmpty()) {
+                        unblocked
+                    } else {
+                        val (preferred, rest) = unblocked.partition { video ->
+                            InterestCatalog.matchesVideo(userInterests, video.caption, video.hashtags)
+                        }
+                        preferred + rest
+                    }
                 }
 
                 if (visibleVideos.isEmpty()) {
@@ -294,6 +308,7 @@ fun HomeFeedScreen(
                             isFollowing = isFollowing,
                             isBookmarked = isBookmarked,
                             isLiked = isLiked,
+                            isCreatorVerified = video.userId in verifiedUserIds,
                             onFocusedPlaybackChanged = { active ->
                                 if (isPageFocused) {
                                     isCurrentVideoActivelyPlaying = active
@@ -482,6 +497,7 @@ internal fun VideoFeedItem(
     isFollowing: Boolean,
     isBookmarked: Boolean,
     isLiked: Boolean,
+    isCreatorVerified: Boolean = false,
     onFocusedPlaybackChanged: (Boolean) -> Unit,
     onToggleLike: (likeOnly: Boolean) -> Unit,
     onToggleBookmark: () -> Unit,
@@ -719,14 +735,22 @@ internal fun VideoFeedItem(
                 .padding(start = 16.dp, end = 86.dp, bottom = 20.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(
-                    text = "@${video.creatorUsername}",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = Color.White,
-                    fontWeight = FontWeight.Bold,
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
                     modifier = Modifier.clickable { onOpenProfile() }
-                )
+                ) {
+                    Text(
+                        text = "@${video.creatorUsername}",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = Color.White,
+                        fontWeight = FontWeight.Bold
+                    )
+                    if (isCreatorVerified) {
+                        VerifiedBlueBadge(size = 16.dp)
+                    }
+                }
                 Surface(
                     shape = RoundedCornerShape(10.dp),
                     color = Color.White.copy(alpha = 0.16f)
@@ -815,6 +839,7 @@ internal fun CommentsBottomSheet(
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val comments by viewModel.observeComments(video.id)
         .collectAsStateWithLifecycle(initialValue = emptyList())
+    val verifiedUserIds by viewModel.verifiedUserIds.collectAsStateWithLifecycle()
     var commentText by remember { mutableStateOf("") }
     var replyTarget by remember { mutableStateOf<VideoComment?>(null) }
     var reportComment by remember { mutableStateOf<VideoComment?>(null) }
@@ -874,6 +899,7 @@ internal fun CommentsBottomSheet(
                         CommentItemRow(
                             item = item,
                             isReply = false,
+                            isVerified = item.userId in verifiedUserIds,
                             onReply = { replyTarget = item },
                             onReport = { reportComment = item }
                         )
@@ -882,6 +908,7 @@ internal fun CommentsBottomSheet(
                             CommentItemRow(
                                 item = child,
                                 isReply = true,
+                                isVerified = child.userId in verifiedUserIds,
                                 onReply = { replyTarget = item },
                                 onReport = { reportComment = child }
                             )
@@ -893,6 +920,7 @@ internal fun CommentsBottomSheet(
                         CommentItemRow(
                             item = orphan,
                             isReply = false,
+                            isVerified = orphan.userId in verifiedUserIds,
                             onReply = { replyTarget = orphan },
                             onReport = { reportComment = orphan }
                         )
@@ -994,6 +1022,7 @@ internal fun CommentsBottomSheet(
 private fun CommentItemRow(
     item: VideoComment,
     isReply: Boolean,
+    isVerified: Boolean = false,
     onReply: () -> Unit,
     onReport: () -> Unit
 ) {
@@ -1010,13 +1039,16 @@ private fun CommentItemRow(
         )
         Spacer(modifier = Modifier.width(10.dp))
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(
                     text = "@${item.username}",
                     style = MaterialTheme.typography.labelLarge,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     fontWeight = FontWeight.SemiBold
                 )
+                if (isVerified) {
+                    VerifiedBlueBadge(size = 14.dp)
+                }
                 if (item.replyToUsername.isNotBlank()) {
                     Text(
                         text = "-> @${item.replyToUsername}",

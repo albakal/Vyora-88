@@ -73,6 +73,7 @@ import com.example.media.VyoraPlayerPool
 import com.example.ui.UiState
 import com.example.ui.VyoraAppViewModel
 import com.example.ui.components.ReportDialog
+import com.example.ui.components.VerifiedBlueBadge
 import com.example.ui.components.VyoraAvatar
 import com.example.ui.components.VyoraEmptyState
 import com.example.ui.feed.CommentsBottomSheet
@@ -98,6 +99,7 @@ fun FriendsScreen(
     val scope = rememberCoroutineScope()
 
     val users by viewModel.activeUsers.collectAsStateWithLifecycle()
+    val verifiedUserIds by viewModel.verifiedUserIds.collectAsStateWithLifecycle()
     val followingIds by viewModel.followingIds.collectAsStateWithLifecycle()
     val blockedIds by viewModel.blockedIds.collectAsStateWithLifecycle()
     val followRequests by viewModel.followRequests.collectAsStateWithLifecycle()
@@ -218,6 +220,7 @@ fun FriendsScreen(
                             isFollowing = isFollowing,
                             isBookmarked = isBookmarked,
                             isLiked = isLiked,
+                            isCreatorVerified = video.userId in verifiedUserIds,
                             onFocusedPlaybackChanged = {},
                             onToggleLike = { likeOnly -> viewModel.toggleLike(video, likeOnly = likeOnly) },
                             onToggleBookmark = { viewModel.toggleBookmark(video.id) },
@@ -398,13 +401,22 @@ fun FriendsScreen(
                                     VyoraAvatar(avatarUrl = user.avatarUrl, name = user.displayName, size = 40.dp)
                                     Spacer(modifier = Modifier.width(10.dp))
                                     Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = user.displayName,
-                                            color = Color.White,
-                                            style = MaterialTheme.typography.titleSmall,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
+                                            Text(
+                                                text = user.displayName,
+                                                color = Color.White,
+                                                style = MaterialTheme.typography.titleSmall,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f, fill = false)
+                                            )
+                                            if (user.isVerified) {
+                                                VerifiedBlueBadge(size = 15.dp)
+                                            }
+                                        }
                                         Text(
                                             text = "@${user.username}",
                                             color = Color.White.copy(alpha = 0.72f),
@@ -545,14 +557,23 @@ private fun FriendsOverlaySuggestionCard(
                 VyoraAvatar(avatarUrl = user.avatarUrl, name = user.displayName, size = 38.dp)
                 Spacer(modifier = Modifier.width(8.dp))
                 Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = user.displayName,
-                        style = MaterialTheme.typography.labelLarge,
-                        color = Color.White,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        Text(
+                            text = user.displayName,
+                            style = MaterialTheme.typography.labelLarge,
+                            color = Color.White,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        if (user.isVerified) {
+                            VerifiedBlueBadge(size = 13.dp)
+                        }
+                    }
                     Text(
                         text = "@${user.username}",
                         style = MaterialTheme.typography.labelSmall,

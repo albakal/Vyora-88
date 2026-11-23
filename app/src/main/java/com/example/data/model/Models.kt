@@ -17,6 +17,7 @@ data class UserProfile(
     val avatarUrl: String = "",
     @get:PropertyName("isPrivate") val isPrivate: Boolean = false,
     @get:PropertyName("isBanned") val isBanned: Boolean = false,
+    @get:PropertyName("isVerified") val isVerified: Boolean = false,
     val followersCount: Long = 0L,
     val followingCount: Long = 0L,
     val likesCount: Long = 0L,
@@ -26,6 +27,53 @@ data class UserProfile(
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
+
+data class InterestTopic(
+    val id: String,
+    val emoji: String,
+    val labelEn: String,
+    val labelAr: String,
+    val keywords: List<String>
+) {
+    fun localizedLabel(isArabic: Boolean): String = if (isArabic) labelAr else labelEn
+}
+
+object InterestCatalog {
+    val topics: List<InterestTopic> = listOf(
+        InterestTopic("comedy", "😂", "Comedy & Skits", "كوميديا ومقالب", listOf("comedy", "funny", "prank", "ضحك", "كوميديا", "مقالب", "نكت")),
+        InterestTopic("music", "🎵", "Music & Trends", "أغاني وموسيقى", listOf("music", "song", "trend", "أغاني", "موسيقى", "مهرجان", "طرب", "ترند")),
+        InterestTopic("gaming", "🎮", "Gaming", "ألعاب الفيديو", listOf("game", "gaming", "pubg", "fifa", "ببجي", "ألعاب", "جيمينج")),
+        InterestTopic("sports", "⚽", "Sports & Football", "رياضة وكرة قدم", listOf("sport", "football", "soccer", "gym", "كورة", "رياضة", "الأهلي", "الزمالك")),
+        InterestTopic("cooking", "🍲", "Food & Cooking", "طبخ ووصفات", listOf("food", "cook", "recipe", "أكل", "طبخ", "وصفات", "حلويات")),
+        InterestTopic("tech", "📱", "Tech & AI", "تقنية وتكنولوجيا", listOf("tech", "phone", "app", "ai", "تقنية", "برمجة", "موبايل", "ذكاء")),
+        InterestTopic("religion", "🕌", "Duaa & Faith", "أدعية ودين", listOf("dua", "quran", "islam", "دعاء", "أدعية", "قرآن", "دين")),
+        InterestTopic("cars", "🏎️", "Cars & Motors", "سيارات وموتوسيكلات", listOf("car", "auto", "drift", "سيارات", "عربيات", "سباق")),
+        InterestTopic("fashion", "👗", "Fashion & Beauty", "موضة وجمال", listOf("fashion", "style", "beauty", "موضة", "أناقة", "تجميل")),
+        InterestTopic("travel", "✈️", "Travel & Vlogs", "سفر وفلوجات", listOf("travel", "vlog", "egypt", "سفر", "فلوج", "سياحة")),
+        InterestTopic("education", "📚", "Tips & Education", "تعليم ومعلومات", listOf("learn", "study", "tips", "تعليم", "معلومة", "نصائح")),
+        InterestTopic("art", "🎨", "Art & Photography", "فن وتصوير", listOf("art", "draw", "photo", "رسم", "تصوير", "فنون")),
+        InterestTopic("fitness", "💪", "Health & Fitness", "صحة ولياقة", listOf("fitness", "health", "workout", "لياقة", "صحة", "تمرين")),
+        InterestTopic("news", "📰", "News & Culture", "أخبار وثقافة", listOf("news", "story", "culture", "أخبار", "ثقافة", "قصص"))
+    )
+
+    fun resolveLabel(rawId: String, isArabic: Boolean): String {
+        val found = topics.firstOrNull { it.id.equals(rawId, ignoreCase = true) }
+        return found?.let { "${it.emoji} ${it.localizedLabel(isArabic)}" } ?: rawId
+    }
+
+    fun matchesVideo(userInterests: List<String>, caption: String, hashtags: List<String>): Boolean {
+        if (userInterests.isEmpty()) return true
+        val normalizedCaption = caption.lowercase()
+        val normalizedTags = hashtags.map { it.lowercase() }
+        val activeTerms = userInterests.flatMap { raw ->
+            val topic = topics.firstOrNull { it.id.equals(raw, ignoreCase = true) }
+            if (topic != null) topic.keywords + topic.id else listOf(raw.lowercase())
+        }
+        return activeTerms.any { term ->
+            normalizedCaption.contains(term) || normalizedTags.any { tag -> tag.contains(term) || term.contains(tag) }
+        }
+    }
+}
 
 @IgnoreExtraProperties
 data class FollowEdge(

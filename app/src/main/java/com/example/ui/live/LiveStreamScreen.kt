@@ -103,6 +103,7 @@ import com.example.ui.components.FaceFilterBar
 import com.example.ui.components.InteractiveGameOverlayCanvas
 import com.example.ui.components.InteractiveGameSelectorBar
 import com.example.ui.components.InteractiveGameType
+import com.example.ui.components.VerifiedBlueBadge
 import com.example.ui.components.VyoraAvatar
 import com.example.ui.components.VyoraEmptyState
 import com.example.ui.theme.ElectricViolet
@@ -127,6 +128,7 @@ fun LiveLobbyScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val streams by viewModel.activeLiveStreams.collectAsStateWithLifecycle()
+    val verifiedUserIds by viewModel.verifiedUserIds.collectAsStateWithLifecycle()
     var showStartDialog by remember { mutableStateOf(false) }
     var streamTitle by remember { mutableStateOf("") }
     var isStartingLive by remember { mutableStateOf(false) }
@@ -219,7 +221,15 @@ fun LiveLobbyScreen(
                             Spacer(modifier = Modifier.width(12.dp))
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(stream.title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                                Text("@${stream.hostUsername}", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Text("@${stream.hostUsername}", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    if (stream.hostId in verifiedUserIds) {
+                                        VerifiedBlueBadge(size = 14.dp)
+                                    }
+                                }
                                 if (stream.giftsCount > 0L) {
                                     Text(
                                         text = "🎁 ${vString(R.string.live_gifts_total_pts, stream.giftsCount.toInt(), stream.giftsPointsTotal.toInt())}",
@@ -319,6 +329,7 @@ fun LiveRoomScreen(
     val giftCatalog by viewModel.giftCatalog.collectAsStateWithLifecycle()
     val adminSettings by viewModel.adminSettings.collectAsStateWithLifecycle()
     val activeUsers by viewModel.activeUsers.collectAsStateWithLifecycle()
+    val verifiedUserIds by viewModel.verifiedUserIds.collectAsStateWithLifecycle()
     val followingIds by viewModel.followingIds.collectAsStateWithLifecycle()
 
     var commentText by remember { mutableStateOf("") }
@@ -617,13 +628,22 @@ fun LiveRoomScreen(
                     )
                     Spacer(modifier = Modifier.width(10.dp))
                     Column {
-                        Text(
-                            text = stream?.title ?: "LIVE",
-                            color = Color.White,
-                            style = MaterialTheme.typography.titleMedium,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Text(
+                                text = stream?.title ?: "LIVE",
+                                color = Color.White,
+                                style = MaterialTheme.typography.titleMedium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false)
+                            )
+                            if (stream?.hostId != null && stream!!.hostId in verifiedUserIds) {
+                                VerifiedBlueBadge(size = 15.dp)
+                            }
+                        }
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -775,6 +795,10 @@ fun LiveRoomScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                         ) {
+                            if (comment.userId in verifiedUserIds) {
+                                VerifiedBlueBadge(size = 14.dp)
+                                Spacer(modifier = Modifier.width(4.dp))
+                            }
                             Text(
                                 text = "@${comment.username}: ${comment.text}",
                                 color = Color.White,

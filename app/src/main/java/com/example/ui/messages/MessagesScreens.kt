@@ -81,6 +81,7 @@ import coil.compose.AsyncImage
 import com.example.R
 import com.example.data.model.ChatMessage
 import com.example.ui.VyoraAppViewModel
+import com.example.ui.components.VerifiedBlueBadge
 import com.example.ui.components.VyoraAvatar
 import com.example.ui.components.VyoraEmptyState
 import com.example.ui.theme.ElectricViolet
@@ -166,12 +167,21 @@ fun ConversationsListScreen(
                             )
                             Spacer(modifier = Modifier.width(12.dp))
                             Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = peer?.displayName ?: "@${peerId.take(8)}",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Text(
+                                        text = peer?.displayName ?: "@${peerId.take(8)}",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false)
+                                    )
+                                    if (peer?.isVerified == true) {
+                                        VerifiedBlueBadge(size = 15.dp)
+                                    }
+                                }
                                 Text(
                                     text = conv.lastMessage.ifBlank { "Tap to chat" },
                                     style = MaterialTheme.typography.bodyMedium,
@@ -220,7 +230,15 @@ fun ConversationsListScreen(
                                 VyoraAvatar(avatarUrl = user.avatarUrl, name = user.displayName, size = 42.dp)
                                 Spacer(modifier = Modifier.width(12.dp))
                                 Column {
-                                    Text(user.displayName, style = MaterialTheme.typography.titleMedium)
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Text(user.displayName, style = MaterialTheme.typography.titleMedium)
+                                        if (user.isVerified) {
+                                            VerifiedBlueBadge(size = 15.dp)
+                                        }
+                                    }
                                     Text("@${user.username}", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
                             }
@@ -299,7 +317,16 @@ fun ChatRoomScreen(
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         VyoraAvatar(avatarUrl = peer?.avatarUrl.orEmpty(), name = peer?.displayName ?: "U", size = 36.dp)
                         Spacer(modifier = Modifier.width(10.dp))
-                        Text(peer?.displayName ?: "@${peerId.take(8)}", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(
+                            text = peer?.displayName ?: "@${peerId.take(8)}",
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        if (peer?.isVerified == true) {
+                            Spacer(modifier = Modifier.width(5.dp))
+                            VerifiedBlueBadge(size = 16.dp)
+                        }
                     }
                 },
                 navigationIcon = {

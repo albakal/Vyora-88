@@ -23,6 +23,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
@@ -50,17 +51,22 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import com.example.R
+import com.example.data.model.InterestCatalog
 import com.example.data.model.VideoPost
 import com.example.media.formatCompactCount
 import com.example.ui.UiState
 import com.example.ui.VyoraAppViewModel
+import com.example.ui.components.InterestsPickerBottomSheet
+import com.example.ui.components.VerifiedBlueBadge
 import com.example.ui.components.VyoraAvatar
 import com.example.ui.components.VyoraEmptyState
 import com.example.ui.theme.ElectricViolet
@@ -85,9 +91,11 @@ fun DiscoverSearchScreen(
 
     var query by remember { mutableStateOf("") }
     var selectedFilter by remember { mutableStateOf(0) } // 0 = Most Viewed, 1 = Newest, 2 = Interests
+    var showInterestsSheet by remember { mutableStateOf(false) }
 
     val allVideos = (feedState as? UiState.Success)?.data ?: emptyList()
     val userInterests = profile?.interests ?: emptyList()
+    val isArabic = LocalLayoutDirection.current == LayoutDirection.Rtl
 
     val combinedTrends = remember(trendingSongs, cloudAudioTracks) {
         val curated = trendingSongs.filter { it.isActive }.map { it.toSoundTrack() }
@@ -107,7 +115,7 @@ fun DiscoverSearchScreen(
         when (selectedFilter) {
             0 -> matching.sortedByDescending { it.viewsCount }
             2 -> matching.filter { v ->
-                userInterests.isEmpty() || v.hashtags.any { h -> userInterests.any { i -> h.contains(i, ignoreCase = true) } }
+                InterestCatalog.matchesVideo(userInterests, v.caption, v.hashtags)
             }
             else -> matching
         }
@@ -169,8 +177,33 @@ fun DiscoverSearchScreen(
                     FilterChip(
                         selected = selectedFilter == 2,
                         onClick = { selectedFilter = 2 },
-                        label = { Text("Interests") }
+                        label = { Text(vString(R.string.interests_tab_label)) },
+                        modifier = Modifier.testTag("discover_interests_filter_chip")
                     )
+                }
+            }
+
+            if (selectedFilter == 2) {
+                item {
+                    LazyRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        item {
+                            AssistChip(
+                                onClick = { showInterestsSheet = true },
+                                leadingIcon = { Icon(Icons.Filled.Edit, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                                label = { Text(vString(R.string.interests_edit_btn)) },
+                                modifier = Modifier.testTag("discover_edit_interests_btn")
+                            )
+                        }
+                        items(userInterests) { interestId ->
+                            AssistChip(
+                                onClick = { showInterestsSheet = true },
+                                label = { Text(InterestCatalog.resolveLabel(interestId, isArabic)) }
+                            )
+                        }
+                    }
                 }
             }
 
@@ -246,7 +279,21 @@ fun DiscoverSearchScreen(
                                 ) {
                                     VyoraAvatar(avatarUrl = user.avatarUrl, name = user.displayName, size = 52.dp)
                                     Spacer(modifier = Modifier.height(8.dp))
-                                    Text(user.displayName, style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Text(
+                                            text = user.displayName,
+                                            style = MaterialTheme.typography.labelLarge,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f, fill = false)
+                                        )
+                                        if (user.isVerified) {
+                                            VerifiedBlueBadge(size = 14.dp)
+                                        }
+                                    }
                                     Text("@${user.username}", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
                                 }
                             }
@@ -312,6 +359,17 @@ fun DiscoverSearchScreen(
                 }
             }
         }
+    }
+
+    if (showInterestsSheet) {
+        InterestsPickerBottomSheet(
+            initialSelection = userInterests,
+            onSave = { selected ->
+                viewModel.updateInterests(selected)
+                showInterestsSheet = false
+            },
+            onDismiss = { showInterestsSheet = false }
+        )
     }
 }
 

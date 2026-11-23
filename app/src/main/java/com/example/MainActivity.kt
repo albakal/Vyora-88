@@ -96,6 +96,7 @@ import com.example.ui.admin.AdminDashboardScreen
 import com.example.ui.auth.AuthScreen
 import com.example.ui.auth.attemptAutoGoogleSignIn
 import com.example.ui.auth.observeFirebaseAuthUser
+import com.example.ui.components.InterestsPickerBottomSheet
 import com.example.ui.discover.DiscoverSearchScreen
 import com.example.ui.discover.SoundDetailScreen
 import com.example.ui.earn.EarnWithUsScreen
@@ -323,10 +324,12 @@ private fun VyoraAuthenticatedApp(
 
     val snackbarHostState = remember { SnackbarHostState() }
     val toastMessage by viewModel.toastMessage.collectAsStateWithLifecycle()
+    val currentUserProfile by viewModel.currentUserProfile.collectAsStateWithLifecycle()
 
     var showNotifPromptDialog by remember { mutableStateOf(false) }
     var notifPermissionRejectedTwice by remember { mutableStateOf(false) }
     var promptCheckedOnLaunch by remember { mutableStateOf(false) }
+    var interestsSheetDismissedThisSession by remember { mutableStateOf(false) }
 
     val notifPermLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -461,6 +464,27 @@ private fun VyoraAuthenticatedApp(
                 ) {
                     Text(vString(R.string.notif_permission_later))
                 }
+            }
+        )
+    }
+
+    val shouldShowInterestsOnboarding = !showNotifPromptDialog &&
+        !interestsSheetDismissedThisSession &&
+        currentUserProfile != null &&
+        currentUserProfile!!.interests.isEmpty() &&
+        viewModel.currentUserId !in prefs.interestsPromptedUids
+
+    if (shouldShowInterestsOnboarding) {
+        InterestsPickerBottomSheet(
+            initialSelection = currentUserProfile?.interests.orEmpty(),
+            isOnboarding = true,
+            onSave = { selected ->
+                interestsSheetDismissedThisSession = true
+                viewModel.updateInterests(selected)
+            },
+            onDismiss = {
+                interestsSheetDismissedThisSession = true
+                viewModel.dismissInterestsOnboarding()
             }
         )
     }

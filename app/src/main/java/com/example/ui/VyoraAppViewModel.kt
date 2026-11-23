@@ -79,6 +79,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -196,6 +197,10 @@ class VyoraAppViewModel(
     val activeUsers: StateFlow<List<UserProfile>> = userRepo.observeActiveUsers()
         .catch { e -> if (e is CancellationException) throw e }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    val verifiedUserIds: StateFlow<Set<String>> = activeUsers
+        .map { users -> users.filter { it.isVerified }.map { it.userId }.toSet() }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptySet())
 
     val followingIds: StateFlow<Set<String>> = userRepo.observeFollowingIds(currentUserId)
         .catch { e -> if (e is CancellationException) throw e }
@@ -1044,6 +1049,26 @@ class VyoraAppViewModel(
         }
     }
 
+    fun updateInterests(interests: List<String>) {
+        viewModelScope.launch {
+            prefsRepo?.markInterestsPrompted(currentUserId)
+            userRepo.updateInterests(interests)
+                .onSuccess {
+                    _toastMessage.value = appContext?.getString(R.string.interests_saved_toast)
+                        ?: "Your interests have been saved"
+                }
+                .onFailure { err ->
+                    _toastMessage.value = err.localizedMessage ?: "Failed to save interests"
+                }
+        }
+    }
+
+    fun dismissInterestsOnboarding() {
+        viewModelScope.launch {
+            prefsRepo?.markInterestsPrompted(currentUserId)
+        }
+    }
+
     suspend fun openConversationWith(peerId: String): String? {
         return chatRepo.getOrCreateConversation(peerId).onFailure {
             _toastMessage.value = it.localizedMessage
@@ -1328,6 +1353,18 @@ class VyoraAppViewModel(
     fun adminSetUserBanned(targetUid: String, banned: Boolean) {
         viewModelScope.launch {
             walletAdminRepo.setUserBanned(targetUid, banned).onFailure { _toastMessage.value = it.localizedMessage }
+        }
+    }
+
+    fun adminSetUserVerified(targetUid: String, verified: Boolean) {
+        viewModelScope.launch {
+            walletAdminRepo.setUserVerified(targetUid, verified)
+                .onSuccess {
+                    _toastMessage.value = appContext?.getString(
+                        if (verified) R.string.admin_user_verified_toast else R.string.admin_user_unverified_toast
+                    ) ?: if (verified) "Blue verification badge granted" else "Blue verification badge removed"
+                }
+                .onFailure { _toastMessage.value = it.localizedMessage }
         }
     }
 

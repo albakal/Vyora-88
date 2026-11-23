@@ -186,6 +186,7 @@ class UserRepository(
                 "avatarUrl" to resolvedAvatar,
                 "isPrivate" to false,
                 "isBanned" to false,
+                "isVerified" to false,
                 "followersCount" to 0L,
                 "followingCount" to 0L,
                 "likesCount" to 0L,
@@ -283,6 +284,26 @@ class UserRepository(
         }
         db.collection("profiles").document(uid).update(updates).await()
         propagateAvatarToOwnVideos(uid, cleanAvatar)
+        Unit
+    }.onFailure { err ->
+        if (err is CancellationException) throw err
+        FirestoreErrorHandler.handleFirestoreError(err as Exception, OperationType.UPDATE, "profiles/${auth.currentUser?.uid}", auth)
+    }
+
+    suspend fun updateInterests(interests: List<String>): Result<Unit> = runCatching {
+        val uid = requireUid()
+        val sanitized = interests.map { it.trim().take(40) }.filter { it.isNotBlank() }.distinct().take(20)
+        val profileRef = db.collection("profiles").document(uid)
+        if (!profileRef.get().await().exists()) {
+            val email = auth.currentUser?.email.orEmpty()
+            ensureUserProfile(uid, email, auth.currentUser?.displayName, auth.currentUser?.photoUrl?.toString()).getOrThrow()
+        }
+        profileRef.update(
+            mapOf(
+                "interests" to sanitized,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+        ).await()
         Unit
     }.onFailure { err ->
         if (err is CancellationException) throw err

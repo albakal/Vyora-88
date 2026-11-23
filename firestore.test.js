@@ -1094,4 +1094,110 @@ test("Super Admin assigns moderator specialties cleanly and moderators cannot ex
   );
 });
 
+test("Users can update own interests list while blue verification badge is strictly admin/users-moderator only", async () => {
+  const superAdmin = dbFor(testEnv.authenticatedContext("admin_1", { email: ADMIN_EMAIL, email_verified: true }));
+  const alice = dbFor(testEnv.authenticatedContext(ALICE_UID, { email: "alice@example.com", email_verified: true }));
+  const bob = dbFor(testEnv.authenticatedContext(BOB_UID, { email: "bob@example.com", email_verified: true }));
+
+  // Alice cannot self-verify on initial profile creation
+  await assertFails(
+    alice.collection("profiles").doc(ALICE_UID).set({
+      userId: ALICE_UID,
+      username: "alice",
+      displayName: "Alice",
+      bio: "",
+      avatarUrl: "",
+      isPrivate: false,
+      isBanned: false,
+      isVerified: true,
+      followersCount: 0,
+      followingCount: 0,
+      likesCount: 0,
+      interests: [],
+      language: "ar",
+      themeMode: "dark",
+      createdAt: pastTimestamp(),
+      updatedAt: pastTimestamp(),
+    })
+  );
+
+  // Alice creates valid profile with isVerified=false
+  await assertSucceeds(
+    alice.collection("profiles").doc(ALICE_UID).set({
+      userId: ALICE_UID,
+      username: "alice",
+      displayName: "Alice",
+      bio: "",
+      avatarUrl: "",
+      isPrivate: false,
+      isBanned: false,
+      isVerified: false,
+      followersCount: 0,
+      followingCount: 0,
+      likesCount: 0,
+      interests: [],
+      language: "ar",
+      themeMode: "dark",
+      createdAt: pastTimestamp(),
+      updatedAt: pastTimestamp(),
+    })
+  );
+
+  // Alice can pick her interests from the list and save them
+  await assertSucceeds(
+    alice.collection("profiles").doc(ALICE_UID).update({
+      interests: ["comedy", "music", "tech", "gaming"],
+      updatedAt: pastTimestamp(),
+    })
+  );
+
+  // Alice CANNOT grant herself the blue verification badge
+  await assertFails(
+    alice.collection("profiles").doc(ALICE_UID).update({
+      isVerified: true,
+      updatedAt: pastTimestamp(),
+    })
+  );
+
+  // Moderator without 'users' specialty (only 'reports') CANNOT verify users
+  await assertSucceeds(
+    superAdmin.collection("admins").doc(BOB_UID).set({
+      userId: BOB_UID,
+      email: "bob@example.com",
+      role: "moderator",
+      permissions: ["reports"],
+      assignedBy: "admin_1",
+      createdAt: pastTimestamp(),
+      updatedAt: pastTimestamp(),
+    })
+  );
+  await assertFails(
+    bob.collection("profiles").doc(ALICE_UID).update({
+      isVerified: true,
+      updatedAt: pastTimestamp(),
+    })
+  );
+
+  // Super Admin grants blue badge to Alice, and Users-specialty moderator can toggle it too
+  await assertSucceeds(
+    superAdmin.collection("profiles").doc(ALICE_UID).update({
+      isVerified: true,
+      updatedAt: pastTimestamp(),
+    })
+  );
+  await assertSucceeds(
+    superAdmin.collection("admins").doc(BOB_UID).update({
+      permissions: ["users"],
+      updatedAt: pastTimestamp(),
+    })
+  );
+  await assertSucceeds(
+    bob.collection("profiles").doc(ALICE_UID).update({
+      isVerified: false,
+      updatedAt: pastTimestamp(),
+    })
+  );
+});
+
+
 
