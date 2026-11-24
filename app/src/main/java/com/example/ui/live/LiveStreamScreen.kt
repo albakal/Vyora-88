@@ -419,6 +419,7 @@ fun LiveRoomScreen(
     val connState by webRtcManager.connectionState.collectAsStateWithLifecycle()
     val hasRemoteVideo by webRtcManager.hasRemoteVideo.collectAsStateWithLifecycle()
     val activeFilter by webRtcManager.filterPreset.collectAsStateWithLifecycle()
+    val beautyIntensity by webRtcManager.beautyIntensityState.collectAsStateWithLifecycle()
     val detectedFaces by webRtcManager.detectedFaces.collectAsStateWithLifecycle()
     val isRecordingReplay by webRtcManager.isRecordingReplay.collectAsStateWithLifecycle()
     val hasExited = remember(streamId) { AtomicBoolean(false) }
@@ -847,6 +848,8 @@ fun LiveRoomScreen(
                     FaceFilterBar(
                         selectedPreset = activeFilter,
                         onSelectPreset = { webRtcManager.setFilterPreset(it) },
+                        beautyIntensity = beautyIntensity,
+                        onBeautyIntensityChange = { webRtcManager.setBeautyIntensity(it) },
                         modifier = Modifier.padding(vertical = 8.dp)
                     )
                 }

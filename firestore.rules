@@ -342,7 +342,7 @@ service cloud.firestore {
              data.watchWheelPointsPerCycle is int && data.watchWheelPointsPerCycle >= 1 && data.watchWheelPointsPerCycle <= 500 &&
              data.watchWheelDailyCapCycles is int && data.watchWheelDailyCapCycles >= 1 && data.watchWheelDailyCapCycles <= 500 &&
              (!('r2SignerBaseUrl' in data) || data.r2SignerBaseUrl == null || (data.r2SignerBaseUrl is string && data.r2SignerBaseUrl.size() <= 500 && (data.r2SignerBaseUrl == '' || data.r2SignerBaseUrl.matches('^https://.*')))) &&
-             (!('storageBackend' in data) || data.storageBackend == null || (data.storageBackend is string && data.storageBackend in ['', 'auto', 'cloudinary', 'worker_s3'])) &&
+             (!('storageBackend' in data) || data.storageBackend == null || (data.storageBackend is string && data.storageBackend in ['', 'auto', 'cloudinary', 'supabase', 'worker_s3'])) &&
              (!('cloudinaryCloudName' in data) || data.cloudinaryCloudName == null || (data.cloudinaryCloudName is string && data.cloudinaryCloudName.size() <= 120 && data.cloudinaryCloudName.matches('^[a-zA-Z0-9_\\-]*$'))) &&
              (!('cloudinaryUploadPreset' in data) || data.cloudinaryUploadPreset == null || (data.cloudinaryUploadPreset is string && data.cloudinaryUploadPreset.size() <= 120 && data.cloudinaryUploadPreset.matches('^[a-zA-Z0-9_\\-]*$'))) &&
              (!('apkDownloadUrl' in data) || data.apkDownloadUrl == null || (data.apkDownloadUrl is string && data.apkDownloadUrl.size() <= 500 && (data.apkDownloadUrl == '' || data.apkDownloadUrl.matches('^https://.*')))) &&
@@ -358,8 +358,28 @@ service cloud.firestore {
              (!('bannerAdPricePoints' in data) || (data.bannerAdPricePoints is int && data.bannerAdPricePoints >= 1 && data.bannerAdPricePoints <= 100000)) &&
              (!('bannerImpressionCostPoints' in data) || (data.bannerImpressionCostPoints is int && data.bannerImpressionCostPoints >= 1 && data.bannerImpressionCostPoints <= 1000)) &&
              (!('interstitialImpressionCostPoints' in data) || (data.interstitialImpressionCostPoints is int && data.interstitialImpressionCostPoints >= 1 && data.interstitialImpressionCostPoints <= 1000)) &&
-             (!('interstitialCooldownSec' in data) || (data.interstitialCooldownSec is int && data.interstitialCooldownSec >= 5 && data.interstitialCooldownSec <= 300)) &&
+             (!('interstitialCooldownSec' in data) || (data.interstitialCooldownSec is int && data.interstitialCooldownSec >= 5 && data.interstitialCooldownSec <= 3600)) &&
+             (!('interstitialMaxPerDayPerUser' in data) || (data.interstitialMaxPerDayPerUser is int && data.interstitialMaxPerDayPerUser >= 1 && data.interstitialMaxPerDayPerUser <= 50)) &&
+             (!('interstitialMinVideosGap' in data) || (data.interstitialMinVideosGap is int && data.interstitialMinVideosGap >= 1 && data.interstitialMinVideosGap <= 50)) &&
+             (!('interstitialMaxVideosGap' in data) || (data.interstitialMaxVideosGap is int && data.interstitialMaxVideosGap >= 1 && data.interstitialMaxVideosGap <= 100 && (!('interstitialMinVideosGap' in data) || data.interstitialMaxVideosGap >= data.interstitialMinVideosGap))) &&
+             (!('autoFailoverEnabled' in data) || data.autoFailoverEnabled is bool) &&
              (!('updatedBy' in data) || data.updatedBy == null || (data.updatedBy is string && data.updatedBy.size() <= 128));
+    }
+
+    function isValidStoragePool(data) {
+      return data.label is string && data.label.size() >= 1 && data.label.size() <= 80 &&
+             data.provider is string && data.provider in ['cloudinary', 'supabase', 'worker_s3'] &&
+             (!('cloudName' in data) || data.cloudName == null || (data.cloudName is string && data.cloudName.size() <= 120 && data.cloudName.matches('^[a-zA-Z0-9_\\-]*$'))) &&
+             (!('uploadPreset' in data) || data.uploadPreset == null || (data.uploadPreset is string && data.uploadPreset.size() <= 120 && data.uploadPreset.matches('^[a-zA-Z0-9_\\-]*$'))) &&
+             (!('endpointUrl' in data) || data.endpointUrl == null || (data.endpointUrl is string && data.endpointUrl.size() <= 500 && (data.endpointUrl == '' || data.endpointUrl.matches('^https://.*')))) &&
+             (!('anonKey' in data) || data.anonKey == null || (data.anonKey is string && data.anonKey.size() <= 500)) &&
+             (!('bucketName' in data) || data.bucketName == null || (data.bucketName is string && data.bucketName.size() <= 120)) &&
+             data.usedBytes is int && data.usedBytes >= 0 &&
+             data.capacityBytes is int && data.capacityBytes >= 100000000 &&
+             data.filesCount is int && data.filesCount >= 0 &&
+             data.status is string && data.status in ['active', 'full', 'disabled'] &&
+             data.priority is int && data.priority >= 1 && data.priority <= 100 &&
+             (!('updatedAt' in data) || isValidTimestamp(data.updatedAt));
     }
 
     function isValidEarnConfig(data) {
@@ -1201,6 +1221,28 @@ service cloud.firestore {
       allow update, delete: if false;
     }
 
+    match /storage_pools/{poolId} {
+      allow get, list: if isSignedIn();
+      allow create: if isSignedIn() && isValidId(poolId) &&
+                       hasAdminPermission('settings') &&
+                       isValidTimestamp(incoming().createdAt) &&
+                       isValidTimestamp(incoming().updatedAt) &&
+                       isValidStoragePool(incoming());
+      allow update: if isSignedIn() && isValidId(poolId) &&
+                       isValidStoragePool(incoming()) &&
+                       isValidTimestamp(incoming().updatedAt) &&
+                       (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt) && (
+                         hasAdminPermission('settings') ||
+                         (
+                           incoming().diff(existing()).affectedKeys().hasOnly(['usedBytes', 'filesCount', 'status', 'updatedAt']) &&
+                           incoming().usedBytes >= existing().usedBytes &&
+                           incoming().filesCount >= existing().filesCount &&
+                           (incoming().status == existing().status || incoming().status == 'full')
+                         )
+                       );
+      allow delete: if isSignedIn() && isValidId(poolId) && hasAdminPermission('settings');
+    }
+
     match /support_tickets/{ticketId} {
       allow get: if isSignedIn() && isValidId(ticketId) &&
                     (resource == null || existing().userId == request.auth.uid || isAdmin());
@@ -1219,6 +1261,7 @@ service cloud.firestore {
                        incoming().createdAt == existing().createdAt && (
                          hasAdminPermission('reports') ||
                          hasAdminPermission('users') ||
+                         hasAdminPermission('support') ||
                          (
                            existing().userId == request.auth.uid &&
                            incoming().handledByHuman == existing().handledByHuman &&
@@ -1234,21 +1277,36 @@ service cloud.firestore {
                        (existing().userId == request.auth.uid || hasAdminPermission('reports'));
 
       match /messages/{messageId} {
-        allow get, list: if isSignedIn() &&
-                           (get(/databases/$(database)/documents/support_tickets/$(ticketId)).data.userId == request.auth.uid || isAdmin());
+        allow get, list: if isSignedIn() && (
+          isAdmin() ||
+          (exists(/databases/$(database)/documents/support_tickets/$(ticketId)) &&
+           get(/databases/$(database)/documents/support_tickets/$(ticketId)).data.userId == request.auth.uid)
+        );
         allow create: if isSignedIn() && isValidId(ticketId) && isValidId(messageId) &&
                          incoming().ticketId == ticketId &&
                          isValidTimestamp(incoming().createdAt) &&
-                         isValidSupportMessage(incoming()) &&
-                         exists(/databases/$(database)/documents/support_tickets/$(ticketId)) && (
+                         isValidSupportMessage(incoming()) && (
+                           exists(/databases/$(database)/documents/support_tickets/$(ticketId)) ||
+                           existsAfter(/databases/$(database)/documents/support_tickets/$(ticketId))
+                         ) && (
                            (
-                             get(/databases/$(database)/documents/support_tickets/$(ticketId)).data.userId == request.auth.uid &&
+                             (
+                               exists(/databases/$(database)/documents/support_tickets/$(ticketId))
+                                 ? get(/databases/$(database)/documents/support_tickets/$(ticketId)).data.userId == request.auth.uid
+                                 : getAfter(/databases/$(database)/documents/support_tickets/$(ticketId)).data.userId == request.auth.uid
+                             ) &&
                              incoming().senderId == request.auth.uid &&
                              incoming().senderRole in ['user', 'ai'] &&
-                             (incoming().senderRole != 'ai' || get(/databases/$(database)/documents/support_tickets/$(ticketId)).data.handledByHuman == false)
+                             (
+                               incoming().senderRole != 'ai' || (
+                                 exists(/databases/$(database)/documents/support_tickets/$(ticketId))
+                                   ? get(/databases/$(database)/documents/support_tickets/$(ticketId)).data.handledByHuman == false
+                                   : getAfter(/databases/$(database)/documents/support_tickets/$(ticketId)).data.handledByHuman == false
+                               )
+                             )
                            ) ||
                            (
-                             (hasAdminPermission('reports') || hasAdminPermission('users')) &&
+                             (hasAdminPermission('reports') || hasAdminPermission('users') || hasAdminPermission('support')) &&
                              incoming().senderId == request.auth.uid &&
                              incoming().senderRole == 'moderator'
                            )

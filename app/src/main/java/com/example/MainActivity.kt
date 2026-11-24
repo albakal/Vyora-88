@@ -11,6 +11,9 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -93,6 +96,8 @@ import com.example.earn.EarnLogic
 import com.example.media.LocalNotificationHelper
 import com.example.security.DeviceIntegrityHelper
 import com.example.security.configureAppCheck
+import android.app.Activity
+import com.example.ads.AdMobManager
 import com.example.ui.VyoraAppViewModel
 import com.example.ui.admin.AdminDashboardScreen
 import com.example.ui.auth.AuthScreen
@@ -170,6 +175,7 @@ class MainActivity : ComponentActivity() {
         if (FirebaseApp.getApps(this).isEmpty()) {
             FirebaseApp.initializeApp(this)
         }
+        AdMobManager.initialize(this)
         LocalNotificationHelper.ensureChannel(this)
         captureInviteReferralIntent(intent)
         captureNotificationIntent(intent)
@@ -334,18 +340,15 @@ private fun VyoraAuthenticatedApp(
     val snackbarHostState = remember { SnackbarHostState() }
     val toastMessage by viewModel.toastMessage.collectAsStateWithLifecycle()
     val currentUserProfile by viewModel.currentUserProfile.collectAsStateWithLifecycle()
-    val activeAds by viewModel.activeAds.collectAsStateWithLifecycle()
-    val adminSettings by viewModel.adminSettings.collectAsStateWithLifecycle()
+    val activeInterstitialAd by viewModel.activeInterstitialAd.collectAsStateWithLifecycle()
+    val pendingAdMobInterstitial by viewModel.pendingAdMobInterstitial.collectAsStateWithLifecycle()
+    val isAdMobInterstitialActive by viewModel.isAdMobInterstitialActive.collectAsStateWithLifecycle()
+    val isAnyInterstitialShowing = (activeInterstitialAd != null) || isAdMobInterstitialActive
 
     var showNotifPromptDialog by remember { mutableStateOf(false) }
     var notifPermissionRejectedTwice by remember { mutableStateOf(false) }
     var promptCheckedOnLaunch by remember { mutableStateOf(false) }
     var interestsSheetDismissedThisSession by remember { mutableStateOf(false) }
-    var interstitialCycleShownIds by remember { mutableStateOf<Set<String>>(emptySet()) }
-    var lastInterstitialShownAtMs by remember { mutableStateOf(0L) }
-    var previousNavRoute by remember { mutableStateOf<String?>(null) }
-    var navTransitionCount by remember { mutableStateOf(0) }
-    var pendingInterstitialAd by remember { mutableStateOf<com.example.data.model.AdCampaign?>(null) }
 
     val notifPermLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -505,65 +508,30 @@ private fun VyoraAuthenticatedApp(
         )
     }
 
-    LaunchedEffect(currentRoute) {
-        if (currentRoute != null && currentRoute != previousNavRoute) {
-            if (previousNavRoute != null) {
-                navTransitionCount += 1
-            }
-            previousNavRoute = currentRoute
+    LaunchedEffect(pendingAdMobInterstitial, currentRoute) {
+        if (!pendingAdMobInterstitial) return@LaunchedEffect
+        val isFeedBrowseRoute = currentRoute == VyoraRoutes.HOME ||
+            currentRoute == VyoraRoutes.FRIENDS ||
+            currentRoute == VyoraRoutes.DISCOVER
+        val activity = context as? Activity
+        if (!isFeedBrowseRoute || activity == null) {
+            viewModel.onAdMobInterstitialFinished(wasShown = false, allowSponsoredFallback = false)
+            return@LaunchedEffect
         }
-    }
-
-    LaunchedEffect(currentRoute, navTransitionCount, activeAds, adminSettings.adsEnabled) {
-        val normalizedRoute = currentRoute?.substringBefore("/")?.substringBefore("?")
-        val eligibleRoutes = setOf(
-            VyoraRoutes.HOME,
-            VyoraRoutes.FRIENDS,
-            VyoraRoutes.DISCOVER,
-            VyoraRoutes.PROFILE,
-            "wallet",
-            VyoraRoutes.EARN_WITH_US,
-            VyoraRoutes.NOTIFICATIONS,
-            VyoraRoutes.LIVE_LOBBY,
-            "user_profile",
-            "sound"
+        AdMobManager.showInterstitialIfReady(
+            activity = activity,
+            onAdOpened = { viewModel.setAdMobInterstitialShowing(true) },
+            onAdDismissed = { viewModel.onAdMobInterstitialFinished(wasShown = true) },
+            onNotReady = { viewModel.onAdMobInterstitialFinished(wasShown = false, allowSponsoredFallback = true) }
         )
-        val nowMs = System.currentTimeMillis()
-        val cooldownMs = adminSettings.interstitialCooldownSec.coerceIn(5L, 300L) * 1000L
-        if (
-            adminSettings.adsEnabled &&
-            navTransitionCount >= 1 &&
-            normalizedRoute in eligibleRoutes &&
-            pendingInterstitialAd == null &&
-            (nowMs - lastInterstitialShownAtMs) >= cooldownMs
-        ) {
-            val pool = activeAds.filter {
-                it.adType == "interstitial" && it.isEligibleToShow(nowMs)
-            }
-            if (pool.isNotEmpty()) {
-                val unseen = pool.filter { it.id !in interstitialCycleShownIds }
-                val nextAd = if (unseen.isNotEmpty()) {
-                    unseen.random(kotlin.random.Random.Default)
-                } else {
-                    pool.random(kotlin.random.Random.Default)
-                }
-                interstitialCycleShownIds = if (unseen.isNotEmpty()) {
-                    interstitialCycleShownIds + nextAd.id
-                } else {
-                    setOf(nextAd.id)
-                }
-                lastInterstitialShownAtMs = nowMs
-                pendingInterstitialAd = nextAd
-            }
-        }
     }
 
-    pendingInterstitialAd?.let { interstitial ->
+    activeInterstitialAd?.let { interstitial ->
         InterstitialAdDialog(
             ad = interstitial,
             onImpression = { viewModel.recordAdImpression(it) },
             onAdClick = { viewModel.recordAdClick(it.id) },
-            onDismiss = { pendingInterstitialAd = null }
+            onDismiss = { viewModel.dismissInterstitialAd() }
         )
     }
 
@@ -607,12 +575,16 @@ private fun VyoraAuthenticatedApp(
         ) {
             NavHost(
                 navController = navController,
-                startDestination = VyoraRoutes.HOME
+                startDestination = VyoraRoutes.HOME,
+                enterTransition = { fadeIn(tween(220)) },
+                exitTransition = { fadeOut(tween(180)) },
+                popEnterTransition = { fadeIn(tween(220)) },
+                popExitTransition = { fadeOut(tween(180)) }
             ) {
                 composable(VyoraRoutes.HOME) {
                     HomeFeedScreen(
                         viewModel = viewModel,
-                        isScreenActive = currentRoute == VyoraRoutes.HOME,
+                        isScreenActive = (currentRoute == VyoraRoutes.HOME) && !isAnyInterstitialShowing,
                         onOpenSearch = { navController.navigate(VyoraRoutes.DISCOVER) },
                         onOpenNotifications = { navController.navigate(VyoraRoutes.NOTIFICATIONS) },
                         onOpenLiveLobby = { navController.navigate(VyoraRoutes.LIVE_LOBBY) },
@@ -626,7 +598,7 @@ private fun VyoraAuthenticatedApp(
                 composable(VyoraRoutes.FRIENDS) {
                     FriendsScreen(
                         viewModel = viewModel,
-                        isScreenActive = currentRoute == VyoraRoutes.FRIENDS,
+                        isScreenActive = (currentRoute == VyoraRoutes.FRIENDS) && !isAnyInterstitialShowing,
                         onOpenUserProfile = { uid -> navController.navigate(VyoraRoutes.userProfile(uid)) },
                         onOpenChat = { convId, peerId -> navController.navigate(VyoraRoutes.chat(convId, peerId)) },
                         onOpenSoundDetail = { id, title -> navController.navigate(VyoraRoutes.sound(id, title)) },
@@ -656,7 +628,8 @@ private fun VyoraAuthenticatedApp(
                         onOpenEarnWithUs = { navController.navigate(VyoraRoutes.EARN_WITH_US) },
                         onOpenUserProfile = { uid -> navController.navigate(VyoraRoutes.userProfile(uid)) },
                         onOpenSupport = { navController.navigate(VyoraRoutes.SUPPORT) },
-                        onOpenCreateAd = { navController.navigate(VyoraRoutes.CREATE_AD) }
+                        onOpenCreateAd = { navController.navigate(VyoraRoutes.CREATE_AD) },
+                        onOpenSoundDetail = { id, title -> navController.navigate(VyoraRoutes.sound(id, title)) }
                     )
                 }
 
@@ -674,6 +647,7 @@ private fun VyoraAuthenticatedApp(
                 composable(VyoraRoutes.DISCOVER) {
                     DiscoverSearchScreen(
                         viewModel = viewModel,
+                        isInterstitialShowing = isAnyInterstitialShowing,
                         onBack = { navController.popBackStack() },
                         onOpenUserProfile = { uid -> navController.navigate(VyoraRoutes.userProfile(uid)) },
                         onOpenSoundDetail = { id, title -> navController.navigate(VyoraRoutes.sound(id, title)) }
@@ -812,6 +786,7 @@ private fun VyoraAuthenticatedApp(
                         onOpenUserProfile = { uid -> navController.navigate(VyoraRoutes.userProfile(uid)) },
                         onOpenSupport = { navController.navigate(VyoraRoutes.SUPPORT) },
                         onOpenCreateAd = { navController.navigate(VyoraRoutes.CREATE_AD) },
+                        onOpenSoundDetail = { id, title -> navController.navigate(VyoraRoutes.sound(id, title)) },
                         onBack = { navController.popBackStack() }
                     )
                 }

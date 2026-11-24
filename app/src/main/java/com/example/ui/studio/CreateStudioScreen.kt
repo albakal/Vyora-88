@@ -47,6 +47,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.AutoFixHigh
 import androidx.compose.material.icons.filled.Cameraswitch
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.FaceRetouchingNatural
@@ -92,6 +93,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
@@ -110,6 +112,7 @@ import com.example.data.remote.UploadStatus
 import com.example.media.FaceFilterPreset
 import com.example.media.FaceFilterProcessor
 import com.example.media.NormalizedFaceLandmarks
+import com.example.media.ViewportScaleMode
 import com.example.ui.VyoraAppViewModel
 import com.example.ui.components.FaceFilterBar
 import com.example.ui.components.FaceFilterOverlayCanvas
@@ -142,6 +145,8 @@ fun CreateStudioScreen(
     val isLoadingCloud by viewModel.isLoadingCloudAudio.collectAsStateWithLifecycle()
     val cloudError by viewModel.cloudAudioError.collectAsStateWithLifecycle()
     val uploadState by viewModel.uploadState.collectAsStateWithLifecycle()
+    val videoPrepLabel by viewModel.videoPrepLabel.collectAsStateWithLifecycle()
+    val preselectedSound by viewModel.preselectedStudioSound.collectAsStateWithLifecycle()
 
     var hasPermissions by remember {
         mutableStateOf(
@@ -162,7 +167,16 @@ fun CreateStudioScreen(
     var selectedSound by remember { mutableStateOf<SoundTrack?>(null) }
     var showSoundPicker by remember { mutableStateOf(false) }
 
+    LaunchedEffect(preselectedSound) {
+        val incoming = preselectedSound
+        if (incoming != null) {
+            selectedSound = incoming
+            viewModel.consumePreselectedStudioSound()
+        }
+    }
+
     var selectedFilter by remember { mutableStateOf(FaceFilterPreset.NONE) }
+    var beautyIntensity by remember { mutableFloatStateOf(0.72f) }
     var showFilterBar by remember { mutableStateOf(true) }
     var activeGame by remember { mutableStateOf(InteractiveGameType.NONE) }
     var showGameBar by remember { mutableStateOf(false) }
@@ -201,6 +215,7 @@ fun CreateStudioScreen(
 
     DisposableEffect(Unit) {
         onDispose {
+            FaceFilterProcessor.resetSmoothing()
             recordingMusicPlayer.release()
             analysisExecutor.shutdown()
         }
@@ -261,8 +276,11 @@ fun CreateStudioScreen(
             coverUri = selectedCoverUri,
             selectedSound = selectedSound,
             selectedFilter = selectedFilter,
+            beautyIntensity = beautyIntensity,
             uploadState = uploadState,
+            videoPrepLabel = videoPrepLabel,
             onSelectFilter = { selectedFilter = it },
+            onBeautyIntensityChange = { beautyIntensity = it },
             onPickCover = {
                 coverPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
             },
@@ -287,6 +305,7 @@ fun CreateStudioScreen(
                     originalVolume = origVol,
                     musicVolume = musicVol,
                     filterPreset = selectedFilter,
+                    beautyIntensity = beautyIntensity,
                     onPublished = {
                         viewModel.clearUploadState()
                         onClose()
@@ -383,10 +402,12 @@ fun CreateStudioScreen(
                     modifier = Modifier.fillMaxSize()
                 )
 
-                // Real-time ML Kit tracked face filter overlay
+                // Real-time ML Kit tracked face filter overlay aligned cleanly to PreviewView FILL_CENTER
                 FaceFilterOverlayCanvas(
                     preset = selectedFilter,
                     faces = detectedFaces,
+                    scaleMode = ViewportScaleMode.FILL_CENTER,
+                    beautyIntensity = beautyIntensity,
                     modifier = Modifier.fillMaxSize()
                 )
 
@@ -433,7 +454,11 @@ fun CreateStudioScreen(
                             Icon(Icons.Filled.MusicNote, contentDescription = null, tint = NeonCyan, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(
-                                text = selectedSound?.title ?: vString(R.string.studio_select_sound),
+                                text = if (selectedSound != null) {
+                                    vString(R.string.studio_preselected_sound_notice, selectedSound!!.title)
+                                } else {
+                                    vString(R.string.studio_select_sound)
+                                },
                                 style = MaterialTheme.typography.labelLarge,
                                 color = Color.White,
                                 maxLines = 1,
@@ -472,6 +497,8 @@ fun CreateStudioScreen(
                         IconButton(
                             onClick = {
                                 if (!isRecording && !isStartingRecording) {
+                                    FaceFilterProcessor.resetSmoothing()
+                                    detectedFaces = emptyList()
                                     isFrontCamera = !isFrontCamera
                                 } else {
                                     viewModel.showToast(context.getString(R.string.recording_flip_blocked))
@@ -548,7 +575,15 @@ fun CreateStudioScreen(
                     AnimatedVisibility(visible = showFilterBar) {
                         FaceFilterBar(
                             selectedPreset = selectedFilter,
-                            onSelectPreset = { selectedFilter = it }
+                            onSelectPreset = {
+                                selectedFilter = it
+                                if (it == FaceFilterPreset.NONE) {
+                                    detectedFaces = emptyList()
+                                    FaceFilterProcessor.resetSmoothing()
+                                }
+                            },
+                            beautyIntensity = beautyIntensity,
+                            onBeautyIntensityChange = { beautyIntensity = it }
                         )
                     }
 
@@ -762,8 +797,11 @@ private fun VideoPublishEditor(
     coverUri: Uri?,
     selectedSound: SoundTrack?,
     selectedFilter: FaceFilterPreset,
+    beautyIntensity: Float,
     uploadState: UploadStatus?,
+    videoPrepLabel: String? = null,
     onSelectFilter: (FaceFilterPreset) -> Unit,
+    onBeautyIntensityChange: (Float) -> Unit,
     onPickCover: () -> Unit,
     onOpenSounds: () -> Unit,
     onDiscard: () -> Unit,
@@ -883,6 +921,8 @@ private fun VideoPublishEditor(
                 FaceFilterOverlayCanvas(
                     preset = selectedFilter,
                     faces = editorDetectedFaces,
+                    scaleMode = ViewportScaleMode.FIT_CENTER,
+                    beautyIntensity = beautyIntensity,
                     modifier = Modifier.fillMaxSize()
                 )
             }
@@ -890,7 +930,9 @@ private fun VideoPublishEditor(
             // Allow switching or removing face filters on gallery or recorded video before upload
             FaceFilterBar(
                 selectedPreset = selectedFilter,
-                onSelectPreset = onSelectFilter
+                onSelectPreset = onSelectFilter,
+                beautyIntensity = beautyIntensity,
+                onBeautyIntensityChange = onBeautyIntensityChange
             )
 
             OutlinedTextField(
@@ -953,13 +995,38 @@ private fun VideoPublishEditor(
                 }
             }
 
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = NeonCyan.copy(alpha = 0.14f),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("studio_video_compression_badge")
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(Icons.Filled.AutoFixHigh, contentDescription = null, tint = NeonCyan, modifier = Modifier.size(18.dp))
+                    Text(
+                        text = videoPrepLabel ?: vString(R.string.video_compression_badge),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = NeonCyan,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
+
             when (uploadState) {
                 is UploadStatus.Progress -> {
                     LinearProgressIndicator(
                         progress = { uploadState.percent / 100f },
                         modifier = Modifier.fillMaxWidth()
                     )
-                    Text(vString(R.string.studio_uploading, uploadState.percent), style = MaterialTheme.typography.labelLarge)
+                    Text(
+                        text = videoPrepLabel ?: vString(R.string.studio_uploading, uploadState.percent),
+                        style = MaterialTheme.typography.labelLarge
+                    )
                 }
                 is UploadStatus.Failed -> {
                     Text(uploadState.message, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)

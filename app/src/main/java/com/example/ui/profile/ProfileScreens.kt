@@ -139,6 +139,7 @@ fun ProfileScreen(
     onOpenUserProfile: (String) -> Unit = {},
     onOpenSupport: () -> Unit = {},
     onOpenCreateAd: () -> Unit = {},
+    onOpenSoundDetail: (String, String) -> Unit = { _, _ -> },
     onBack: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
@@ -814,6 +815,7 @@ fun ProfileScreen(
             creatorHandle = profile?.username ?: displayedVideos.firstOrNull()?.creatorUsername.orEmpty(),
             isCreatorProfileVerified = profile?.isVerified == true,
             viewModel = viewModel,
+            onOpenSoundDetail = onOpenSoundDetail,
             onClose = { playerOverlayStartIndex = null }
         )
     }
@@ -976,6 +978,7 @@ private fun ProfileVideosPlayerOverlay(
     creatorHandle: String,
     isCreatorProfileVerified: Boolean = false,
     viewModel: VyoraAppViewModel,
+    onOpenSoundDetail: (String, String) -> Unit,
     onClose: () -> Unit
 ) {
     val context = LocalContext.current
@@ -984,6 +987,7 @@ private fun ProfileVideosPlayerOverlay(
     val bookmarkedIds by viewModel.bookmarkedIds.collectAsStateWithLifecycle()
     val likedVideoIds by viewModel.likedVideoIds.collectAsStateWithLifecycle()
     val downloadProgress by viewModel.downloadProgress.collectAsStateWithLifecycle()
+    val soundExtractionProgress by viewModel.soundExtractionProgress.collectAsStateWithLifecycle()
     val activeUsers by viewModel.activeUsers.collectAsStateWithLifecycle()
     val verifiedUserIds by viewModel.verifiedUserIds.collectAsStateWithLifecycle()
 
@@ -1053,7 +1057,7 @@ private fun ProfileVideosPlayerOverlay(
                     }
                 },
                 onOpenProfile = onClose,
-                onOpenSound = {},
+                onOpenSound = { onOpenSoundDetail(video.soundId, video.soundTitle) },
                 onReport = { reportTargetVideo = video }
             )
         }
@@ -1115,6 +1119,7 @@ private fun ProfileVideosPlayerOverlay(
         ShareAndDownloadBottomSheet(
             video = target,
             downloadProgress = downloadProgress,
+            soundExtractionProgress = soundExtractionProgress,
             onShareLink = {
                 viewModel.recordShare(target)
                 val sendIntent = Intent(Intent.ACTION_SEND).apply {
@@ -1126,6 +1131,17 @@ private fun ProfileVideosPlayerOverlay(
             },
             onDownloadWithWatermark = {
                 viewModel.downloadWatermarkedVideo(context, target)
+            },
+            onExtractSoundAndStartTrend = { customTitle ->
+                viewModel.extractAndUseVideoSound(
+                    context = context,
+                    video = target,
+                    customTitle = customTitle
+                ) { extractedSound ->
+                    shareTargetVideo = null
+                    onClose()
+                    onOpenSoundDetail(extractedSound.id, extractedSound.title)
+                }
             },
             onDismiss = { shareTargetVideo = null }
         )

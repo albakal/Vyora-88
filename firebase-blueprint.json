@@ -391,10 +391,36 @@
         "bannerImpressionCostPoints": { "type": "integer" },
         "interstitialImpressionCostPoints": { "type": "integer" },
         "interstitialCooldownSec": { "type": "integer" },
+        "interstitialMaxPerDayPerUser": { "type": "integer" },
+        "interstitialMinVideosGap": { "type": "integer" },
+        "interstitialMaxVideosGap": { "type": "integer" },
+        "autoFailoverEnabled": { "type": "boolean" },
         "updatedBy": { "type": "string" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["pointValueUsd", "minWithdrawalUsd", "rewardsEnabled", "maxVideoDurationSec", "watchWheelEnabled"]
+    },
+    "StoragePool": {
+      "title": "StoragePool",
+      "description": "Free cardless cloud storage pool configured for multi-provider auto-failover.",
+      "type": "object",
+      "properties": {
+        "label": { "type": "string" },
+        "provider": { "type": "string", "enum": ["cloudinary", "supabase", "worker_s3"] },
+        "cloudName": { "type": "string" },
+        "uploadPreset": { "type": "string" },
+        "endpointUrl": { "type": "string" },
+        "anonKey": { "type": "string" },
+        "bucketName": { "type": "string" },
+        "usedBytes": { "type": "integer" },
+        "capacityBytes": { "type": "integer" },
+        "filesCount": { "type": "integer" },
+        "status": { "type": "string", "enum": ["active", "full", "disabled"] },
+        "priority": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["label", "provider", "usedBytes", "capacityBytes", "filesCount", "status", "priority", "updatedAt"]
     },
     "AdminRole": {
       "title": "AdminRole",
@@ -794,6 +820,10 @@
     "/ad_campaigns/{adId}": {
       "schema": { "$ref": "#/entities/AdCampaign" },
       "description": "User-funded interstitial and fixed banner advertisements."
+    },
+    "/storage_pools/{poolId}": {
+      "schema": { "$ref": "#/entities/StoragePool" },
+      "description": "Free cardless cloud storage pools for auto-failover."
     }
   }
 }

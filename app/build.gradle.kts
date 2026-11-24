@@ -138,6 +138,9 @@ dependencies {
   // On-device real-time face detection for funny & beautify face filters
   implementation(libs.mlkit.face.detection)
 
+  // Google AdMob SDK
+  implementation(libs.play.services.ads)
+
   implementation(libs.kotlinx.coroutines.android)
   implementation(libs.kotlinx.coroutines.core)
   // implementation(libs.logging.interceptor)

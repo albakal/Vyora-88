@@ -373,3 +373,28 @@ test("serves dynamic APK download URL, /download redirect, /invite page, and res
   assert.match(html, /vyora:\/\/invite\?ref=VY12AB34/);
 });
 
+test("serves Google AdMob /app-ads.txt with text/plain header for GET and HEAD", async () => {
+  const kv = createMemoryKv();
+  const worker = createWorkerHandler({ nowMs: 1_750_000_000_000 });
+  const env = baseB2Env(kv);
+
+  const res = await worker.fetch(
+    new Request("https://vyora-b2.workers.dev/app-ads.txt"),
+    env,
+    { waitUntil() {} }
+  );
+  assert.equal(res.status, 200);
+  assert.match(res.headers.get("Content-Type") || "", /^text\/plain/i);
+  const body = await res.text();
+  assert.equal(body.trim(), "google.com, pub-3888834309797169, DIRECT, f08c47fec0942fa0");
+
+  const headRes = await worker.fetch(
+    new Request("https://vyora-b2.workers.dev/app-ads.txt", { method: "HEAD" }),
+    env,
+    { waitUntil() {} }
+  );
+  assert.equal(headRes.status, 200);
+  assert.equal(await headRes.text(), "");
+});
+
+

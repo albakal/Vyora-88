@@ -487,6 +487,10 @@ data class AdminSettings(
     val bannerImpressionCostPoints: Long = 1L,
     val interstitialImpressionCostPoints: Long = 2L,
     val interstitialCooldownSec: Long = 25L,
+    val interstitialMaxPerDayPerUser: Long = 5L,
+    val interstitialMinVideosGap: Long = 3L,
+    val interstitialMaxVideosGap: Long = 6L,
+    @get:PropertyName("autoFailoverEnabled") val autoFailoverEnabled: Boolean = true,
     val updatedBy: String = "",
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
@@ -686,5 +690,96 @@ object AdTemplateCatalog {
 
     fun findById(id: String): AdTemplateItem? =
         templates.firstOrNull { it.id.equals(id.trim(), ignoreCase = true) }
+}
+
+@IgnoreExtraProperties
+data class CloudStoragePool(
+    @DocumentId val id: String = "",
+    val label: String = "",
+    val provider: String = "cloudinary", // "cloudinary" | "supabase" | "worker_s3"
+    val cloudName: String = "",
+    val uploadPreset: String = "",
+    val endpointUrl: String = "",
+    val anonKey: String = "",
+    val bucketName: String = "vyora-media",
+    val usedBytes: Long = 0L,
+    val capacityBytes: Long = 25_000_000_000L,
+    val filesCount: Long = 0L,
+    val status: String = "active", // "active" | "full" | "disabled"
+    val priority: Int = 1,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+) {
+    fun remainingBytes(): Long = (capacityBytes - usedBytes).coerceAtLeast(0L)
+
+    fun usageFraction(): Float =
+        if (capacityBytes <= 0L) 1f else (usedBytes.toFloat() / capacityBytes.toFloat()).coerceIn(0f, 1f)
+
+    fun isConfigured(): Boolean = when (provider) {
+        "cloudinary" -> cloudName.isNotBlank() && uploadPreset.isNotBlank()
+        "supabase" -> endpointUrl.startsWith("https://") && anonKey.isNotBlank() && bucketName.isNotBlank()
+        "worker_s3" -> endpointUrl.startsWith("https://")
+        else -> false
+    }
+
+    fun isAvailableForUpload(incomingBytes: Long = 0L): Boolean {
+        if (status != "active" || !isConfigured()) return false
+        if (capacityBytes <= 0L) return true
+        return (usedBytes + incomingBytes.coerceAtLeast(0L)) <= capacityBytes
+    }
+}
+
+object AdFrequencyScheduler {
+    fun pickRandomGap(
+        minGap: Long,
+        maxGap: Long,
+        random: kotlin.random.Random = kotlin.random.Random.Default
+    ): Int {
+        val safeMin = minGap.coerceIn(1L, 50L).toInt()
+        val safeMax = maxGap.coerceIn(safeMin.toLong(), 100L).toInt()
+        return if (safeMin == safeMax) safeMin else random.nextInt(safeMin, safeMax + 1)
+    }
+
+    fun shouldShowInterstitial(
+        adsEnabled: Boolean,
+        lastShownAtMs: Long,
+        cooldownSec: Long,
+        todayShownCount: Int,
+        maxPerDayPerUser: Long,
+        swipesSinceLastAd: Int,
+        targetSwipeGap: Int,
+        nowMs: Long = System.currentTimeMillis()
+    ): Boolean {
+        if (!adsEnabled) return false
+        val safeMaxDaily = maxPerDayPerUser.coerceIn(1L, 50L).toInt()
+        if (todayShownCount >= safeMaxDaily) return false
+        val safeTargetGap = targetSwipeGap.coerceAtLeast(1)
+        if (swipesSinceLastAd < safeTargetGap) return false
+        val cooldownMs = cooldownSec.coerceIn(5L, 3600L) * 1000L
+        if (lastShownAtMs > 0L && (nowMs - lastShownAtMs) < cooldownMs) return false
+        return true
+    }
+
+    fun pickRandomInterstitialAd(
+        ads: List<AdCampaign>,
+        shownIdsInCycle: Set<String>,
+        nowMs: Long = System.currentTimeMillis(),
+        random: kotlin.random.Random = kotlin.random.Random.Default
+    ): Pair<AdCampaign, Set<String>>? {
+        val eligible = ads.filter { it.adType == "interstitial" && it.isEligibleToShow(nowMs) }
+        if (eligible.isEmpty()) return null
+        val unseen = eligible.filter { it.id !in shownIdsInCycle }
+        val picked = if (unseen.isNotEmpty()) {
+            unseen[random.nextInt(unseen.size)]
+        } else {
+            eligible[random.nextInt(eligible.size)]
+        }
+        val nextShown = if (unseen.isNotEmpty()) {
+            shownIdsInCycle + picked.id
+        } else {
+            setOf(picked.id)
+        }
+        return picked to nextShown
+    }
 }
 

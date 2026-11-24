@@ -49,6 +49,7 @@ import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Explore
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.LiveTv
@@ -61,6 +62,7 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
@@ -148,6 +150,7 @@ fun HomeFeedScreen(
     val bookmarkedIds by viewModel.bookmarkedIds.collectAsStateWithLifecycle()
     val likedVideoIds by viewModel.likedVideoIds.collectAsStateWithLifecycle()
     val downloadProgress by viewModel.downloadProgress.collectAsStateWithLifecycle()
+    val soundExtractionProgress by viewModel.soundExtractionProgress.collectAsStateWithLifecycle()
     val notifications by viewModel.notifications.collectAsStateWithLifecycle()
     val activeUsers by viewModel.activeUsers.collectAsStateWithLifecycle()
     val verifiedUserIds by viewModel.verifiedUserIds.collectAsStateWithLifecycle()
@@ -165,6 +168,7 @@ fun HomeFeedScreen(
     var reportTargetVideo by remember { mutableStateOf<VideoPost?>(null) }
     var showWatchWheelDialog by remember { mutableStateOf(false) }
     var currentFocusedVideoId by remember { mutableStateOf("") }
+    var lastSwipedTrackedId by remember { mutableStateOf("") }
     var isCurrentVideoActivelyPlaying by remember { mutableStateOf(false) }
 
     DisposableEffect(lifecycleOwner) {
@@ -272,6 +276,10 @@ fun HomeFeedScreen(
                     LaunchedEffect(pagerState.currentPage, visibleVideos, isScreenActive) {
                         val currentVideo = visibleVideos.getOrNull(pagerState.currentPage)
                         if (currentVideo != null && isScreenActive) {
+                            if (lastSwipedTrackedId.isNotEmpty() && lastSwipedTrackedId != currentVideo.id) {
+                                viewModel.onFeedVideoSwiped()
+                            }
+                            lastSwipedTrackedId = currentVideo.id
                             currentFocusedVideoId = currentVideo.id
                             playerPool.pauseAllExcept(currentVideo.id)
                             viewModel.recordView(currentVideo.id)
@@ -388,6 +396,14 @@ fun HomeFeedScreen(
                     onClick = onOpenSearch,
                     modifier = Modifier
                         .minimumInteractiveComponentSize()
+                        .testTag("top_explore_button")
+                ) {
+                    Icon(Icons.Filled.Explore, contentDescription = vString(R.string.explore_tab_label), tint = NeonCyan)
+                }
+                IconButton(
+                    onClick = onOpenSearch,
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
                         .testTag("top_search_button")
                 ) {
                     Icon(Icons.Filled.Search, contentDescription = vString(R.string.search_hint), tint = Color.White)
@@ -433,6 +449,7 @@ fun HomeFeedScreen(
         ShareAndDownloadBottomSheet(
             video = target,
             downloadProgress = downloadProgress,
+            soundExtractionProgress = soundExtractionProgress,
             onShareLink = {
                 viewModel.recordShare(target)
                 val sendIntent = Intent(Intent.ACTION_SEND).apply {
@@ -444,6 +461,16 @@ fun HomeFeedScreen(
             },
             onDownloadWithWatermark = {
                 viewModel.downloadWatermarkedVideo(context, target)
+            },
+            onExtractSoundAndStartTrend = { customTitle ->
+                viewModel.extractAndUseVideoSound(
+                    context = context,
+                    video = target,
+                    customTitle = customTitle
+                ) { extractedSound ->
+                    shareTargetVideo = null
+                    onOpenSoundDetail(extractedSound.id, extractedSound.title)
+                }
             },
             onDismiss = { shareTargetVideo = null }
         )
@@ -1088,10 +1115,14 @@ private fun CommentItemRow(
 internal fun ShareAndDownloadBottomSheet(
     video: VideoPost,
     downloadProgress: Int?,
+    soundExtractionProgress: Int? = null,
     onShareLink: () -> Unit,
     onDownloadWithWatermark: () -> Unit,
+    onExtractSoundAndStartTrend: ((String) -> Unit)? = null,
     onDismiss: () -> Unit
 ) {
+    var showExtractTitleDialog by remember { mutableStateOf(false) }
+
     ModalBottomSheet(onDismissRequest = onDismiss) {
         Column(
             modifier = Modifier
@@ -1152,7 +1183,80 @@ internal fun ShareAndDownloadBottomSheet(
                     color = NeonCyan
                 )
             }
+
+            if (onExtractSoundAndStartTrend != null) {
+                OutlinedButton(
+                    onClick = { showExtractTitleDialog = true },
+                    enabled = soundExtractionProgress == null,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(50.dp)
+                        .testTag("extract_sound_trend_button")
+                ) {
+                    if (soundExtractionProgress != null) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            color = NeonCyan,
+                            strokeWidth = 2.dp
+                        )
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Text(vString(R.string.extracting_sound_progress, soundExtractionProgress), color = NeonCyan)
+                    } else {
+                        Icon(Icons.Filled.MusicNote, contentDescription = null, tint = NeonCyan)
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Text(vString(R.string.extract_sound_btn))
+                    }
+                }
+
+                if (soundExtractionProgress != null) {
+                    LinearProgressIndicator(
+                        progress = { (soundExtractionProgress / 100f).coerceIn(0f, 1f) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(6.dp)
+                            .clip(RoundedCornerShape(4.dp)),
+                        color = NeonCyan
+                    )
+                }
+            }
             Spacer(modifier = Modifier.height(6.dp))
         }
+    }
+
+    if (showExtractTitleDialog && onExtractSoundAndStartTrend != null) {
+        val suggestedName = video.soundTitle.takeIf { it.isNotBlank() && it != "Original Sound" }
+            ?: "@${video.creatorUsername.ifBlank { "vyora" }} - Trend"
+        var trendName by remember(video.id) { mutableStateOf(suggestedName) }
+        AlertDialog(
+            onDismissRequest = { showExtractTitleDialog = false },
+            title = { Text(vString(R.string.extract_sound_dialog_title), fontWeight = FontWeight.Bold) },
+            text = {
+                OutlinedTextField(
+                    value = trendName,
+                    onValueChange = { trendName = it },
+                    label = { Text(vString(R.string.extract_sound_name_label)) },
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("extract_sound_name_input")
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showExtractTitleDialog = false
+                        onExtractSoundAndStartTrend(trendName.trim())
+                    },
+                    modifier = Modifier.testTag("confirm_extract_sound_button")
+                ) {
+                    Text(vString(R.string.extract_sound_confirm_btn))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showExtractTitleDialog = false }) {
+                    Text(vString(R.string.dismiss))
+                }
+            }
+        )
     }
 }

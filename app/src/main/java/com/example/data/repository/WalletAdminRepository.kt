@@ -7,6 +7,7 @@ import com.example.data.model.AdminAccessState
 import com.example.data.model.AdminRole
 import com.example.data.model.AdminSettings
 import com.example.data.model.AppRevenueEntry
+import com.example.data.model.CloudStoragePool
 import com.example.data.model.GiftCatalogEntry
 import com.example.data.model.LiveGiftCatalog
 import com.example.data.model.LiveStream
@@ -359,7 +360,11 @@ class WalletAdminRepository(
         "bannerAdPricePoints" to settings.bannerAdPricePoints.coerceIn(1L, 100_000L),
         "bannerImpressionCostPoints" to settings.bannerImpressionCostPoints.coerceIn(1L, 1000L),
         "interstitialImpressionCostPoints" to settings.interstitialImpressionCostPoints.coerceIn(1L, 1000L),
-        "interstitialCooldownSec" to settings.interstitialCooldownSec.coerceIn(5L, 300L),
+        "interstitialCooldownSec" to settings.interstitialCooldownSec.coerceIn(5L, 3600L),
+        "interstitialMaxPerDayPerUser" to settings.interstitialMaxPerDayPerUser.coerceIn(1L, 50L),
+        "interstitialMinVideosGap" to settings.interstitialMinVideosGap.coerceIn(1L, 50L),
+        "interstitialMaxVideosGap" to settings.interstitialMaxVideosGap.coerceIn(settings.interstitialMinVideosGap.coerceIn(1L, 50L), 100L),
+        "autoFailoverEnabled" to settings.autoFailoverEnabled,
         "updatedBy" to adminUid,
         "updatedAt" to FieldValue.serverTimestamp()
     )
@@ -885,17 +890,25 @@ class WalletAdminRepository(
         bannerAdPricePoints: Long,
         bannerImpressionCostPoints: Long,
         interstitialImpressionCostPoints: Long,
-        interstitialCooldownSec: Long
+        interstitialCooldownSec: Long,
+        interstitialMaxPerDayPerUser: Long = 5L,
+        interstitialMinVideosGap: Long = 3L,
+        interstitialMaxVideosGap: Long = 6L
     ): Result<Unit> = runCatching {
         val adminUid = requireUid()
         val current = getCurrentGlobalSettings()
+        val safeMinGap = interstitialMinVideosGap.coerceIn(1L, 50L)
+        val safeMaxGap = interstitialMaxVideosGap.coerceIn(safeMinGap, 100L)
         val updated = current.copy(
             adsEnabled = adsEnabled,
             interstitialAdPricePoints = interstitialAdPricePoints.coerceIn(1L, 100_000L),
             bannerAdPricePoints = bannerAdPricePoints.coerceIn(1L, 100_000L),
             bannerImpressionCostPoints = bannerImpressionCostPoints.coerceIn(1L, 1000L),
             interstitialImpressionCostPoints = interstitialImpressionCostPoints.coerceIn(1L, 1000L),
-            interstitialCooldownSec = interstitialCooldownSec.coerceIn(5L, 300L)
+            interstitialCooldownSec = interstitialCooldownSec.coerceIn(5L, 3600L),
+            interstitialMaxPerDayPerUser = interstitialMaxPerDayPerUser.coerceIn(1L, 50L),
+            interstitialMinVideosGap = safeMinGap,
+            interstitialMaxVideosGap = safeMaxGap
         )
         db.collection("admin_settings").document("global")
             .set(buildSettingsMap(updated, adminUid)).await()
@@ -903,6 +916,173 @@ class WalletAdminRepository(
     }.onFailure { err ->
         if (err is CancellationException) throw err
         FirestoreErrorHandler.handleFirestoreError(err as Exception, OperationType.WRITE, "admin_settings/global", auth)
+    }
+
+    fun observeStoragePools(): Flow<List<CloudStoragePool>> =
+        db.collection("storage_pools")
+            .snapshots()
+            .map { snap ->
+                snap.documents.mapNotNull { doc ->
+                    doc.toObject(CloudStoragePool::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                }.sortedWith(compareBy<CloudStoragePool> { it.priority }.thenBy { it.label })
+            }
+            .catch { err ->
+                if (err is CancellationException) throw err
+                FirestoreErrorHandler.handleFirestoreError(err as Exception, OperationType.LIST, "storage_pools", auth)
+                emit(emptyList())
+            }
+
+    suspend fun saveAutoFailoverEnabled(enabled: Boolean): Result<Unit> = runCatching {
+        val adminUid = requireUid()
+        val current = getCurrentGlobalSettings()
+        val updated = current.copy(autoFailoverEnabled = enabled)
+        db.collection("admin_settings").document("global")
+            .set(buildSettingsMap(updated, adminUid)).await()
+        Unit
+    }.onFailure { err ->
+        if (err is CancellationException) throw err
+        FirestoreErrorHandler.handleFirestoreError(err as Exception, OperationType.WRITE, "admin_settings/global", auth)
+    }
+
+    suspend fun saveStoragePool(
+        poolId: String = "",
+        label: String,
+        provider: String,
+        cloudName: String = "",
+        uploadPreset: String = "",
+        endpointUrl: String = "",
+        anonKey: String = "",
+        bucketName: String = "vyora-media",
+        capacityGb: Double = 25.0,
+        priority: Int = 1,
+        status: String = "active"
+    ): Result<String> = runCatching {
+        requireUid()
+        val cleanProvider = when (provider.trim().lowercase()) {
+            "supabase" -> "supabase"
+            "worker_s3" -> "worker_s3"
+            else -> "cloudinary"
+        }
+        val cleanLabel = label.trim().take(80).ifBlank {
+            when (cleanProvider) {
+                "supabase" -> "Supabase Free 1GB"
+                "worker_s3" -> "Worker S3 10GB"
+                else -> "Cloudinary Free 25GB"
+            }
+        }
+        val cleanCloud = cloudName.trim().take(120)
+        val cleanPreset = uploadPreset.trim().take(120)
+        val cleanEndpoint = endpointUrl.trim().trimEnd('/').take(500)
+        val cleanKey = anonKey.trim().take(500)
+        val cleanBucket = bucketName.trim().take(120).ifBlank { "vyora-media" }
+
+        when (cleanProvider) {
+            "cloudinary" -> require(cleanCloud.isNotEmpty() && cleanPreset.isNotEmpty()) {
+                "Cloudinary Cloud Name and Upload Preset are required"
+            }
+            "supabase" -> {
+                require(cleanEndpoint.startsWith("https://")) { "Supabase Project URL must start with https://" }
+                require(cleanKey.isNotEmpty() && cleanBucket.isNotEmpty()) {
+                    "Supabase Anon Key and Bucket Name are required"
+                }
+            }
+            "worker_s3" -> require(cleanEndpoint.startsWith("https://")) {
+                "Worker URL must start with https://"
+            }
+        }
+
+        val capacityBytes = (capacityGb.coerceIn(0.1, 10_000.0) * 1_000_000_000.0).toLong()
+        val safePriority = priority.coerceIn(1, 100)
+        val safeStatus = if (status in listOf("active", "full", "disabled")) status else "active"
+        val resolvedId = poolId.trim().takeIf { it.isNotEmpty() }
+            ?: ("pool_" + UUID.randomUUID().toString().replace("-", "").take(14))
+
+        val docRef = db.collection("storage_pools").document(resolvedId)
+        val existingSnap = runCatching { docRef.get().await() }.getOrNull()
+        val existingUsed = (existingSnap?.getLong("usedBytes") ?: 0L).coerceAtLeast(0L)
+        val existingFiles = (existingSnap?.getLong("filesCount") ?: 0L).coerceAtLeast(0L)
+        val existingCreated = existingSnap?.getTimestamp("createdAt")
+
+        val payload = hashMapOf<String, Any>(
+            "label" to cleanLabel,
+            "provider" to cleanProvider,
+            "cloudName" to cleanCloud,
+            "uploadPreset" to cleanPreset,
+            "endpointUrl" to cleanEndpoint,
+            "anonKey" to cleanKey,
+            "bucketName" to cleanBucket,
+            "usedBytes" to existingUsed,
+            "capacityBytes" to capacityBytes,
+            "filesCount" to existingFiles,
+            "status" to safeStatus,
+            "priority" to safePriority,
+            "updatedAt" to FieldValue.serverTimestamp(),
+            "createdAt" to (existingCreated ?: FieldValue.serverTimestamp())
+        )
+        docRef.set(payload).await()
+        resolvedId
+    }.onFailure { err ->
+        if (err is CancellationException) throw err
+        FirestoreErrorHandler.handleFirestoreError(err as Exception, OperationType.WRITE, "storage_pools", auth)
+    }
+
+    suspend fun toggleStoragePoolStatus(poolId: String, nextStatus: String): Result<Unit> = runCatching {
+        requireUid()
+        val safeStatus = if (nextStatus in listOf("active", "full", "disabled")) nextStatus else "active"
+        db.collection("storage_pools").document(poolId)
+            .update(
+                mapOf(
+                    "status" to safeStatus,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+        Unit
+    }.onFailure { err ->
+        if (err is CancellationException) throw err
+        FirestoreErrorHandler.handleFirestoreError(err as Exception, OperationType.UPDATE, "storage_pools/$poolId", auth)
+    }
+
+    suspend fun deleteStoragePool(poolId: String): Result<Unit> = runCatching {
+        requireUid()
+        db.collection("storage_pools").document(poolId).delete().await()
+        Unit
+    }.onFailure { err ->
+        if (err is CancellationException) throw err
+        FirestoreErrorHandler.handleFirestoreError(err as Exception, OperationType.DELETE, "storage_pools/$poolId", auth)
+    }
+
+    suspend fun reportPoolUploadOutcome(
+        poolId: String,
+        bytesAdded: Long,
+        markFull: Boolean
+    ): Result<Unit> = runCatching {
+        requireUid()
+        if (poolId.isBlank() || poolId.startsWith("virtual_")) return@runCatching
+        val poolRef = db.collection("storage_pools").document(poolId)
+        db.runTransaction { tx ->
+            val snap = tx.get(poolRef)
+            if (!snap.exists()) return@runTransaction
+            val curUsed = (snap.getLong("usedBytes") ?: 0L).coerceAtLeast(0L)
+            val curFiles = (snap.getLong("filesCount") ?: 0L).coerceAtLeast(0L)
+            val capacity = (snap.getLong("capacityBytes") ?: 0L).coerceAtLeast(0L)
+            val curStatus = snap.getString("status") ?: "active"
+            val nextUsed = curUsed + bytesAdded.coerceAtLeast(0L)
+            val nextFiles = if (bytesAdded > 0L) curFiles + 1L else curFiles
+            val autoFull = markFull || (capacity > 0L && nextUsed >= capacity)
+            val nextStatus = if (autoFull) "full" else curStatus
+            tx.update(
+                poolRef,
+                mapOf(
+                    "usedBytes" to nextUsed,
+                    "filesCount" to nextFiles,
+                    "status" to nextStatus,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            )
+        }.await()
+        Unit
+    }.onFailure { err ->
+        if (err is CancellationException) throw err
     }
 
     fun observeActiveAds(): Flow<List<AdCampaign>> =

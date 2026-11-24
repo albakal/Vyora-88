@@ -3,6 +3,8 @@ package com.example.data.preferences
 import android.content.Context
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
@@ -18,7 +20,10 @@ data class AppPreferences(
     val rewardedWatchDate: String = "",
     val rewardedWatchVideoIds: Set<String> = emptySet(),
     val clipboardInviteChecked: Boolean = false,
-    val interestsPromptedUids: Set<String> = emptySet()
+    val interestsPromptedUids: Set<String> = emptySet(),
+    val adImpressionsDate: String = "",
+    val adImpressionsTodayCount: Int = 0,
+    val lastInterstitialShownAtMs: Long = 0L
 )
 
 class AppPreferencesRepository(private val context: Context) {
@@ -29,6 +34,9 @@ class AppPreferencesRepository(private val context: Context) {
     private val keyRewardedWatchVideoIds = stringSetPreferencesKey("rewarded_watch_video_ids")
     private val keyClipboardInviteChecked = booleanPreferencesKey("clipboard_invite_checked")
     private val keyInterestsPromptedUids = stringSetPreferencesKey("interests_prompted_uids")
+    private val keyAdImpressionsDate = stringPreferencesKey("ad_impressions_date")
+    private val keyAdImpressionsTodayCount = intPreferencesKey("ad_impressions_today_count")
+    private val keyLastInterstitialShownAtMs = longPreferencesKey("last_interstitial_shown_at_ms")
 
     val preferencesFlow: Flow<AppPreferences> = context.dataStore.data.map { prefs ->
         AppPreferences(
@@ -38,7 +46,10 @@ class AppPreferencesRepository(private val context: Context) {
             rewardedWatchDate = prefs[keyRewardedWatchDate].orEmpty(),
             rewardedWatchVideoIds = prefs[keyRewardedWatchVideoIds] ?: emptySet(),
             clipboardInviteChecked = prefs[keyClipboardInviteChecked] ?: false,
-            interestsPromptedUids = prefs[keyInterestsPromptedUids] ?: emptySet()
+            interestsPromptedUids = prefs[keyInterestsPromptedUids] ?: emptySet(),
+            adImpressionsDate = prefs[keyAdImpressionsDate].orEmpty(),
+            adImpressionsTodayCount = prefs[keyAdImpressionsTodayCount] ?: 0,
+            lastInterstitialShownAtMs = prefs[keyLastInterstitialShownAtMs] ?: 0L
         )
     }
 
@@ -81,6 +92,16 @@ class AppPreferencesRepository(private val context: Context) {
         context.dataStore.edit { prefs ->
             val existing = prefs[keyInterestsPromptedUids] ?: emptySet()
             prefs[keyInterestsPromptedUids] = existing + uid
+        }
+    }
+
+    suspend fun recordInterstitialImpression(dateStr: String, timestampMs: Long) {
+        context.dataStore.edit { prefs ->
+            val prevDate = prefs[keyAdImpressionsDate].orEmpty()
+            val prevCount = if (prevDate == dateStr) (prefs[keyAdImpressionsTodayCount] ?: 0) else 0
+            prefs[keyAdImpressionsDate] = dateStr
+            prefs[keyAdImpressionsTodayCount] = prevCount + 1
+            prefs[keyLastInterstitialShownAtMs] = timestampMs
         }
     }
 }

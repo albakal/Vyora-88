@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -20,6 +21,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Campaign
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.SupportAgent
 import androidx.compose.material3.AlertDialog
@@ -28,6 +30,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -49,6 +52,8 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.data.model.AdCampaign
@@ -73,14 +78,46 @@ fun ReportedVideoPreviewDialog(
     onRemoveVideo: (String) -> Unit,
     onClose: () -> Unit
 ) {
-    AlertDialog(
+    Dialog(
         onDismissRequest = onClose,
-        title = { Text(vString(R.string.report_video_preview_title)) },
-        text = {
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            dismissOnBackPress = true,
+            dismissOnClickOutside = true
+        )
+    ) {
+        Surface(
+            shape = RoundedCornerShape(20.dp),
+            color = MaterialTheme.colorScheme.surface,
+            tonalElevation = 6.dp,
+            modifier = Modifier
+                .fillMaxWidth(0.94f)
+                .padding(vertical = 20.dp)
+        ) {
             Column(
-                modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = vString(R.string.report_video_preview_title),
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                    IconButton(
+                        onClick = onClose,
+                        modifier = Modifier.testTag("preview_close_reported_video_btn")
+                    ) {
+                        Icon(Icons.Filled.Close, contentDescription = vString(R.string.dismiss))
+                    }
+                }
+
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -114,14 +151,14 @@ fun ReportedVideoPreviewDialog(
                         modifier = Modifier
                             .fillMaxWidth()
                             .aspectRatio(9f / 14f)
-                            .heightIn(max = 320.dp)
-                            .clip(RoundedCornerShape(12.dp))
+                            .heightIn(max = 420.dp)
+                            .clip(RoundedCornerShape(14.dp))
                     ) {
                         StandaloneVideoPlayer(
                             videoUrl = video.videoUrl,
                             useController = true,
                             loop = true,
-                            modifier = Modifier.fillMaxWidth()
+                            modifier = Modifier.fillMaxSize()
                         )
                     }
                 } else {
@@ -140,30 +177,37 @@ fun ReportedVideoPreviewDialog(
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-            }
-        },
-        confirmButton = {
-            if (video.status == "active") {
-                Button(
-                    onClick = {
-                        onRemoveVideo(video.id)
-                        onClose()
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = CrimsonError),
-                    modifier = Modifier.testTag("preview_remove_reported_video_btn")
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Icon(Icons.Filled.Delete, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(vString(R.string.remove_content))
+                    OutlinedButton(
+                        onClick = onClose,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text(vString(R.string.dismiss))
+                    }
+                    if (video.status == "active") {
+                        Button(
+                            onClick = {
+                                onRemoveVideo(video.id)
+                                onClose()
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = CrimsonError),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("preview_remove_reported_video_btn")
+                        ) {
+                            Icon(Icons.Filled.Delete, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(vString(R.string.remove_content))
+                        }
+                    }
                 }
             }
-        },
-        dismissButton = {
-            TextButton(onClick = onClose, modifier = Modifier.testTag("preview_close_reported_video_btn")) {
-                Text(vString(R.string.dismiss))
-            }
         }
-    )
+    }
 }
 
 @Composable
@@ -473,6 +517,15 @@ fun AdminAdsSection(
     var cooldownSec by remember(settings.interstitialCooldownSec) {
         mutableStateOf(settings.interstitialCooldownSec.toString())
     }
+    var maxDailyPerUser by remember(settings.interstitialMaxPerDayPerUser) {
+        mutableStateOf(settings.interstitialMaxPerDayPerUser.toString())
+    }
+    var minVideosGap by remember(settings.interstitialMinVideosGap) {
+        mutableStateOf(settings.interstitialMinVideosGap.toString())
+    }
+    var maxVideosGap by remember(settings.interstitialMaxVideosGap) {
+        mutableStateOf(settings.interstitialMaxVideosGap.toString())
+    }
 
     var searchQuery by remember { mutableStateOf("") }
     var statusFilter by remember { mutableStateOf("all") }
@@ -575,16 +628,50 @@ fun AdminAdsSection(
                                 .testTag("admin_banner_cpi_input")
                         )
                     }
-                    OutlinedTextField(
-                        value = cooldownSec,
-                        onValueChange = { cooldownSec = it.filter { c -> c.isDigit() } },
-                        label = { Text(vString(R.string.ad_admin_cooldown_sec_label)) },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        singleLine = true,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("admin_interstitial_cooldown_input")
-                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(
+                            value = cooldownSec,
+                            onValueChange = { cooldownSec = it.filter { c -> c.isDigit() } },
+                            label = { Text(vString(R.string.ad_admin_cooldown_sec_label)) },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            singleLine = true,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("admin_interstitial_cooldown_input")
+                        )
+                        OutlinedTextField(
+                            value = maxDailyPerUser,
+                            onValueChange = { maxDailyPerUser = it.filter { c -> c.isDigit() } },
+                            label = { Text(vString(R.string.ad_admin_max_daily_label)) },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            singleLine = true,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("admin_interstitial_max_daily_input")
+                        )
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(
+                            value = minVideosGap,
+                            onValueChange = { minVideosGap = it.filter { c -> c.isDigit() } },
+                            label = { Text(vString(R.string.ad_admin_min_videos_gap_label)) },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            singleLine = true,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("admin_interstitial_min_gap_input")
+                        )
+                        OutlinedTextField(
+                            value = maxVideosGap,
+                            onValueChange = { maxVideosGap = it.filter { c -> c.isDigit() } },
+                            label = { Text(vString(R.string.ad_admin_max_videos_gap_label)) },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            singleLine = true,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("admin_interstitial_max_gap_input")
+                        )
+                    }
                     Button(
                         onClick = {
                             viewModel.adminSaveAdSettings(
@@ -593,7 +680,10 @@ fun AdminAdsSection(
                                 bannerAdPricePoints = bannerPrice.toLongOrNull() ?: settings.bannerAdPricePoints,
                                 bannerImpressionCostPoints = bannerImpCost.toLongOrNull() ?: settings.bannerImpressionCostPoints,
                                 interstitialImpressionCostPoints = interstitialImpCost.toLongOrNull() ?: settings.interstitialImpressionCostPoints,
-                                interstitialCooldownSec = cooldownSec.toLongOrNull() ?: settings.interstitialCooldownSec
+                                interstitialCooldownSec = cooldownSec.toLongOrNull() ?: settings.interstitialCooldownSec,
+                                interstitialMaxPerDayPerUser = maxDailyPerUser.toLongOrNull() ?: settings.interstitialMaxPerDayPerUser,
+                                interstitialMinVideosGap = minVideosGap.toLongOrNull() ?: settings.interstitialMinVideosGap,
+                                interstitialMaxVideosGap = maxVideosGap.toLongOrNull() ?: settings.interstitialMaxVideosGap
                             )
                         },
                         colors = ButtonDefaults.buttonColors(containerColor = AmberGold, contentColor = Color.Black),

@@ -584,4 +584,38 @@
     <string name="sound_preview_pause">إيقاف الصوت</string>
     <string name="sound_join_trend_btn">استخدام الصوت والمشاركة في الترند</string>
     <string name="studio_preselected_sound_notice">تم تجهيز صوت الترند: %1$s</string>
+
+    <!-- حدود وتكرار الإعلانات البينية العشوائية -->
+    <string name="ad_admin_max_daily_label">أقصى ظهور يومي / مستخدم</string>
+    <string name="ad_admin_min_videos_gap_label">أقل عدد فيديوهات بين إعلانين</string>
+    <string name="ad_admin_max_videos_gap_label">أقصى عدد فيديوهات بين إعلانين</string>
+
+    <!-- قواعد البيانات السحابية المجانية والتنقل التلقائي -->
+    <string name="storage_auto_failover_title">التنقل التلقائي عند امتلاء الذاكرة</string>
+    <string name="storage_auto_failover_desc">ينقل الرفع تلقائياً إلى قاعدة التخزين المجانية التالية عند الامتلاء مع بقاء جميع الفيديوهات القديمة تعمل بشكل دائم.</string>
+    <string name="storage_pools_section_title">قواعد التخزين السحابية المجانية (%1$d)</string>
+    <string name="storage_pools_empty_hint">لم تتم إضافة قواعد إضافية بعد. أضف حسابات Cloudinary (25GB) أو Supabase (1GB) أو S3 مجانية للتنقل التلقائي بدون بطاقة.</string>
+    <string name="storage_pool_add_btn">إضافة قاعدة تخزين سحابية مجانية</string>
+    <string name="storage_pool_add_dialog_title">إضافة قاعدة تخزين مجانية جديدة</string>
+    <string name="storage_pool_label_input">اسم القاعدة (مثلاً: حساب 2)</string>
+    <string name="storage_pool_supabase_url_label">رابط مشروع Supabase (https://...)</string>
+    <string name="storage_pool_supabase_key_label">مفتاح Supabase Public Anon Key</string>
+    <string name="storage_pool_supabase_bucket_label">اسم الحاوية (Bucket Name)</string>
+    <string name="storage_pool_capacity_gb_label">الحد الأقصى للسعة (GB)</string>
+    <string name="storage_pool_priority_label">أولوية التنقل</string>
+    <string name="storage_pool_pause_btn">إيقاف</string>
+    <string name="storage_pool_activate_btn">تفعيل</string>
+    <string name="storage_failover_enabled_toast">تم تفعيل التنقل التلقائي بين قواعد التخزين السحابية</string>
+    <string name="storage_failover_disabled_toast">تم إيقاف التنقل التلقائي بين قواعد التخزين</string>
+    <string name="storage_pool_saved_toast">تم حفظ قاعدة التخزين السحابية المجانية بنجاح</string>
+    <string name="storage_pool_deleted_toast">تم حذف قاعدة التخزين</string>
+
+    <!-- معاينة الفيديو المبلغ عنه والواقع المعزز -->
+    <string name="admin_hide_video_player_btn">إخفاء المشغل</string>
+    <string name="admin_expand_video_player_btn">تكبير</string>
+    <string name="video_playback_error_retry">تعذر تشغيل الفيديو حالياً. اضغط لإعادة المحاولة.</string>
+    <string name="video_playback_retry_btn">إعادة المحاولة</string>
+    <string name="ar_beauty_intensity_label">درجة التجميل (%1$d%%)</string>
+    <string name="ar_snap_lens_hint">اسحب أو اضغط لاختيار عدسة</string>
+    <string name="ar_face_locked_badge">تتبع الوجه مفعّل</string>
 </resources>

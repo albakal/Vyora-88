@@ -8,12 +8,14 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.R
 import com.example.data.model.AdCampaign
+import com.example.data.model.AdFrequencyScheduler
 import com.example.data.model.AdminAccessState
 import com.example.data.model.AdminRole
 import com.example.data.model.AdminSettings
 import com.example.data.model.AppNotification
 import com.example.data.model.AppRevenueEntry
 import com.example.data.model.ChatMessage
+import com.example.data.model.CloudStoragePool
 import com.example.data.model.Conversation
 import com.example.data.model.EarnAdminOverview
 import com.example.data.model.EarnDashboardState
@@ -193,6 +195,12 @@ class VyoraAppViewModel(
     private val _inspectingReportedVideo = MutableStateFlow<VideoPost?>(null)
     val inspectingReportedVideo: StateFlow<VideoPost?> = _inspectingReportedVideo.asStateFlow()
 
+    private val _inlineReportedReportId = MutableStateFlow<String?>(null)
+    val inlineReportedReportId: StateFlow<String?> = _inlineReportedReportId.asStateFlow()
+
+    private val _inlineReportedVideo = MutableStateFlow<VideoPost?>(null)
+    val inlineReportedVideo: StateFlow<VideoPost?> = _inlineReportedVideo.asStateFlow()
+
     private val _isLoadingReportedVideo = MutableStateFlow(false)
     val isLoadingReportedVideo: StateFlow<Boolean> = _isLoadingReportedVideo.asStateFlow()
 
@@ -208,7 +216,21 @@ class VyoraAppViewModel(
     private val _isPublishingAd = MutableStateFlow(false)
     val isPublishingAd: StateFlow<Boolean> = _isPublishingAd.asStateFlow()
 
+    private val _activeInterstitialAd = MutableStateFlow<AdCampaign?>(null)
+    val activeInterstitialAd: StateFlow<AdCampaign?> = _activeInterstitialAd.asStateFlow()
+
+    private val _pendingAdMobInterstitial = MutableStateFlow(false)
+    val pendingAdMobInterstitial: StateFlow<Boolean> = _pendingAdMobInterstitial.asStateFlow()
+
+    private val _isAdMobInterstitialActive = MutableStateFlow(false)
+    val isAdMobInterstitialActive: StateFlow<Boolean> = _isAdMobInterstitialActive.asStateFlow()
+
     private val recordedAdImpressionsAtMs = HashMap<String, Long>()
+    private var swipesSinceLastAd: Int = 0
+    private var targetSwipeGap: Int = 0
+    private var interstitialShownCycleIds: Set<String> = emptySet()
+    private var sessionLastAdAtMs: Long = 0L
+    private var preferAdMobNext: Boolean = true
 
     private var cachedDeviceIntegrity: DeviceIntegrityInfo? = null
     private var heartbeatJob: Job? = null
@@ -392,7 +414,20 @@ class VyoraAppViewModel(
         .catch { e -> if (e is CancellationException) throw e }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
 
+    val storagePools: StateFlow<List<CloudStoragePool>> = walletAdminRepo.observeStoragePools()
+        .catch { e -> if (e is CancellationException) throw e }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
     init {
+        storageRepo.setPoolTelemetryCallback { poolId, bytesAdded, markFull ->
+            viewModelScope.launch {
+                walletAdminRepo.reportPoolUploadOutcome(
+                    poolId = poolId,
+                    bytesAdded = bytesAdded,
+                    markFull = markFull
+                )
+            }
+        }
         viewModelScope.launch {
             val user = auth.currentUser
             if (user != null) {
@@ -456,23 +491,25 @@ class VyoraAppViewModel(
                 }
         }
         viewModelScope.launch {
-            adminSettings.collect { cfg ->
-                runCatching {
-                    storageRepo.updateStorageConfig(
-                        backend = cfg.storageBackend,
-                        workerUrl = cfg.r2SignerBaseUrl,
-                        cloudName = cfg.cloudinaryCloudName,
-                        uploadPreset = cfg.cloudinaryUploadPreset
+            combine(storagePools, adminSettings) { pools, cfg -> pools to cfg }
+                .collect { (pools, cfg) ->
+                    runCatching {
+                        storageRepo.updateStorageConfig(
+                            backend = cfg.storageBackend,
+                            workerUrl = cfg.r2SignerBaseUrl,
+                            cloudName = cfg.cloudinaryCloudName,
+                            uploadPreset = cfg.cloudinaryUploadPreset
+                        )
+                        storageRepo.updateStoragePools(pools, cfg.autoFailoverEnabled)
+                    }
+                    _watchWheelState.value = _watchWheelState.value.copy(
+                        enabled = cfg.watchWheelEnabled,
+                        cycleSec = cfg.watchWheelCycleSec,
+                        pointsPerCycle = cfg.watchWheelPointsPerCycle,
+                        dailyCapCycles = cfg.watchWheelDailyCapCycles,
+                        elapsedMillis = if (cfg.watchWheelEnabled) _watchWheelState.value.elapsedMillis else 0L
                     )
                 }
-                _watchWheelState.value = _watchWheelState.value.copy(
-                    enabled = cfg.watchWheelEnabled,
-                    cycleSec = cfg.watchWheelCycleSec,
-                    pointsPerCycle = cfg.watchWheelPointsPerCycle,
-                    dailyCapCycles = cfg.watchWheelDailyCapCycles,
-                    elapsedMillis = if (cfg.watchWheelEnabled) _watchWheelState.value.elapsedMillis else 0L
-                )
-            }
         }
         viewModelScope.launch {
             notifications.collect { list ->
@@ -1064,6 +1101,7 @@ class VyoraAppViewModel(
         originalVolume: Float = 1.0f,
         musicVolume: Float = 1.0f,
         filterPreset: FaceFilterPreset = FaceFilterPreset.NONE,
+        beautyIntensity: Float = 0.72f,
         onPublished: () -> Unit
     ) {
         val creator = resolveCurrentProfile() ?: run {
@@ -1091,6 +1129,7 @@ class VyoraAppViewModel(
                 audioUrl = soundUrl,
                 originalVolume = originalVolume,
                 musicVolume = musicVolume,
+                beautyIntensity = beautyIntensity,
                 onProgress = { mixPct ->
                     val overall = (2 + mixPct * 0.22).toInt().coerceIn(2, 24)
                     _uploadState.value = UploadStatus.Progress(overall)
@@ -2043,6 +2082,77 @@ class VyoraAppViewModel(
         }
     }
 
+    fun adminSetAutoFailover(enabled: Boolean) {
+        viewModelScope.launch {
+            walletAdminRepo.saveAutoFailoverEnabled(enabled)
+                .onSuccess {
+                    _toastMessage.value = if (enabled) {
+                        appContext?.getString(R.string.storage_failover_enabled_toast)
+                            ?: "تم تفعيل التنقل التلقائي بين قواعد التخزين السحابية"
+                    } else {
+                        appContext?.getString(R.string.storage_failover_disabled_toast)
+                            ?: "تم إيقاف التنقل التلقائي بين قواعد التخزين"
+                    }
+                }
+                .onFailure { err ->
+                    _toastMessage.value = err.localizedMessage ?: "Unable to update auto-failover"
+                }
+        }
+    }
+
+    fun adminSaveStoragePool(
+        poolId: String = "",
+        label: String,
+        provider: String,
+        cloudName: String = "",
+        uploadPreset: String = "",
+        endpointUrl: String = "",
+        anonKey: String = "",
+        bucketName: String = "vyora-media",
+        capacityGb: Double = 25.0,
+        priority: Int = 1,
+        onSaved: () -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            walletAdminRepo.saveStoragePool(
+                poolId = poolId,
+                label = label,
+                provider = provider,
+                cloudName = cloudName,
+                uploadPreset = uploadPreset,
+                endpointUrl = endpointUrl,
+                anonKey = anonKey,
+                bucketName = bucketName,
+                capacityGb = capacityGb,
+                priority = priority
+            ).onSuccess {
+                _toastMessage.value = appContext?.getString(R.string.storage_pool_saved_toast)
+                    ?: "تم حفظ قاعدة التخزين السحابية المجانية"
+                onSaved()
+            }.onFailure { err ->
+                _toastMessage.value = err.localizedMessage ?: "Unable to save storage pool"
+            }
+        }
+    }
+
+    fun adminToggleStoragePool(poolId: String, nextStatus: String) {
+        viewModelScope.launch {
+            walletAdminRepo.toggleStoragePoolStatus(poolId, nextStatus)
+                .onFailure { err -> _toastMessage.value = err.localizedMessage }
+        }
+    }
+
+    fun adminDeleteStoragePool(poolId: String) {
+        viewModelScope.launch {
+            walletAdminRepo.deleteStoragePool(poolId)
+                .onSuccess {
+                    _toastMessage.value = appContext?.getString(R.string.storage_pool_deleted_toast)
+                        ?: "تم حذف قاعدة التخزين"
+                }
+                .onFailure { err -> _toastMessage.value = err.localizedMessage }
+        }
+    }
+
     fun adminUpdateApkDownloadUrl(rawUrl: String) {
         val trimmed = rawUrl.trim()
         if (trimmed.isNotEmpty() && !trimmed.startsWith("https://")) {
@@ -2066,6 +2176,48 @@ class VyoraAppViewModel(
                     _toastMessage.value = err.localizedMessage ?: "تعذر حفظ رابط التحميل"
                 }
         }
+    }
+
+    fun toggleInlineReportedVideo(reportId: String, videoId: String) {
+        if (_inlineReportedReportId.value == reportId && _inlineReportedVideo.value != null) {
+            closeInlineReportedVideo()
+            return
+        }
+        val cleanId = videoId.trim()
+        if (cleanId.isEmpty()) return
+        val cached = adminVideos.value.firstOrNull { it.id == cleanId }
+            ?: (feedVideos.value as? UiState.Success)?.data?.firstOrNull { it.id == cleanId }
+        if (cached != null) {
+            _inlineReportedReportId.value = reportId
+            _inlineReportedVideo.value = cached
+            return
+        }
+        viewModelScope.launch {
+            _isLoadingReportedVideo.value = true
+            _inlineReportedReportId.value = reportId
+            videoRepo.fetchVideoByIdAnyStatus(cleanId)
+                .onSuccess { video ->
+                    if (video != null) {
+                        _inlineReportedVideo.value = video
+                    } else {
+                        _inlineReportedReportId.value = null
+                        _inlineReportedVideo.value = null
+                        _toastMessage.value = appContext?.getString(R.string.report_video_not_found)
+                            ?: "Reported video no longer exists."
+                    }
+                }
+                .onFailure { err ->
+                    _inlineReportedReportId.value = null
+                    _inlineReportedVideo.value = null
+                    _toastMessage.value = err.localizedMessage ?: "Unable to load reported video"
+                }
+            _isLoadingReportedVideo.value = false
+        }
+    }
+
+    fun closeInlineReportedVideo() {
+        _inlineReportedReportId.value = null
+        _inlineReportedVideo.value = null
     }
 
     fun openReportedVideoPreview(videoId: String) {
@@ -2216,7 +2368,10 @@ class VyoraAppViewModel(
         bannerAdPricePoints: Long,
         bannerImpressionCostPoints: Long,
         interstitialImpressionCostPoints: Long,
-        interstitialCooldownSec: Long
+        interstitialCooldownSec: Long,
+        interstitialMaxPerDayPerUser: Long = 5L,
+        interstitialMinVideosGap: Long = 3L,
+        interstitialMaxVideosGap: Long = 6L
     ) {
         viewModelScope.launch {
             walletAdminRepo.saveAdSettings(
@@ -2225,8 +2380,12 @@ class VyoraAppViewModel(
                 bannerAdPricePoints = bannerAdPricePoints,
                 bannerImpressionCostPoints = bannerImpressionCostPoints,
                 interstitialImpressionCostPoints = interstitialImpressionCostPoints,
-                interstitialCooldownSec = interstitialCooldownSec
+                interstitialCooldownSec = interstitialCooldownSec,
+                interstitialMaxPerDayPerUser = interstitialMaxPerDayPerUser,
+                interstitialMinVideosGap = interstitialMinVideosGap,
+                interstitialMaxVideosGap = interstitialMaxVideosGap
             ).onSuccess {
+                targetSwipeGap = 0
                 _toastMessage.value = appContext?.getString(R.string.ad_settings_saved_toast)
                     ?: "تم حفظ أسعار وإعدادات الإعلانات"
             }.onFailure { err ->
@@ -2690,6 +2849,106 @@ class VyoraAppViewModel(
         viewModelScope.launch {
             walletAdminRepo.recordAdMetric(adId, isClick = true)
         }
+    }
+
+    fun onFeedVideoSwiped() {
+        if (_activeInterstitialAd.value != null || _pendingAdMobInterstitial.value || _isAdMobInterstitialActive.value) return
+        val cfg = adminSettings.value
+        if (!cfg.adsEnabled) return
+
+        swipesSinceLastAd += 1
+        if (targetSwipeGap <= 0) {
+            targetSwipeGap = AdFrequencyScheduler.pickRandomGap(
+                minGap = cfg.interstitialMinVideosGap,
+                maxGap = cfg.interstitialMaxVideosGap
+            )
+        }
+
+        viewModelScope.launch {
+            if (_activeInterstitialAd.value != null || _pendingAdMobInterstitial.value || _isAdMobInterstitialActive.value) return@launch
+            val prefs = runCatching { prefsRepo?.preferencesFlow?.first() }.getOrNull()
+            val todayDate = EarnLogic.cairoToday().toString()
+            val todayCount = if (prefs?.adImpressionsDate == todayDate) prefs.adImpressionsTodayCount else 0
+            val lastShownAt = maxOf(sessionLastAdAtMs, prefs?.lastInterstitialShownAtMs ?: 0L)
+            val nowMs = System.currentTimeMillis()
+
+            val shouldShow = AdFrequencyScheduler.shouldShowInterstitial(
+                adsEnabled = cfg.adsEnabled,
+                lastShownAtMs = lastShownAt,
+                cooldownSec = cfg.interstitialCooldownSec,
+                todayShownCount = todayCount,
+                maxPerDayPerUser = cfg.interstitialMaxPerDayPerUser,
+                swipesSinceLastAd = swipesSinceLastAd,
+                targetSwipeGap = targetSwipeGap,
+                nowMs = nowMs
+            )
+            if (!shouldShow) return@launch
+
+            val pickedPair = AdFrequencyScheduler.pickRandomInterstitialAd(
+                ads = activeAds.value,
+                shownIdsInCycle = interstitialShownCycleIds,
+                nowMs = nowMs
+            )
+
+            swipesSinceLastAd = 0
+            targetSwipeGap = AdFrequencyScheduler.pickRandomGap(
+                minGap = cfg.interstitialMinVideosGap,
+                maxGap = cfg.interstitialMaxVideosGap
+            )
+
+            if (pickedPair == null || preferAdMobNext) {
+                preferAdMobNext = false
+                _pendingAdMobInterstitial.value = true
+                return@launch
+            }
+
+            preferAdMobNext = true
+            val (pickedAd, nextCycleIds) = pickedPair
+            interstitialShownCycleIds = nextCycleIds
+            sessionLastAdAtMs = nowMs
+            _activeInterstitialAd.value = pickedAd
+            prefsRepo?.recordInterstitialImpression(todayDate, nowMs)
+        }
+    }
+
+    fun setAdMobInterstitialShowing(showing: Boolean) {
+        _isAdMobInterstitialActive.value = showing
+        if (showing) {
+            _pendingAdMobInterstitial.value = false
+            val nowMs = System.currentTimeMillis()
+            val todayDate = EarnLogic.cairoToday().toString()
+            sessionLastAdAtMs = nowMs
+            viewModelScope.launch {
+                prefsRepo?.recordInterstitialImpression(todayDate, nowMs)
+            }
+        }
+    }
+
+    fun onAdMobInterstitialFinished(wasShown: Boolean, allowSponsoredFallback: Boolean = true) {
+        _pendingAdMobInterstitial.value = false
+        _isAdMobInterstitialActive.value = false
+        if (!wasShown && allowSponsoredFallback) {
+            val nowMs = System.currentTimeMillis()
+            val pickedPair = AdFrequencyScheduler.pickRandomInterstitialAd(
+                ads = activeAds.value,
+                shownIdsInCycle = interstitialShownCycleIds,
+                nowMs = nowMs
+            )
+            if (pickedPair != null) {
+                val (pickedAd, nextCycleIds) = pickedPair
+                interstitialShownCycleIds = nextCycleIds
+                sessionLastAdAtMs = nowMs
+                _activeInterstitialAd.value = pickedAd
+                val todayDate = EarnLogic.cairoToday().toString()
+                viewModelScope.launch {
+                    prefsRepo?.recordInterstitialImpression(todayDate, nowMs)
+                }
+            }
+        }
+    }
+
+    fun dismissInterstitialAd() {
+        _activeInterstitialAd.value = null
     }
 
     private companion object {

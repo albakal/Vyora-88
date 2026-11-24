@@ -19,6 +19,8 @@ const ALLOWED_FOLDERS = {
 
 const DEFAULT_APK_DOWNLOAD_URL =
   "https://github.com/albakal/Vyora-88/releases/download/Vyora_APK/VYORA.apk";
+const DEFAULT_APP_ADS_TXT =
+  "google.com, pub-3888834309797169, DIRECT, f08c47fec0942fa0\n";
 const APK_DOWNLOAD_URL_KV_KEY = "config:apk_download_url";
 const ADMIN_EMAILS = new Set([
   "mahmoudomran324@gmail.com",
@@ -184,6 +186,18 @@ export function createWorkerHandler(deps = {}) {
           b2Configured: Boolean(s3.endpointHost && s3.accessKeyId && s3.secretAccessKey),
           kvBound: Boolean(env.USAGE_KV),
           apkDownloadUrl: await resolveApkDownloadUrl(env),
+        });
+      }
+
+      if ((request.method === "GET" || request.method === "HEAD") && url.pathname === "/app-ads.txt") {
+        const adsTxt = String(env?.APP_ADS_TXT || DEFAULT_APP_ADS_TXT);
+        return new Response(request.method === "HEAD" ? null : adsTxt, {
+          status: 200,
+          headers: {
+            "Content-Type": "text/plain; charset=utf-8",
+            "Cache-Control": "public, max-age=3600",
+            "Access-Control-Allow-Origin": "*",
+          },
         });
       }
 

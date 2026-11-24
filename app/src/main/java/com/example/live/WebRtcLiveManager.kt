@@ -97,6 +97,8 @@ class WebRtcLiveManager(
     @Volatile
     private var activeFilter: FaceFilterPreset = FaceFilterPreset.NONE
     @Volatile
+    private var beautyIntensity: Float = 0.72f
+    @Volatile
     private var faceTrackingEnabled: Boolean = false
     @Volatile
     private var cachedFaces: List<NormalizedFaceLandmarks> = emptyList()
@@ -111,6 +113,9 @@ class WebRtcLiveManager(
 
     private val _filterPreset = MutableStateFlow(FaceFilterPreset.NONE)
     val filterPreset: StateFlow<FaceFilterPreset> = _filterPreset.asStateFlow()
+
+    private val _beautyIntensityState = MutableStateFlow(0.72f)
+    val beautyIntensityState: StateFlow<Float> = _beautyIntensityState.asStateFlow()
 
     private val _isRecordingReplay = MutableStateFlow(false)
     val isRecordingReplay: StateFlow<Boolean> = _isRecordingReplay.asStateFlow()
@@ -180,7 +185,14 @@ class WebRtcLiveManager(
         if (preset == FaceFilterPreset.NONE && !faceTrackingEnabled) {
             cachedFaces = emptyList()
             _detectedFaces.value = emptyList()
+            FaceFilterProcessor.resetSmoothing()
         }
+    }
+
+    fun setBeautyIntensity(intensity: Float) {
+        val clamped = intensity.coerceIn(0.1f, 1f)
+        beautyIntensity = clamped
+        _beautyIntensityState.value = clamped
     }
 
     fun setFaceTrackingEnabled(enabled: Boolean) {
@@ -243,9 +255,10 @@ class WebRtcLiveManager(
                                     frame = frame,
                                     preset = preset,
                                     cachedFaces = cachedFaces,
+                                    beautyIntensity = beautyIntensity,
                                     requestFaceDetect = { rotatedBmp ->
                                         val now = System.currentTimeMillis()
-                                        if (now - lastFaceDetectMs >= 130L && faceDetectInFlight.compareAndSet(false, true)) {
+                                        if (now - lastFaceDetectMs >= 95L && faceDetectInFlight.compareAndSet(false, true)) {
                                             lastFaceDetectMs = now
                                             FaceFilterProcessor.detectFacesAsyncFromBitmap(rotatedBmp, mirrorX = false) { faces ->
                                                 cachedFaces = faces
@@ -346,6 +359,7 @@ class WebRtcLiveManager(
         capturer.switchCamera(object : CameraVideoCapturer.CameraSwitchHandler {
             override fun onCameraSwitchDone(isFront: Boolean) {
                 currentFrontCamera = isFront
+                FaceFilterProcessor.resetSmoothing()
                 mainHandler.post {
                     runCatching { localRenderer?.setMirror(isFront) }
                 }

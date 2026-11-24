@@ -337,7 +337,7 @@ class SupportAiRepository(
             SupportActionOutcome(
                 ticketId = ticketId,
                 aiReplyGenerated = false,
-                aiError = "AI assistant timed out after 60s. Your ticket remains queued for a moderator."
+                aiError = "AI assistant timed out after 60s. A human moderator can still reply. / استغرق المساعد الذكي وقتاً طويلاً، تذكرتك مسجلة وسيرد عليك المشرف."
             )
         } catch (e: CancellationException) {
             throw e
@@ -346,7 +346,8 @@ class SupportAiRepository(
             SupportActionOutcome(
                 ticketId = ticketId,
                 aiReplyGenerated = false,
-                aiError = e.localizedMessage ?: "AI assistant unavailable; a human moderator can still reply."
+                aiError = e.localizedMessage
+                    ?: "AI assistant temporarily unavailable; a human moderator will reply. / المساعد الذكي غير متاح مؤقتاً وسيرد عليك المشرف."
             )
         }
     }

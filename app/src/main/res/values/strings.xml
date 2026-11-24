@@ -587,4 +587,42 @@
     <string name="sound_preview_pause">Pause Sound</string>
     <string name="sound_join_trend_btn">Use Sound &amp; Join Trend</string>
     <string name="studio_preselected_sound_notice">Trend Sound Loaded: %1$s</string>
+
+    <!-- Randomized Interstitial Frequency Caps -->
+    <string name="ad_admin_max_daily_label">Max Interstitials / User / Day</string>
+    <string name="ad_admin_min_videos_gap_label">Min Videos Between Ads</string>
+    <string name="ad_admin_max_videos_gap_label">Max Videos Between Ads</string>
+
+    <!-- Multi-Pool Free Cloud Storage & Auto-Failover -->
+    <string name="storage_auto_failover_title">Auto-Failover Across Cloud Databases</string>
+    <string name="storage_auto_failover_desc">Automatically switch uploads to the next free database when full while preserving all existing media URLs.</string>
+    <string name="storage_pools_section_title">Free Cloud Storage Databases (%1$d)</string>
+    <string name="storage_pools_empty_hint">No extra storage pools added yet. Add Cloudinary (25GB), Supabase (1GB), or Worker S3 (10GB) free accounts for automatic failover.</string>
+    <string name="storage_pool_add_btn">Add Free Cloud Storage Database</string>
+    <string name="storage_pool_add_dialog_title">Add Free Cloud Storage Pool</string>
+    <string name="storage_pool_label_input">Database Label (e.g. Account #2)</string>
+    <string name="storage_pool_supabase_url_label">Supabase Project URL (https://...)</string>
+    <string name="storage_pool_supabase_key_label">Supabase Public Anon Key</string>
+    <string name="storage_pool_supabase_bucket_label">Storage Bucket Name</string>
+    <string name="storage_pool_capacity_gb_label">Capacity Limit (GB)</string>
+    <string name="storage_pool_priority_label">Failover Priority</string>
+    <string name="storage_pool_pause_btn">Pause</string>
+    <string name="storage_pool_activate_btn">Activate</string>
+    <string name="storage_failover_enabled_toast">Cloud storage auto-failover enabled</string>
+    <string name="storage_failover_disabled_toast">Cloud storage auto-failover paused</string>
+    <string name="storage_pool_saved_toast">Free cloud storage database saved</string>
+    <string name="storage_pool_deleted_toast">Storage pool removed</string>
+
+    <!-- Google AdMob Integration -->
+    <string name="admob_app_id" translatable="false">ca-app-pub-3888834309797169~3570200918</string>
+    <string name="admob_interstitial_unit_id" translatable="false">ca-app-pub-3888834309797169/9463536325</string>
+
+    <!-- Reported Video Inline Playback & AR Calibration -->
+    <string name="admin_hide_video_player_btn">Hide Player</string>
+    <string name="admin_expand_video_player_btn">Expand</string>
+    <string name="video_playback_error_retry">Unable to play video right now. Tap to retry.</string>
+    <string name="video_playback_retry_btn">Retry</string>
+    <string name="ar_beauty_intensity_label">Beauty Intensity (%1$d%%)</string>
+    <string name="ar_snap_lens_hint">Swipe or tap a lens</string>
+    <string name="ar_face_locked_badge">AR Face Locked</string>
 </resources>

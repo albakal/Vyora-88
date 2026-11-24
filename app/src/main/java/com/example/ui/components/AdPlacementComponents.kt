@@ -1,8 +1,7 @@
 package com.example.ui.components
 
 import android.net.Uri
-import android.view.ViewGroup
-import android.widget.FrameLayout
+import android.view.LayoutInflater
 import androidx.annotation.OptIn
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -26,11 +25,14 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.Campaign
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.PlayCircle
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -39,7 +41,11 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -56,6 +62,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultDataSource
@@ -69,6 +76,7 @@ import com.example.R
 import com.example.data.model.AdCampaign
 import com.example.earn.EarnLogic
 import com.example.ui.theme.AmberGold
+import com.example.ui.theme.CrimsonError
 import com.example.ui.theme.ElectricViolet
 import com.example.ui.theme.NeonCyan
 import com.example.ui.theme.PulseMagenta
@@ -83,12 +91,16 @@ fun StandaloneVideoPlayer(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    val player = remember(videoUrl) {
+    var reloadNonce by remember { mutableIntStateOf(0) }
+    var isBuffering by remember(videoUrl, reloadNonce) { mutableStateOf(true) }
+    var playbackError by remember(videoUrl, reloadNonce) { mutableStateOf<String?>(null) }
+
+    val player = remember(videoUrl, reloadNonce) {
         val httpFactory = DefaultHttpDataSource.Factory()
             .setUserAgent("VYORA-Android/1.0")
             .setAllowCrossProtocolRedirects(true)
-            .setConnectTimeoutMs(10_000)
-            .setReadTimeoutMs(15_000)
+            .setConnectTimeoutMs(12_000)
+            .setReadTimeoutMs(18_000)
         val mediaSourceFactory = DefaultMediaSourceFactory(
             DefaultDataSource.Factory(context.applicationContext, httpFactory)
         )
@@ -97,8 +109,9 @@ fun StandaloneVideoPlayer(
             .build()
             .apply {
                 repeatMode = if (loop) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
+                volume = 1.0f
                 if (videoUrl.isNotBlank()) {
-                    setMediaItem(MediaItem.fromUri(Uri.parse(videoUrl)))
+                    setMediaItem(MediaItem.fromUri(Uri.parse(videoUrl.trim())))
                     prepare()
                     playWhenReady = true
                 }
@@ -106,30 +119,96 @@ fun StandaloneVideoPlayer(
     }
 
     DisposableEffect(player) {
+        val listener = object : Player.Listener {
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                when (playbackState) {
+                    Player.STATE_BUFFERING, Player.STATE_IDLE -> {
+                        if (playbackError == null) isBuffering = true
+                    }
+                    Player.STATE_READY -> {
+                        isBuffering = false
+                        playbackError = null
+                    }
+                    Player.STATE_ENDED -> {
+                        isBuffering = false
+                    }
+                }
+            }
+
+            override fun onRenderedFirstFrame() {
+                isBuffering = false
+                playbackError = null
+            }
+
+            override fun onPlayerError(error: PlaybackException) {
+                isBuffering = false
+                playbackError = error.localizedMessage ?: "Playback failed"
+            }
+        }
+        player.addListener(listener)
         onDispose {
+            player.removeListener(listener)
             runCatching { player.stop() }
             player.release()
         }
     }
 
-    AndroidView(
-        factory = { ctx ->
-            PlayerView(ctx).apply {
-                this.player = player
-                this.useController = useController
-                resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
-                layoutParams = FrameLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.MATCH_PARENT
+    Box(
+        modifier = modifier.background(Color.Black),
+        contentAlignment = Alignment.Center
+    ) {
+        AndroidView(
+            factory = { ctx ->
+                val inflated = LayoutInflater.from(ctx).inflate(R.layout.view_texture_player, null, false)
+                val pv = (inflated as? PlayerView) ?: PlayerView(ctx)
+                pv.apply {
+                    this.player = player
+                    this.useController = useController
+                    resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+                    controllerShowTimeoutMs = 2500
+                }
+            },
+            update = { view ->
+                if (view.player !== player) view.player = player
+                view.useController = useController
+            },
+            modifier = Modifier.fillMaxSize()
+        )
+
+        if (isBuffering && playbackError == null && videoUrl.isNotBlank()) {
+            CircularProgressIndicator(color = NeonCyan)
+        }
+
+        if (playbackError != null) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.ErrorOutline,
+                    contentDescription = null,
+                    tint = CrimsonError,
+                    modifier = Modifier.size(32.dp)
                 )
+                Text(
+                    text = vString(R.string.video_playback_error_retry),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Color.White
+                )
+                Button(
+                    onClick = { reloadNonce += 1 },
+                    colors = ButtonDefaults.buttonColors(containerColor = NeonCyan, contentColor = Color.Black)
+                ) {
+                    Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(vString(R.string.video_playback_retry_btn), fontWeight = FontWeight.Bold)
+                }
             }
-        },
-        update = { view ->
-            view.player = player
-            view.useController = useController
-        },
-        modifier = modifier
-    )
+        }
+    }
 }
 
 @Composable

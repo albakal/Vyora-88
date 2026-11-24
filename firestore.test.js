@@ -1547,7 +1547,170 @@ test("Sounds: extracted video sound trend creation, single usesCount increment, 
   );
 });
 
+test("Batched support ticket + initial user message creation succeeds and hands off to AI/moderator", async () => {
+  const alice = dbFor(testEnv.authenticatedContext(ALICE_UID, { email: "alice@example.com", email_verified: true }));
+  const bob = dbFor(testEnv.authenticatedContext(BOB_UID, { email: "bob@example.com", email_verified: true }));
+  const superAdmin = dbFor(testEnv.authenticatedContext("admin_1", { email: ADMIN_EMAIL, email_verified: true }));
 
+  await assertSucceeds(
+    superAdmin.collection("admins").doc(BOB_UID).set({
+      userId: BOB_UID,
+      email: "bob@example.com",
+      role: "moderator",
+      permissions: ["reports"],
+      assignedBy: "admin_1",
+      createdAt: pastTimestamp(),
+      updatedAt: pastTimestamp(),
+    })
+  );
 
+  const ticketRef = alice.collection("support_tickets").doc("tkt_batch_1");
+  const msgRef = ticketRef.collection("messages").doc("msg_batch_1");
+  const createBatch = alice.batch();
+  createBatch.set(ticketRef, {
+    userId: ALICE_UID,
+    username: "alice",
+    displayName: "Alice",
+    subject: "Help with video upload",
+    status: "open",
+    handledByHuman: false,
+    assignedModeratorId: "",
+    assignedModeratorName: "",
+    lastMessage: "Video compression fails?",
+    lastSenderRole: "user",
+    createdAt: pastTimestamp(),
+    updatedAt: pastTimestamp(),
+  });
+  createBatch.set(msgRef, {
+    ticketId: "tkt_batch_1",
+    senderId: ALICE_UID,
+    senderName: "Alice",
+    senderRole: "user",
+    text: "Video compression fails?",
+    createdAt: pastTimestamp(),
+  });
+  await assertSucceeds(createBatch.commit());
 
+  await assertSucceeds(ticketRef.collection("messages").get());
 
+  // AI reply batch succeeds before moderator handoff
+  const aiBatch = alice.batch();
+  aiBatch.set(ticketRef.collection("messages").doc("ai_batch_1"), {
+    ticketId: "tkt_batch_1",
+    senderId: ALICE_UID,
+    senderName: "VYORA AI",
+    senderRole: "ai",
+    text: "Try a shorter clip or check storage pool status.",
+    createdAt: pastTimestamp(),
+  });
+  aiBatch.update(ticketRef, {
+    status: "ai_replied",
+    lastMessage: "Try a shorter clip or check storage pool status.",
+    lastSenderRole: "ai",
+    updatedAt: pastTimestamp(),
+  });
+  await assertSucceeds(aiBatch.commit());
+
+  // Moderator Bob joins and replies
+  const bobTicketRef = bob.collection("support_tickets").doc("tkt_batch_1");
+  const modBatch = bob.batch();
+  modBatch.set(bobTicketRef.collection("messages").doc("mod_batch_1"), {
+    ticketId: "tkt_batch_1",
+    senderId: BOB_UID,
+    senderName: "Mod Bob",
+    senderRole: "moderator",
+    text: "I am checking your ticket now.",
+    createdAt: pastTimestamp(),
+  });
+  modBatch.update(bobTicketRef, {
+    handledByHuman: true,
+    assignedModeratorId: BOB_UID,
+    assignedModeratorName: "Mod Bob",
+    status: "human_active",
+    lastMessage: "I am checking your ticket now.",
+    lastSenderRole: "moderator",
+    updatedAt: pastTimestamp(),
+  });
+  await assertSucceeds(modBatch.commit());
+
+  // AI reply is blocked once handledByHuman == true
+  await assertFails(
+    alice.collection("support_tickets").doc("tkt_batch_1").collection("messages").doc("ai_blocked_1").set({
+      ticketId: "tkt_batch_1",
+      senderId: ALICE_UID,
+      senderName: "VYORA AI",
+      senderRole: "ai",
+      text: "Blocked AI reply",
+      createdAt: pastTimestamp(),
+    })
+  );
+});
+
+test("Storage pools allow admin setup, creator telemetry increments & auto-full marking, and block credential tampering", async () => {
+  const superAdmin = dbFor(testEnv.authenticatedContext("admin_1", { email: ADMIN_EMAIL, email_verified: true }));
+  const alice = dbFor(testEnv.authenticatedContext(ALICE_UID));
+
+  await assertFails(
+    alice.collection("storage_pools").doc("pool_unauth").set({
+      label: "Unauthorized Pool",
+      provider: "supabase",
+      endpointUrl: "https://evil.supabase.co",
+      anonKey: "k",
+      bucketName: "b",
+      usedBytes: 0,
+      capacityBytes: 1000000000,
+      filesCount: 0,
+      status: "active",
+      priority: 1,
+      createdAt: pastTimestamp(),
+      updatedAt: pastTimestamp(),
+    })
+  );
+
+  await assertSucceeds(
+    superAdmin.collection("storage_pools").doc("pool_supa_1").set({
+      label: "Supabase Free 1GB",
+      provider: "supabase",
+      cloudName: "",
+      uploadPreset: "",
+      endpointUrl: "https://demo.supabase.co",
+      anonKey: "public_anon_key_demo",
+      bucketName: "vyora-media",
+      usedBytes: 0,
+      capacityBytes: 1000000000,
+      filesCount: 0,
+      status: "active",
+      priority: 1,
+      createdAt: pastTimestamp(),
+      updatedAt: pastTimestamp(),
+    })
+  );
+
+  await assertSucceeds(alice.collection("storage_pools").get());
+
+  // Creator reports upload bytes and marks full when quota exhausted
+  await assertSucceeds(
+    alice.collection("storage_pools").doc("pool_supa_1").update({
+      usedBytes: 1000000000,
+      filesCount: 1,
+      status: "full",
+      updatedAt: pastTimestamp(),
+    })
+  );
+
+  // Non-admin cannot change endpointUrl or decrement usedBytes
+  await assertFails(
+    alice.collection("storage_pools").doc("pool_supa_1").update({
+      endpointUrl: "https://hijack.supabase.co",
+      updatedAt: pastTimestamp(),
+    })
+  );
+  await assertFails(
+    alice.collection("storage_pools").doc("pool_supa_1").update({
+      usedBytes: 0,
+      filesCount: 1,
+      status: "full",
+      updatedAt: pastTimestamp(),
+    })
+  );
+});

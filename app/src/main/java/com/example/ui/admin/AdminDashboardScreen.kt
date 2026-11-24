@@ -1,6 +1,12 @@
 package com.example.ui.admin
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.ui.draw.clip
+import com.example.ui.components.StandaloneVideoPlayer
+import androidx.compose.material.icons.filled.OpenInFull
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -128,10 +134,13 @@ fun AdminDashboardScreen(
     val adminRoles by viewModel.adminRoles.collectAsStateWithLifecycle()
     val liveStreams by viewModel.adminLiveStreams.collectAsStateWithLifecycle()
     val settings by viewModel.adminSettings.collectAsStateWithLifecycle()
+    val storagePools by viewModel.storagePools.collectAsStateWithLifecycle()
     val r2Quota by viewModel.r2QuotaSummary.collectAsStateWithLifecycle()
     val r2UsageError by viewModel.r2UsageError.collectAsStateWithLifecycle()
     val isLoadingR2 by viewModel.isLoadingR2Usage.collectAsStateWithLifecycle()
     val inspectingReportedVideo by viewModel.inspectingReportedVideo.collectAsStateWithLifecycle()
+    val inlineReportedReportId by viewModel.inlineReportedReportId.collectAsStateWithLifecycle()
+    val inlineReportedVideo by viewModel.inlineReportedVideo.collectAsStateWithLifecycle()
     val isLoadingReportedVideo by viewModel.isLoadingReportedVideo.collectAsStateWithLifecycle()
 
     var selectedTab by remember { mutableIntStateOf(0) }
@@ -652,21 +661,29 @@ fun AdminDashboardScreen(
                                             Text(rep.details, style = MaterialTheme.typography.bodyMedium)
                                         }
                                         Text("Target ID: ${rep.targetId}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                        if (isLoadingReportedVideo) {
+                                        val isVideoReport = rep.targetType.trim().equals("video", ignoreCase = true)
+                                        val isInlinePlayingThisReport = isVideoReport &&
+                                            inlineReportedReportId == rep.id &&
+                                            inlineReportedVideo != null
+                                        if (isLoadingReportedVideo && inlineReportedReportId == rep.id) {
                                             LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                                         }
-                                        if (rep.targetType == "video") {
+                                        if (isVideoReport) {
                                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                                 OutlinedButton(
-                                                    onClick = { viewModel.openReportedVideoPreview(rep.targetId) },
+                                                    onClick = { viewModel.toggleInlineReportedVideo(rep.id, rep.targetId) },
                                                     modifier = Modifier.testTag("watch_reported_video_${rep.id}")
                                                 ) {
                                                     Icon(Icons.Filled.PlayCircle, contentDescription = null, tint = NeonCyan, modifier = Modifier.size(18.dp))
                                                     Spacer(modifier = Modifier.width(6.dp))
-                                                    Text(vString(R.string.admin_watch_reported_video_btn))
+                                                    Text(
+                                                        if (isInlinePlayingThisReport) vString(R.string.admin_hide_video_player_btn)
+                                                        else vString(R.string.admin_watch_reported_video_btn)
+                                                    )
                                                 }
                                                 Button(
                                                     onClick = {
+                                                        viewModel.closeInlineReportedVideo()
                                                         viewModel.adminRemoveVideo(rep.targetId)
                                                         viewModel.adminResolveReport(rep.id, "reviewed")
                                                     },
@@ -675,6 +692,90 @@ fun AdminDashboardScreen(
                                                     Icon(Icons.Filled.Delete, contentDescription = null, modifier = Modifier.size(16.dp))
                                                     Spacer(modifier = Modifier.width(4.dp))
                                                     Text(vString(R.string.remove_content))
+                                                }
+                                            }
+                                        }
+                                        if (isInlinePlayingThisReport) {
+                                            val previewVideo = inlineReportedVideo!!
+                                            Surface(
+                                                shape = RoundedCornerShape(14.dp),
+                                                color = Color(0xFF0A0A12),
+                                                tonalElevation = 4.dp,
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(top = 6.dp)
+                                                    .testTag("inline_reported_video_player_${rep.id}")
+                                            ) {
+                                                Column(
+                                                    modifier = Modifier.padding(10.dp),
+                                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                                ) {
+                                                    Row(
+                                                        modifier = Modifier.fillMaxWidth(),
+                                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                                        verticalAlignment = Alignment.CenterVertically
+                                                    ) {
+                                                        Text(
+                                                            text = "@${previewVideo.creatorUsername.ifBlank { previewVideo.userId.take(8) }} • ${formatCompactCount(previewVideo.viewsCount)} views",
+                                                            style = MaterialTheme.typography.labelMedium,
+                                                            color = Color.White,
+                                                            fontWeight = FontWeight.SemiBold,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis,
+                                                            modifier = Modifier.weight(1f)
+                                                        )
+                                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                                            IconButton(
+                                                                onClick = { viewModel.openReportedVideoPreview(previewVideo.id) },
+                                                                modifier = Modifier.testTag("expand_reported_video_${rep.id}")
+                                                            ) {
+                                                                Icon(
+                                                                    Icons.Filled.OpenInFull,
+                                                                    contentDescription = vString(R.string.admin_expand_video_player_btn),
+                                                                    tint = NeonCyan,
+                                                                    modifier = Modifier.size(18.dp)
+                                                                )
+                                                            }
+                                                            IconButton(onClick = { viewModel.closeInlineReportedVideo() }) {
+                                                                Icon(
+                                                                    Icons.Filled.Close,
+                                                                    contentDescription = vString(R.string.admin_hide_video_player_btn),
+                                                                    tint = Color.White,
+                                                                    modifier = Modifier.size(18.dp)
+                                                                )
+                                                            }
+                                                        }
+                                                    }
+                                                    if (previewVideo.videoUrl.isNotBlank()) {
+                                                        Box(
+                                                            modifier = Modifier
+                                                                .fillMaxWidth()
+                                                                .aspectRatio(9f / 14f)
+                                                                .heightIn(max = 320.dp)
+                                                                .clip(RoundedCornerShape(12.dp))
+                                                                .background(Color.Black)
+                                                        ) {
+                                                            StandaloneVideoPlayer(
+                                                                videoUrl = previewVideo.videoUrl,
+                                                                useController = true,
+                                                                loop = true,
+                                                                modifier = Modifier.fillMaxSize()
+                                                            )
+                                                        }
+                                                    } else {
+                                                        Text(
+                                                            text = vString(R.string.report_video_missing_url),
+                                                            style = MaterialTheme.typography.bodySmall,
+                                                            color = CrimsonError
+                                                        )
+                                                    }
+                                                    if (previewVideo.caption.isNotBlank()) {
+                                                        Text(
+                                                            text = previewVideo.caption,
+                                                            style = MaterialTheme.typography.bodySmall,
+                                                            color = Color.White.copy(alpha = 0.88f)
+                                                        )
+                                                    }
                                                 }
                                             }
                                         }
@@ -713,6 +814,9 @@ fun AdminDashboardScreen(
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(vid.caption.ifBlank { vid.id }, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                         Text("@${vid.creatorUsername} • ${formatCompactCount(vid.viewsCount)} views", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                    IconButton(onClick = { viewModel.openReportedVideoPreview(vid.id) }) {
+                                        Icon(Icons.Filled.PlayCircle, contentDescription = vString(R.string.admin_watch_reported_video_btn), tint = NeonCyan)
                                     }
                                     IconButton(onClick = { viewModel.adminRemoveVideo(vid.id) }) {
                                         Icon(Icons.Filled.Delete, contentDescription = vString(R.string.remove_content), tint = CrimsonError)
@@ -914,6 +1018,10 @@ fun AdminDashboardScreen(
                     var apkDownloadUrlInput by remember(settings.apkDownloadUrl) {
                         mutableStateOf(settings.resolvedApkDownloadUrl())
                     }
+                    var autoFailoverEnabled by remember(settings.autoFailoverEnabled) {
+                        mutableStateOf(settings.autoFailoverEnabled)
+                    }
+                    var showAddPoolDialog by remember { mutableStateOf(false) }
 
                     var newAdminUid by remember { mutableStateOf("") }
                     var newAdminEmail by remember { mutableStateOf("") }
@@ -1335,6 +1443,177 @@ fun AdminDashboardScreen(
                                             ) {
                                                 Text(vString(R.string.r2_admin_save_url))
                                             }
+                                        }
+
+                                        Spacer(modifier = Modifier.height(6.dp))
+                                        androidx.compose.material3.HorizontalDivider()
+
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.SpaceBetween
+                                        ) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = vString(R.string.storage_auto_failover_title),
+                                                    style = MaterialTheme.typography.titleSmall,
+                                                    fontWeight = FontWeight.Bold
+                                                )
+                                                Text(
+                                                    text = vString(R.string.storage_auto_failover_desc),
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
+                                            Switch(
+                                                checked = autoFailoverEnabled,
+                                                onCheckedChange = { checked ->
+                                                    autoFailoverEnabled = checked
+                                                    viewModel.adminSetAutoFailover(checked)
+                                                },
+                                                modifier = Modifier.testTag("admin_storage_auto_failover_switch")
+                                            )
+                                        }
+
+                                        Text(
+                                            text = vString(R.string.storage_pools_section_title, storagePools.size),
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = NeonCyan
+                                        )
+
+                                        if (storagePools.isEmpty()) {
+                                            Text(
+                                                text = vString(R.string.storage_pools_empty_hint),
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        } else {
+                                            storagePools.forEach { pool ->
+                                                val usedMb = (pool.usedBytes / 1_000_000.0)
+                                                val capGb = (pool.capacityBytes / 1_000_000_000.0)
+                                                val statusColor = when (pool.status) {
+                                                    "active" -> EmeraldLive
+                                                    "full" -> AmberGold
+                                                    else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                                }
+                                                Surface(
+                                                    shape = RoundedCornerShape(12.dp),
+                                                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .testTag("admin_storage_pool_${pool.id}")
+                                                ) {
+                                                    Column(
+                                                        modifier = Modifier.padding(12.dp),
+                                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                                    ) {
+                                                        Row(
+                                                            modifier = Modifier.fillMaxWidth(),
+                                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                                            verticalAlignment = Alignment.CenterVertically
+                                                        ) {
+                                                            Column(modifier = Modifier.weight(1f)) {
+                                                                Text(
+                                                                    text = pool.label.ifBlank { pool.provider },
+                                                                    style = MaterialTheme.typography.labelLarge,
+                                                                    fontWeight = FontWeight.Bold,
+                                                                    maxLines = 1,
+                                                                    overflow = TextOverflow.Ellipsis
+                                                                )
+                                                                Text(
+                                                                    text = "${pool.provider.uppercase()} • P${pool.priority} • ${pool.filesCount} files",
+                                                                    style = MaterialTheme.typography.labelSmall,
+                                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                                )
+                                                            }
+                                                            Surface(
+                                                                shape = RoundedCornerShape(8.dp),
+                                                                color = statusColor.copy(alpha = 0.2f)
+                                                            ) {
+                                                                Text(
+                                                                    text = pool.status.uppercase(),
+                                                                    style = MaterialTheme.typography.labelSmall,
+                                                                    color = statusColor,
+                                                                    fontWeight = FontWeight.Bold,
+                                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                                                )
+                                                            }
+                                                        }
+                                                        LinearProgressIndicator(
+                                                            progress = { pool.usageFraction() },
+                                                            color = if (pool.status == "full") AmberGold else NeonCyan,
+                                                            modifier = Modifier
+                                                                .fillMaxWidth()
+                                                                .height(6.dp)
+                                                        )
+                                                        Text(
+                                                            text = String.format(
+                                                                Locale.US,
+                                                                "%.1f MB / %.1f GB",
+                                                                usedMb,
+                                                                capGb
+                                                            ),
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                        )
+                                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                            val nextStatus = if (pool.status == "active") "disabled" else "active"
+                                                            OutlinedButton(
+                                                                onClick = { viewModel.adminToggleStoragePool(pool.id, nextStatus) },
+                                                                modifier = Modifier.weight(1f)
+                                                            ) {
+                                                                Text(
+                                                                    text = if (pool.status == "active") {
+                                                                        vString(R.string.storage_pool_pause_btn)
+                                                                    } else {
+                                                                        vString(R.string.storage_pool_activate_btn)
+                                                                    }
+                                                                )
+                                                            }
+                                                            IconButton(
+                                                                onClick = { viewModel.adminDeleteStoragePool(pool.id) },
+                                                                modifier = Modifier.testTag("admin_delete_storage_pool_${pool.id}")
+                                                            ) {
+                                                                Icon(Icons.Filled.Delete, contentDescription = "Delete", tint = CrimsonError)
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+
+                                        OutlinedButton(
+                                            onClick = { showAddPoolDialog = true },
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(48.dp)
+                                                .testTag("admin_add_storage_pool_btn")
+                                        ) {
+                                            Icon(Icons.Filled.CloudQueue, contentDescription = null, tint = NeonCyan)
+                                            Spacer(modifier = Modifier.width(8.dp))
+                                            Text(vString(R.string.storage_pool_add_btn))
+                                        }
+
+                                        if (showAddPoolDialog) {
+                                            AddFreeStoragePoolDialog(
+                                                defaultPriority = (storagePools.maxOfOrNull { it.priority } ?: 0) + 1,
+                                                onDismiss = { showAddPoolDialog = false },
+                                                onSave = { label, provider, cloudName, uploadPreset, endpointUrl, anonKey, bucketName, capGb, priority ->
+                                                    viewModel.adminSaveStoragePool(
+                                                        label = label,
+                                                        provider = provider,
+                                                        cloudName = cloudName,
+                                                        uploadPreset = uploadPreset,
+                                                        endpointUrl = endpointUrl,
+                                                        anonKey = anonKey,
+                                                        bucketName = bucketName,
+                                                        capacityGb = capGb,
+                                                        priority = priority,
+                                                        onSaved = { showAddPoolDialog = false }
+                                                    )
+                                                }
+                                            )
                                         }
                                     }
                                 }
@@ -2156,4 +2435,175 @@ private fun AdminStatCard(
             Text(value, style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold, color = accent)
         }
     }
+}
+
+@Composable
+private fun AddFreeStoragePoolDialog(
+    defaultPriority: Int,
+    onDismiss: () -> Unit,
+    onSave: (
+        label: String,
+        provider: String,
+        cloudName: String,
+        uploadPreset: String,
+        endpointUrl: String,
+        anonKey: String,
+        bucketName: String,
+        capacityGb: Double,
+        priority: Int
+    ) -> Unit
+) {
+    var provider by remember { mutableStateOf("cloudinary") }
+    var label by remember { mutableStateOf("") }
+    var cloudName by remember { mutableStateOf("") }
+    var uploadPreset by remember { mutableStateOf("") }
+    var endpointUrl by remember { mutableStateOf("") }
+    var anonKey by remember { mutableStateOf("") }
+    var bucketName by remember { mutableStateOf("vyora-media") }
+    var capacityGb by remember { mutableStateOf("25") }
+    var priority by remember { mutableStateOf(defaultPriority.toString()) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(vString(R.string.storage_pool_add_dialog_title), fontWeight = FontWeight.Bold) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    item {
+                        FilterChip(
+                            selected = provider == "cloudinary",
+                            onClick = {
+                                provider = "cloudinary"
+                                if (capacityGb == "1" || capacityGb == "10") capacityGb = "25"
+                            },
+                            label = { Text("Cloudinary (25GB)") }
+                        )
+                    }
+                    item {
+                        FilterChip(
+                            selected = provider == "supabase",
+                            onClick = {
+                                provider = "supabase"
+                                if (capacityGb == "25" || capacityGb == "10") capacityGb = "1"
+                            },
+                            label = { Text("Supabase (1GB)") }
+                        )
+                    }
+                    item {
+                        FilterChip(
+                            selected = provider == "worker_s3",
+                            onClick = {
+                                provider = "worker_s3"
+                                if (capacityGb == "25" || capacityGb == "1") capacityGb = "10"
+                            },
+                            label = { Text("Worker S3 (10GB)") }
+                        )
+                    }
+                }
+                OutlinedTextField(
+                    value = label,
+                    onValueChange = { label = it },
+                    label = { Text(vString(R.string.storage_pool_label_input)) },
+                    placeholder = { Text("Account #2 (Free No Card)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                when (provider) {
+                    "cloudinary" -> {
+                        OutlinedTextField(
+                            value = cloudName,
+                            onValueChange = { cloudName = it },
+                            label = { Text(vString(R.string.cloudinary_cloud_name_label)) },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        OutlinedTextField(
+                            value = uploadPreset,
+                            onValueChange = { uploadPreset = it },
+                            label = { Text(vString(R.string.cloudinary_upload_preset_label)) },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                    "supabase" -> {
+                        OutlinedTextField(
+                            value = endpointUrl,
+                            onValueChange = { endpointUrl = it },
+                            label = { Text(vString(R.string.storage_pool_supabase_url_label)) },
+                            placeholder = { Text("https://xxxx.supabase.co") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        OutlinedTextField(
+                            value = anonKey,
+                            onValueChange = { anonKey = it },
+                            label = { Text(vString(R.string.storage_pool_supabase_key_label)) },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        OutlinedTextField(
+                            value = bucketName,
+                            onValueChange = { bucketName = it },
+                            label = { Text(vString(R.string.storage_pool_supabase_bucket_label)) },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                    else -> {
+                        OutlinedTextField(
+                            value = endpointUrl,
+                            onValueChange = { endpointUrl = it },
+                            label = { Text(vString(R.string.r2_admin_worker_url_label)) },
+                            placeholder = { Text("https://vyora-signer.workers.dev") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = capacityGb,
+                        onValueChange = { ch -> capacityGb = ch.filter { it.isDigit() || it == '.' } },
+                        label = { Text(vString(R.string.storage_pool_capacity_gb_label)) },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedTextField(
+                        value = priority,
+                        onValueChange = { ch -> priority = ch.filter { it.isDigit() } },
+                        label = { Text(vString(R.string.storage_pool_priority_label)) },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    onSave(
+                        label,
+                        provider,
+                        cloudName,
+                        uploadPreset,
+                        endpointUrl,
+                        anonKey,
+                        bucketName,
+                        capacityGb.toDoubleOrNull() ?: 25.0,
+                        priority.toIntOrNull() ?: defaultPriority
+                    )
+                },
+                modifier = Modifier.testTag("save_storage_pool_dialog_btn")
+            ) {
+                Text(vString(R.string.save_changes))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(vString(R.string.dismiss))
+            }
+        }
+    )
 }

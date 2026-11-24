@@ -183,10 +183,15 @@ fun FriendsScreen(
                     }
                 } else {
                     val pagerState = rememberPagerState(pageCount = { friendsVideos.size })
+                    var lastTrackedFriendVideoId by remember { mutableStateOf("") }
 
                     LaunchedEffect(pagerState.currentPage, friendsVideos, isScreenActive) {
                         val currentVideo = friendsVideos.getOrNull(pagerState.currentPage)
                         if (currentVideo != null && isScreenActive) {
+                            if (lastTrackedFriendVideoId.isNotEmpty() && lastTrackedFriendVideoId != currentVideo.id) {
+                                viewModel.onFeedVideoSwiped()
+                            }
+                            lastTrackedFriendVideoId = currentVideo.id
                             playerPool.pauseAllExcept(currentVideo.id)
                             viewModel.recordView(currentVideo.id)
                             val nextVideo = friendsVideos.getOrNull(pagerState.currentPage + 1)
@@ -497,9 +502,11 @@ fun FriendsScreen(
 
     if (shareTargetVideo != null) {
         val target = shareTargetVideo!!
+        val soundExtractionProgress by viewModel.soundExtractionProgress.collectAsStateWithLifecycle()
         ShareAndDownloadBottomSheet(
             video = target,
             downloadProgress = downloadProgress,
+            soundExtractionProgress = soundExtractionProgress,
             onShareLink = {
                 viewModel.recordShare(target)
                 val sendIntent = Intent(Intent.ACTION_SEND).apply {
@@ -511,6 +518,16 @@ fun FriendsScreen(
             },
             onDownloadWithWatermark = {
                 viewModel.downloadWatermarkedVideo(context, target)
+            },
+            onExtractSoundAndStartTrend = { customTitle ->
+                viewModel.extractAndUseVideoSound(
+                    context = context,
+                    video = target,
+                    customTitle = customTitle
+                ) { extractedSound ->
+                    shareTargetVideo = null
+                    onOpenSoundDetail(extractedSound.id, extractedSound.title)
+                }
             },
             onDismiss = { shareTargetVideo = null }
         )

@@ -1,6 +1,16 @@
 package com.example.ui.discover
 
+import android.content.Intent
+import android.view.ViewGroup
+import android.widget.FrameLayout
+import androidx.activity.compose.BackHandler
+import androidx.annotation.OptIn
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -20,28 +30,41 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.VerticalPager
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Explore
 import androidx.compose.material.icons.filled.MusicNote
+import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Tag
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -50,40 +73,61 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.media3.common.MediaItem
+import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.ui.AspectRatioFrameLayout
+import androidx.media3.ui.PlayerView
 import coil.compose.AsyncImage
 import com.example.R
 import com.example.data.model.InterestCatalog
 import com.example.data.model.VideoPost
+import com.example.media.VyoraPlayerPool
 import com.example.media.formatCompactCount
 import com.example.ui.UiState
 import com.example.ui.VyoraAppViewModel
 import com.example.ui.components.AdBannerCard
 import com.example.ui.components.InterestsPickerBottomSheet
+import com.example.ui.components.ReportDialog
 import com.example.ui.components.VerifiedBlueBadge
 import com.example.ui.components.VyoraAvatar
 import com.example.ui.components.VyoraEmptyState
+import com.example.ui.feed.CommentsBottomSheet
+import com.example.ui.feed.ShareAndDownloadBottomSheet
+import com.example.ui.feed.VideoFeedItem
 import com.example.ui.theme.ElectricViolet
 import com.example.ui.theme.NeonCyan
+import com.example.ui.theme.PulseMagenta
 import com.example.ui.theme.vString
+import kotlin.math.absoluteValue
 
-@OptIn(ExperimentalMaterial3Api::class)
+@kotlin.OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun DiscoverSearchScreen(
     viewModel: VyoraAppViewModel,
+    isInterstitialShowing: Boolean = false,
     onBack: () -> Unit,
     onOpenUserProfile: (String) -> Unit,
     onOpenSoundDetail: (String, String) -> Unit
 ) {
     val feedState by viewModel.feedVideos.collectAsStateWithLifecycle()
     val users by viewModel.activeUsers.collectAsStateWithLifecycle()
+    val blockedIds by viewModel.blockedIds.collectAsStateWithLifecycle()
     val hashtags by viewModel.hashtags.collectAsStateWithLifecycle()
     val sounds by viewModel.sounds.collectAsStateWithLifecycle()
     val trendingSongs by viewModel.trendingSongs.collectAsStateWithLifecycle()
@@ -93,8 +137,11 @@ fun DiscoverSearchScreen(
     val adminSettings by viewModel.adminSettings.collectAsStateWithLifecycle()
 
     var query by remember { mutableStateOf("") }
-    var selectedFilter by remember { mutableStateOf(0) } // 0 = Most Viewed, 1 = Newest, 2 = Interests
+    // 0 = All, 1 = Trending, 2 = Newest, 3 = Trend Sounds, 4 = Interests, 5 = Live Replays
+    var selectedCategory by remember { mutableIntStateOf(0) }
     var showInterestsSheet by remember { mutableStateOf(false) }
+    var exploreReelVideos by remember { mutableStateOf<List<VideoPost>>(emptyList()) }
+    var exploreReelStartIndex by remember { mutableStateOf<Int?>(null) }
 
     val bannerAd = remember(activeAds, adminSettings.adsEnabled) {
         if (!adminSettings.adsEnabled) null
@@ -105,7 +152,9 @@ fun DiscoverSearchScreen(
         }
     }
 
-    val allVideos = (feedState as? UiState.Success)?.data ?: emptyList()
+    val allVideos = remember(feedState, blockedIds) {
+        ((feedState as? UiState.Success)?.data ?: emptyList()).filter { it.userId !in blockedIds }
+    }
     val userInterests = profile?.interests ?: emptyList()
     val isArabic = LocalLayoutDirection.current == LayoutDirection.Rtl
 
@@ -115,27 +164,37 @@ fun DiscoverSearchScreen(
         curated + extra
     }
 
-    val filteredVideos = remember(allVideos, query, selectedFilter, userInterests) {
+    val spotlightVideos = remember(allVideos) {
+        allVideos
+            .sortedByDescending { it.viewsCount + it.likesCount * 3L + it.sharesCount * 4L }
+            .take(8)
+    }
+
+    val filteredVideos = remember(allVideos, query, selectedCategory, userInterests) {
         val q = query.trim().lowercase()
         val matching = if (q.isEmpty()) allVideos else {
             allVideos.filter {
                 it.caption.lowercase().contains(q) ||
                     it.creatorUsername.lowercase().contains(q) ||
+                    it.soundTitle.lowercase().contains(q) ||
                     it.hashtags.any { tag -> tag.contains(q.removePrefix("#")) }
             }
         }
-        when (selectedFilter) {
-            0 -> matching.sortedByDescending { it.viewsCount }
-            2 -> matching.filter { v ->
-                InterestCatalog.matchesVideo(userInterests, v.caption, v.hashtags)
-            }
+        when (selectedCategory) {
+            1 -> matching.sortedByDescending { it.viewsCount + it.likesCount * 2L }
+            2 -> matching // newest first
+            3 -> matching.filter { it.soundTitle.isNotBlank() && it.soundTitle != "Original Sound" }
+                .ifEmpty { matching }
+            4 -> matching.filter { v -> InterestCatalog.matchesVideo(userInterests, v.caption, v.hashtags) }
+            5 -> matching.filter { it.isLiveReplay }
             else -> matching
         }
     }
 
-    val filteredUsers = remember(users, query) {
+    val filteredUsers = remember(users, query, blockedIds) {
         val q = query.trim().lowercase().removePrefix("@")
-        if (q.isEmpty()) users.take(10) else users.filter {
+        val eligible = users.filter { it.userId !in blockedIds }
+        if (q.isEmpty()) eligible.take(10) else eligible.filter {
             it.username.lowercase().contains(q) || it.displayName.lowercase().contains(q)
         }
     }
@@ -143,7 +202,15 @@ fun DiscoverSearchScreen(
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text(vString(R.string.discover_title)) },
+                title = {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(Icons.Filled.Explore, contentDescription = null, tint = NeonCyan)
+                        Text(vString(R.string.explore_tab_label), fontWeight = FontWeight.Bold)
+                    }
+                },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
@@ -152,7 +219,7 @@ fun DiscoverSearchScreen(
             )
         },
         bottomBar = {
-            if (bannerAd != null) {
+            if (bannerAd != null && exploreReelStartIndex == null) {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -172,7 +239,8 @@ fun DiscoverSearchScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding)
-                .navigationBarsPadding(),
+                .navigationBarsPadding()
+                .animateContentSize(),
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
@@ -190,28 +258,44 @@ fun DiscoverSearchScreen(
                 )
             }
 
-            item {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilterChip(
-                        selected = selectedFilter == 0,
-                        onClick = { selectedFilter = 0 },
-                        label = { Text(vString(R.string.trending_videos)) }
-                    )
-                    FilterChip(
-                        selected = selectedFilter == 1,
-                        onClick = { selectedFilter = 1 },
-                        label = { Text(vString(R.string.latest_videos)) }
-                    )
-                    FilterChip(
-                        selected = selectedFilter == 2,
-                        onClick = { selectedFilter = 2 },
-                        label = { Text(vString(R.string.interests_tab_label)) },
-                        modifier = Modifier.testTag("discover_interests_filter_chip")
+            if (spotlightVideos.isNotEmpty() && query.isBlank()) {
+                item {
+                    ExploreMotionSpotlight(
+                        videos = spotlightVideos,
+                        isActive = (exploreReelStartIndex == null) && !isInterstitialShowing,
+                        onOpenReelAt = { index ->
+                            exploreReelVideos = spotlightVideos
+                            exploreReelStartIndex = index
+                        }
                     )
                 }
             }
 
-            if (selectedFilter == 2) {
+            item {
+                val categories = listOf(
+                    0 to R.string.explore_category_all,
+                    1 to R.string.explore_category_trending,
+                    2 to R.string.explore_category_latest,
+                    3 to R.string.explore_category_sounds,
+                    4 to R.string.explore_category_interests,
+                    5 to R.string.explore_category_live_replays
+                )
+                LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.testTag("explore_categories_row")
+                ) {
+                    items(categories, key = { it.first }) { (catId, labelRes) ->
+                        FilterChip(
+                            selected = selectedCategory == catId,
+                            onClick = { selectedCategory = catId },
+                            label = { Text(vString(labelRes)) },
+                            modifier = Modifier.testTag("explore_cat_chip_$catId")
+                        )
+                    }
+                }
+            }
+
+            if (selectedCategory == 4) {
                 item {
                     LazyRow(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -237,7 +321,7 @@ fun DiscoverSearchScreen(
 
             if (hashtags.isNotEmpty()) {
                 item {
-                    Text(vString(R.string.trending_hashtags), style = MaterialTheme.typography.titleMedium)
+                    Text(vString(R.string.trending_hashtags), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                     Spacer(modifier = Modifier.height(8.dp))
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         items(hashtags, key = { it.id }) { tag ->
@@ -289,7 +373,7 @@ fun DiscoverSearchScreen(
 
             if (filteredUsers.isNotEmpty()) {
                 item {
-                    Text(vString(R.string.suggestions_title), style = MaterialTheme.typography.titleMedium)
+                    Text(vString(R.string.suggestions_title), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                     Spacer(modifier = Modifier.height(8.dp))
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         items(filteredUsers, key = { it.userId }) { user ->
@@ -332,14 +416,16 @@ fun DiscoverSearchScreen(
 
             if (sounds.isNotEmpty()) {
                 item {
-                    Text(vString(R.string.sounds_library), style = MaterialTheme.typography.titleMedium)
+                    Text(vString(R.string.sounds_library), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                     Spacer(modifier = Modifier.height(8.dp))
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         items(sounds, key = { it.id }) { sound ->
                             Surface(
                                 shape = MaterialTheme.shapes.medium,
                                 color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f),
-                                modifier = Modifier.clickable { onOpenSoundDetail(sound.id, sound.title) }
+                                modifier = Modifier
+                                    .clickable { onOpenSoundDetail(sound.id, sound.title) }
+                                    .testTag("discover_sound_${sound.id}")
                             ) {
                                 Row(
                                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
@@ -376,8 +462,14 @@ fun DiscoverSearchScreen(
                         rowVideos.forEach { video ->
                             DiscoverVideoTile(
                                 video = video,
-                                onClick = { onOpenUserProfile(video.userId) },
-                                modifier = Modifier.weight(1f)
+                                onClick = {
+                                    val idx = filteredVideos.indexOfFirst { it.id == video.id }
+                                    exploreReelVideos = filteredVideos
+                                    exploreReelStartIndex = if (idx >= 0) idx else 0
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("discover_video_tile_${video.id}")
                             )
                         }
                         if (rowVideos.size == 1) {
@@ -399,12 +491,394 @@ fun DiscoverSearchScreen(
             onDismiss = { showInterestsSheet = false }
         )
     }
+
+    val startReelIdx = exploreReelStartIndex
+    if (startReelIdx != null && exploreReelVideos.isNotEmpty()) {
+        ExploreReelOverlay(
+            videos = exploreReelVideos,
+            startIndex = startReelIdx.coerceIn(0, exploreReelVideos.lastIndex),
+            isInterstitialShowing = isInterstitialShowing,
+            viewModel = viewModel,
+            onOpenUserProfile = onOpenUserProfile,
+            onOpenSoundDetail = onOpenSoundDetail,
+            onClose = { exploreReelStartIndex = null }
+        )
+    }
+}
+
+@OptIn(UnstableApi::class)
+@Composable
+private fun ExploreMotionSpotlight(
+    videos: List<VideoPost>,
+    isActive: Boolean,
+    onOpenReelAt: (Int) -> Unit
+) {
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val pagerState = rememberPagerState(pageCount = { videos.size })
+
+    val previewPlayer = remember(context) {
+        ExoPlayer.Builder(context).build().apply {
+            repeatMode = Player.REPEAT_MODE_ONE
+            volume = 0f
+        }
+    }
+
+    DisposableEffect(lifecycleOwner, previewPlayer) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) {
+                previewPlayer.pause()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            previewPlayer.release()
+        }
+    }
+
+    LaunchedEffect(pagerState.settledPage, isActive, videos) {
+        val focused = videos.getOrNull(pagerState.settledPage)
+        if (!isActive || focused == null || focused.videoUrl.isBlank()) {
+            previewPlayer.pause()
+        } else {
+            previewPlayer.setMediaItem(MediaItem.fromUri(focused.videoUrl))
+            previewPlayer.prepare()
+            previewPlayer.playWhenReady = true
+        }
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(
+            text = vString(R.string.explore_spotlight_title),
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.Bold
+        )
+        HorizontalPager(
+            state = pagerState,
+            contentPadding = PaddingValues(horizontal = 24.dp),
+            pageSpacing = 12.dp,
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(250.dp)
+                .testTag("explore_motion_spotlight_pager")
+        ) { pageIdx ->
+            val video = videos[pageIdx]
+            val pageOffset = ((pagerState.currentPage - pageIdx) + pagerState.currentPageOffsetFraction).absoluteValue
+            val cardScale = (1f - (pageOffset * 0.1f)).coerceIn(0.88f, 1f)
+            val cardAlpha = (1f - (pageOffset * 0.32f)).coerceIn(0.68f, 1f)
+            val isSettledCard = (pagerState.settledPage == pageIdx) && isActive
+
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        scaleX = cardScale
+                        scaleY = cardScale
+                        alpha = cardAlpha
+                    }
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(Brush.linearGradient(listOf(ElectricViolet.copy(alpha = 0.45f), Color(0xFF0E0E18))))
+                    .border(
+                        width = if (isSettledCard) 1.5.dp else 1.dp,
+                        color = if (isSettledCard) NeonCyan else Color.White.copy(alpha = 0.14f),
+                        shape = RoundedCornerShape(20.dp)
+                    )
+                    .clickable { onOpenReelAt(pageIdx) }
+                    .testTag("explore_spotlight_card_${video.id}")
+            ) {
+                if (video.thumbnailUrl.isNotBlank()) {
+                    AsyncImage(
+                        model = video.thumbnailUrl,
+                        contentDescription = video.caption,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
+                if (isSettledCard && video.videoUrl.isNotBlank()) {
+                    AndroidView(
+                        factory = { ctx ->
+                            PlayerView(ctx).apply {
+                                useController = false
+                                resizeMode = AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                                player = previewPlayer
+                                layoutParams = FrameLayout.LayoutParams(
+                                    ViewGroup.LayoutParams.MATCH_PARENT,
+                                    ViewGroup.LayoutParams.MATCH_PARENT
+                                )
+                            }
+                        },
+                        update = { view -> view.player = previewPlayer },
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(
+                            Brush.verticalGradient(
+                                listOf(Color.Black.copy(alpha = 0.15f), Color.Black.copy(alpha = 0.82f))
+                            )
+                        )
+                )
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = PulseMagenta.copy(alpha = 0.9f),
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(12.dp)
+                ) {
+                    Text(
+                        text = vString(R.string.explore_trending_badge),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color.White,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                    )
+                }
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Text(
+                        text = "@${video.creatorUsername.ifBlank { "creator" }}",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = NeonCyan,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = video.caption.ifBlank { vString(R.string.explore_open_reel_hint) },
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = Color.White,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = "${formatCompactCount(video.viewsCount)} • ${vString(R.string.explore_open_reel_hint)}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color.White.copy(alpha = 0.78f)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ExploreReelOverlay(
+    videos: List<VideoPost>,
+    startIndex: Int,
+    isInterstitialShowing: Boolean,
+    viewModel: VyoraAppViewModel,
+    onOpenUserProfile: (String) -> Unit,
+    onOpenSoundDetail: (String, String) -> Unit,
+    onClose: () -> Unit
+) {
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val followingIds by viewModel.followingIds.collectAsStateWithLifecycle()
+    val bookmarkedIds by viewModel.bookmarkedIds.collectAsStateWithLifecycle()
+    val likedVideoIds by viewModel.likedVideoIds.collectAsStateWithLifecycle()
+    val downloadProgress by viewModel.downloadProgress.collectAsStateWithLifecycle()
+    val soundExtractionProgress by viewModel.soundExtractionProgress.collectAsStateWithLifecycle()
+    val activeUsers by viewModel.activeUsers.collectAsStateWithLifecycle()
+    val verifiedUserIds by viewModel.verifiedUserIds.collectAsStateWithLifecycle()
+
+    val playerPool = remember(context) { VyoraPlayerPool(context) }
+    val pagerState = rememberPagerState(initialPage = startIndex, pageCount = { videos.size })
+    var lastTrackedReelVideoId by remember { mutableStateOf("") }
+
+    var commentTargetVideo by remember { mutableStateOf<VideoPost?>(null) }
+    var shareTargetVideo by remember { mutableStateOf<VideoPost?>(null) }
+    var reportTargetVideo by remember { mutableStateOf<VideoPost?>(null) }
+
+    BackHandler(onBack = onClose)
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) {
+                playerPool.pauseAll()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            playerPool.releaseAll()
+        }
+    }
+
+    LaunchedEffect(pagerState.currentPage, videos, isInterstitialShowing) {
+        val current = videos.getOrNull(pagerState.currentPage)
+        if (current == null || isInterstitialShowing) {
+            playerPool.pauseAll()
+        } else {
+            if (lastTrackedReelVideoId.isNotEmpty() && lastTrackedReelVideoId != current.id) {
+                viewModel.onFeedVideoSwiped()
+            }
+            lastTrackedReelVideoId = current.id
+            playerPool.pauseAllExcept(current.id)
+            viewModel.recordView(current.id)
+            val next = videos.getOrNull(pagerState.currentPage + 1)
+            if (next != null) {
+                playerPool.preloadNext(next.id, next.videoUrl)
+            }
+        }
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black)
+            .navigationBarsPadding()
+            .testTag("explore_reel_overlay")
+    ) {
+        VerticalPager(
+            state = pagerState,
+            key = { idx -> videos.getOrNull(idx)?.id ?: idx },
+            beyondViewportPageCount = 1,
+            modifier = Modifier.fillMaxSize()
+        ) { pageIndex ->
+            val video = videos[pageIndex]
+            VideoFeedItem(
+                video = video,
+                playerPool = playerPool,
+                isFocused = (pagerState.currentPage == pageIndex) && !isInterstitialShowing,
+                isOwnVideo = video.userId == viewModel.currentUserId,
+                isFollowing = video.userId in followingIds,
+                isBookmarked = video.id in bookmarkedIds,
+                isLiked = video.id in likedVideoIds,
+                isCreatorVerified = video.userId in verifiedUserIds,
+                onFocusedPlaybackChanged = {},
+                onToggleLike = { likeOnly -> viewModel.toggleLike(video, likeOnly = likeOnly) },
+                onToggleBookmark = { viewModel.toggleBookmark(video.id) },
+                onOpenComments = { commentTargetVideo = video },
+                onShare = { shareTargetVideo = video },
+                onFollowCreator = {
+                    activeUsers.firstOrNull { it.userId == video.userId }?.let {
+                        viewModel.followOrUnfollow(it)
+                    }
+                },
+                onOpenProfile = {
+                    onClose()
+                    onOpenUserProfile(video.userId)
+                },
+                onOpenSound = {
+                    onClose()
+                    onOpenSoundDetail(video.soundId, video.soundTitle)
+                },
+                onReport = { reportTargetVideo = video }
+            )
+        }
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .statusBarsPadding()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Surface(
+                shape = CircleShape,
+                color = Color.Black.copy(alpha = 0.55f)
+            ) {
+                IconButton(
+                    onClick = onClose,
+                    modifier = Modifier.testTag("close_explore_reel_btn")
+                ) {
+                    Icon(Icons.Filled.Close, contentDescription = "Close", tint = Color.White)
+                }
+            }
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = Color.Black.copy(alpha = 0.55f)
+            ) {
+                Text(
+                    text = "${vString(R.string.explore_tab_label)} • ${pagerState.currentPage + 1}/${videos.size}",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = NeonCyan,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                )
+            }
+            Spacer(modifier = Modifier.size(48.dp))
+        }
+    }
+
+    if (commentTargetVideo != null) {
+        CommentsBottomSheet(
+            video = commentTargetVideo!!,
+            viewModel = viewModel,
+            onDismiss = { commentTargetVideo = null }
+        )
+    }
+
+    if (shareTargetVideo != null) {
+        val target = shareTargetVideo!!
+        ShareAndDownloadBottomSheet(
+            video = target,
+            downloadProgress = downloadProgress,
+            soundExtractionProgress = soundExtractionProgress,
+            onShareLink = {
+                viewModel.recordShare(target)
+                val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                    type = "text/plain"
+                    putExtra(Intent.EXTRA_TEXT, "${target.caption}\n${target.videoUrl}")
+                }
+                context.startActivity(Intent.createChooser(sendIntent, "Share via VYORA"))
+                shareTargetVideo = null
+            },
+            onDownloadWithWatermark = {
+                viewModel.downloadWatermarkedVideo(context, target)
+            },
+            onExtractSoundAndStartTrend = { customTitle ->
+                viewModel.extractAndUseVideoSound(
+                    context = context,
+                    video = target,
+                    customTitle = customTitle
+                ) { extractedSound ->
+                    shareTargetVideo = null
+                    onClose()
+                    onOpenSoundDetail(extractedSound.id, extractedSound.title)
+                }
+            },
+            onDismiss = { shareTargetVideo = null }
+        )
+    }
+
+    if (reportTargetVideo != null) {
+        val target = reportTargetVideo!!
+        ReportDialog(
+            onDismiss = { reportTargetVideo = null },
+            onSubmit = { reason, details ->
+                viewModel.submitReport("video", target.id, reason, details)
+                reportTargetVideo = null
+            }
+        )
+    }
 }
 
 @Composable
 fun DiscoverVideoTile(video: VideoPost, onClick: () -> Unit, modifier: Modifier = Modifier) {
+    var entered by remember(video.id) { mutableStateOf(false) }
+    LaunchedEffect(video.id) { entered = true }
+    val scale by animateFloatAsState(
+        targetValue = if (entered) 1f else 0.94f,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioLowBouncy,
+            stiffness = Spring.StiffnessMediumLow
+        ),
+        label = "tile_scale"
+    )
+
     Box(
         modifier = modifier
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
             .aspectRatio(0.68f)
             .clip(MaterialTheme.shapes.medium)
             .background(
@@ -428,7 +902,7 @@ fun DiscoverVideoTile(video: VideoPost, onClick: () -> Unit, modifier: Modifier 
         if (video.isLiveReplay) {
             Surface(
                 shape = RoundedCornerShape(8.dp),
-                color = com.example.ui.theme.PulseMagenta.copy(alpha = 0.9f),
+                color = PulseMagenta.copy(alpha = 0.9f),
                 modifier = Modifier
                     .align(Alignment.TopStart)
                     .padding(8.dp)
@@ -464,7 +938,7 @@ fun DiscoverVideoTile(video: VideoPost, onClick: () -> Unit, modifier: Modifier 
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@kotlin.OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SoundDetailScreen(
     soundId: String,
@@ -474,18 +948,53 @@ fun SoundDetailScreen(
     onUseSound: () -> Unit,
     onOpenUserProfile: (String) -> Unit
 ) {
+    val context = LocalContext.current
     val sounds by viewModel.sounds.collectAsStateWithLifecycle()
+    val trendingSongs by viewModel.trendingSongs.collectAsStateWithLifecycle()
+    val cloudAudioTracks by viewModel.cloudAudioTracks.collectAsStateWithLifecycle()
     val feedState by viewModel.feedVideos.collectAsStateWithLifecycle()
-    val sound = sounds.firstOrNull { it.id == soundId }
+    val soundExtractionProgress by viewModel.soundExtractionProgress.collectAsStateWithLifecycle()
+
+    val resolvedSound = remember(sounds, trendingSongs, cloudAudioTracks, soundId, soundTitle) {
+        sounds.firstOrNull { (soundId.isNotBlank() && it.id == soundId) || (soundTitle.isNotBlank() && it.title == soundTitle) }
+            ?: trendingSongs.firstOrNull { (soundId.isNotBlank() && it.id == soundId) || (soundTitle.isNotBlank() && it.title == soundTitle) }?.toSoundTrack()
+            ?: cloudAudioTracks.firstOrNull { (soundId.isNotBlank() && it.id == soundId) || (soundTitle.isNotBlank() && it.title == soundTitle) }
+    }
+
     val matchingVideos = remember(feedState, soundId, soundTitle) {
         val list = (feedState as? UiState.Success)?.data ?: emptyList()
         list.filter { (soundId.isNotBlank() && it.soundId == soundId) || it.soundTitle == soundTitle }
     }
 
+    val previewAudioUrl = resolvedSound?.audioUrl.orEmpty()
+    val audioPlayer = remember(context) {
+        ExoPlayer.Builder(context).build().apply {
+            repeatMode = Player.REPEAT_MODE_ONE
+        }
+    }
+    var isPreviewPlaying by remember { mutableStateOf(false) }
+
+    DisposableEffect(audioPlayer) {
+        onDispose {
+            audioPlayer.release()
+        }
+    }
+
+    LaunchedEffect(previewAudioUrl) {
+        isPreviewPlaying = false
+        audioPlayer.stop()
+        if (previewAudioUrl.isNotBlank()) {
+            audioPlayer.setMediaItem(MediaItem.fromUri(previewAudioUrl))
+            audioPlayer.prepare()
+        }
+    }
+
+    val trendCount = maxOf(resolvedSound?.usesCount?.toInt() ?: 0, matchingVideos.size)
+
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text(soundTitle) },
+                title = { Text(resolvedSound?.title ?: soundTitle, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
@@ -509,28 +1018,104 @@ fun SoundDetailScreen(
                     tonalElevation = 3.dp,
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Row(
+                    Column(
                         modifier = Modifier.padding(16.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .size(64.dp)
-                                .clip(RoundedCornerShape(16.dp))
-                                .background(Brush.linearGradient(listOf(ElectricViolet, NeonCyan))),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(Icons.Filled.MusicNote, contentDescription = null, tint = Color.White, modifier = Modifier.size(32.dp))
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Box(
+                                modifier = Modifier
+                                    .size(64.dp)
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .background(Brush.linearGradient(listOf(ElectricViolet, NeonCyan))),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(Icons.Filled.MusicNote, contentDescription = null, tint = Color.White, modifier = Modifier.size(32.dp))
+                            }
+                            Spacer(modifier = Modifier.width(14.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(resolvedSound?.title ?: soundTitle, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                                Text(resolvedSound?.artist ?: "VYORA Creator Audio", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Spacer(modifier = Modifier.height(6.dp))
+                                Text(
+                                    text = vString(R.string.sound_trend_badge, trendCount),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = NeonCyan,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
                         }
-                        Spacer(modifier = Modifier.width(14.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(sound?.title ?: soundTitle, style = MaterialTheme.typography.titleLarge)
-                            Text(sound?.artist ?: "VYORA Creator Audio", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            Spacer(modifier = Modifier.height(6.dp))
-                            Text("${matchingVideos.size} videos", style = MaterialTheme.typography.labelSmall, color = NeonCyan)
-                        }
-                        Button(onClick = onUseSound) {
-                            Text("Use")
+
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                            if (previewAudioUrl.isNotBlank()) {
+                                OutlinedButton(
+                                    onClick = {
+                                        if (isPreviewPlaying) {
+                                            audioPlayer.pause()
+                                            isPreviewPlaying = false
+                                        } else {
+                                            audioPlayer.play()
+                                            isPreviewPlaying = true
+                                        }
+                                    },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                        .testTag("sound_preview_toggle_btn")
+                                ) {
+                                    Icon(
+                                        imageVector = if (isPreviewPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                                        contentDescription = null
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = if (isPreviewPlaying) vString(R.string.sound_preview_pause) else vString(R.string.sound_preview_play),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+
+                            Button(
+                                enabled = soundExtractionProgress == null,
+                                onClick = {
+                                    audioPlayer.pause()
+                                    isPreviewPlaying = false
+                                    if (resolvedSound != null && resolvedSound.audioUrl.isNotBlank()) {
+                                        viewModel.setPreselectedStudioSound(resolvedSound)
+                                        onUseSound()
+                                    } else if (matchingVideos.isNotEmpty()) {
+                                        viewModel.extractAndUseVideoSound(
+                                            context = context,
+                                            video = matchingVideos.first(),
+                                            customTitle = soundTitle
+                                        ) { extracted ->
+                                            viewModel.setPreselectedStudioSound(extracted)
+                                            onUseSound()
+                                        }
+                                    } else {
+                                        onUseSound()
+                                    }
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = ElectricViolet),
+                                modifier = Modifier
+                                    .weight(1.2f)
+                                    .height(48.dp)
+                                    .testTag("sound_join_trend_btn")
+                            ) {
+                                if (soundExtractionProgress != null) {
+                                    CircularProgressIndicator(modifier = Modifier.size(18.dp), color = Color.White, strokeWidth = 2.dp)
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(vString(R.string.extracting_sound_progress, soundExtractionProgress!!), color = Color.White)
+                                } else {
+                                    Text(
+                                        text = vString(R.string.sound_join_trend_btn),
+                                        color = Color.White,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
                         }
                     }
                 }

@@ -86,6 +86,7 @@ object VideoAudioMixer {
         audioUrl: String,
         originalVolume: Float,
         musicVolume: Float,
+        beautyIntensity: Float = 0.72f,
         onProgress: (Int) -> Unit = {}
     ): Result<Uri> = runCatching {
         val appCtx = context.applicationContext
@@ -125,7 +126,8 @@ object VideoAudioMixer {
                 width = probe.width.coerceIn(360, 1080),
                 height = probe.height.coerceIn(640, 1920),
                 preset = filterPreset,
-                faces = probe.faces
+                faces = probe.faces,
+                beautyIntensity = beautyIntensity
             )
         } else {
             null
@@ -208,7 +210,8 @@ object VideoAudioMixer {
         width: Int,
         height: Int,
         preset: FaceFilterPreset,
-        faces: List<NormalizedFaceLandmarks>
+        faces: List<NormalizedFaceLandmarks>,
+        beautyIntensity: Float = 0.72f
     ): Bitmap {
         val bmp = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bmp)
@@ -217,7 +220,9 @@ object VideoAudioMixer {
             width = width.toFloat(),
             height = height.toFloat(),
             preset = preset,
-            faces = faces
+            faces = faces,
+            scaleMode = ViewportScaleMode.EXACT_FRAME,
+            beautyIntensity = beautyIntensity
         )
         return bmp
     }
