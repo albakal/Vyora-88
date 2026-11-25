@@ -17,6 +17,7 @@ import com.example.R
 import com.example.data.model.AppNotification
 import com.example.data.model.SupportTicket
 import com.example.data.preferences.AppPreferencesRepository
+import com.example.security.configureAppCheck
 import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.DocumentSnapshot
@@ -120,9 +121,7 @@ class BackgroundNotificationWorker(
 
     override fun doWork(): Result {
         val ctx = applicationContext
-        if (FirebaseApp.getApps(ctx).isEmpty()) {
-            FirebaseApp.initializeApp(ctx)
-        }
+        configureAppCheck(ctx, null)
         val auth = FirebaseAuth.getInstance()
         val uid = auth.currentUser?.uid.orEmpty()
         if (uid.isBlank()) {

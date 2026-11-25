@@ -108,20 +108,71 @@ class SupportAiRepository(
         auth = FirebaseAuth.getInstance()
     )
 
+    private val supportSystemInstruction by lazy {
+        content {
+            text(
+                "You are VYORA Support AI, an accurate and polite customer care assistant inside the VYORA short-video mobile app. " +
+                    "Respond in the same language as the user (Arabic or English). Keep replies concise, helpful, and direct (max 4 sentences). " +
+                    "Key app facts: Users top up their wallet in Points via Vodafone Cash or InstaPay from the Wallet screen; " +
+                    "Creators earn from live gifts (split set by Admin) and Earn With Us referrals/daily streaks; " +
+                    "Ads can be created in Settings > Create Ad using wallet points (Interstitial or Fixed Banner); " +
+                    "If an issue requires manual account inspection, payment verification, or ban/report appeal, let the user know a human moderator from the VYORA team has this ticket queued and will join shortly."
+            )
+        }
+    }
+
     private val supportModel by lazy {
         Firebase.ai.generativeModel(
             modelName = "gemini-3.8-flash",
-            systemInstruction = content {
-                text(
-                    "You are VYORA Support AI, an accurate and polite customer care assistant inside the VYORA short-video mobile app. " +
-                        "Respond in the same language as the user (Arabic or English). Keep replies concise, helpful, and direct (max 4 sentences). " +
-                        "Key app facts: Users top up their wallet in Points via Vodafone Cash or InstaPay from the Wallet screen; " +
-                        "Creators earn from live gifts (split set by Admin) and Earn With Us referrals/daily streaks; " +
-                        "Ads can be created in Settings > Create Ad using wallet points (Interstitial or Fixed Banner); " +
-                        "If an issue requires manual account inspection, payment verification, or ban/report appeal, let the user know a human moderator from the VYORA team has this ticket queued and will join shortly."
-                )
-            }
+            systemInstruction = supportSystemInstruction
         )
+    }
+
+    private val liteFallbackModel by lazy {
+        Firebase.ai.generativeModel(
+            modelName = "gemini-3.5-flash-lite",
+            systemInstruction = supportSystemInstruction
+        )
+    }
+
+    private suspend fun generateSupportText(
+        historyTurns: List<Pair<String, String>>,
+        outgoingMessage: String
+    ): String {
+        val chatHistory = historyTurns.map { (role, text) ->
+            content(role) { text(text) }
+        }
+        suspend fun invokeModel(model: com.google.firebase.ai.GenerativeModel): String {
+            return withTimeout(60_000L) {
+                if (chatHistory.isNotEmpty()) {
+                    model.startChat(history = chatHistory).sendMessage(outgoingMessage).text
+                } else {
+                    model.generateContent(outgoingMessage).text
+                }
+            }?.trim()?.take(1950).orEmpty()
+        }
+
+        return try {
+            val primary = invokeModel(supportModel)
+            primary.ifBlank { invokeModel(liteFallbackModel) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            val msg = e.message.orEmpty()
+            val shouldFallback = msg.contains("quota", ignoreCase = true) ||
+                msg.contains("RESOURCE_EXHAUSTED", ignoreCase = true) ||
+                msg.contains("429", ignoreCase = true) ||
+                msg.contains("503", ignoreCase = true) ||
+                msg.contains("overloaded", ignoreCase = true) ||
+                msg.contains("temporarily unavailable", ignoreCase = true) ||
+                e is TimeoutCancellationException
+            if (shouldFallback) {
+                Log.w(TAG, "Primary support AI model fallback triggered: ${e.message}")
+                invokeModel(liteFallbackModel)
+            } else {
+                throw e
+            }
+        }
     }
 
     private fun requireUid(): String =
@@ -180,9 +231,10 @@ class SupportAiRepository(
     suspend fun testAiConnection(sampleQuestion: String = "مرحباً، كيف أشحن محفظتي في التطبيق؟"): Result<String> {
         return try {
             val cleanQuestion = sampleQuestion.trim().ifBlank { "Hello, how can you help me in VYORA?" }
-            val text = withTimeout(60_000L) {
-                supportModel.generateContent(cleanQuestion).text
-            }?.trim().orEmpty()
+            val text = generateSupportText(
+                historyTurns = emptyList(),
+                outgoingMessage = cleanQuestion
+            )
             if (text.isBlank()) {
                 Result.failure(IllegalStateException("AI returned an empty response."))
             } else {
@@ -421,18 +473,10 @@ class SupportAiRepository(
                 latestUserText = latestUserText
             )
 
-            val chatHistory = prepared.historyTurns.map { (role, text) ->
-                content(role) { text(text) }
-            }
-
-            val aiReplyText = withTimeout(60_000L) {
-                if (chatHistory.isNotEmpty()) {
-                    val chat = supportModel.startChat(history = chatHistory)
-                    chat.sendMessage(prepared.outgoingMessage).text
-                } else {
-                    supportModel.generateContent(prepared.outgoingMessage).text
-                }
-            }?.trim()?.take(1950).orEmpty()
+            val aiReplyText = generateSupportText(
+                historyTurns = prepared.historyTurns,
+                outgoingMessage = prepared.outgoingMessage
+            )
 
             if (aiReplyText.isEmpty()) {
                 return SupportActionOutcome(

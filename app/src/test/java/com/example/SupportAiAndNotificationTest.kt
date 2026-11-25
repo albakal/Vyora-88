@@ -5,6 +5,8 @@ import com.example.data.model.SupportMessage
 import com.example.data.model.SupportTicket
 import com.example.data.remote.SupportAiChatHelper
 import com.example.media.BackgroundNotificationFilter
+import com.example.security.AppCheckProviderMode
+import com.example.security.resolveAppCheckProviderMode
 import com.google.firebase.Timestamp
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -161,5 +163,41 @@ class SupportAiAndNotificationTest {
         assertEquals(listOf("n_recent"), selection.notificationsToShow.map { it.id })
         assertEquals(listOf("t_mod"), selection.supportRepliesToShow.map { it.id })
         assertFalse(selection.supportDedupeKeys.isEmpty())
+    }
+
+    @Test
+    fun resolveAppCheckProviderMode_usesRecaptchaOnSideloadedDebugPhoneWithoutInjectedToken() {
+        assertEquals(
+            AppCheckProviderMode.RECAPTCHA,
+            resolveAppCheckProviderMode(
+                isDebugBuild = true,
+                intentDebugToken = null,
+                hasTrustedSavedDebugToken = false
+            )
+        )
+        assertEquals(
+            AppCheckProviderMode.DEBUG_FROM_INTENT,
+            resolveAppCheckProviderMode(
+                isDebugBuild = true,
+                intentDebugToken = "test-harness-uuid",
+                hasTrustedSavedDebugToken = false
+            )
+        )
+        assertEquals(
+            AppCheckProviderMode.DEBUG_FROM_TRUSTED_SAVED,
+            resolveAppCheckProviderMode(
+                isDebugBuild = true,
+                intentDebugToken = null,
+                hasTrustedSavedDebugToken = true
+            )
+        )
+        assertEquals(
+            AppCheckProviderMode.RECAPTCHA,
+            resolveAppCheckProviderMode(
+                isDebugBuild = false,
+                intentDebugToken = "ignored-in-release",
+                hasTrustedSavedDebugToken = true
+            )
+        )
     }
 }

@@ -44,7 +44,7 @@ agoraRtc = "4.7.0"
 playServicesAppset = "16.1.0"
 playIntegrity = "1.6.0"
 googleServices = "4.4.2"
-firebaseBom = "34.1.0"
+firebaseBom = "34.17.0"
 mlkitFaceDetection = "16.1.7"
 playServicesAds = "25.5.0"
 workRuntime = "2.7.0"
@@ -111,6 +111,7 @@ mlkit-face-detection = { group = "com.google.mlkit", name = "face-detection", ve
 firebase-bom = { group = "com.google.firebase", name = "firebase-bom", version.ref = "firebaseBom" }
 firebase-ai = { group = "com.google.firebase", name = "firebase-ai" }
 firebase-appcheck-playintegrity = { group = "com.google.firebase", name = "firebase-appcheck-playintegrity" }
+firebase-appcheck-recaptcha = { group = "com.google.firebase", name = "firebase-appcheck-recaptcha" }
 firebase-appcheck-debug = { group = "com.google.firebase", name = "firebase-appcheck-debug" }
 firebase-firestore = { group = "com.google.firebase", name = "firebase-firestore" }
 firebase-auth = { group = "com.google.firebase", name = "firebase-auth" }

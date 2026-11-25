@@ -114,7 +114,7 @@ dependencies {
   // Firebase (Auth, Firestore, AI Logic, App Check) — Media uses Cloudflare R2 / Cloudinary
   implementation(platform(libs.firebase.bom))
   implementation(libs.firebase.ai)
-  implementation(libs.firebase.appcheck.playintegrity)
+  implementation(libs.firebase.appcheck.recaptcha)
   implementation(libs.firebase.appcheck.debug)
   implementation(libs.firebase.auth)
   implementation(libs.firebase.firestore)
