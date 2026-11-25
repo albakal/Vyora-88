@@ -33,12 +33,15 @@ class UserRepository(
     private fun requireUid(): String =
         auth.currentUser?.uid ?: throw IllegalStateException("User must be signed in.")
 
+    private fun normalizeProfile(profile: UserProfile?): UserProfile? =
+        profile?.let { if (it.userId.isBlank() && it.id.isNotBlank()) it.copy(userId = it.id) else it }
+
     fun observeUser(userId: String): Flow<UserProfile?> =
-        db.collection("profiles").document(userId)
+        db.collection("profiles").document(userId.trim())
             .snapshots()
             .map { snap ->
                 if (!snap.exists()) null
-                else snap.toObject(UserProfile::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                else normalizeProfile(snap.toObject(UserProfile::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE))
             }
             .catch { err ->
                 if (err is CancellationException) throw err
@@ -53,8 +56,9 @@ class UserRepository(
             .snapshots()
             .map { snap ->
                 snap.documents.mapNotNull { doc ->
-                    doc.toObject(UserProfile::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-                }.sortedByDescending { it.followersCount }
+                    normalizeProfile(doc.toObject(UserProfile::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE))
+                }.filter { it.resolvedUserId().isNotEmpty() }
+                    .sortedByDescending { it.followersCount }
             }
             .catch { err ->
                 if (err is CancellationException) throw err
@@ -149,9 +153,11 @@ class UserRepository(
             }
 
     suspend fun getUser(userId: String): Result<UserProfile?> = runCatching {
-        val snap = db.collection("profiles").document(userId).get().await()
+        val cleanId = userId.trim()
+        require(cleanId.isNotEmpty()) { "Invalid user ID" }
+        val snap = db.collection("profiles").document(cleanId).get().await()
         if (!snap.exists()) null
-        else snap.toObject(UserProfile::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+        else normalizeProfile(snap.toObject(UserProfile::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE))
     }.onFailure { err ->
         if (err is CancellationException) throw err
         FirestoreErrorHandler.handleFirestoreError(err as Exception, OperationType.GET, "profiles/$userId", auth)
@@ -378,10 +384,20 @@ class UserRepository(
 
     suspend fun followOrRequestUser(currentUser: UserProfile, targetUser: UserProfile): Result<String> = runCatching {
         val uid = requireUid()
-        val targetId = targetUser.userId
+        val targetId = targetUser.resolvedUserId()
+        require(targetId.isNotEmpty()) { "Invalid user ID" }
         require(uid != targetId) { "Cannot follow yourself" }
 
-        if (targetUser.isPrivate) {
+        val targetProfileRef = db.collection("profiles").document(targetId)
+        val liveTargetSnap = targetProfileRef.get().await()
+        require(liveTargetSnap.exists()) { "User profile does not exist" }
+        val targetIsPrivate = liveTargetSnap.getBoolean("isPrivate") ?: targetUser.isPrivate
+        val resolvedTargetUsername = liveTargetSnap.getString("username")?.takeIf { it.isNotBlank() }
+            ?: targetUser.username.ifBlank { "creator" }
+        val resolvedTargetAvatar = liveTargetSnap.getString("avatarUrl")?.takeIf { it.isNotBlank() }
+            ?: targetUser.avatarUrl
+
+        if (targetIsPrivate) {
             val reqId = "${uid}_$targetId"
             db.collection("follow_requests").document(reqId).set(
                 mapOf(
@@ -404,25 +420,19 @@ class UserRepository(
         }
 
         val myProfileRef = db.collection("profiles").document(uid)
-        val targetProfileRef = db.collection("profiles").document(targetId)
         val myFollowingRef = db.collection("users").document(uid).collection("following").document(targetId)
         val targetFollowerRef = db.collection("users").document(targetId).collection("followers").document(uid)
 
-        db.runTransaction { tx ->
-            val mySnap = tx.get(myProfileRef)
-            val targetSnap = tx.get(targetProfileRef)
+        val newlyFollowed = db.runTransaction { tx ->
             val existingEdge = tx.get(myFollowingRef)
-            if (existingEdge.exists()) return@runTransaction
-
-            val myFollowingCount = mySnap.getLong("followingCount") ?: 0L
-            val targetFollowersCount = targetSnap.getLong("followersCount") ?: 0L
+            if (existingEdge.exists()) return@runTransaction false
 
             tx.set(
                 myFollowingRef,
                 mapOf(
                     "userId" to targetId,
-                    "username" to targetUser.username.ifBlank { "creator" }.take(50),
-                    "avatarUrl" to targetUser.avatarUrl.take(2000),
+                    "username" to resolvedTargetUsername.take(50),
+                    "avatarUrl" to resolvedTargetAvatar.take(2000),
                     "createdAt" to FieldValue.serverTimestamp()
                 )
             )
@@ -435,28 +445,47 @@ class UserRepository(
                     "createdAt" to FieldValue.serverTimestamp()
                 )
             )
-            tx.update(
-                myProfileRef,
-                mapOf(
-                    "followingCount" to myFollowingCount + 1L,
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
-            )
-            tx.update(
-                targetProfileRef,
-                mapOf(
-                    "followersCount" to targetFollowersCount + 1L,
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
-            )
+            true
         }.await()
 
-        sendFollowNotification(
-            recipientId = targetId,
-            actor = currentUser,
-            type = "follow",
-            message = "started following you"
-        )
+        if (newlyFollowed) {
+            runCatching {
+                db.runTransaction { tx ->
+                    val mySnap = tx.get(myProfileRef)
+                    if (mySnap.exists()) {
+                        val myFollowingCount = mySnap.getLong("followingCount") ?: 0L
+                        tx.update(
+                            myProfileRef,
+                            mapOf(
+                                "followingCount" to myFollowingCount + 1L,
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        )
+                    }
+                }.await()
+            }
+            runCatching {
+                db.runTransaction { tx ->
+                    val targetSnap = tx.get(targetProfileRef)
+                    if (targetSnap.exists()) {
+                        val targetFollowersCount = targetSnap.getLong("followersCount") ?: 0L
+                        tx.update(
+                            targetProfileRef,
+                            mapOf(
+                                "followersCount" to targetFollowersCount + 1L,
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        )
+                    }
+                }.await()
+            }
+            sendFollowNotification(
+                recipientId = targetId,
+                actor = currentUser,
+                type = "follow",
+                message = "started following you"
+            )
+        }
         "followed"
     }.onFailure { err ->
         if (err is CancellationException) throw err
@@ -465,45 +494,57 @@ class UserRepository(
 
     suspend fun unfollowUser(targetUserId: String): Result<Unit> = runCatching {
         val uid = requireUid()
+        val cleanTargetId = targetUserId.trim()
+        require(cleanTargetId.isNotEmpty()) { "Invalid user ID" }
         val myProfileRef = db.collection("profiles").document(uid)
-        val targetProfileRef = db.collection("profiles").document(targetUserId)
-        val myFollowingRef = db.collection("users").document(uid).collection("following").document(targetUserId)
-        val targetFollowerRef = db.collection("users").document(targetUserId).collection("followers").document(uid)
+        val targetProfileRef = db.collection("profiles").document(cleanTargetId)
+        val myFollowingRef = db.collection("users").document(uid).collection("following").document(cleanTargetId)
+        val targetFollowerRef = db.collection("users").document(cleanTargetId).collection("followers").document(uid)
 
-        db.runTransaction { tx ->
-            val mySnap = tx.get(myProfileRef)
-            val targetSnap = tx.get(targetProfileRef)
+        val removed = db.runTransaction { tx ->
             val edge = tx.get(myFollowingRef)
-
-            if (edge.exists()) {
-                val myFollowingCount = mySnap.getLong("followingCount") ?: 0L
-                val targetFollowersCount = targetSnap.getLong("followersCount") ?: 0L
-                tx.delete(myFollowingRef)
-                tx.delete(targetFollowerRef)
-                if (myFollowingCount > 0L) {
-                    tx.update(
-                        myProfileRef,
-                        mapOf(
-                            "followingCount" to myFollowingCount - 1L,
-                            "updatedAt" to FieldValue.serverTimestamp()
-                        )
-                    )
-                }
-                if (targetFollowersCount > 0L) {
-                    tx.update(
-                        targetProfileRef,
-                        mapOf(
-                            "followersCount" to targetFollowersCount - 1L,
-                            "updatedAt" to FieldValue.serverTimestamp()
-                        )
-                    )
-                }
-            }
+            if (!edge.exists()) return@runTransaction false
+            tx.delete(myFollowingRef)
+            tx.delete(targetFollowerRef)
+            true
         }.await()
+
+        if (removed) {
+            runCatching {
+                db.runTransaction { tx ->
+                    val mySnap = tx.get(myProfileRef)
+                    val myFollowingCount = mySnap.getLong("followingCount") ?: 0L
+                    if (mySnap.exists() && myFollowingCount > 0L) {
+                        tx.update(
+                            myProfileRef,
+                            mapOf(
+                                "followingCount" to myFollowingCount - 1L,
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        )
+                    }
+                }.await()
+            }
+            runCatching {
+                db.runTransaction { tx ->
+                    val targetSnap = tx.get(targetProfileRef)
+                    val targetFollowersCount = targetSnap.getLong("followersCount") ?: 0L
+                    if (targetSnap.exists() && targetFollowersCount > 0L) {
+                        tx.update(
+                            targetProfileRef,
+                            mapOf(
+                                "followersCount" to targetFollowersCount - 1L,
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        )
+                    }
+                }.await()
+            }
+        }
 
         // Also clean up accepted private follow request if present
         runCatching {
-            val reqRef = db.collection("follow_requests").document("${uid}_$targetUserId")
+            val reqRef = db.collection("follow_requests").document("${uid}_$cleanTargetId")
             if (reqRef.get().await().exists()) {
                 reqRef.delete().await()
             }

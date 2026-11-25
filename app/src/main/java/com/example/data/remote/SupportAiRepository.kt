@@ -30,6 +30,75 @@ data class SupportActionOutcome(
     val aiError: String? = null
 )
 
+data class PreparedSupportPrompt(
+    val historyTurns: List<Pair<String, String>>,
+    val outgoingMessage: String
+)
+
+object SupportAiChatHelper {
+    /**
+     * Builds strictly alternating (user -> model -> ... -> model) history for Gemini startChat(),
+     * preventing HTTP 400 INVALID_ARGUMENT when consecutive user/moderator messages exist.
+     */
+    fun prepareConversation(
+        messages: List<SupportMessage>,
+        excludeMessageId: String,
+        contextPrefix: String,
+        latestUserText: String,
+        maxHistoryTurns: Int = 8
+    ): PreparedSupportPrompt {
+        val normalized = messages
+            .filter { it.id != excludeMessageId && it.text.isNotBlank() }
+            .sortedWith(
+                compareBy<SupportMessage> { it.createdAt?.seconds ?: Long.MAX_VALUE }
+                    .thenBy { it.createdAt?.nanoseconds ?: Int.MAX_VALUE }
+            )
+
+        val merged = mutableListOf<Pair<String, String>>()
+        for (msg in normalized) {
+            val role = if (msg.senderRole == "ai") "model" else "user"
+            val text = msg.text.trim()
+            if (merged.isEmpty()) {
+                if (role == "user") {
+                    merged.add(role to text)
+                }
+                // Skip leading model turn because Gemini multi-turn history must begin with user
+            } else {
+                val last = merged.last()
+                if (last.first == role) {
+                    merged[merged.lastIndex] = role to "${last.second}\n$text"
+                } else {
+                    merged.add(role to text)
+                }
+            }
+        }
+
+        val sliced = if (merged.size > maxHistoryTurns) {
+            val tail = merged.takeLast(maxHistoryTurns).toMutableList()
+            while (tail.isNotEmpty() && tail.first().first != "user") {
+                tail.removeAt(0)
+            }
+            tail
+        } else {
+            merged
+        }
+
+        val combinedUserText = buildString {
+            append(contextPrefix)
+            if (sliced.isNotEmpty() && sliced.last().first == "user") {
+                val trailingUser = sliced.removeAt(sliced.lastIndex).second
+                append("Previous user message: ").append(trailingUser).append('\n')
+            }
+            append("User message: ").append(latestUserText.trim())
+        }
+
+        return PreparedSupportPrompt(
+            historyTurns = sliced,
+            outgoingMessage = combinedUserText
+        )
+    }
+}
+
 class SupportAiRepository(
     private val db: FirebaseFirestore,
     private val auth: FirebaseAuth = FirebaseAuth.getInstance()
@@ -108,6 +177,28 @@ class SupportAiRepository(
                 emit(emptyList())
             }
 
+    suspend fun testAiConnection(sampleQuestion: String = "مرحباً، كيف أشحن محفظتي في التطبيق؟"): Result<String> {
+        return try {
+            val cleanQuestion = sampleQuestion.trim().ifBlank { "Hello, how can you help me in VYORA?" }
+            val text = withTimeout(60_000L) {
+                supportModel.generateContent(cleanQuestion).text
+            }?.trim().orEmpty()
+            if (text.isBlank()) {
+                Result.failure(IllegalStateException("AI returned an empty response."))
+            } else {
+                Result.success(text)
+            }
+        } catch (e: TimeoutCancellationException) {
+            Log.e(TAG, "AI connection test timed out", e)
+            Result.failure(IllegalStateException("Generation timed out after 60 seconds. Please try again."))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(TAG, "AI connection test failed", e)
+            Result.failure(e)
+        }
+    }
+
     suspend fun createTicketAndReply(
         senderProfile: UserProfile?,
         subject: String,
@@ -172,6 +263,7 @@ class SupportAiRepository(
                 uid = uid,
                 subject = cleanSubject,
                 latestUserText = cleanText,
+                excludeMessageId = msgId,
                 historyMessages = emptyList(),
                 welcomeContext = welcomeContext
             )
@@ -241,7 +333,7 @@ class SupportAiRepository(
             val historyDocs = runCatching {
                 ticketRef.collection("messages").get().await().documents.mapNotNull {
                     it.toObject(SupportMessage::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-                }.sortedBy { it.createdAt ?: Timestamp(0, 0) }
+                }
             }.getOrDefault(emptyList())
 
             val aiOutcome = tryGenerateAndSaveAiReply(
@@ -249,7 +341,8 @@ class SupportAiRepository(
                 uid = uid,
                 subject = existingTicket.subject,
                 latestUserText = cleanText,
-                historyMessages = historyDocs.dropLast(1).takeLast(8),
+                excludeMessageId = msgId,
+                historyMessages = historyDocs,
                 welcomeContext = welcomeContext
             )
             Result.success(aiOutcome)
@@ -261,11 +354,55 @@ class SupportAiRepository(
         }
     }
 
+    suspend fun retryAiReplyForTicket(
+        ticketId: String,
+        welcomeContext: String = ""
+    ): Result<SupportActionOutcome> {
+        return try {
+            val uid = requireUid()
+            val ticketRef = db.collection("support_tickets").document(ticketId)
+            val ticketSnap = ticketRef.get().await()
+            val existingTicket = ticketSnap.toObject(
+                SupportTicket::class.java,
+                DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+            ) ?: throw IllegalStateException("Support ticket not found")
+
+            if (existingTicket.handledByHuman || existingTicket.status == "resolved") {
+                return Result.success(SupportActionOutcome(ticketId = ticketId))
+            }
+
+            val allMsgs = ticketRef.collection("messages").get().await().documents.mapNotNull {
+                it.toObject(SupportMessage::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+            }.sortedWith(
+                compareBy<SupportMessage> { it.createdAt?.seconds ?: Long.MAX_VALUE }
+                    .thenBy { it.createdAt?.nanoseconds ?: Int.MAX_VALUE }
+            )
+            val latestUserMsg = allMsgs.lastOrNull { it.senderRole == "user" && it.text.isNotBlank() }
+                ?: return Result.failure(IllegalStateException("No user message found to reply to."))
+
+            val aiOutcome = tryGenerateAndSaveAiReply(
+                ticketId = ticketId,
+                uid = uid,
+                subject = existingTicket.subject,
+                latestUserText = latestUserMsg.text,
+                excludeMessageId = latestUserMsg.id,
+                historyMessages = allMsgs,
+                welcomeContext = welcomeContext
+            )
+            Result.success(aiOutcome)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
     private suspend fun tryGenerateAndSaveAiReply(
         ticketId: String,
         uid: String,
         subject: String,
         latestUserText: String,
+        excludeMessageId: String,
         historyMessages: List<SupportMessage>,
         welcomeContext: String
     ): SupportActionOutcome {
@@ -277,17 +414,23 @@ class SupportAiRepository(
                 append("Ticket subject: ").append(subject).append('\n')
             }
 
-            val chatHistory = historyMessages.map { msg ->
-                val role = if (msg.senderRole == "ai") "model" else "user"
-                content(role) { text(msg.text) }
+            val prepared = SupportAiChatHelper.prepareConversation(
+                messages = historyMessages,
+                excludeMessageId = excludeMessageId,
+                contextPrefix = contextPrefix,
+                latestUserText = latestUserText
+            )
+
+            val chatHistory = prepared.historyTurns.map { (role, text) ->
+                content(role) { text(text) }
             }
 
             val aiReplyText = withTimeout(60_000L) {
                 if (chatHistory.isNotEmpty()) {
                     val chat = supportModel.startChat(history = chatHistory)
-                    chat.sendMessage("${contextPrefix}User message: $latestUserText").text
+                    chat.sendMessage(prepared.outgoingMessage).text
                 } else {
-                    supportModel.generateContent("${contextPrefix}User inquiry: $latestUserText").text
+                    supportModel.generateContent(prepared.outgoingMessage).text
                 }
             }?.trim()?.take(1950).orEmpty()
 

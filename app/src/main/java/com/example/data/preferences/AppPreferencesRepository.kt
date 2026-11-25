@@ -23,7 +23,10 @@ data class AppPreferences(
     val interestsPromptedUids: Set<String> = emptySet(),
     val adImpressionsDate: String = "",
     val adImpressionsTodayCount: Int = 0,
-    val lastInterstitialShownAtMs: Long = 0L
+    val lastInterstitialShownAtMs: Long = 0L,
+    val notificationPermissionPrompted: Boolean = false,
+    val notifiedNotificationIds: Set<String> = emptySet(),
+    val lastNotifiedEpochMs: Long = 0L
 )
 
 class AppPreferencesRepository(private val context: Context) {
@@ -37,6 +40,9 @@ class AppPreferencesRepository(private val context: Context) {
     private val keyAdImpressionsDate = stringPreferencesKey("ad_impressions_date")
     private val keyAdImpressionsTodayCount = intPreferencesKey("ad_impressions_today_count")
     private val keyLastInterstitialShownAtMs = longPreferencesKey("last_interstitial_shown_at_ms")
+    private val keyNotificationPermissionPrompted = booleanPreferencesKey("notification_permission_prompted")
+    private val keyNotifiedNotificationIds = stringSetPreferencesKey("notified_notification_ids")
+    private val keyLastNotifiedEpochMs = longPreferencesKey("last_notified_epoch_ms")
 
     val preferencesFlow: Flow<AppPreferences> = context.dataStore.data.map { prefs ->
         AppPreferences(
@@ -49,7 +55,10 @@ class AppPreferencesRepository(private val context: Context) {
             interestsPromptedUids = prefs[keyInterestsPromptedUids] ?: emptySet(),
             adImpressionsDate = prefs[keyAdImpressionsDate].orEmpty(),
             adImpressionsTodayCount = prefs[keyAdImpressionsTodayCount] ?: 0,
-            lastInterstitialShownAtMs = prefs[keyLastInterstitialShownAtMs] ?: 0L
+            lastInterstitialShownAtMs = prefs[keyLastInterstitialShownAtMs] ?: 0L,
+            notificationPermissionPrompted = prefs[keyNotificationPermissionPrompted] ?: false,
+            notifiedNotificationIds = prefs[keyNotifiedNotificationIds] ?: emptySet(),
+            lastNotifiedEpochMs = prefs[keyLastNotifiedEpochMs] ?: 0L
         )
     }
 
@@ -102,6 +111,32 @@ class AppPreferencesRepository(private val context: Context) {
             prefs[keyAdImpressionsDate] = dateStr
             prefs[keyAdImpressionsTodayCount] = prevCount + 1
             prefs[keyLastInterstitialShownAtMs] = timestampMs
+        }
+    }
+
+    suspend fun setNotificationPermissionPrompted() {
+        context.dataStore.edit { it[keyNotificationPermissionPrompted] = true }
+    }
+
+    suspend fun markNotificationsNotified(ids: Collection<String>, latestEpochMs: Long) {
+        val cleanIds = ids.map { it.trim() }.filter { it.isNotEmpty() }
+        if (cleanIds.isEmpty() && latestEpochMs <= 0L) return
+        context.dataStore.edit { prefs ->
+            val existing = prefs[keyNotifiedNotificationIds] ?: emptySet()
+            val merged = (existing + cleanIds)
+            val bounded = if (merged.size > 180) {
+                // Reverse-timestamp IDs sort lexicographically newest-first; retain support keys too
+                val supportKeys = merged.filter { it.startsWith("support_") }.takeLast(30)
+                val notifKeys = merged.filterNot { it.startsWith("support_") }.sorted().take(150)
+                (notifKeys + supportKeys).toSet()
+            } else {
+                merged
+            }
+            prefs[keyNotifiedNotificationIds] = bounded
+            val prevTs = prefs[keyLastNotifiedEpochMs] ?: 0L
+            if (latestEpochMs > prevTs) {
+                prefs[keyLastNotifiedEpochMs] = latestEpochMs
+            }
         }
     }
 }

@@ -26,7 +26,9 @@ data class UserProfile(
     val themeMode: String = "dark",
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
-)
+) {
+    fun resolvedUserId(): String = userId.ifBlank { id }.trim()
+}
 
 data class InterestTopic(
     val id: String,

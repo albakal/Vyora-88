@@ -1,12 +1,12 @@
 package com.example.ui.admin
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -16,19 +16,25 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Campaign
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.SupportAgent
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -48,6 +54,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -60,7 +67,10 @@ import com.example.data.model.AdCampaign
 import com.example.data.model.AdminSettings
 import com.example.data.model.SupportTicket
 import com.example.data.model.VideoPost
+import com.example.earn.EarnLogic
 import com.example.media.formatCompactCount
+import com.example.ui.ReportedVideoPreviewUiState
+import com.example.ui.UiState
 import com.example.ui.VyoraAppViewModel
 import com.example.ui.components.StandaloneVideoPlayer
 import com.example.ui.profile.SupportMessageBubble
@@ -74,10 +84,15 @@ import com.example.ui.theme.vString
 
 @Composable
 fun ReportedVideoPreviewDialog(
-    video: VideoPost,
-    onRemoveVideo: (String) -> Unit,
+    state: ReportedVideoPreviewUiState,
+    onRetry: (videoId: String, reportId: String) -> Unit,
+    onRemoveVideo: (videoId: String, reportId: String) -> Unit,
+    onDismissReport: (reportId: String) -> Unit,
     onClose: () -> Unit
 ) {
+    if (state is ReportedVideoPreviewUiState.Hidden) return
+    val context = LocalContext.current
+
     Dialog(
         onDismissRequest = onClose,
         properties = DialogProperties(
@@ -92,11 +107,13 @@ fun ReportedVideoPreviewDialog(
             tonalElevation = 6.dp,
             modifier = Modifier
                 .fillMaxWidth(0.94f)
-                .padding(vertical = 20.dp)
+                .padding(vertical = 16.dp)
+                .testTag("reported_video_preview_dialog")
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
                     .padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
@@ -118,90 +135,174 @@ fun ReportedVideoPreviewDialog(
                     }
                 }
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "@${video.creatorUsername.ifBlank { video.userId.take(8) }}",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = if (video.status == "active") EmeraldLive.copy(alpha = 0.16f) else CrimsonError.copy(alpha = 0.16f)
-                    ) {
-                        Text(
-                            text = if (video.status == "active") {
-                                vString(R.string.report_video_status_active)
-                            } else {
-                                vString(R.string.report_video_status_removed)
-                            },
-                            style = MaterialTheme.typography.labelSmall,
-                            color = if (video.status == "active") EmeraldLive else CrimsonError,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                        )
-                    }
-                }
+                when (state) {
+                    is ReportedVideoPreviewUiState.Hidden -> Unit
 
-                if (video.videoUrl.isNotBlank()) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .aspectRatio(9f / 14f)
-                            .heightIn(max = 420.dp)
-                            .clip(RoundedCornerShape(14.dp))
-                    ) {
-                        StandaloneVideoPlayer(
-                            videoUrl = video.videoUrl,
-                            useController = true,
-                            loop = true,
-                            modifier = Modifier.fillMaxSize()
-                        )
-                    }
-                } else {
-                    Text(
-                        text = vString(R.string.report_video_missing_url),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = CrimsonError
-                    )
-                }
-
-                if (video.caption.isNotBlank()) {
-                    Text(text = video.caption, style = MaterialTheme.typography.bodyMedium)
-                }
-                Text(
-                    text = "${formatCompactCount(video.viewsCount)} views • ${formatCompactCount(video.likesCount)} likes",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    OutlinedButton(
-                        onClick = onClose,
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Text(vString(R.string.dismiss))
-                    }
-                    if (video.status == "active") {
-                        Button(
-                            onClick = {
-                                onRemoveVideo(video.id)
-                                onClose()
-                            },
-                            colors = ButtonDefaults.buttonColors(containerColor = CrimsonError),
+                    is ReportedVideoPreviewUiState.Loading -> {
+                        Box(
                             modifier = Modifier
-                                .weight(1f)
-                                .testTag("preview_remove_reported_video_btn")
+                                .fillMaxWidth()
+                                .height(260.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(Color.Black),
+                            contentAlignment = Alignment.Center
                         ) {
-                            Icon(Icons.Filled.Delete, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(vString(R.string.remove_content))
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                CircularProgressIndicator(color = NeonCyan)
+                                Text(
+                                    text = vString(R.string.report_video_loading),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = Color.White
+                                )
+                            }
+                        }
+                    }
+
+                    is ReportedVideoPreviewUiState.Error -> {
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = CrimsonError.copy(alpha = 0.12f),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(16.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.ErrorOutline,
+                                    contentDescription = null,
+                                    tint = CrimsonError,
+                                    modifier = Modifier.size(36.dp)
+                                )
+                                Text(
+                                    text = state.message,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    if (state.videoId.isNotBlank()) {
+                                        OutlinedButton(onClick = { onRetry(state.videoId, state.reportId) }) {
+                                            Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Text(vString(R.string.video_playback_retry_btn))
+                                        }
+                                    }
+                                    if (state.reportId.isNotBlank()) {
+                                        Button(
+                                            onClick = {
+                                                onDismissReport(state.reportId)
+                                                onClose()
+                                            }
+                                        ) {
+                                            Text(vString(R.string.dismiss))
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    is ReportedVideoPreviewUiState.Ready -> {
+                        val video = state.video
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "@${video.creatorUsername.ifBlank { video.userId.take(8) }}",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = if (video.status == "active") EmeraldLive.copy(alpha = 0.16f) else CrimsonError.copy(alpha = 0.16f)
+                            ) {
+                                Text(
+                                    text = if (video.status == "active") {
+                                        vString(R.string.report_video_status_active)
+                                    } else {
+                                        vString(R.string.report_video_status_removed)
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (video.status == "active") EmeraldLive else CrimsonError,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                )
+                            }
+                        }
+
+                        if (video.videoUrl.isNotBlank()) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(360.dp)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(Color.Black)
+                                    .testTag("reported_video_player_stage")
+                            ) {
+                                StandaloneVideoPlayer(
+                                    videoUrl = video.videoUrl,
+                                    useController = true,
+                                    loop = true,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            }
+                            TextButton(
+                                onClick = { EarnLogic.openExternalUrl(context, video.videoUrl) },
+                                modifier = Modifier.align(Alignment.End)
+                            ) {
+                                Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(vString(R.string.report_video_open_external))
+                            }
+                        } else {
+                            Text(
+                                text = vString(R.string.report_video_missing_url),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = CrimsonError
+                            )
+                        }
+
+                        if (video.caption.isNotBlank()) {
+                            Text(text = video.caption, style = MaterialTheme.typography.bodyMedium)
+                        }
+                        Text(
+                            text = "${formatCompactCount(video.viewsCount)} views • ${formatCompactCount(video.likesCount)} likes",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = onClose,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text(vString(R.string.dismiss))
+                            }
+                            if (video.status == "active") {
+                                Button(
+                                    onClick = {
+                                        onRemoveVideo(video.id, state.reportId)
+                                        onClose()
+                                    },
+                                    colors = ButtonDefaults.buttonColors(containerColor = CrimsonError),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("preview_remove_reported_video_btn")
+                                ) {
+                                    Icon(Icons.Filled.Delete, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(vString(R.string.remove_content))
+                                }
+                            }
                         }
                     }
                 }
@@ -217,10 +318,12 @@ fun AdminSupportSection(
 ) {
     val tickets by viewModel.adminSupportTickets.collectAsStateWithLifecycle()
     val isSupportBusy by viewModel.isSupportBusy.collectAsStateWithLifecycle()
+    val aiTestState by viewModel.supportAiTestState.collectAsStateWithLifecycle()
 
     var supportEnabled by remember(settings.supportEnabled) { mutableStateOf(settings.supportEnabled) }
     var aiAutoEnabled by remember(settings.supportAiAutoReplyEnabled) { mutableStateOf(settings.supportAiAutoReplyEnabled) }
     var welcomeNote by remember(settings.supportWelcomeMessage) { mutableStateOf(settings.supportWelcomeMessage) }
+    var aiTestQuery by remember { mutableStateOf("") }
     var activeTicketId by remember { mutableStateOf<String?>(null) }
     val selectedTicket = remember(tickets, activeTicketId) {
         tickets.firstOrNull { it.id == activeTicketId }
@@ -260,7 +363,14 @@ fun AdminSupportSection(
                         )
                         Switch(
                             checked = supportEnabled,
-                            onCheckedChange = { supportEnabled = it },
+                            onCheckedChange = { next ->
+                                supportEnabled = next
+                                viewModel.adminSaveSupportSettings(
+                                    supportEnabled = next,
+                                    aiAutoReplyEnabled = aiAutoEnabled,
+                                    welcomeMessage = welcomeNote
+                                )
+                            },
                             modifier = Modifier.testTag("admin_support_enabled_switch")
                         )
                     }
@@ -276,7 +386,14 @@ fun AdminSupportSection(
                         )
                         Switch(
                             checked = aiAutoEnabled,
-                            onCheckedChange = { aiAutoEnabled = it },
+                            onCheckedChange = { next ->
+                                aiAutoEnabled = next
+                                viewModel.adminSaveSupportSettings(
+                                    supportEnabled = supportEnabled,
+                                    aiAutoReplyEnabled = next,
+                                    welcomeMessage = welcomeNote
+                                )
+                            },
                             modifier = Modifier.testTag("admin_support_ai_switch")
                         )
                     }
@@ -304,6 +421,71 @@ fun AdminSupportSection(
                             .testTag("admin_save_support_settings_btn")
                     ) {
                         Text(vString(R.string.admin_save_support_settings_btn), fontWeight = FontWeight.Bold)
+                    }
+
+                    OutlinedTextField(
+                        value = aiTestQuery,
+                        onValueChange = { aiTestQuery = it },
+                        placeholder = { Text(vString(R.string.admin_support_ai_test_input)) },
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("admin_support_ai_test_input")
+                    )
+
+                    OutlinedButton(
+                        onClick = { viewModel.testSupportAiConnection(aiTestQuery) },
+                        enabled = aiTestState !is UiState.Loading,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("admin_support_ai_test_btn")
+                    ) {
+                        Text(vString(R.string.admin_support_ai_test_btn), fontWeight = FontWeight.SemiBold)
+                    }
+
+                    when (val state = aiTestState) {
+                        is UiState.Loading -> {
+                            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                        }
+                        is UiState.Success -> {
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = EmeraldLive.copy(alpha = 0.14f),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Text(
+                                        text = vString(R.string.admin_support_ai_test_success),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = EmeraldLive,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    Text(
+                                        text = state.data,
+                                        style = MaterialTheme.typography.bodySmall
+                                    )
+                                }
+                            }
+                        }
+                        is UiState.Error -> {
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = CrimsonError.copy(alpha = 0.14f),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    text = state.message,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = CrimsonError,
+                                    modifier = Modifier.padding(12.dp)
+                                )
+                            }
+                        }
+                        else -> Unit
                     }
                 }
             }

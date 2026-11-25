@@ -1,20 +1,24 @@
 package com.example.media
 
 import android.Manifest
+import android.app.Activity
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
+import android.content.ContextWrapper
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
+import androidx.core.app.ActivityCompat
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import com.example.MainActivity
 import com.example.R
+import com.example.data.model.AppNotification
 
 object LocalNotificationHelper {
     private const val CHANNEL_ID = "vyora_alerts_v2"
@@ -23,6 +27,15 @@ object LocalNotificationHelper {
     const val EXTRA_NOTIF_TYPE = "extra_notif_type"
     const val EXTRA_TARGET_ID = "extra_target_id"
     const val EXTRA_ACTOR_ID = "extra_actor_id"
+
+    fun findActivity(context: Context): Activity? {
+        var current: Context? = context
+        while (current is ContextWrapper) {
+            if (current is Activity) return current
+            current = current.baseContext
+        }
+        return null
+    }
 
     fun hasNotificationPermission(context: Context): Boolean {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -38,6 +51,36 @@ object LocalNotificationHelper {
     fun areNotificationsEnabled(context: Context): Boolean =
         hasNotificationPermission(context) &&
             NotificationManagerCompat.from(context).areNotificationsEnabled()
+
+    fun shouldShowNotificationRationale(context: Context): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return false
+        val activity = findActivity(context) ?: return false
+        return ActivityCompat.shouldShowRequestPermissionRationale(
+            activity,
+            Manifest.permission.POST_NOTIFICATIONS
+        )
+    }
+
+    fun canRequestNotificationPermissionViaSystemPrompt(
+        context: Context,
+        alreadyPrompted: Boolean
+    ): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return false
+        if (hasNotificationPermission(context)) return false
+        return !alreadyPrompted || shouldShowNotificationRationale(context)
+    }
+
+    fun requestNotificationPermissionOrOpenSettings(
+        context: Context,
+        alreadyPrompted: Boolean,
+        launchSystemRequest: () -> Unit
+    ) {
+        if (canRequestNotificationPermissionViaSystemPrompt(context, alreadyPrompted)) {
+            launchSystemRequest()
+        } else {
+            openAppNotificationSettings(context)
+        }
+    }
 
     fun openAppNotificationSettings(context: Context) {
         val intent = Intent().apply {
@@ -64,6 +107,31 @@ object LocalNotificationHelper {
         }
         val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
         manager?.createNotificationChannel(channel)
+    }
+
+    fun dispatchAppNotification(context: Context, notif: AppNotification) {
+        val actor = "@${notif.actorUsername.ifBlank { "vyora" }}"
+        val title = when (notif.type) {
+            "video" -> context.getString(R.string.notif_push_video_title, actor)
+            "live" -> context.getString(R.string.notif_push_live_title, actor)
+            "message" -> context.getString(R.string.notif_push_message_title, actor)
+            "follow", "follow_request" -> context.getString(R.string.notif_push_follow_title, actor)
+            else -> actor
+        }
+        val body = when (notif.type) {
+            "video" -> notif.message.ifBlank { context.getString(R.string.notif_push_video_body) }
+            "live" -> notif.message.ifBlank { context.getString(R.string.notif_push_live_body) }
+            else -> notif.message
+        }
+        showNotification(
+            context = context,
+            id = notif.id.hashCode(),
+            title = title,
+            body = body,
+            type = notif.type,
+            targetId = notif.targetId,
+            actorId = notif.actorId
+        )
     }
 
     fun showNotification(

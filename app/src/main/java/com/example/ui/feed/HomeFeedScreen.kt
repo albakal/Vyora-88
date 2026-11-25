@@ -88,6 +88,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -138,7 +139,7 @@ fun HomeFeedScreen(
     onOpenNotifications: () -> Unit,
     onOpenLiveLobby: () -> Unit,
     onOpenUserProfile: (String) -> Unit,
-    onOpenSoundDetail: (String, String) -> Unit,
+    onOpenSoundDetail: (String, String, String) -> Unit,
     onOpenCreate: () -> Unit,
     onOpenWallet: () -> Unit = {}
 ) {
@@ -327,13 +328,14 @@ fun HomeFeedScreen(
                             onOpenComments = { commentTargetVideo = video },
                             onShare = { shareTargetVideo = video },
                             onFollowCreator = {
-                                val target = activeUsers.firstOrNull { it.userId == video.userId }
-                                if (target != null) {
-                                    viewModel.followOrUnfollow(target)
-                                }
+                                viewModel.followOrUnfollowCreator(
+                                    userId = video.userId,
+                                    username = video.creatorUsername,
+                                    avatarUrl = video.creatorAvatarUrl
+                                )
                             },
                             onOpenProfile = { onOpenUserProfile(video.userId) },
-                            onOpenSound = { onOpenSoundDetail(video.soundId, video.soundTitle) },
+                            onOpenSound = { onOpenSoundDetail(video.soundId, video.soundTitle, video.id) },
                             onReport = { reportTargetVideo = video }
                         )
                     }
@@ -469,7 +471,7 @@ fun HomeFeedScreen(
                     customTitle = customTitle
                 ) { extractedSound ->
                     shareTargetVideo = null
-                    onOpenSoundDetail(extractedSound.id, extractedSound.title)
+                    onOpenSoundDetail(extractedSound.id, extractedSound.title, target.id)
                 }
             },
             onDismiss = { shareTargetVideo = null }
@@ -540,7 +542,9 @@ internal fun VideoFeedItem(
     }
     var isManuallyPaused by remember(video.id) { mutableStateOf(false) }
     var isFirstFrameRendered by remember(video.id) { mutableStateOf(false) }
-    var showHeartBurst by remember { mutableStateOf(false) }
+    var showHeartBurst by remember(video.id) { mutableStateOf(false) }
+    val currentIsLiked by rememberUpdatedState(isLiked)
+    val currentOnToggleLike by rememberUpdatedState(onToggleLike)
 
     LaunchedEffect(isFocused, isManuallyPaused) {
         player.playWhenReady = isFocused && !isManuallyPaused
@@ -578,13 +582,13 @@ internal fun VideoFeedItem(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .pointerInput(video.id, isLiked) {
+            .pointerInput(video.id) {
                 detectTapGestures(
                     onTap = { isManuallyPaused = !isManuallyPaused },
                     onDoubleTap = {
                         showHeartBurst = true
-                        if (!isLiked) {
-                            onToggleLike(true)
+                        if (!currentIsLiked) {
+                            currentOnToggleLike(true)
                         }
                     }
                 )
@@ -1038,7 +1042,8 @@ internal fun CommentsBottomSheet(
         ReportDialog(
             onDismiss = { reportComment = null },
             onSubmit = { reason, details ->
-                viewModel.submitReport("comment", reportComment!!.id, reason, details)
+                val taggedDetails = "[video:${video.id}] $details".trim()
+                viewModel.submitReport("comment", reportComment!!.id, reason, taggedDetails)
                 reportComment = null
             }
         )

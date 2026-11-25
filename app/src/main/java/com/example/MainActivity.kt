@@ -93,6 +93,7 @@ import com.example.data.repository.UserRepository
 import com.example.data.repository.VideoRepository
 import com.example.data.repository.WalletAdminRepository
 import com.example.earn.EarnLogic
+import com.example.media.BackgroundNotificationScheduler
 import com.example.media.LocalNotificationHelper
 import com.example.security.DeviceIntegrityHelper
 import com.example.security.configureAppCheck
@@ -148,14 +149,14 @@ object VyoraRoutes {
     const val LIVE_ROOM = "live_room/{streamId}/{isHost}"
     const val CHAT = "chat/{convId}/{peerId}"
     const val USER_PROFILE = "user_profile/{userId}"
-    const val SOUND = "sound?id={soundId}&title={soundTitle}"
+    const val SOUND = "sound?id={soundId}&title={soundTitle}&videoId={sourceVideoId}"
 
     fun wallet(topUp: Boolean = false) = "wallet?topUp=$topUp"
     fun liveRoom(streamId: String, isHost: Boolean) = "live_room/${Uri.encode(streamId)}/$isHost"
     fun chat(convId: String, peerId: String) = "chat/${Uri.encode(convId)}/${Uri.encode(peerId)}"
     fun userProfile(userId: String) = "user_profile/${Uri.encode(userId)}"
-    fun sound(soundId: String, soundTitle: String) =
-        "sound?id=${Uri.encode(soundId)}&title=${Uri.encode(soundTitle)}"
+    fun sound(soundId: String, soundTitle: String, sourceVideoId: String = "") =
+        "sound?id=${Uri.encode(soundId)}&title=${Uri.encode(soundTitle)}&videoId=${Uri.encode(sourceVideoId)}"
 }
 
 data class PendingNotificationNav(
@@ -177,6 +178,7 @@ class MainActivity : ComponentActivity() {
         }
         AdMobManager.initialize(this)
         LocalNotificationHelper.ensureChannel(this)
+        BackgroundNotificationScheduler.ensurePeriodicSync(this)
         captureInviteReferralIntent(intent)
         captureNotificationIntent(intent)
 
@@ -220,6 +222,27 @@ class MainActivity : ComponentActivity() {
                         credentialManager = credentialManager,
                         scope = scope
                     )
+                }
+            }
+
+            val rootNotifPermLauncher = rememberLauncherForActivityResult(
+                ActivityResultContracts.RequestPermission()
+            ) { granted ->
+                scope.launch { prefsRepo.setNotificationPermissionPrompted() }
+                if (granted) {
+                    LocalNotificationHelper.ensureChannel(this@MainActivity)
+                    BackgroundNotificationScheduler.ensurePeriodicSync(this@MainActivity)
+                    BackgroundNotificationScheduler.scheduleCatchUpOnInternet(this@MainActivity, delaySeconds = 5L)
+                }
+            }
+
+            LaunchedEffect(prefs.notificationPermissionPrompted) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                    !LocalNotificationHelper.hasNotificationPermission(context) &&
+                    !prefs.notificationPermissionPrompted
+                ) {
+                    prefsRepo.setNotificationPermissionPrompted()
+                    rootNotifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
                 }
             }
 
@@ -277,6 +300,9 @@ class MainActivity : ComponentActivity() {
                         VyoraAuthenticatedApp(
                             viewModel = vm,
                             prefs = prefs,
+                            onMarkNotificationPrompted = {
+                                scope.launch { prefsRepo.setNotificationPermissionPrompted() }
+                            },
                             pendingNotificationNav = incomingNotifNav,
                             onConsumeNotificationNav = { pendingNotificationNav.value = null },
                             onChangeLanguage = { lang ->
@@ -326,6 +352,7 @@ class MainActivity : ComponentActivity() {
 private fun VyoraAuthenticatedApp(
     viewModel: VyoraAppViewModel,
     prefs: AppPreferences,
+    onMarkNotificationPrompted: () -> Unit,
     pendingNotificationNav: PendingNotificationNav?,
     onConsumeNotificationNav: () -> Unit,
     onChangeLanguage: (String) -> Unit,
@@ -346,26 +373,27 @@ private fun VyoraAuthenticatedApp(
     val isAnyInterstitialShowing = (activeInterstitialAd != null) || isAdMobInterstitialActive
 
     var showNotifPromptDialog by remember { mutableStateOf(false) }
-    var notifPermissionRejectedTwice by remember { mutableStateOf(false) }
     var promptCheckedOnLaunch by remember { mutableStateOf(false) }
     var interestsSheetDismissedThisSession by remember { mutableStateOf(false) }
 
     val notifPermLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
+        onMarkNotificationPrompted()
         if (granted) {
             showNotifPromptDialog = false
-            notifPermissionRejectedTwice = false
             LocalNotificationHelper.ensureChannel(context)
-        } else {
-            notifPermissionRejectedTwice = true
+            BackgroundNotificationScheduler.ensurePeriodicSync(context)
+            BackgroundNotificationScheduler.scheduleCatchUpOnInternet(context, delaySeconds = 5L)
         }
     }
 
     LaunchedEffect(Unit) {
         if (!promptCheckedOnLaunch) {
             promptCheckedOnLaunch = true
-            if (!LocalNotificationHelper.areNotificationsEnabled(context)) {
+            if (!LocalNotificationHelper.areNotificationsEnabled(context) &&
+                prefs.notificationPermissionPrompted
+            ) {
                 showNotifPromptDialog = true
             }
         }
@@ -395,6 +423,7 @@ private fun VyoraAuthenticatedApp(
                     navController.navigate(VyoraRoutes.HOME)
                 }
             }
+            "support" -> navController.navigate(VyoraRoutes.SUPPORT)
             else -> navController.navigate(VyoraRoutes.NOTIFICATIONS)
         }
         onConsumeNotificationNav()
@@ -405,11 +434,16 @@ private fun VyoraAuthenticatedApp(
             when (event) {
                 Lifecycle.Event.ON_RESUME -> {
                     viewModel.onAppForegroundChanged(true)
+                    BackgroundNotificationScheduler.ensurePeriodicSync(context)
                     if (LocalNotificationHelper.areNotificationsEnabled(context)) {
                         showNotifPromptDialog = false
                     }
                 }
-                Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> viewModel.onAppForegroundChanged(false)
+                Lifecycle.Event.ON_PAUSE -> viewModel.onAppForegroundChanged(false)
+                Lifecycle.Event.ON_STOP -> {
+                    viewModel.onAppForegroundChanged(false)
+                    BackgroundNotificationScheduler.scheduleCatchUpOnInternet(context)
+                }
                 else -> Unit
             }
         }
@@ -432,6 +466,10 @@ private fun VyoraAuthenticatedApp(
     }
 
     if (showNotifPromptDialog) {
+        val canPromptSystem = LocalNotificationHelper.canRequestNotificationPermissionViaSystemPrompt(
+            context = context,
+            alreadyPrompted = prefs.notificationPermissionPrompted
+        )
         AlertDialog(
             onDismissRequest = { showNotifPromptDialog = false },
             icon = {
@@ -445,33 +483,34 @@ private fun VyoraAuthenticatedApp(
             title = { Text(vString(R.string.notif_permission_title)) },
             text = {
                 Text(
-                    text = if (notifPermissionRejectedTwice) {
-                        vString(R.string.notif_permission_settings_body)
-                    } else {
+                    text = if (canPromptSystem) {
                         vString(R.string.notif_permission_body)
+                    } else {
+                        vString(R.string.notif_permission_settings_body)
                     }
                 )
             },
             confirmButton = {
                 Button(
                     onClick = {
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-                            !LocalNotificationHelper.hasNotificationPermission(context) &&
-                            !notifPermissionRejectedTwice
-                        ) {
-                            notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                        } else {
+                        LocalNotificationHelper.requestNotificationPermissionOrOpenSettings(
+                            context = context,
+                            alreadyPrompted = prefs.notificationPermissionPrompted,
+                            launchSystemRequest = {
+                                notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                            }
+                        )
+                        if (!canPromptSystem) {
                             showNotifPromptDialog = false
-                            LocalNotificationHelper.openAppNotificationSettings(context)
                         }
                     },
                     modifier = Modifier.testTag("notif_permission_allow_btn")
                 ) {
                     Text(
-                        if (notifPermissionRejectedTwice || Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
-                            vString(R.string.notif_permission_open_settings)
-                        } else {
+                        if (canPromptSystem) {
                             vString(R.string.notif_permission_allow)
+                        } else {
+                            vString(R.string.notif_permission_open_settings)
                         }
                     )
                 }
@@ -589,7 +628,7 @@ private fun VyoraAuthenticatedApp(
                         onOpenNotifications = { navController.navigate(VyoraRoutes.NOTIFICATIONS) },
                         onOpenLiveLobby = { navController.navigate(VyoraRoutes.LIVE_LOBBY) },
                         onOpenUserProfile = { uid -> navController.navigate(VyoraRoutes.userProfile(uid)) },
-                        onOpenSoundDetail = { id, title -> navController.navigate(VyoraRoutes.sound(id, title)) },
+                        onOpenSoundDetail = { id, title, vidId -> navController.navigate(VyoraRoutes.sound(id, title, vidId)) },
                         onOpenCreate = { navController.navigate(VyoraRoutes.CREATE) },
                         onOpenWallet = { navController.navigate(VyoraRoutes.wallet()) }
                     )
@@ -601,7 +640,7 @@ private fun VyoraAuthenticatedApp(
                         isScreenActive = (currentRoute == VyoraRoutes.FRIENDS) && !isAnyInterstitialShowing,
                         onOpenUserProfile = { uid -> navController.navigate(VyoraRoutes.userProfile(uid)) },
                         onOpenChat = { convId, peerId -> navController.navigate(VyoraRoutes.chat(convId, peerId)) },
-                        onOpenSoundDetail = { id, title -> navController.navigate(VyoraRoutes.sound(id, title)) },
+                        onOpenSoundDetail = { id, title, vidId -> navController.navigate(VyoraRoutes.sound(id, title, vidId)) },
                         onOpenCreate = { navController.navigate(VyoraRoutes.CREATE) }
                     )
                 }
@@ -629,7 +668,7 @@ private fun VyoraAuthenticatedApp(
                         onOpenUserProfile = { uid -> navController.navigate(VyoraRoutes.userProfile(uid)) },
                         onOpenSupport = { navController.navigate(VyoraRoutes.SUPPORT) },
                         onOpenCreateAd = { navController.navigate(VyoraRoutes.CREATE_AD) },
-                        onOpenSoundDetail = { id, title -> navController.navigate(VyoraRoutes.sound(id, title)) }
+                        onOpenSoundDetail = { id, title, vidId -> navController.navigate(VyoraRoutes.sound(id, title, vidId)) }
                     )
                 }
 
@@ -650,7 +689,7 @@ private fun VyoraAuthenticatedApp(
                         isInterstitialShowing = isAnyInterstitialShowing,
                         onBack = { navController.popBackStack() },
                         onOpenUserProfile = { uid -> navController.navigate(VyoraRoutes.userProfile(uid)) },
-                        onOpenSoundDetail = { id, title -> navController.navigate(VyoraRoutes.sound(id, title)) }
+                        onOpenSoundDetail = { id, title, vidId -> navController.navigate(VyoraRoutes.sound(id, title, vidId)) }
                     )
                 }
 
@@ -786,7 +825,7 @@ private fun VyoraAuthenticatedApp(
                         onOpenUserProfile = { uid -> navController.navigate(VyoraRoutes.userProfile(uid)) },
                         onOpenSupport = { navController.navigate(VyoraRoutes.SUPPORT) },
                         onOpenCreateAd = { navController.navigate(VyoraRoutes.CREATE_AD) },
-                        onOpenSoundDetail = { id, title -> navController.navigate(VyoraRoutes.sound(id, title)) },
+                        onOpenSoundDetail = { id, title, vidId -> navController.navigate(VyoraRoutes.sound(id, title, vidId)) },
                         onBack = { navController.popBackStack() }
                     )
                 }
@@ -801,15 +840,21 @@ private fun VyoraAuthenticatedApp(
                         navArgument("soundTitle") {
                             type = NavType.StringType
                             defaultValue = "Original Sound"
+                        },
+                        navArgument("sourceVideoId") {
+                            type = NavType.StringType
+                            defaultValue = ""
                         }
                     )
                 ) { entry ->
                     val soundId = Uri.decode(entry.arguments?.getString("soundId").orEmpty())
                     val soundTitle = Uri.decode(entry.arguments?.getString("soundTitle").orEmpty())
                         .ifBlank { vString(R.string.studio_original_sound) }
+                    val sourceVideoId = Uri.decode(entry.arguments?.getString("sourceVideoId").orEmpty())
                     SoundDetailScreen(
                         soundId = soundId,
                         soundTitle = soundTitle,
+                        sourceVideoId = sourceVideoId,
                         viewModel = viewModel,
                         onBack = { navController.popBackStack() },
                         onUseSound = { navController.navigate(VyoraRoutes.CREATE) },

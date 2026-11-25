@@ -2,6 +2,8 @@ package com.example.ui.components
 
 import android.net.Uri
 import android.view.LayoutInflater
+import android.view.ViewGroup
+import android.widget.FrameLayout
 import androidx.annotation.OptIn
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -91,11 +93,14 @@ fun StandaloneVideoPlayer(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val cleanUrl = videoUrl.trim()
     var reloadNonce by remember { mutableIntStateOf(0) }
-    var isBuffering by remember(videoUrl, reloadNonce) { mutableStateOf(true) }
-    var playbackError by remember(videoUrl, reloadNonce) { mutableStateOf<String?>(null) }
+    var isBuffering by remember(cleanUrl, reloadNonce) { mutableStateOf(cleanUrl.isNotBlank()) }
+    var playbackError by remember(cleanUrl, reloadNonce) {
+        mutableStateOf(if (cleanUrl.isBlank()) "Video URL unavailable" else null)
+    }
 
-    val player = remember(videoUrl, reloadNonce) {
+    val player = remember(cleanUrl, reloadNonce) {
         val httpFactory = DefaultHttpDataSource.Factory()
             .setUserAgent("VYORA-Android/1.0")
             .setAllowCrossProtocolRedirects(true)
@@ -110,8 +115,8 @@ fun StandaloneVideoPlayer(
             .apply {
                 repeatMode = if (loop) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
                 volume = 1.0f
-                if (videoUrl.isNotBlank()) {
-                    setMediaItem(MediaItem.fromUri(Uri.parse(videoUrl.trim())))
+                if (cleanUrl.isNotBlank()) {
+                    setMediaItem(MediaItem.fromUri(Uri.parse(cleanUrl)))
                     prepare()
                     playWhenReady = true
                 }
@@ -123,7 +128,7 @@ fun StandaloneVideoPlayer(
             override fun onPlaybackStateChanged(playbackState: Int) {
                 when (playbackState) {
                     Player.STATE_BUFFERING, Player.STATE_IDLE -> {
-                        if (playbackError == null) isBuffering = true
+                        if (playbackError == null && cleanUrl.isNotBlank()) isBuffering = true
                     }
                     Player.STATE_READY -> {
                         isBuffering = false
@@ -157,25 +162,32 @@ fun StandaloneVideoPlayer(
         modifier = modifier.background(Color.Black),
         contentAlignment = Alignment.Center
     ) {
-        AndroidView(
-            factory = { ctx ->
-                val inflated = LayoutInflater.from(ctx).inflate(R.layout.view_texture_player, null, false)
-                val pv = (inflated as? PlayerView) ?: PlayerView(ctx)
-                pv.apply {
-                    this.player = player
-                    this.useController = useController
-                    resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
-                    controllerShowTimeoutMs = 2500
-                }
-            },
-            update = { view ->
-                if (view.player !== player) view.player = player
-                view.useController = useController
-            },
-            modifier = Modifier.fillMaxSize()
-        )
+        if (cleanUrl.isNotBlank()) {
+            AndroidView(
+                factory = { ctx ->
+                    val inflated = runCatching {
+                        LayoutInflater.from(ctx).inflate(R.layout.view_texture_player, null, false) as? PlayerView
+                    }.getOrNull()
+                    (inflated ?: PlayerView(ctx)).apply {
+                        layoutParams = FrameLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.MATCH_PARENT
+                        )
+                        this.player = player
+                        this.useController = useController
+                        resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+                        controllerShowTimeoutMs = 2500
+                    }
+                },
+                update = { view ->
+                    if (view.player !== player) view.player = player
+                    view.useController = useController
+                },
+                modifier = Modifier.fillMaxSize()
+            )
+        }
 
-        if (isBuffering && playbackError == null && videoUrl.isNotBlank()) {
+        if (isBuffering && playbackError == null && cleanUrl.isNotBlank()) {
             CircularProgressIndicator(color = NeonCyan)
         }
 

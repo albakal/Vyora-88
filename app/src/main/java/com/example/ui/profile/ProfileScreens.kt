@@ -1,5 +1,6 @@
 package com.example.ui.profile
 
+import android.Manifest
 import android.content.Intent
 import android.net.Uri
 import androidx.activity.compose.BackHandler
@@ -76,6 +77,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -103,6 +105,8 @@ import com.example.R
 import com.example.data.model.InterestCatalog
 import com.example.data.model.VideoPost
 import com.example.earn.EarnLogic
+import com.example.media.BackgroundNotificationScheduler
+import com.example.media.LocalNotificationHelper
 import com.example.media.VyoraPlayerPool
 import com.example.media.formatCompactCount
 import com.example.ui.UiState
@@ -120,6 +124,7 @@ import com.example.ui.feed.VideoFeedItem
 import com.example.ui.theme.ElectricViolet
 import com.example.ui.theme.NeonCyan
 import com.example.ui.theme.vString
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -139,7 +144,7 @@ fun ProfileScreen(
     onOpenUserProfile: (String) -> Unit = {},
     onOpenSupport: () -> Unit = {},
     onOpenCreateAd: () -> Unit = {},
-    onOpenSoundDetail: (String, String) -> Unit = { _, _ -> },
+    onOpenSoundDetail: (String, String, String) -> Unit = { _, _, _ -> },
     onBack: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
@@ -165,7 +170,14 @@ fun ProfileScreen(
         }
     }
 
-    val profile = if (isOwnProfile) myProfile else activeUsers.firstOrNull { it.userId == targetUserId }
+    val observedOtherProfile by remember(targetUserId, isOwnProfile) {
+        if (isOwnProfile) flowOf(null) else viewModel.observeUserProfile(targetUserId)
+    }.collectAsStateWithLifecycle(initialValue = null)
+    val profile = if (isOwnProfile) {
+        myProfile
+    } else {
+        observedOtherProfile ?: activeUsers.firstOrNull { it.resolvedUserId() == targetUserId }
+    }
     val allVideos = (feedState as? UiState.Success)?.data ?: emptyList()
     val isArabic = LocalLayoutDirection.current == LayoutDirection.Rtl
 
@@ -174,7 +186,7 @@ fun ProfileScreen(
     var showInterestsSheet by remember { mutableStateOf(false) }
     var showSettings by remember { mutableStateOf(false) }
     var editCaptionVideo by remember { mutableStateOf<VideoPost?>(null) }
-    var playerOverlayStartIndex by remember { mutableStateOf<Int?>(null) }
+    var selectedOverlayVideoId by remember { mutableStateOf<String?>(null) }
 
     val displayedVideos = remember(profileVideos, allVideos, bookmarkedVideos, selectedTab, targetUserId, bookmarkedIds) {
         if (selectedTab == 0) {
@@ -183,6 +195,12 @@ fun ProfileScreen(
             val fromBookmarks = bookmarkedVideos
             if (fromBookmarks.isNotEmpty()) fromBookmarks
             else allVideos.filter { it.id in bookmarkedIds }
+        }
+    }
+
+    LaunchedEffect(displayedVideos) {
+        if (displayedVideos.isNotEmpty()) {
+            viewModel.syncLikesForVideos(displayedVideos.map { it.id })
         }
     }
 
@@ -389,9 +407,10 @@ fun ProfileScreen(
                         }
                         val profileSuggestions = remember(activeUsers, followingIds, blockedIds) {
                             val eligible = activeUsers.filter {
-                                it.userId != viewModel.currentUserId && it.userId !in blockedIds
+                                val uid = it.resolvedUserId()
+                                uid.isNotBlank() && uid != viewModel.currentUserId && uid !in blockedIds
                             }
-                            val unfollowed = eligible.filter { it.userId !in followingIds }
+                            val unfollowed = eligible.filter { it.resolvedUserId() !in followingIds }
                             if (unfollowed.isNotEmpty()) unfollowed else eligible
                         }
                         if (profileSuggestions.isNotEmpty()) {
@@ -410,8 +429,9 @@ fun ProfileScreen(
                                     .testTag("profile_suggestions_row"),
                                 horizontalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
-                                items(profileSuggestions, key = { "psug_${it.userId}" }) { suggested ->
-                                    val isFollowingSuggested = suggested.userId in followingIds
+                                items(profileSuggestions, key = { "psug_${it.resolvedUserId()}" }) { suggested ->
+                                    val suggestedUid = suggested.resolvedUserId()
+                                    val isFollowingSuggested = suggestedUid in followingIds
                                     Surface(
                                         shape = RoundedCornerShape(14.dp),
                                         color = MaterialTheme.colorScheme.surface,
@@ -423,8 +443,8 @@ fun ProfileScreen(
                                                 MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
                                                 RoundedCornerShape(14.dp)
                                             )
-                                            .clickable { onOpenUserProfile(suggested.userId) }
-                                            .testTag("profile_suggestion_card_${suggested.userId}")
+                                            .clickable { onOpenUserProfile(suggestedUid) }
+                                            .testTag("profile_suggestion_card_$suggestedUid")
                                     ) {
                                         Column(
                                             modifier = Modifier.padding(10.dp),
@@ -514,7 +534,8 @@ fun ProfileScreen(
                             }
                         }
                     } else if (profile != null) {
-                        val isFollowing = profile.userId in followingIds
+                        val profileUid = profile.resolvedUserId().ifBlank { targetUserId }
+                        val isFollowing = profileUid in followingIds
                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
                             Button(
                                 onClick = { viewModel.followOrUnfollow(profile) },
@@ -525,8 +546,8 @@ fun ProfileScreen(
                             OutlinedButton(
                                 onClick = {
                                     scope.launch {
-                                        val convId = viewModel.openConversationWith(profile.userId)
-                                        if (convId != null) onOpenChat(convId, profile.userId)
+                                        val convId = viewModel.openConversationWith(profileUid)
+                                        if (convId != null) onOpenChat(convId, profileUid)
                                     }
                                 },
                                 modifier = Modifier.weight(1f)
@@ -565,7 +586,7 @@ fun ProfileScreen(
                 }
             } else {
                 val chunked = displayedVideos.chunked(2)
-                items(chunked) { row ->
+                items(chunked, key = { row -> row.joinToString("_") { it.id } }) { row ->
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -575,8 +596,7 @@ fun ProfileScreen(
                                 DiscoverVideoTile(
                                     video = video,
                                     onClick = {
-                                        val idx = displayedVideos.indexOfFirst { it.id == video.id }
-                                        playerOverlayStartIndex = if (idx >= 0) idx else 0
+                                        selectedOverlayVideoId = video.id
                                     },
                                     modifier = Modifier.testTag("profile_video_tile_${video.id}")
                                 )
@@ -746,6 +766,69 @@ fun ProfileScreen(
                     Text(vString(R.string.export_current_apk_btn))
                 }
 
+                val lifecycleOwner = LocalLifecycleOwner.current
+                var phoneNotificationsEnabled by remember {
+                    mutableStateOf(LocalNotificationHelper.areNotificationsEnabled(context))
+                }
+                var promptedNotifFromSettings by remember { mutableStateOf(false) }
+
+                DisposableEffect(lifecycleOwner, context) {
+                    val observer = LifecycleEventObserver { _, event ->
+                        if (event == Lifecycle.Event.ON_RESUME) {
+                            phoneNotificationsEnabled = LocalNotificationHelper.areNotificationsEnabled(context)
+                        }
+                    }
+                    lifecycleOwner.lifecycle.addObserver(observer)
+                    onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+                }
+
+                val settingsNotifPermLauncher = rememberLauncherForActivityResult(
+                    ActivityResultContracts.RequestPermission()
+                ) { granted ->
+                    promptedNotifFromSettings = true
+                    phoneNotificationsEnabled = granted && LocalNotificationHelper.areNotificationsEnabled(context)
+                    if (granted) {
+                        LocalNotificationHelper.ensureChannel(context)
+                        BackgroundNotificationScheduler.ensurePeriodicSync(context)
+                        BackgroundNotificationScheduler.scheduleCatchUpOnInternet(context, delaySeconds = 5L)
+                    } else if (!LocalNotificationHelper.shouldShowNotificationRationale(context)) {
+                        LocalNotificationHelper.openAppNotificationSettings(context)
+                    }
+                }
+
+                OutlinedButton(
+                    onClick = {
+                        if (phoneNotificationsEnabled) {
+                            LocalNotificationHelper.openAppNotificationSettings(context)
+                        } else {
+                            LocalNotificationHelper.requestNotificationPermissionOrOpenSettings(
+                                context = context,
+                                alreadyPrompted = promptedNotifFromSettings,
+                                launchSystemRequest = {
+                                    settingsNotifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                }
+                            )
+                        }
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("settings_notifications_button")
+                ) {
+                    Icon(
+                        Icons.Filled.Notifications,
+                        contentDescription = null,
+                        tint = if (phoneNotificationsEnabled) NeonCyan else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = "${vString(R.string.settings_phone_notifications_label)}: " +
+                            if (phoneNotificationsEnabled) vString(R.string.settings_notifications_on)
+                            else vString(R.string.settings_notifications_off),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
                 if (adminSettings.supportEnabled || isAdmin) {
                     val supportDisabledMsg = vString(R.string.settings_support_disabled)
                     OutlinedButton(
@@ -807,17 +890,22 @@ fun ProfileScreen(
         }
     }
 
-    val startIdx = playerOverlayStartIndex
-    if (startIdx != null && displayedVideos.isNotEmpty()) {
-        ProfileVideosPlayerOverlay(
-            videos = displayedVideos,
-            startIndex = startIdx.coerceIn(0, displayedVideos.lastIndex),
-            creatorHandle = profile?.username ?: displayedVideos.firstOrNull()?.creatorUsername.orEmpty(),
-            isCreatorProfileVerified = profile?.isVerified == true,
-            viewModel = viewModel,
-            onOpenSoundDetail = onOpenSoundDetail,
-            onClose = { playerOverlayStartIndex = null }
-        )
+    val selectedOverlayId = selectedOverlayVideoId
+    if (selectedOverlayId != null && displayedVideos.isNotEmpty()) {
+        val startIdx = displayedVideos.indexOfFirst { it.id == selectedOverlayId }
+            .coerceAtLeast(0)
+            .coerceIn(0, displayedVideos.lastIndex)
+        key(selectedOverlayId) {
+            ProfileVideosPlayerOverlay(
+                videos = displayedVideos,
+                startIndex = startIdx,
+                creatorHandle = profile?.username ?: displayedVideos.firstOrNull()?.creatorUsername.orEmpty(),
+                isCreatorProfileVerified = profile?.isVerified == true,
+                viewModel = viewModel,
+                onOpenSoundDetail = onOpenSoundDetail,
+                onClose = { selectedOverlayVideoId = null }
+            )
+        }
     }
 }
 
@@ -978,7 +1066,7 @@ private fun ProfileVideosPlayerOverlay(
     creatorHandle: String,
     isCreatorProfileVerified: Boolean = false,
     viewModel: VyoraAppViewModel,
-    onOpenSoundDetail: (String, String) -> Unit,
+    onOpenSoundDetail: (String, String, String) -> Unit,
     onClose: () -> Unit
 ) {
     val context = LocalContext.current
@@ -1052,12 +1140,14 @@ private fun ProfileVideosPlayerOverlay(
                 onOpenComments = { commentTargetVideo = video },
                 onShare = { shareTargetVideo = video },
                 onFollowCreator = {
-                    activeUsers.firstOrNull { it.userId == video.userId }?.let {
-                        viewModel.followOrUnfollow(it)
-                    }
+                    viewModel.followOrUnfollowCreator(
+                        userId = video.userId,
+                        username = video.creatorUsername,
+                        avatarUrl = video.creatorAvatarUrl
+                    )
                 },
                 onOpenProfile = onClose,
-                onOpenSound = { onOpenSoundDetail(video.soundId, video.soundTitle) },
+                onOpenSound = { onOpenSoundDetail(video.soundId, video.soundTitle, video.id) },
                 onReport = { reportTargetVideo = video }
             )
         }
@@ -1140,7 +1230,7 @@ private fun ProfileVideosPlayerOverlay(
                 ) { extractedSound ->
                     shareTargetVideo = null
                     onClose()
-                    onOpenSoundDetail(extractedSound.id, extractedSound.title)
+                    onOpenSoundDetail(extractedSound.id, extractedSound.title, target.id)
                 }
             },
             onDismiss = { shareTargetVideo = null }

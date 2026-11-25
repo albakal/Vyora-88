@@ -693,9 +693,12 @@ fun LiveRoomScreen(
                     if (!isHost && stream != null && stream!!.hostId !in followingIds) {
                         Button(
                             onClick = {
-                                activeUsers.firstOrNull { it.userId == stream!!.hostId }?.let {
-                                    viewModel.followOrUnfollow(it)
-                                }
+                                val currentStream = stream ?: return@Button
+                                viewModel.followOrUnfollowCreator(
+                                    userId = currentStream.hostId,
+                                    username = currentStream.hostUsername,
+                                    avatarUrl = currentStream.hostAvatarUrl
+                                )
                             },
                             colors = ButtonDefaults.buttonColors(containerColor = PulseMagenta)
                         ) {

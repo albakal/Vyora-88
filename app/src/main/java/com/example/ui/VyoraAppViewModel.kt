@@ -91,6 +91,7 @@ import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
@@ -167,6 +168,9 @@ class VyoraAppViewModel(
     private val _likedVideoIds = MutableStateFlow<Set<String>>(emptySet())
     val likedVideoIds: StateFlow<Set<String>> = _likedVideoIds.asStateFlow()
     private val likingInFlightIds = HashSet<String>()
+    private val _optimisticLikes = MutableStateFlow<Map<String, OptimisticLikeState>>(emptyMap())
+    private val _optimisticFollows = MutableStateFlow<Map<String, Boolean>>(emptyMap())
+    private val followingInFlightIds = HashSet<String>()
 
     private val _downloadProgress = MutableStateFlow<Int?>(null)
     val downloadProgress: StateFlow<Int?> = _downloadProgress.asStateFlow()
@@ -195,6 +199,9 @@ class VyoraAppViewModel(
     private val _inspectingReportedVideo = MutableStateFlow<VideoPost?>(null)
     val inspectingReportedVideo: StateFlow<VideoPost?> = _inspectingReportedVideo.asStateFlow()
 
+    private val _reportedVideoPreviewState = MutableStateFlow<ReportedVideoPreviewUiState>(ReportedVideoPreviewUiState.Hidden)
+    val reportedVideoPreviewState: StateFlow<ReportedVideoPreviewUiState> = _reportedVideoPreviewState.asStateFlow()
+
     private val _inlineReportedReportId = MutableStateFlow<String?>(null)
     val inlineReportedReportId: StateFlow<String?> = _inlineReportedReportId.asStateFlow()
 
@@ -209,6 +216,9 @@ class VyoraAppViewModel(
 
     private val _supportAiError = MutableStateFlow<String?>(null)
     val supportAiError: StateFlow<String?> = _supportAiError.asStateFlow()
+
+    private val _supportAiTestState = MutableStateFlow<UiState<String>?>(null)
+    val supportAiTestState: StateFlow<UiState<String>?> = _supportAiTestState.asStateFlow()
 
     private val _adUploadState = MutableStateFlow<UploadStatus?>(null)
     val adUploadState: StateFlow<UploadStatus?> = _adUploadState.asStateFlow()
@@ -248,23 +258,36 @@ class VyoraAppViewModel(
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), null)
 
-    val feedVideos: StateFlow<UiState<List<VideoPost>>> = _feedRefreshTrigger
+    private val rawFeedVideos: StateFlow<UiState<List<VideoPost>>> = _feedRefreshTrigger
         .flatMapLatest {
             videoRepo.observeActiveVideosState()
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), UiState.Loading)
+
+    val feedVideos: StateFlow<UiState<List<VideoPost>>> = combine(rawFeedVideos, _optimisticLikes) { state, overrides ->
+        when (state) {
+            is UiState.Success -> UiState.Success(
+                FeedInteractionReducer.applyOptimisticLikesToVideos(state.data, overrides)
+            )
+            else -> state
+        }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), UiState.Loading)
 
     val activeUsers: StateFlow<List<UserProfile>> = userRepo.observeActiveUsers()
         .catch { e -> if (e is CancellationException) throw e }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
 
     val verifiedUserIds: StateFlow<Set<String>> = activeUsers
-        .map { users -> users.filter { it.isVerified }.map { it.userId }.toSet() }
+        .map { users -> users.filter { it.isVerified }.mapNotNull { it.resolvedUserId().ifBlank { null } }.toSet() }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptySet())
 
-    val followingIds: StateFlow<Set<String>> = userRepo.observeFollowingIds(currentUserId)
+    private val serverFollowingIds: StateFlow<Set<String>> = userRepo.observeFollowingIds(currentUserId)
         .catch { e -> if (e is CancellationException) throw e }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptySet())
+
+    val followingIds: StateFlow<Set<String>> = combine(serverFollowingIds, _optimisticFollows) { server, overrides ->
+        FeedInteractionReducer.applyOptimisticFollows(server, overrides)
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptySet())
 
     val blockedIds: StateFlow<Set<String>> = userRepo.observeBlockedIds(currentUserId)
         .catch { e -> if (e is CancellationException) throw e }
@@ -274,16 +297,17 @@ class VyoraAppViewModel(
         .catch { e -> if (e is CancellationException) throw e }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptySet())
 
-    val bookmarkedVideos: StateFlow<List<VideoPost>> = combine(bookmarkedIds, feedVideos) { ids, feedState ->
+    val bookmarkedVideos: StateFlow<List<VideoPost>> = combine(bookmarkedIds, feedVideos, _optimisticLikes) { ids, feedState, overrides ->
         val feedList = (feedState as? UiState.Success)?.data ?: emptyList()
         val fromFeed = feedList.filter { it.id in ids }
         val missingIds = ids - fromFeed.map { it.id }.toSet()
-        if (missingIds.isEmpty()) {
+        val merged = if (missingIds.isEmpty()) {
             fromFeed
         } else {
             val fetched = videoRepo.fetchVideosByIds(missingIds)
             (fromFeed + fetched).distinctBy { it.id }
         }
+        FeedInteractionReducer.applyOptimisticLikesToVideos(merged, overrides)
     }.catch { e -> if (e is CancellationException) throw e }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
 
@@ -474,11 +498,45 @@ class VyoraAppViewModel(
             }
         }
         viewModelScope.launch {
-            feedVideos.collect { state ->
+            rawFeedVideos.collect { state ->
                 val list = (state as? UiState.Success)?.data ?: return@collect
                 if (list.isNotEmpty()) {
-                    val liked = videoRepo.fetchLikedVideoIds(list.map { it.id })
-                    _likedVideoIds.value = liked
+                    // Clean up optimistic like overrides whose server likesCount has caught up
+                    val currentOverrides = _optimisticLikes.value
+                    if (currentOverrides.isNotEmpty()) {
+                        val serverMap = list.associateBy { it.id }
+                        val remaining = currentOverrides.filter { (vid, entry) ->
+                            val serverVid = serverMap[vid]
+                            vid in likingInFlightIds || (serverVid != null && serverVid.likesCount == entry.baseServerCount)
+                        }
+                        if (remaining.size != currentOverrides.size) {
+                            _optimisticLikes.value = remaining
+                        }
+                    }
+
+                    val fetchedIds = list.map { it.id }.filter { it.isNotBlank() }.distinct()
+                    val likedInFeed = videoRepo.fetchLikedVideoIds(fetchedIds)
+                    _likedVideoIds.update { current ->
+                        FeedInteractionReducer.syncLikedVideoIds(
+                            currentIds = current,
+                            fetchedIds = fetchedIds,
+                            likedInFeed = likedInFeed,
+                            inFlightIds = likingInFlightIds
+                        )
+                    }
+                }
+            }
+        }
+        viewModelScope.launch {
+            serverFollowingIds.collect { serverSet ->
+                val currentOverrides = _optimisticFollows.value
+                if (currentOverrides.isNotEmpty()) {
+                    val remaining = currentOverrides.filter { (uid, expected) ->
+                        uid in followingInFlightIds || (uid in serverSet) != expected
+                    }
+                    if (remaining.size != currentOverrides.size) {
+                        _optimisticFollows.value = remaining
+                    }
                 }
             }
         }
@@ -518,21 +576,31 @@ class VyoraAppViewModel(
                     if (seenNotificationIds == null) seenNotificationIds = mutableSetOf()
                     return@collect
                 }
+                val persistedIds = runCatching {
+                    prefsRepo?.preferencesFlow?.first()?.notifiedNotificationIds
+                }.getOrNull() ?: emptySet()
                 val currentIds = list.mapTo(mutableSetOf()) { it.id }
+                val maxEpochMs = list.mapNotNull { it.createdAt?.toDate()?.time }.maxOrNull() ?: 0L
                 val seen = seenNotificationIds
                 val nowMs = System.currentTimeMillis()
                 if (seen == null) {
                     val initialSet = currentIds.toMutableSet()
                     seenNotificationIds = initialSet
                     val recentUnread = list.filter { item ->
-                        !item.isRead && item.createdAt != null &&
+                        !item.isRead &&
+                            item.id !in persistedIds &&
+                            item.createdAt != null &&
                             (nowMs - item.createdAt.toDate().time) in 0L..45_000L
                     }
                     recentUnread.take(1).forEach { notif ->
                         dispatchPhoneNotification(ctx, notif)
                     }
                 } else {
-                    val newlyArrived = list.filter { it.id !in seen && !it.isRead }
+                    val newlyArrived = list.filter {
+                        it.id !in seen &&
+                            it.id !in persistedIds &&
+                            !it.isRead
+                    }
                     newlyArrived.take(3).forEach { notif ->
                         val suppressForActiveChat = notif.type == "message" &&
                             notif.targetId.isNotBlank() &&
@@ -544,33 +612,15 @@ class VyoraAppViewModel(
                     }
                     seen.addAll(currentIds)
                 }
+                runCatching {
+                    prefsRepo?.markNotificationsNotified(currentIds, maxEpochMs)
+                }
             }
         }
     }
 
     private fun dispatchPhoneNotification(ctx: Context, notif: AppNotification) {
-        val actor = "@${notif.actorUsername.ifBlank { "vyora" }}"
-        val title = when (notif.type) {
-            "video" -> ctx.getString(R.string.notif_push_video_title, actor)
-            "live" -> ctx.getString(R.string.notif_push_live_title, actor)
-            "message" -> ctx.getString(R.string.notif_push_message_title, actor)
-            "follow", "follow_request" -> ctx.getString(R.string.notif_push_follow_title, actor)
-            else -> actor
-        }
-        val body = when (notif.type) {
-            "video" -> notif.message.ifBlank { ctx.getString(R.string.notif_push_video_body) }
-            "live" -> notif.message.ifBlank { ctx.getString(R.string.notif_push_live_body) }
-            else -> notif.message
-        }
-        LocalNotificationHelper.showNotification(
-            context = ctx,
-            id = notif.id.hashCode(),
-            title = title,
-            body = body,
-            type = notif.type,
-            targetId = notif.targetId,
-            actorId = notif.actorId
-        )
+        LocalNotificationHelper.dispatchAppNotification(ctx, notif)
     }
 
     fun setActiveChatConversation(convId: String?) {
@@ -876,13 +926,29 @@ class VyoraAppViewModel(
     fun observeLiveGifts(streamId: String): Flow<List<LiveGift>> = liveRepo.observeLiveGifts(streamId)
     fun observeLiveStream(streamId: String) = liveRepo.observeStream(streamId)
 
+    fun observeUserProfile(userId: String): Flow<UserProfile?> =
+        if (userId.isBlank()) flowOf(null) else userRepo.observeUser(userId)
+
+    suspend fun fetchVideoByIdCached(videoId: String): VideoPost? {
+        val cleanId = videoId.trim()
+        if (cleanId.isEmpty()) return null
+        val inFeed = (feedVideos.value as? UiState.Success)?.data?.firstOrNull { it.id == cleanId }
+        if (inFeed != null) return inFeed
+        val inBookmarks = bookmarkedVideos.value.firstOrNull { it.id == cleanId }
+        if (inBookmarks != null) return inBookmarks
+        val inAdmin = adminVideos.value.firstOrNull { it.id == cleanId }
+        if (inAdmin != null) return inAdmin
+        return videoRepo.fetchVideoByIdAnyStatus(cleanId).getOrNull()
+    }
+
     fun observeProfileVideos(userId: String): Flow<List<VideoPost>> =
-        combine(videoRepo.observeUserVideos(userId), feedVideos) { userDocs, feedState ->
+        combine(videoRepo.observeUserVideos(userId), feedVideos, _optimisticLikes) { userDocs, feedState, overrides ->
             val feedMatches = ((feedState as? UiState.Success)?.data ?: emptyList())
                 .filter { it.userId == userId }
-            (userDocs + feedMatches)
+            val merged = (userDocs + feedMatches)
                 .distinctBy { it.id }
                 .sortedByDescending { it.createdAt?.seconds ?: 0L }
+            FeedInteractionReducer.applyOptimisticLikesToVideos(merged, overrides)
         }.catch { err ->
             if (err is CancellationException) throw err
             emit(emptyList())
@@ -910,40 +976,74 @@ class VyoraAppViewModel(
 
     suspend fun isVideoLiked(videoId: String): Boolean = videoRepo.isVideoLikedByMe(videoId)
 
+    fun syncLikesForVideos(videoIds: List<String>) {
+        val cleanIds = videoIds.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        if (cleanIds.isEmpty()) return
+        viewModelScope.launch {
+            val liked = videoRepo.fetchLikedVideoIds(cleanIds)
+            _likedVideoIds.update { current ->
+                FeedInteractionReducer.syncLikedVideoIds(
+                    currentIds = current,
+                    fetchedIds = cleanIds,
+                    likedInFeed = liked,
+                    inFlightIds = likingInFlightIds
+                )
+            }
+        }
+    }
+
     fun toggleLike(video: VideoPost, likeOnly: Boolean = false) {
         val actor = resolveCurrentProfile() ?: return
-        if (video.id in likingInFlightIds) return
-        val currentlyLiked = video.id in _likedVideoIds.value
+        val vid = video.id.trim()
+        if (vid.isEmpty() || vid in likingInFlightIds) return
+        val currentlyLiked = vid in _likedVideoIds.value
         if (likeOnly && currentlyLiked) return
 
-        likingInFlightIds.add(video.id)
-        val optimisticLiked = if (likeOnly) true else !currentlyLiked
-        _likedVideoIds.value = if (optimisticLiked) {
-            _likedVideoIds.value + video.id
-        } else {
-            _likedVideoIds.value - video.id
+        val rawServerCount = ((rawFeedVideos.value as? UiState.Success)?.data?.firstOrNull { it.id == vid }?.likesCount)
+            ?: _optimisticLikes.value[vid]?.baseServerCount
+            ?: video.likesCount
+        val optimistic = FeedInteractionReducer.computeOptimisticLike(
+            currentDisplayedCount = video.likesCount,
+            baseServerCount = rawServerCount,
+            currentlyLiked = currentlyLiked,
+            likeOnly = likeOnly
+        ) ?: return
+
+        likingInFlightIds.add(vid)
+        _likedVideoIds.update { current ->
+            if (optimistic.liked) current + vid else current - vid
+        }
+        _optimisticLikes.update { current ->
+            current + (vid to optimistic)
         }
 
         viewModelScope.launch {
             try {
                 videoRepo.toggleLike(video, actor)
                     .onSuccess { confirmedLiked ->
-                        _likedVideoIds.value = if (confirmedLiked) {
-                            _likedVideoIds.value + video.id
-                        } else {
-                            _likedVideoIds.value - video.id
+                        _likedVideoIds.update { current ->
+                            if (confirmedLiked) current + vid else current - vid
+                        }
+                        if (confirmedLiked != optimistic.liked) {
+                            val reconciledTarget = if (confirmedLiked) {
+                                (rawServerCount + 1L)
+                            } else {
+                                (rawServerCount - 1L).coerceAtLeast(0L)
+                            }
+                            _optimisticLikes.update { current ->
+                                current + (vid to OptimisticLikeState(confirmedLiked, rawServerCount, reconciledTarget))
+                            }
                         }
                     }
                     .onFailure { err ->
-                        _likedVideoIds.value = if (currentlyLiked) {
-                            _likedVideoIds.value + video.id
-                        } else {
-                            _likedVideoIds.value - video.id
+                        _likedVideoIds.update { current ->
+                            if (currentlyLiked) current + vid else current - vid
                         }
+                        _optimisticLikes.update { current -> current - vid }
                         _toastMessage.value = err.localizedMessage
                     }
             } finally {
-                likingInFlightIds.remove(video.id)
+                likingInFlightIds.remove(vid)
             }
         }
     }
@@ -1053,20 +1153,42 @@ class VyoraAppViewModel(
         }
     }
 
+    fun followOrUnfollowCreator(userId: String, username: String = "", avatarUrl: String = "") {
+        val cleanId = userId.trim()
+        if (cleanId.isEmpty() || cleanId == currentUserId) return
+        val resolvedTarget = activeUsers.value.firstOrNull { it.resolvedUserId() == cleanId }
+            ?: UserProfile(id = cleanId, userId = cleanId, username = username, avatarUrl = avatarUrl)
+        followOrUnfollow(resolvedTarget)
+    }
+
     fun followOrUnfollow(targetUser: UserProfile) {
         val actor = resolveCurrentProfile() ?: return
-        val currentlyFollowing = targetUser.userId in followingIds.value
+        val targetId = targetUser.resolvedUserId()
+        if (targetId.isEmpty() || targetId == currentUserId || targetId in followingInFlightIds) return
+        val currentlyFollowing = targetId in followingIds.value
+        val optimisticFollowing = !currentlyFollowing
+
+        followingInFlightIds.add(targetId)
+        _optimisticFollows.update { current -> current + (targetId to optimisticFollowing) }
+
         viewModelScope.launch {
-            if (currentlyFollowing) {
-                userRepo.unfollowUser(targetUser.userId)
-            } else {
-                userRepo.followOrRequestUser(actor, targetUser).onSuccess { result ->
+            try {
+                val actionRes = if (currentlyFollowing) {
+                    userRepo.unfollowUser(targetId).map { "unfollowed" }
+                } else {
+                    userRepo.followOrRequestUser(actor, targetUser)
+                }
+                actionRes.onSuccess { result ->
                     if (result == "requested") {
+                        _optimisticFollows.update { current -> current - targetId }
                         _toastMessage.value = "Follow request sent"
                     }
+                }.onFailure { err ->
+                    _optimisticFollows.update { current -> current - targetId }
+                    _toastMessage.value = err.localizedMessage
                 }
-            }.onFailure {
-                _toastMessage.value = it.localizedMessage
+            } finally {
+                followingInFlightIds.remove(targetId)
             }
         }
     }
@@ -2183,7 +2305,7 @@ class VyoraAppViewModel(
             closeInlineReportedVideo()
             return
         }
-        val cleanId = videoId.trim()
+        val cleanId = videoId.trim().removePrefix("video:").trim()
         if (cleanId.isEmpty()) return
         val cached = adminVideos.value.firstOrNull { it.id == cleanId }
             ?: (feedVideos.value as? UiState.Success)?.data?.firstOrNull { it.id == cleanId }
@@ -2220,28 +2342,57 @@ class VyoraAppViewModel(
         _inlineReportedVideo.value = null
     }
 
-    fun openReportedVideoPreview(videoId: String) {
-        val cleanId = videoId.trim()
-        if (cleanId.isEmpty()) return
-        val cached = adminVideos.value.firstOrNull { it.id == cleanId }
-            ?: (feedVideos.value as? UiState.Success)?.data?.firstOrNull { it.id == cleanId }
-        if (cached != null) {
-            _inspectingReportedVideo.value = cached
+    fun openReportedVideoPreview(videoId: String, reportId: String = "") {
+        val cleanId = videoId.trim().removePrefix("video:").trim()
+        if (cleanId.isEmpty()) {
+            val missingMsg = appContext?.getString(R.string.report_video_not_found)
+                ?: "Reported video no longer exists."
+            _toastMessage.value = missingMsg
+            _reportedVideoPreviewState.value = ReportedVideoPreviewUiState.Error(
+                videoId = cleanId,
+                reportId = reportId,
+                message = missingMsg
+            )
             return
         }
+
+        val cached = adminVideos.value.firstOrNull { it.id == cleanId }
+            ?: (rawFeedVideos.value as? UiState.Success)?.data?.firstOrNull { it.id == cleanId }
+            ?: bookmarkedVideos.value.firstOrNull { it.id == cleanId }
+
+        if (cached != null && cached.videoUrl.isNotBlank()) {
+            _inspectingReportedVideo.value = cached
+            _reportedVideoPreviewState.value = ReportedVideoPreviewUiState.Ready(cached, reportId)
+            return
+        }
+
+        _reportedVideoPreviewState.value = ReportedVideoPreviewUiState.Loading(cleanId, reportId)
         viewModelScope.launch {
             _isLoadingReportedVideo.value = true
             videoRepo.fetchVideoByIdAnyStatus(cleanId)
                 .onSuccess { video ->
                     if (video != null) {
                         _inspectingReportedVideo.value = video
+                        _reportedVideoPreviewState.value = ReportedVideoPreviewUiState.Ready(video, reportId)
+                    } else if (cached != null) {
+                        _inspectingReportedVideo.value = cached
+                        _reportedVideoPreviewState.value = ReportedVideoPreviewUiState.Ready(cached, reportId)
                     } else {
-                        _toastMessage.value = appContext?.getString(R.string.report_video_not_found)
+                        val notFoundMsg = appContext?.getString(R.string.report_video_not_found)
                             ?: "Reported video no longer exists."
+                        _toastMessage.value = notFoundMsg
+                        _reportedVideoPreviewState.value = ReportedVideoPreviewUiState.Error(cleanId, reportId, notFoundMsg)
                     }
                 }
                 .onFailure { err ->
-                    _toastMessage.value = err.localizedMessage ?: "Unable to load reported video"
+                    if (cached != null) {
+                        _inspectingReportedVideo.value = cached
+                        _reportedVideoPreviewState.value = ReportedVideoPreviewUiState.Ready(cached, reportId)
+                    } else {
+                        val errMsg = err.localizedMessage ?: "Unable to load reported video"
+                        _toastMessage.value = errMsg
+                        _reportedVideoPreviewState.value = ReportedVideoPreviewUiState.Error(cleanId, reportId, errMsg)
+                    }
                 }
             _isLoadingReportedVideo.value = false
         }
@@ -2249,6 +2400,7 @@ class VyoraAppViewModel(
 
     fun closeReportedVideoPreview() {
         _inspectingReportedVideo.value = null
+        _reportedVideoPreviewState.value = ReportedVideoPreviewUiState.Hidden
     }
 
     fun observeSupportMessages(ticketId: String): Flow<List<SupportMessage>> =
@@ -2309,6 +2461,46 @@ class VyoraAppViewModel(
             }
             _isSupportBusy.value = false
         }
+    }
+
+    fun retrySupportAiReply(ticketId: String) {
+        val repo = supportRepo ?: return
+        viewModelScope.launch {
+            _isSupportBusy.value = true
+            _supportAiError.value = null
+            val settings = adminSettings.value
+            repo.retryAiReplyForTicket(
+                ticketId = ticketId,
+                welcomeContext = settings.supportWelcomeMessage
+            ).onSuccess { outcome ->
+                if (!outcome.aiError.isNullOrBlank()) {
+                    _supportAiError.value = outcome.aiError
+                }
+            }.onFailure { err ->
+                _supportAiError.value = err.localizedMessage
+            }
+            _isSupportBusy.value = false
+        }
+    }
+
+    fun testSupportAiConnection(sampleQuestion: String) {
+        val repo = supportRepo ?: return
+        viewModelScope.launch {
+            _supportAiTestState.value = UiState.Loading
+            repo.testAiConnection(sampleQuestion)
+                .onSuccess { reply ->
+                    _supportAiTestState.value = UiState.Success(reply)
+                }
+                .onFailure { err ->
+                    _supportAiTestState.value = UiState.Error(
+                        err.localizedMessage ?: "AI auto-reply test failed."
+                    )
+                }
+        }
+    }
+
+    fun clearSupportAiTestState() {
+        _supportAiTestState.value = null
     }
 
     fun moderatorJoinAndReplySupport(ticketId: String, replyText: String) {

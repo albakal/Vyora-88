@@ -64,6 +64,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -852,13 +853,27 @@ fun NotificationsScreen(
     onOpenChat: (String, String) -> Unit = { _, _ -> }
 ) {
     val context = LocalContext.current
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
     val notifications by viewModel.notifications.collectAsStateWithLifecycle()
     var notifEnabled by remember { mutableStateOf(LocalNotificationHelper.areNotificationsEnabled(context)) }
+    var promptedThisScreen by remember { mutableStateOf(false) }
+
+    DisposableEffect(lifecycleOwner, context) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                notifEnabled = LocalNotificationHelper.areNotificationsEnabled(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
     val permLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
+        promptedThisScreen = true
         notifEnabled = granted && LocalNotificationHelper.areNotificationsEnabled(context)
-        if (!notifEnabled) {
+        if (!notifEnabled && !LocalNotificationHelper.shouldShowNotificationRationale(context)) {
             LocalNotificationHelper.openAppNotificationSettings(context)
         }
     }
@@ -927,13 +942,13 @@ fun NotificationsScreen(
                         Spacer(modifier = Modifier.width(8.dp))
                         Button(
                             onClick = {
-                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-                                    !LocalNotificationHelper.hasNotificationPermission(context)
-                                ) {
-                                    permLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                                } else {
-                                    LocalNotificationHelper.openAppNotificationSettings(context)
-                                }
+                                LocalNotificationHelper.requestNotificationPermissionOrOpenSettings(
+                                    context = context,
+                                    alreadyPrompted = promptedThisScreen,
+                                    launchSystemRequest = {
+                                        permLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                    }
+                                )
                             },
                             modifier = Modifier.testTag("notifications_enable_banner_btn")
                         ) {

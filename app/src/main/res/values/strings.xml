@@ -477,6 +477,16 @@
     <string name="support_thread_title">Inquiry Conversation</string>
     <string name="support_ai_thinking">AI assistant is preparing a reply...</string>
     <string name="support_ai_paused_notice">A human moderator is now handling this ticket. AI auto-reply is paused.</string>
+    <string name="support_ai_disabled_notice">AI auto-reply is paused by Admin. A human moderator will reply shortly.</string>
+    <string name="support_ai_retry_btn">Retry AI Reply</string>
+    <string name="admin_support_ai_test_btn">Test AI Auto-Reply Now</string>
+    <string name="admin_support_ai_test_input">Test inquiry for AI assistant...</string>
+    <string name="admin_support_ai_test_success">AI responded successfully:</string>
+    <string name="settings_phone_notifications_label">Phone Notifications</string>
+    <string name="settings_notifications_on">Enabled</string>
+    <string name="settings_notifications_off">Disabled (Tap to Allow)</string>
+    <string name="notif_push_support_title">Support reply: %1$s</string>
+    <string name="notif_push_support_body">Tap to open your support conversation.</string>
 
     <!-- User Ad Campaigns & Placements -->
     <string name="settings_create_ad_btn">Create Ad</string>
@@ -625,4 +635,6 @@
     <string name="ar_beauty_intensity_label">Beauty Intensity (%1$d%%)</string>
     <string name="ar_snap_lens_hint">Swipe or tap a lens</string>
     <string name="ar_face_locked_badge">AR Face Locked</string>
+    <string name="report_video_loading">Loading reported video…</string>
+    <string name="report_video_open_external">Open Video Link</string>
 </resources>

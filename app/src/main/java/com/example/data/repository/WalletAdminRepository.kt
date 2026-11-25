@@ -181,6 +181,7 @@ class WalletAdminRepository(
             .map { snap ->
                 snap.documents.mapNotNull { doc ->
                     doc.toObject(UserProfile::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        ?.let { u -> if (u.userId.isBlank() && u.id.isNotBlank()) u.copy(userId = u.id) else u }
                 }.sortedByDescending { it.createdAt ?: Timestamp(0, 0) }
             }
             .catch { err ->
@@ -313,7 +314,10 @@ class WalletAdminRepository(
 
     suspend fun updateReportStatus(reportId: String, status: String): Result<Unit> = runCatching {
         val adminUid = requireUid()
-        val resolvedStatus = if (status in listOf("approved", "dismissed")) status else "dismissed"
+        val resolvedStatus = when (status.trim().lowercase()) {
+            "approved", "reviewed" -> "approved"
+            else -> "dismissed"
+        }
         db.collection("reports").document(reportId)
             .update(
                 mapOf(

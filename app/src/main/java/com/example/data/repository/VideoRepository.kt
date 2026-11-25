@@ -19,6 +19,9 @@ import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.map
@@ -234,19 +237,22 @@ class VideoRepository(
 
     suspend fun fetchLikedVideoIds(videoIds: List<String>): Set<String> {
         val uid = auth.currentUser?.uid ?: return emptySet()
-        if (videoIds.isEmpty()) return emptySet()
-        val liked = HashSet<String>()
-        for (vid in videoIds.distinct().take(60)) {
-            val exists = runCatching {
-                db.collection("videos").document(vid)
-                    .collection("likes").document(uid)
-                    .get()
-                    .await()
-                    .exists()
-            }.getOrDefault(false)
-            if (exists) liked.add(vid)
+        val distinctIds = videoIds.map { it.trim() }.filter { it.isNotEmpty() }.distinct().take(60)
+        if (distinctIds.isEmpty()) return emptySet()
+        return coroutineScope {
+            distinctIds.map { vid ->
+                async {
+                    val exists = runCatching {
+                        db.collection("videos").document(vid)
+                            .collection("likes").document(uid)
+                            .get()
+                            .await()
+                            .exists()
+                    }.getOrDefault(false)
+                    if (exists) vid else null
+                }
+            }.awaitAll().filterNotNullTo(HashSet())
         }
-        return liked
     }
 
     suspend fun fetchVideosByIds(ids: Set<String>): List<VideoPost> {
@@ -424,33 +430,24 @@ class VideoRepository(
 
     suspend fun toggleLike(video: VideoPost, actor: UserProfile): Result<Boolean> = runCatching {
         val uid = requireUid()
-        val videoRef = db.collection("videos").document(video.id)
+        val cleanVideoId = video.id.trim()
+        require(cleanVideoId.isNotEmpty()) { "Invalid video ID" }
+        val videoRef = db.collection("videos").document(cleanVideoId)
         val likeRef = videoRef.collection("likes").document(uid)
-        val creatorProfileRef = db.collection("profiles").document(video.userId)
 
         val nowLiked = db.runTransaction { tx ->
             val vSnap = tx.get(videoRef)
             if (!vSnap.exists()) return@runTransaction false
             val lSnap = tx.get(likeRef)
-            val cSnap = if (video.userId.isNotBlank()) tx.get(creatorProfileRef) else null
-
             val curLikes = vSnap.getLong("likesCount") ?: 0L
-            val creatorLikes = cSnap?.getLong("likesCount") ?: 0L
 
             if (lSnap.exists()) {
                 tx.delete(likeRef)
-                tx.update(
-                    videoRef,
-                    mapOf(
-                        "likesCount" to (curLikes - 1L).coerceAtLeast(0L),
-                        "updatedAt" to FieldValue.serverTimestamp()
-                    )
-                )
-                if (cSnap != null && cSnap.exists() && creatorLikes > 0L) {
+                if (curLikes > 0L) {
                     tx.update(
-                        creatorProfileRef,
+                        videoRef,
                         mapOf(
-                            "likesCount" to creatorLikes - 1L,
+                            "likesCount" to curLikes - 1L,
                             "updatedAt" to FieldValue.serverTimestamp()
                         )
                     )
@@ -461,7 +458,7 @@ class VideoRepository(
                     likeRef,
                     mapOf(
                         "userId" to uid,
-                        "videoId" to video.id,
+                        "videoId" to cleanVideoId,
                         "createdAt" to FieldValue.serverTimestamp()
                     )
                 )
@@ -472,25 +469,46 @@ class VideoRepository(
                         "updatedAt" to FieldValue.serverTimestamp()
                     )
                 )
-                if (cSnap != null && cSnap.exists()) {
-                    tx.update(
-                        creatorProfileRef,
-                        mapOf(
-                            "likesCount" to creatorLikes + 1L,
-                            "updatedAt" to FieldValue.serverTimestamp()
-                        )
-                    )
-                }
                 true
             }
         }.await()
 
-        if (nowLiked && video.userId.isNotBlank() && video.userId != uid) {
+        // Update creator aggregate likesCount independently so a legacy creator doc never rolls back a video like
+        val creatorId = video.userId.trim()
+        if (creatorId.isNotEmpty()) {
+            runCatching {
+                val creatorProfileRef = db.collection("profiles").document(creatorId)
+                db.runTransaction { tx ->
+                    val cSnap = tx.get(creatorProfileRef)
+                    if (!cSnap.exists()) return@runTransaction
+                    val creatorLikes = cSnap.getLong("likesCount") ?: 0L
+                    if (nowLiked) {
+                        tx.update(
+                            creatorProfileRef,
+                            mapOf(
+                                "likesCount" to creatorLikes + 1L,
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        )
+                    } else if (creatorLikes > 0L) {
+                        tx.update(
+                            creatorProfileRef,
+                            mapOf(
+                                "likesCount" to creatorLikes - 1L,
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        )
+                    }
+                }.await()
+            }
+        }
+
+        if (nowLiked && creatorId.isNotEmpty() && creatorId != uid) {
             sendVideoNotification(
-                recipientId = video.userId,
+                recipientId = creatorId,
                 actor = actor,
                 type = "like",
-                targetId = video.id,
+                targetId = cleanVideoId,
                 message = "liked your video"
             )
         }

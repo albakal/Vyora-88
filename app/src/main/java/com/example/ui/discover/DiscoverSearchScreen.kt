@@ -64,6 +64,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -99,6 +100,7 @@ import com.example.data.model.InterestCatalog
 import com.example.data.model.VideoPost
 import com.example.media.VyoraPlayerPool
 import com.example.media.formatCompactCount
+import com.example.ui.FeedInteractionReducer
 import com.example.ui.UiState
 import com.example.ui.VyoraAppViewModel
 import com.example.ui.components.AdBannerCard
@@ -123,7 +125,7 @@ fun DiscoverSearchScreen(
     isInterstitialShowing: Boolean = false,
     onBack: () -> Unit,
     onOpenUserProfile: (String) -> Unit,
-    onOpenSoundDetail: (String, String) -> Unit
+    onOpenSoundDetail: (String, String, String) -> Unit
 ) {
     val feedState by viewModel.feedVideos.collectAsStateWithLifecycle()
     val users by viewModel.activeUsers.collectAsStateWithLifecycle()
@@ -140,8 +142,8 @@ fun DiscoverSearchScreen(
     // 0 = All, 1 = Trending, 2 = Newest, 3 = Trend Sounds, 4 = Interests, 5 = Live Replays
     var selectedCategory by remember { mutableIntStateOf(0) }
     var showInterestsSheet by remember { mutableStateOf(false) }
-    var exploreReelVideos by remember { mutableStateOf<List<VideoPost>>(emptyList()) }
-    var exploreReelStartIndex by remember { mutableStateOf<Int?>(null) }
+    var exploreReelVideoIds by remember { mutableStateOf<List<String>>(emptyList()) }
+    var exploreReelSelectedVideoId by remember { mutableStateOf<String?>(null) }
 
     val bannerAd = remember(activeAds, adminSettings.adsEnabled) {
         if (!adminSettings.adsEnabled) null
@@ -219,7 +221,7 @@ fun DiscoverSearchScreen(
             )
         },
         bottomBar = {
-            if (bannerAd != null && exploreReelStartIndex == null) {
+            if (bannerAd != null && exploreReelSelectedVideoId == null) {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -262,10 +264,10 @@ fun DiscoverSearchScreen(
                 item {
                     ExploreMotionSpotlight(
                         videos = spotlightVideos,
-                        isActive = (exploreReelStartIndex == null) && !isInterstitialShowing,
+                        isActive = (exploreReelSelectedVideoId == null) && !isInterstitialShowing,
                         onOpenReelAt = { index ->
-                            exploreReelVideos = spotlightVideos
-                            exploreReelStartIndex = index
+                            exploreReelVideoIds = spotlightVideos.map { it.id }
+                            exploreReelSelectedVideoId = spotlightVideos.getOrNull(index)?.id
                         }
                     )
                 }
@@ -346,7 +348,7 @@ fun DiscoverSearchScreen(
                                 color = ElectricViolet.copy(alpha = 0.22f),
                                 modifier = Modifier
                                     .width(190.dp)
-                                    .clickable { onOpenSoundDetail(song.id, song.title) }
+                                    .clickable { onOpenSoundDetail(song.id, song.title, "") }
                                     .testTag("discover_trending_song_${song.id}")
                             ) {
                                 Row(
@@ -424,7 +426,7 @@ fun DiscoverSearchScreen(
                                 shape = MaterialTheme.shapes.medium,
                                 color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f),
                                 modifier = Modifier
-                                    .clickable { onOpenSoundDetail(sound.id, sound.title) }
+                                    .clickable { onOpenSoundDetail(sound.id, sound.title, "") }
                                     .testTag("discover_sound_${sound.id}")
                             ) {
                                 Row(
@@ -454,7 +456,7 @@ fun DiscoverSearchScreen(
                 }
             } else {
                 val chunked = filteredVideos.chunked(2)
-                items(chunked) { rowVideos ->
+                items(chunked, key = { row -> row.joinToString("_") { it.id } }) { rowVideos ->
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -463,9 +465,8 @@ fun DiscoverSearchScreen(
                             DiscoverVideoTile(
                                 video = video,
                                 onClick = {
-                                    val idx = filteredVideos.indexOfFirst { it.id == video.id }
-                                    exploreReelVideos = filteredVideos
-                                    exploreReelStartIndex = if (idx >= 0) idx else 0
+                                    exploreReelVideoIds = filteredVideos.map { it.id }
+                                    exploreReelSelectedVideoId = video.id
                                 },
                                 modifier = Modifier
                                     .weight(1f)
@@ -492,17 +493,28 @@ fun DiscoverSearchScreen(
         )
     }
 
-    val startReelIdx = exploreReelStartIndex
-    if (startReelIdx != null && exploreReelVideos.isNotEmpty()) {
-        ExploreReelOverlay(
-            videos = exploreReelVideos,
-            startIndex = startReelIdx.coerceIn(0, exploreReelVideos.lastIndex),
-            isInterstitialShowing = isInterstitialShowing,
-            viewModel = viewModel,
-            onOpenUserProfile = onOpenUserProfile,
-            onOpenSoundDetail = onOpenSoundDetail,
-            onClose = { exploreReelStartIndex = null }
-        )
+    val selectedReelId = exploreReelSelectedVideoId
+    if (selectedReelId != null) {
+        val currentExploreVideos = remember(allVideos, exploreReelVideoIds) {
+            val byId = allVideos.associateBy { it.id }
+            exploreReelVideoIds.mapNotNull { byId[it] }.ifEmpty { allVideos }
+        }
+        if (currentExploreVideos.isNotEmpty()) {
+            val resolvedStartIndex = currentExploreVideos.indexOfFirst { it.id == selectedReelId }
+                .coerceAtLeast(0)
+                .coerceIn(0, currentExploreVideos.lastIndex)
+            key(selectedReelId) {
+                ExploreReelOverlay(
+                    videos = currentExploreVideos,
+                    startIndex = resolvedStartIndex,
+                    isInterstitialShowing = isInterstitialShowing,
+                    viewModel = viewModel,
+                    onOpenUserProfile = onOpenUserProfile,
+                    onOpenSoundDetail = onOpenSoundDetail,
+                    onClose = { exploreReelSelectedVideoId = null }
+                )
+            }
+        }
     }
 }
 
@@ -673,7 +685,7 @@ private fun ExploreReelOverlay(
     isInterstitialShowing: Boolean,
     viewModel: VyoraAppViewModel,
     onOpenUserProfile: (String) -> Unit,
-    onOpenSoundDetail: (String, String) -> Unit,
+    onOpenSoundDetail: (String, String, String) -> Unit,
     onClose: () -> Unit
 ) {
     val context = LocalContext.current
@@ -756,9 +768,11 @@ private fun ExploreReelOverlay(
                 onOpenComments = { commentTargetVideo = video },
                 onShare = { shareTargetVideo = video },
                 onFollowCreator = {
-                    activeUsers.firstOrNull { it.userId == video.userId }?.let {
-                        viewModel.followOrUnfollow(it)
-                    }
+                    viewModel.followOrUnfollowCreator(
+                        userId = video.userId,
+                        username = video.creatorUsername,
+                        avatarUrl = video.creatorAvatarUrl
+                    )
                 },
                 onOpenProfile = {
                     onClose()
@@ -766,7 +780,7 @@ private fun ExploreReelOverlay(
                 },
                 onOpenSound = {
                     onClose()
-                    onOpenSoundDetail(video.soundId, video.soundTitle)
+                    onOpenSoundDetail(video.soundId, video.soundTitle, video.id)
                 },
                 onReport = { reportTargetVideo = video }
             )
@@ -841,7 +855,7 @@ private fun ExploreReelOverlay(
                 ) { extractedSound ->
                     shareTargetVideo = null
                     onClose()
-                    onOpenSoundDetail(extractedSound.id, extractedSound.title)
+                    onOpenSoundDetail(extractedSound.id, extractedSound.title, target.id)
                 }
             },
             onDismiss = { shareTargetVideo = null }
@@ -943,6 +957,7 @@ fun DiscoverVideoTile(video: VideoPost, onClick: () -> Unit, modifier: Modifier 
 fun SoundDetailScreen(
     soundId: String,
     soundTitle: String,
+    sourceVideoId: String = "",
     viewModel: VyoraAppViewModel,
     onBack: () -> Unit,
     onUseSound: () -> Unit,
@@ -955,15 +970,58 @@ fun SoundDetailScreen(
     val feedState by viewModel.feedVideos.collectAsStateWithLifecycle()
     val soundExtractionProgress by viewModel.soundExtractionProgress.collectAsStateWithLifecycle()
 
-    val resolvedSound = remember(sounds, trendingSongs, cloudAudioTracks, soundId, soundTitle) {
-        sounds.firstOrNull { (soundId.isNotBlank() && it.id == soundId) || (soundTitle.isNotBlank() && it.title == soundTitle) }
-            ?: trendingSongs.firstOrNull { (soundId.isNotBlank() && it.id == soundId) || (soundTitle.isNotBlank() && it.title == soundTitle) }?.toSoundTrack()
-            ?: cloudAudioTracks.firstOrNull { (soundId.isNotBlank() && it.id == soundId) || (soundTitle.isNotBlank() && it.title == soundTitle) }
+    var explicitSourceVideo by remember(sourceVideoId) { mutableStateOf<VideoPost?>(null) }
+    LaunchedEffect(sourceVideoId) {
+        explicitSourceVideo = if (sourceVideoId.isNotBlank()) {
+            viewModel.fetchVideoByIdCached(sourceVideoId)
+        } else {
+            null
+        }
     }
 
-    val matchingVideos = remember(feedState, soundId, soundTitle) {
+    val resolvedSound = remember(sounds, trendingSongs, cloudAudioTracks, soundId, soundTitle, sourceVideoId) {
+        FeedInteractionReducer.resolveSoundTrackForDetail(
+            soundId = soundId,
+            soundTitle = soundTitle,
+            sourceVideoId = sourceVideoId,
+            sounds = sounds,
+            trendingSongs = trendingSongs,
+            cloudTracks = cloudAudioTracks
+        )
+    }
+
+    val combinedFeedAndSource = remember(feedState, explicitSourceVideo) {
         val list = (feedState as? UiState.Success)?.data ?: emptyList()
-        list.filter { (soundId.isNotBlank() && it.soundId == soundId) || it.soundTitle == soundTitle }
+        val extra = explicitSourceVideo
+        if (extra != null && list.none { it.id == extra.id }) listOf(extra) + list else list
+    }
+
+    val matchingVideos = remember(combinedFeedAndSource, soundId, soundTitle, sourceVideoId) {
+        val cleanSoundId = soundId.trim()
+        val cleanSourceId = sourceVideoId.trim()
+        val cleanTitle = soundTitle.trim()
+        when {
+            cleanSoundId.isNotEmpty() -> combinedFeedAndSource.filter {
+                it.soundId == cleanSoundId || (cleanSourceId.isNotEmpty() && it.id == cleanSourceId)
+            }
+            cleanSourceId.isNotEmpty() -> combinedFeedAndSource.filter {
+                it.id == cleanSourceId || (
+                    cleanTitle.isNotEmpty() &&
+                        !cleanTitle.equals("Original Sound", ignoreCase = true) &&
+                        it.soundTitle == cleanTitle
+                    )
+            }
+            cleanTitle.isNotEmpty() -> combinedFeedAndSource.filter { it.soundTitle == cleanTitle }
+            else -> emptyList()
+        }
+    }
+
+    val targetExtractVideo = remember(sourceVideoId, combinedFeedAndSource, matchingVideos) {
+        FeedInteractionReducer.resolveSoundDetailTargetVideo(
+            sourceVideoId = sourceVideoId,
+            allVideos = combinedFeedAndSource,
+            matchingVideos = matchingVideos
+        )
     }
 
     val previewAudioUrl = resolvedSound?.audioUrl.orEmpty()
@@ -1084,11 +1142,12 @@ fun SoundDetailScreen(
                                     if (resolvedSound != null && resolvedSound.audioUrl.isNotBlank()) {
                                         viewModel.setPreselectedStudioSound(resolvedSound)
                                         onUseSound()
-                                    } else if (matchingVideos.isNotEmpty()) {
+                                    } else if (targetExtractVideo != null) {
+                                        val desiredTitle = resolvedSound?.title?.ifBlank { soundTitle } ?: soundTitle
                                         viewModel.extractAndUseVideoSound(
                                             context = context,
-                                            video = matchingVideos.first(),
-                                            customTitle = soundTitle
+                                            video = targetExtractVideo,
+                                            customTitle = desiredTitle
                                         ) { extracted ->
                                             viewModel.setPreselectedStudioSound(extracted)
                                             onUseSound()
@@ -1122,7 +1181,7 @@ fun SoundDetailScreen(
             }
 
             val chunked = matchingVideos.chunked(2)
-            items(chunked) { row ->
+            items(chunked, key = { row -> row.joinToString("_") { it.id } }) { row ->
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)

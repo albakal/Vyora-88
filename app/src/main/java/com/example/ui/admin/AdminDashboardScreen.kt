@@ -98,6 +98,8 @@ import com.example.earn.EarnLogic
 import com.example.media.ApkExportHelper
 import com.example.media.CloudSongCategory
 import com.example.media.formatCompactCount
+import com.example.ui.FeedInteractionReducer
+import com.example.ui.ReportedVideoPreviewUiState
 import com.example.ui.VyoraAppViewModel
 import com.example.ui.components.VerifiedBlueBadge
 import com.example.ui.components.VyoraAvatar
@@ -138,7 +140,7 @@ fun AdminDashboardScreen(
     val r2Quota by viewModel.r2QuotaSummary.collectAsStateWithLifecycle()
     val r2UsageError by viewModel.r2UsageError.collectAsStateWithLifecycle()
     val isLoadingR2 by viewModel.isLoadingR2Usage.collectAsStateWithLifecycle()
-    val inspectingReportedVideo by viewModel.inspectingReportedVideo.collectAsStateWithLifecycle()
+    val reportedVideoPreviewState by viewModel.reportedVideoPreviewState.collectAsStateWithLifecycle()
     val inlineReportedReportId by viewModel.inlineReportedReportId.collectAsStateWithLifecycle()
     val inlineReportedVideo by viewModel.inlineReportedVideo.collectAsStateWithLifecycle()
     val isLoadingReportedVideo by viewModel.isLoadingReportedVideo.collectAsStateWithLifecycle()
@@ -661,31 +663,32 @@ fun AdminDashboardScreen(
                                             Text(rep.details, style = MaterialTheme.typography.bodyMedium)
                                         }
                                         Text("Target ID: ${rep.targetId}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                        val isVideoReport = rep.targetType.trim().equals("video", ignoreCase = true)
-                                        val isInlinePlayingThisReport = isVideoReport &&
+                                        val reportVideoId = remember(rep) {
+                                            FeedInteractionReducer.extractReportTargetVideoId(rep)
+                                        }
+                                        val isVideoWatchable = reportVideoId.isNotEmpty()
+                                        val isInlinePlayingThisReport = isVideoWatchable &&
                                             inlineReportedReportId == rep.id &&
                                             inlineReportedVideo != null
                                         if (isLoadingReportedVideo && inlineReportedReportId == rep.id) {
                                             LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                                         }
-                                        if (isVideoReport) {
+                                        if (isVideoWatchable) {
                                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                                OutlinedButton(
-                                                    onClick = { viewModel.toggleInlineReportedVideo(rep.id, rep.targetId) },
+                                                Button(
+                                                    onClick = { viewModel.openReportedVideoPreview(reportVideoId, rep.id) },
+                                                    colors = ButtonDefaults.buttonColors(containerColor = ElectricViolet),
                                                     modifier = Modifier.testTag("watch_reported_video_${rep.id}")
                                                 ) {
                                                     Icon(Icons.Filled.PlayCircle, contentDescription = null, tint = NeonCyan, modifier = Modifier.size(18.dp))
                                                     Spacer(modifier = Modifier.width(6.dp))
-                                                    Text(
-                                                        if (isInlinePlayingThisReport) vString(R.string.admin_hide_video_player_btn)
-                                                        else vString(R.string.admin_watch_reported_video_btn)
-                                                    )
+                                                    Text(vString(R.string.admin_watch_reported_video_btn), color = Color.White)
                                                 }
                                                 Button(
                                                     onClick = {
                                                         viewModel.closeInlineReportedVideo()
-                                                        viewModel.adminRemoveVideo(rep.targetId)
-                                                        viewModel.adminResolveReport(rep.id, "reviewed")
+                                                        viewModel.adminRemoveVideo(reportVideoId)
+                                                        viewModel.adminResolveReport(rep.id, "approved")
                                                     },
                                                     colors = ButtonDefaults.buttonColors(containerColor = CrimsonError)
                                                 ) {
@@ -726,7 +729,7 @@ fun AdminDashboardScreen(
                                                         )
                                                         Row(verticalAlignment = Alignment.CenterVertically) {
                                                             IconButton(
-                                                                onClick = { viewModel.openReportedVideoPreview(previewVideo.id) },
+                                                                onClick = { viewModel.openReportedVideoPreview(previewVideo.id, rep.id) },
                                                                 modifier = Modifier.testTag("expand_reported_video_${rep.id}")
                                                             ) {
                                                                 Icon(
@@ -750,8 +753,7 @@ fun AdminDashboardScreen(
                                                         Box(
                                                             modifier = Modifier
                                                                 .fillMaxWidth()
-                                                                .aspectRatio(9f / 14f)
-                                                                .heightIn(max = 320.dp)
+                                                                .height(300.dp)
                                                                 .clip(RoundedCornerShape(12.dp))
                                                                 .background(Color.Black)
                                                         ) {
@@ -780,7 +782,7 @@ fun AdminDashboardScreen(
                                             }
                                         }
                                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                            OutlinedButton(onClick = { viewModel.adminResolveReport(rep.id, "reviewed") }) {
+                                            OutlinedButton(onClick = { viewModel.adminResolveReport(rep.id, "approved") }) {
                                                 Text(vString(R.string.approve))
                                             }
                                             TextButton(onClick = { viewModel.adminResolveReport(rep.id, "dismissed") }) {
@@ -2022,10 +2024,17 @@ fun AdminDashboardScreen(
         }
     }
 
-    inspectingReportedVideo?.let { reportedVideo ->
+    if (reportedVideoPreviewState !is ReportedVideoPreviewUiState.Hidden) {
         ReportedVideoPreviewDialog(
-            video = reportedVideo,
-            onRemoveVideo = { viewModel.adminRemoveVideo(it) },
+            state = reportedVideoPreviewState,
+            onRetry = { vidId, repId -> viewModel.openReportedVideoPreview(vidId, repId) },
+            onRemoveVideo = { vidId, repId ->
+                viewModel.adminRemoveVideo(vidId)
+                if (repId.isNotBlank()) {
+                    viewModel.adminResolveReport(repId, "approved")
+                }
+            },
+            onDismissReport = { repId -> viewModel.adminResolveReport(repId, "dismissed") },
             onClose = { viewModel.closeReportedVideoPreview() }
         )
     }

@@ -91,7 +91,7 @@ fun FriendsScreen(
     isScreenActive: Boolean = true,
     onOpenUserProfile: (String) -> Unit,
     onOpenChat: (String, String) -> Unit,
-    onOpenSoundDetail: (String, String) -> Unit = { _, _ -> },
+    onOpenSoundDetail: (String, String, String) -> Unit = { _, _, _ -> },
     onOpenCreate: () -> Unit = {}
 ) {
     val context = LocalContext.current
@@ -136,17 +136,22 @@ fun FriendsScreen(
     }
 
     val suggestedUsers = remember(users, followingIds, blockedIds) {
-        val eligible = users.filter { it.userId != viewModel.currentUserId && it.userId !in blockedIds }
-        val notFollowing = eligible.filter { it.userId !in followingIds }
-        val alreadyFollowing = eligible.filter { it.userId in followingIds }
+        val eligible = users.filter {
+            val uid = it.resolvedUserId()
+            uid.isNotBlank() && uid != viewModel.currentUserId && uid !in blockedIds
+        }
+        val notFollowing = eligible.filter { it.resolvedUserId() !in followingIds }
+        val alreadyFollowing = eligible.filter { it.resolvedUserId() in followingIds }
         notFollowing + alreadyFollowing
     }
 
     val filteredSearchUsers = remember(users, searchQuery, blockedIds) {
         val q = searchQuery.trim().lowercase().removePrefix("@")
         if (q.isEmpty()) emptyList()
-        else users.filter { it.userId != viewModel.currentUserId && it.userId !in blockedIds }
-            .filter { it.username.lowercase().contains(q) || it.displayName.lowercase().contains(q) }
+        else users.filter {
+            val uid = it.resolvedUserId()
+            uid.isNotBlank() && uid != viewModel.currentUserId && uid !in blockedIds
+        }.filter { it.username.lowercase().contains(q) || it.displayName.lowercase().contains(q) }
     }
 
     val friendsVideos = remember(feedState, followingIds, blockedIds) {
@@ -232,11 +237,14 @@ fun FriendsScreen(
                             onOpenComments = { commentTargetVideo = video },
                             onShare = { shareTargetVideo = video },
                             onFollowCreator = {
-                                val target = users.firstOrNull { it.userId == video.userId }
-                                if (target != null) viewModel.followOrUnfollow(target)
+                                viewModel.followOrUnfollowCreator(
+                                    userId = video.userId,
+                                    username = video.creatorUsername,
+                                    avatarUrl = video.creatorAvatarUrl
+                                )
                             },
                             onOpenProfile = { onOpenUserProfile(video.userId) },
-                            onOpenSound = { onOpenSoundDetail(video.soundId, video.soundTitle) },
+                            onOpenSound = { onOpenSoundDetail(video.soundId, video.soundTitle, video.id) },
                             onReport = { reportTargetVideo = video }
                         )
                     }
@@ -394,12 +402,13 @@ fun FriendsScreen(
                             contentPadding = PaddingValues(10.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            items(filteredSearchUsers, key = { "fsearch_${it.userId}" }) { user ->
-                                val isFollowing = user.userId in followingIds
+                            items(filteredSearchUsers, key = { "fsearch_${it.resolvedUserId()}" }) { user ->
+                                val uid = user.resolvedUserId()
+                                val isFollowing = uid in followingIds
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .clickable { onOpenUserProfile(user.userId) }
+                                        .clickable { onOpenUserProfile(uid) }
                                         .padding(vertical = 4.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
@@ -431,8 +440,8 @@ fun FriendsScreen(
                                     }
                                     IconButton(onClick = {
                                         scope.launch {
-                                            val convId = viewModel.openConversationWith(user.userId)
-                                            if (convId != null) onOpenChat(convId, user.userId)
+                                            val convId = viewModel.openConversationWith(uid)
+                                            if (convId != null) onOpenChat(convId, uid)
                                         }
                                     }) {
                                         Icon(Icons.AutoMirrored.Filled.Chat, contentDescription = vString(R.string.nav_messages), tint = ElectricViolet)
@@ -472,17 +481,18 @@ fun FriendsScreen(
                     contentPadding = PaddingValues(horizontal = 12.dp),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    items(suggestedUsers, key = { "fsug_${it.userId}" }) { user ->
-                        val isFollowing = user.userId in followingIds
+                    items(suggestedUsers, key = { "fsug_${it.resolvedUserId()}" }) { user ->
+                        val uid = user.resolvedUserId()
+                        val isFollowing = uid in followingIds
                         FriendsOverlaySuggestionCard(
                             user = user,
                             isFollowing = isFollowing,
-                            onOpenProfile = { onOpenUserProfile(user.userId) },
+                            onOpenProfile = { onOpenUserProfile(uid) },
                             onToggleFollow = { viewModel.followOrUnfollow(user) },
                             onOpenChat = {
                                 scope.launch {
-                                    val convId = viewModel.openConversationWith(user.userId)
-                                    if (convId != null) onOpenChat(convId, user.userId)
+                                    val convId = viewModel.openConversationWith(uid)
+                                    if (convId != null) onOpenChat(convId, uid)
                                 }
                             }
                         )
@@ -526,7 +536,7 @@ fun FriendsScreen(
                     customTitle = customTitle
                 ) { extractedSound ->
                     shareTargetVideo = null
-                    onOpenSoundDetail(extractedSound.id, extractedSound.title)
+                    onOpenSoundDetail(extractedSound.id, extractedSound.title, target.id)
                 }
             },
             onDismiss = { shareTargetVideo = null }

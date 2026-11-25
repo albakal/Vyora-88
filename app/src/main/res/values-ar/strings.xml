@@ -474,6 +474,16 @@
     <string name="support_thread_title">محادثة الدعم الفني</string>
     <string name="support_ai_thinking">جاري إعداد رد المساعد الذكي...</string>
     <string name="support_ai_paused_notice">تولى المشرف الرد على استفسارك وتوقف الرد التلقائي.</string>
+    <string name="support_ai_disabled_notice">الرد الآلي بالذكاء الاصطناعي متوقف حالياً من الإدارة، وسيرد عليك المشرف قريباً.</string>
+    <string name="support_ai_retry_btn">إعادة محاولة الرد الآلي</string>
+    <string name="admin_support_ai_test_btn">اختبار الرد الآلي بالذكاء الاصطناعي الآن</string>
+    <string name="admin_support_ai_test_input">رسالة تجريبية لاختبار رد الذكاء الاصطناعي...</string>
+    <string name="admin_support_ai_test_success">تم استلام رد الذكاء الاصطناعي بنجاح:</string>
+    <string name="settings_phone_notifications_label">إشعارات الهاتف</string>
+    <string name="settings_notifications_on">مفعّلة</string>
+    <string name="settings_notifications_off">معطّلة (اضغط للتفعيل)</string>
+    <string name="notif_push_support_title">رد جديد من الدعم: %1$s</string>
+    <string name="notif_push_support_body">اضغط لفتح محادثة الدعم الفني.</string>
 
     <!-- User Ad Campaigns & Placements -->
     <string name="settings_create_ad_btn">إضافة إعلان</string>
@@ -618,4 +628,6 @@
     <string name="ar_beauty_intensity_label">درجة التجميل (%1$d%%)</string>
     <string name="ar_snap_lens_hint">اسحب أو اضغط لاختيار عدسة</string>
     <string name="ar_face_locked_badge">تتبع الوجه مفعّل</string>
+    <string name="report_video_loading">جاري تحميل الفيديو المُبلغ عنه…</string>
+    <string name="report_video_open_external">فتح رابط الفيديو</string>
 </resources>

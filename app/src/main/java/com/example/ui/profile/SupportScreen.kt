@@ -92,6 +92,7 @@ fun SupportScreen(
         SupportConversationScreen(
             ticket = selectedTicket,
             viewModel = viewModel,
+            aiAutoReplyEnabled = adminSettings.supportAiAutoReplyEnabled,
             isBusy = isSupportBusy,
             aiError = supportAiError,
             onBack = {
@@ -366,6 +367,7 @@ fun SupportTicketStatusBadge(ticket: SupportTicket) {
 private fun SupportConversationScreen(
     ticket: SupportTicket,
     viewModel: VyoraAppViewModel,
+    aiAutoReplyEnabled: Boolean,
     isBusy: Boolean,
     aiError: String?,
     onBack: () -> Unit
@@ -435,6 +437,18 @@ private fun SupportConversationScreen(
                         )
                     }
                 }
+            } else if (!aiAutoReplyEnabled && ticket.status != "resolved") {
+                Surface(
+                    color = AmberGold.copy(alpha = 0.14f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = vString(R.string.support_ai_disabled_notice),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = AmberGold,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+                    )
+                }
             }
 
             if (!aiError.isNullOrBlank()) {
@@ -442,12 +456,25 @@ private fun SupportConversationScreen(
                     color = CrimsonError.copy(alpha = 0.14f),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Text(
-                        text = aiError,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = CrimsonError,
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
-                    )
+                    Column(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = aiError,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = CrimsonError
+                        )
+                        if (!ticket.handledByHuman && ticket.status != "resolved") {
+                            androidx.compose.material3.OutlinedButton(
+                                onClick = { viewModel.retrySupportAiReply(ticket.id) },
+                                enabled = !isBusy,
+                                modifier = Modifier.testTag("support_retry_ai_btn")
+                            ) {
+                                Text(vString(R.string.support_ai_retry_btn))
+                            }
+                        }
+                    }
                 }
             }
 
