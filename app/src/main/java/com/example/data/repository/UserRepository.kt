@@ -21,6 +21,9 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.tasks.await
 import java.util.UUID
 
+class AccountPermanentlyDeletedException :
+    IllegalStateException("ACCOUNT_PERMANENTLY_DELETED")
+
 class UserRepository(
     private val db: FirebaseFirestore,
     private val auth: FirebaseAuth = FirebaseAuth.getInstance()
@@ -57,7 +60,7 @@ class UserRepository(
             .map { snap ->
                 snap.documents.mapNotNull { doc ->
                     normalizeProfile(doc.toObject(UserProfile::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE))
-                }.filter { it.resolvedUserId().isNotEmpty() }
+                }.filter { it.resolvedUserId().isNotEmpty() && !it.isHiddenFromPlatform() }
                     .sortedByDescending { it.followersCount }
             }
             .catch { err ->
@@ -193,6 +196,10 @@ class UserRepository(
                 "isPrivate" to false,
                 "isBanned" to false,
                 "isVerified" to false,
+                "accountStatus" to UserProfile.STATUS_ACTIVE,
+                "statusReason" to "",
+                "deactivatedAtMs" to 0L,
+                "deletionScheduledAtMs" to 0L,
                 "followersCount" to 0L,
                 "followingCount" to 0L,
                 "likesCount" to 0L,
@@ -203,14 +210,38 @@ class UserRepository(
                 "updatedAt" to FieldValue.serverTimestamp()
             )
             profileRef.set(profileData).await()
-        } else if (resolvedAvatar.isNotBlank() && existingSnap.getString("avatarUrl").isNullOrBlank()) {
-            runCatching {
+        } else {
+            val currentStatus = existingSnap.getString("accountStatus") ?: UserProfile.STATUS_ACTIVE
+            val scheduledDeleteAtMs = existingSnap.getLong("deletionScheduledAtMs") ?: 0L
+            if (currentStatus == UserProfile.STATUS_PENDING_DELETION &&
+                scheduledDeleteAtMs > 0L &&
+                System.currentTimeMillis() >= scheduledDeleteAtMs
+            ) {
+                permanentlyDeleteUserData(uid)
+                throw AccountPermanentlyDeletedException()
+            }
+            if (currentStatus == UserProfile.STATUS_DEACTIVATED ||
+                currentStatus == UserProfile.STATUS_PENDING_DELETION
+            ) {
                 profileRef.update(
                     mapOf(
-                        "avatarUrl" to resolvedAvatar,
+                        "accountStatus" to UserProfile.STATUS_ACTIVE,
+                        "statusReason" to "",
+                        "deactivatedAtMs" to 0L,
+                        "deletionScheduledAtMs" to 0L,
                         "updatedAt" to FieldValue.serverTimestamp()
                     )
                 ).await()
+                setOwnVideosStatus(uid, fromStatus = "hidden_account", toStatus = "active")
+            } else if (resolvedAvatar.isNotBlank() && existingSnap.getString("avatarUrl").isNullOrBlank()) {
+                runCatching {
+                    profileRef.update(
+                        mapOf(
+                            "avatarUrl" to resolvedAvatar,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    ).await()
+                }
             }
         }
 
@@ -656,5 +687,88 @@ class UserRepository(
                 )
             ).await()
         }
+    }
+
+    suspend fun deactivateAccount(reason: String): Result<Unit> = runCatching {
+        val uid = requireUid()
+        val cleanReason = reason.trim().take(400)
+        require(cleanReason.isNotEmpty()) { "Reason is required" }
+        db.collection("profiles").document(uid).update(
+            mapOf(
+                "accountStatus" to UserProfile.STATUS_DEACTIVATED,
+                "statusReason" to cleanReason,
+                "deactivatedAtMs" to System.currentTimeMillis(),
+                "deletionScheduledAtMs" to 0L,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+        ).await()
+        setOwnVideosStatus(uid, fromStatus = "active", toStatus = "hidden_account")
+        Unit
+    }.onFailure { err ->
+        if (err is CancellationException) throw err
+        FirestoreErrorHandler.handleFirestoreError(err as Exception, OperationType.UPDATE, "profiles/${auth.currentUser?.uid}", auth)
+    }
+
+    suspend fun requestDeleteAccount7Days(reason: String): Result<Long> = runCatching {
+        val uid = requireUid()
+        val cleanReason = reason.trim().take(400)
+        require(cleanReason.isNotEmpty()) { "Reason is required" }
+        val scheduledAtMs = System.currentTimeMillis() + UserProfile.DELETION_GRACE_PERIOD_MS
+        db.collection("profiles").document(uid).update(
+            mapOf(
+                "accountStatus" to UserProfile.STATUS_PENDING_DELETION,
+                "statusReason" to cleanReason,
+                "deactivatedAtMs" to System.currentTimeMillis(),
+                "deletionScheduledAtMs" to scheduledAtMs,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+        ).await()
+        setOwnVideosStatus(uid, fromStatus = "active", toStatus = "hidden_account")
+        scheduledAtMs
+    }.onFailure { err ->
+        if (err is CancellationException) throw err
+        FirestoreErrorHandler.handleFirestoreError(err as Exception, OperationType.UPDATE, "profiles/${auth.currentUser?.uid}", auth)
+    }
+
+    private suspend fun setOwnVideosStatus(uid: String, fromStatus: String, toStatus: String) {
+        runCatching {
+            val myVideos = db.collection("videos")
+                .whereEqualTo("userId", uid)
+                .get()
+                .await()
+            val matching = myVideos.documents.filter { doc ->
+                (doc.getString("status") ?: "active") == fromStatus
+            }
+            matching.chunked(400).forEach { chunk ->
+                val batch = db.batch()
+                chunk.forEach { doc ->
+                    batch.update(
+                        doc.reference,
+                        mapOf(
+                            "status" to toStatus,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                }
+                batch.commit().await()
+            }
+        }
+    }
+
+    private suspend fun permanentlyDeleteUserData(uid: String) {
+        runCatching {
+            val myVideos = db.collection("videos")
+                .whereEqualTo("userId", uid)
+                .get()
+                .await()
+            myVideos.documents.chunked(400).forEach { chunk ->
+                val batch = db.batch()
+                chunk.forEach { batch.delete(it.reference) }
+                batch.commit().await()
+            }
+        }
+        runCatching { db.collection("wallets").document(uid).delete().await() }
+        runCatching { db.collection("users").document(uid).collection("private").document("info").delete().await() }
+        runCatching { db.collection("profiles").document(uid).delete().await() }
     }
 }

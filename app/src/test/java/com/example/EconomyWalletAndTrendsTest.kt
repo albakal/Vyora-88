@@ -145,8 +145,8 @@ class EconomyWalletAndTrendsTest {
         assertEquals("VYORA_v1.0.apk", ApkExportHelper.resolveExportedApkFileName("   "))
         assertEquals("com.aistudio.vyora.m9x7kp.fileprovider", ApkExportHelper.fileProviderAuthority("com.aistudio.vyora.m9x7kp"))
 
-        assertEquals("wallet?topUp=true", VyoraRoutes.wallet(topUp = true))
-        assertEquals("wallet?topUp=false", VyoraRoutes.wallet(topUp = false))
+        assertEquals("wallet?topUp=true&verify=false", VyoraRoutes.wallet(topUp = true))
+        assertEquals("wallet?topUp=false&verify=false", VyoraRoutes.wallet(topUp = false))
     }
 
     @Test

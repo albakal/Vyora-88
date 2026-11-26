@@ -692,4 +692,37 @@
     <string name="appcheck_clear_token_btn">العودة إلى reCAPTCHA</string>
     <string name="appcheck_token_saved_toast">تم حفظ Debug Token وتحديث App Check بنجاح</string>
     <string name="appcheck_token_cleared_toast">تم الرجوع لوضع reCAPTCHA التلقائي</string>
+
+    <!-- إدارة الحساب وتوثيقه -->
+    <string name="settings_account_btn">الحساب</string>
+    <string name="account_menu_title">إدارة الحساب</string>
+    <string name="account_verify_option">توثيق الحساب</string>
+    <string name="account_verify_option_sub">الانتقال للدفع والمحفظة لسداد مصاريف التوثيق (%1$d نقطة)</string>
+    <string name="account_verify_already_done">حسابك موثق بالفعل ✓</string>
+    <string name="account_deactivate_option">تعطيل الحساب</string>
+    <string name="account_deactivate_option_sub">إخفاء بياناتك وفيديوهاتك من المنصة لحين تسجيل الدخول مرة أخرى</string>
+    <string name="account_delete_option">حذف الحساب</string>
+    <string name="account_delete_option_sub">يُعلق الحساب لمدة 7 أيام ثم يتم الحذف نهائياً</string>
+    <string name="account_reason_label">كتابة السبب</string>
+    <string name="account_reason_hint">اكتب السبب هنا قبل التأكيد...</string>
+    <string name="account_reason_required">يرجى كتابة السبب أولاً</string>
+    <string name="account_deactivate_confirm_title">تعطيل الحساب</string>
+    <string name="account_deactivate_confirm_body">عند التأكيد سيتم تعطيل الحساب وإخفاء البيانات من المنصة وتسجيل الخروج لحين تسجيل الدخول مرة أخرى.</string>
+    <string name="account_delete_confirm_title">حذف الحساب</string>
+    <string name="account_delete_confirm_body">اكتب سبب طلب حذف الحساب ثم اضغط تأكيد للمتابعة.</string>
+    <string name="account_delete_7day_title">تعليق الحساب قبل الحذف النهائي</string>
+    <string name="account_delete_7day_message">سوف يعلق الحساب لمدة 7 أيام ثم يتم الحذف نهائياً، لذلك يمكنك الدخول إليه مرة أخرى خلال هذه المدة لإلغاء الحذف.</string>
+    <string name="account_delete_signout_btn">تأكيد وتسجيل الخروج</string>
+    <string name="account_deactivated_toast">تم تعطيل الحساب وإخفاء البيانات من المنصة</string>
+    <string name="account_permanently_deleted_toast">تم حذف الحساب نهائياً بعد انقضاء مهلة الـ 7 أيام.</string>
+    <string name="account_unavailable_title">الحساب غير متاح</string>
+    <string name="account_unavailable_subtitle">هذا الحساب معطل حالياً أو بانتظار الحذف.</string>
+    <string name="wallet_verify_title">توثيق الحساب (الشارة الزرقاء)</string>
+    <string name="wallet_verify_fee_note">مصاريف التوثيق المحددة: %1$d نقطة (%2$.2f ج.م • $%3$.2f)</string>
+    <string name="wallet_verify_pay_btn">دفع %1$d نقطة وتوثيق الحساب</string>
+    <string name="wallet_verify_insufficient">الرصيد غير كافٍ — ينقصك %1$d نقطة لإتمام التوثيق.</string>
+    <string name="wallet_verify_topup_btn">شحن المحفظة لدفع التوثيق</string>
+    <string name="wallet_verify_success_toast">تم دفع مصاريف التوثيق وتوثيق حسابك بنجاح ✓</string>
+    <string name="admin_verification_fee_label">مصاريف توثيق الحساب (بالنقاط)</string>
+    <string name="admin_verification_fee_preview">المعادل التقريبي: %1$.2f ج.م ($%2$.2f)</string>
 </resources>

@@ -997,6 +997,7 @@ fun AdminDashboardScreen(
                     var minWithdraw by remember(settings.minWithdrawalUsd) { mutableStateOf(settings.minWithdrawalUsd.toString()) }
                     var maxDuration by remember(settings.maxVideoDurationSec) { mutableStateOf(settings.maxVideoDurationSec.toString()) }
                     var hostShareFloat by remember(settings.hostGiftSharePercent) { mutableFloatStateOf(settings.hostGiftSharePercent.toFloat()) }
+                    var verificationFeeInput by remember(settings.verificationFeePoints) { mutableStateOf(settings.verificationFeePoints.toString()) }
                     var vodafoneCashInput by remember(settings.vodafoneCashNumber) { mutableStateOf(settings.vodafoneCashNumber) }
                     var instaPayHandleInput by remember(settings.instaPayHandle) { mutableStateOf(settings.instaPayHandle) }
                     var instaPayLinkInput by remember(settings.instaPayPaymentLink) { mutableStateOf(settings.instaPayPaymentLink) }
@@ -1040,6 +1041,7 @@ fun AdminDashboardScreen(
                         minWithdraw = settings.minWithdrawalUsd.toString()
                         maxDuration = settings.maxVideoDurationSec.toString()
                         hostShareFloat = settings.hostGiftSharePercent.toFloat()
+                        verificationFeeInput = settings.verificationFeePoints.toString()
                         vodafoneCashInput = settings.vodafoneCashNumber
                         instaPayHandleInput = settings.instaPayHandle
                         instaPayLinkInput = settings.instaPayPaymentLink
@@ -1250,6 +1252,24 @@ fun AdminDashboardScreen(
                                             singleLine = true,
                                             modifier = Modifier.fillMaxWidth()
                                         )
+                                        OutlinedTextField(
+                                            value = verificationFeeInput,
+                                            onValueChange = { verificationFeeInput = it.filter { ch -> ch.isDigit() } },
+                                            label = { Text(vString(R.string.admin_verification_fee_label)) },
+                                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                            singleLine = true,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .testTag("admin_verification_fee_input")
+                                        )
+                                        val previewFeePts = verificationFeeInput.toLongOrNull()?.coerceIn(1L, 1_000_000L) ?: settings.verificationFeePoints
+                                        val previewFeeUsd = Math.round(previewFeePts * (pointValue.toDoubleOrNull() ?: settings.pointValueUsd).coerceIn(0.0001, 1.0) * 100.0) / 100.0
+                                        val previewFeeEgp = Math.round(previewFeeUsd * (usdToEgpRateInput.toDoubleOrNull() ?: settings.usdToEgpRate).coerceIn(1.0, 5000.0) * 100.0) / 100.0
+                                        Text(
+                                            text = vString(R.string.admin_verification_fee_preview, previewFeeEgp, previewFeeUsd),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = VerifiedBlue
+                                        )
                                         Row(
                                             modifier = Modifier.fillMaxWidth(),
                                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -1265,6 +1285,7 @@ fun AdminDashboardScreen(
                                                     usdToEgpRate = usdToEgpRateInput.toDoubleOrNull() ?: 50.0,
                                                     minWithdrawalUsd = minWithdraw.toDoubleOrNull() ?: 10.0,
                                                     hostGiftSharePercent = hostPct.toLong(),
+                                                    verificationFeePoints = previewFeePts,
                                                     rewardsEnabled = rewardsEnabled,
                                                     maxVideoDurationSec = maxDuration.toLongOrNull() ?: 180L,
                                                     vodafoneCashNumber = vodafoneCashInput,

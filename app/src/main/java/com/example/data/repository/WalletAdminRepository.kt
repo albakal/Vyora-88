@@ -341,6 +341,7 @@ class WalletAdminRepository(
         "usdToEgpRate" to settings.usdToEgpRate.coerceIn(1.0, 5000.0),
         "minWithdrawalUsd" to settings.minWithdrawalUsd.coerceAtLeast(1.0),
         "hostGiftSharePercent" to settings.hostGiftSharePercent.coerceIn(0L, 100L),
+        "verificationFeePoints" to settings.verificationFeePoints.coerceIn(1L, 1_000_000L),
         "rewardsEnabled" to settings.rewardsEnabled,
         "maxVideoDurationSec" to settings.maxVideoDurationSec.coerceIn(15L, 300L),
         "watchWheelEnabled" to settings.watchWheelEnabled,
@@ -437,6 +438,7 @@ class WalletAdminRepository(
         usdToEgpRate: Double,
         minWithdrawalUsd: Double,
         hostGiftSharePercent: Long,
+        verificationFeePoints: Long = 500L,
         rewardsEnabled: Boolean,
         maxVideoDurationSec: Long,
         vodafoneCashNumber: String,
@@ -459,6 +461,7 @@ class WalletAdminRepository(
             usdToEgpRate = usdToEgpRate.coerceIn(1.0, 5000.0),
             minWithdrawalUsd = minWithdrawalUsd.coerceAtLeast(1.0),
             hostGiftSharePercent = hostGiftSharePercent.coerceIn(0L, 100L),
+            verificationFeePoints = verificationFeePoints.coerceIn(1L, 1_000_000L),
             rewardsEnabled = rewardsEnabled,
             maxVideoDurationSec = maxVideoDurationSec.coerceIn(15L, 300L),
             vodafoneCashNumber = vodafoneCashNumber.trim().take(40),
@@ -472,6 +475,74 @@ class WalletAdminRepository(
     }.onFailure { err ->
         if (err is CancellationException) throw err
         FirestoreErrorHandler.handleFirestoreError(err as Exception, OperationType.WRITE, "admin_settings/global", auth)
+    }
+
+    suspend fun purchaseAccountVerification(): Result<Long> = runCatching {
+        val uid = requireUid()
+        val settingsRef = db.collection("admin_settings").document("global")
+        val walletRef = db.collection("wallets").document(uid)
+        val profileRef = db.collection("profiles").document(uid)
+        val txRef = walletRef.collection("transactions")
+            .document("verify_" + UUID.randomUUID().toString().replace("-", "").take(18))
+
+        db.runTransaction { tx ->
+            val settingsSnap = tx.get(settingsRef)
+            val profileSnap = tx.get(profileRef)
+            val walletSnap = tx.get(walletRef)
+
+            require(profileSnap.exists()) { "User profile not found" }
+            val alreadyVerified = profileSnap.getBoolean("isVerified") ?: false
+            check(!alreadyVerified) { "ACCOUNT_ALREADY_VERIFIED" }
+
+            val feePoints = (settingsSnap.getLong("verificationFeePoints") ?: 500L)
+                .coerceIn(1L, 1_000_000L)
+            val pointValueUsd = (settingsSnap.getDouble("pointValueUsd") ?: 0.01)
+                .coerceIn(0.0001, 1.0)
+
+            val curPoints = (walletSnap.getLong("points") ?: 0L).coerceAtLeast(0L)
+            val curUsd = (walletSnap.getDouble("balanceUsd") ?: 0.0).coerceAtLeast(0.0)
+            if (!walletSnap.exists() || curPoints < feePoints) {
+                throw InsufficientWalletBalanceException(requiredPoints = feePoints, availablePoints = curPoints)
+            }
+
+            val feeUsd = Math.round(feePoints * pointValueUsd * 10000.0) / 10000.0
+            val nextPoints = curPoints - feePoints
+            val nextUsd = Math.round((curUsd - feeUsd).coerceAtLeast(0.0) * 10000.0) / 10000.0
+
+            tx.update(
+                walletRef,
+                mapOf(
+                    "points" to nextPoints,
+                    "balanceUsd" to nextUsd,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            )
+            tx.update(
+                profileRef,
+                mapOf(
+                    "isVerified" to true,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            )
+            tx.set(
+                txRef,
+                mapOf(
+                    "userId" to uid,
+                    "type" to "account_verification",
+                    "pointsDelta" to -feePoints,
+                    "amountDelta" to -feeUsd,
+                    "description" to "توثيق الحساب بالشارة الزرقاء (-$feePoints نقطة)".take(300),
+                    "status" to "completed",
+                    "createdAt" to FieldValue.serverTimestamp()
+                )
+            )
+            feePoints
+        }.await()
+    }.onFailure { err ->
+        if (err is CancellationException) throw err
+        if (err !is InsufficientWalletBalanceException && err.message != "ACCOUNT_ALREADY_VERIFIED") {
+            FirestoreErrorHandler.handleFirestoreError(err as Exception, OperationType.WRITE, "profiles/${auth.currentUser?.uid}", auth)
+        }
     }
 
     suspend fun updateWatchWheelSettings(

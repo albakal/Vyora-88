@@ -18,6 +18,10 @@ data class UserProfile(
     @get:PropertyName("isPrivate") val isPrivate: Boolean = false,
     @get:PropertyName("isBanned") val isBanned: Boolean = false,
     @get:PropertyName("isVerified") val isVerified: Boolean = false,
+    val accountStatus: String = "active",
+    val statusReason: String = "",
+    val deactivatedAtMs: Long = 0L,
+    val deletionScheduledAtMs: Long = 0L,
     val followersCount: Long = 0L,
     val followingCount: Long = 0L,
     val likesCount: Long = 0L,
@@ -28,6 +32,17 @@ data class UserProfile(
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
     fun resolvedUserId(): String = userId.ifBlank { id }.trim()
+
+    @Exclude
+    fun isHiddenFromPlatform(): Boolean =
+        isBanned || accountStatus == "deactivated" || accountStatus == "pending_deletion"
+
+    companion object {
+        const val STATUS_ACTIVE = "active"
+        const val STATUS_DEACTIVATED = "deactivated"
+        const val STATUS_PENDING_DELETION = "pending_deletion"
+        const val DELETION_GRACE_PERIOD_MS = 7L * 24L * 60L * 60L * 1000L
+    }
 }
 
 data class InterestTopic(
@@ -498,6 +513,7 @@ data class AdminSettings(
     val usdToEgpRate: Double = 50.0,
     val minWithdrawalUsd: Double = 10.0,
     val hostGiftSharePercent: Long = 75L,
+    val verificationFeePoints: Long = 500L,
     val rewardsEnabled: Boolean = true,
     val maxVideoDurationSec: Long = 180L,
     val watchWheelEnabled: Boolean = true,

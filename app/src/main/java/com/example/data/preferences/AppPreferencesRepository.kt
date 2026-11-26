@@ -26,7 +26,8 @@ data class AppPreferences(
     val lastInterstitialShownAtMs: Long = 0L,
     val notificationPermissionPrompted: Boolean = false,
     val notifiedNotificationIds: Set<String> = emptySet(),
-    val lastNotifiedEpochMs: Long = 0L
+    val lastNotifiedEpochMs: Long = 0L,
+    val pendingAccountSignOutUid: String = ""
 )
 
 class AppPreferencesRepository(private val context: Context) {
@@ -43,6 +44,7 @@ class AppPreferencesRepository(private val context: Context) {
     private val keyNotificationPermissionPrompted = booleanPreferencesKey("notification_permission_prompted")
     private val keyNotifiedNotificationIds = stringSetPreferencesKey("notified_notification_ids")
     private val keyLastNotifiedEpochMs = longPreferencesKey("last_notified_epoch_ms")
+    private val keyPendingAccountSignOutUid = stringPreferencesKey("pending_account_sign_out_uid")
 
     val preferencesFlow: Flow<AppPreferences> = context.dataStore.data.map { prefs ->
         AppPreferences(
@@ -58,7 +60,8 @@ class AppPreferencesRepository(private val context: Context) {
             lastInterstitialShownAtMs = prefs[keyLastInterstitialShownAtMs] ?: 0L,
             notificationPermissionPrompted = prefs[keyNotificationPermissionPrompted] ?: false,
             notifiedNotificationIds = prefs[keyNotifiedNotificationIds] ?: emptySet(),
-            lastNotifiedEpochMs = prefs[keyLastNotifiedEpochMs] ?: 0L
+            lastNotifiedEpochMs = prefs[keyLastNotifiedEpochMs] ?: 0L,
+            pendingAccountSignOutUid = prefs[keyPendingAccountSignOutUid].orEmpty()
         )
     }
 
@@ -138,5 +141,13 @@ class AppPreferencesRepository(private val context: Context) {
                 prefs[keyLastNotifiedEpochMs] = latestEpochMs
             }
         }
+    }
+
+    suspend fun setPendingAccountSignOutUid(uid: String) {
+        context.dataStore.edit { it[keyPendingAccountSignOutUid] = uid.trim() }
+    }
+
+    suspend fun clearPendingAccountSignOutUid() {
+        context.dataStore.edit { it.remove(keyPendingAccountSignOutUid) }
     }
 }

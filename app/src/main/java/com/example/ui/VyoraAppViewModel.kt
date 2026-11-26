@@ -51,6 +51,7 @@ import com.example.data.remote.R2QuotaSummary
 import com.example.data.remote.StorageMediaRepository
 import com.example.data.remote.SupportAiRepository
 import com.example.data.remote.UploadStatus
+import com.example.data.repository.AccountPermanentlyDeletedException
 import com.example.data.repository.ChatRepository
 import com.example.data.repository.InsufficientWalletBalanceException
 import com.example.data.repository.LivePeerSignaling
@@ -145,6 +146,9 @@ class VyoraAppViewModel(
 
     private val _isUpdatingAvatar = MutableStateFlow(false)
     val isUpdatingAvatar: StateFlow<Boolean> = _isUpdatingAvatar.asStateFlow()
+
+    private val _isAccountActionBusy = MutableStateFlow(false)
+    val isAccountActionBusy: StateFlow<Boolean> = _isAccountActionBusy.asStateFlow()
 
     private val _earnDashboard = MutableStateFlow<EarnDashboardState?>(null)
     val earnDashboard: StateFlow<EarnDashboardState?> = _earnDashboard.asStateFlow()
@@ -466,12 +470,27 @@ class VyoraAppViewModel(
         viewModelScope.launch {
             val user = auth.currentUser
             if (user != null) {
-                userRepo.ensureUserProfile(
+                val pendingSignOutUid = runCatching {
+                    prefsRepo?.preferencesFlow?.first()?.pendingAccountSignOutUid.orEmpty()
+                }.getOrDefault("")
+                if (pendingSignOutUid == user.uid) {
+                    runCatching { prefsRepo?.clearPendingAccountSignOutUid() }
+                    auth.signOut()
+                    return@launch
+                }
+
+                val ensureResult = userRepo.ensureUserProfile(
                     uid = user.uid,
                     email = user.email.orEmpty(),
                     displayName = user.displayName,
                     avatarUrl = user.photoUrl?.toString()
                 )
+                if (ensureResult.exceptionOrNull() is AccountPermanentlyDeletedException) {
+                    _toastMessage.value = appContext?.getString(R.string.account_permanently_deleted_toast)
+                        ?: "تم حذف الحساب نهائياً بعد انقضاء مهلة الـ 7 أيام."
+                    auth.signOut()
+                    return@launch
+                }
                 val accessState = walletAdminRepo.checkAdminAccess(user.uid, user.email)
                 _adminAccess.value = accessState
                 val adminStatus = accessState.hasAccess
@@ -1976,6 +1995,7 @@ class VyoraAppViewModel(
         usdToEgpRate: Double,
         minWithdrawalUsd: Double,
         hostGiftSharePercent: Long,
+        verificationFeePoints: Long = 500L,
         rewardsEnabled: Boolean,
         maxVideoDurationSec: Long,
         vodafoneCashNumber: String,
@@ -1989,6 +2009,7 @@ class VyoraAppViewModel(
                 usdToEgpRate = usdToEgpRate,
                 minWithdrawalUsd = minWithdrawalUsd,
                 hostGiftSharePercent = hostGiftSharePercent,
+                verificationFeePoints = verificationFeePoints,
                 rewardsEnabled = rewardsEnabled,
                 maxVideoDurationSec = maxVideoDurationSec,
                 vodafoneCashNumber = vodafoneCashNumber,
@@ -2000,6 +2021,106 @@ class VyoraAppViewModel(
             }.onFailure {
                 _toastMessage.value = it.localizedMessage
             }
+        }
+    }
+
+    fun purchaseAccountVerification(
+        onInsufficientBalance: (Long) -> Unit = {},
+        onSuccess: () -> Unit = {}
+    ) {
+        if (_isAccountActionBusy.value) return
+        viewModelScope.launch {
+            _isAccountActionBusy.value = true
+            try {
+                walletAdminRepo.purchaseAccountVerification()
+                    .onSuccess {
+                        _toastMessage.value = appContext?.getString(R.string.wallet_verify_success_toast)
+                            ?: "تم دفع الرسوم وتوثيق حسابك بنجاح ✓"
+                        refreshAccountingSync()
+                        onSuccess()
+                    }
+                    .onFailure { err ->
+                        when (err) {
+                            is InsufficientWalletBalanceException -> {
+                                val missing = (err.requiredPoints - err.availablePoints).coerceAtLeast(1L)
+                                _toastMessage.value = appContext?.getString(R.string.wallet_verify_insufficient, missing)
+                                    ?: "ينقصك $missing نقطة لإتمام التوثيق"
+                                onInsufficientBalance(missing)
+                            }
+                            else -> {
+                                val msg = if (err.message == "ACCOUNT_ALREADY_VERIFIED") {
+                                    appContext?.getString(R.string.account_verify_already_done)
+                                        ?: "حسابك موثق بالفعل ✓"
+                                } else {
+                                    err.localizedMessage ?: "تعذر إتمام التوثيق"
+                                }
+                                _toastMessage.value = msg
+                            }
+                        }
+                    }
+            } finally {
+                _isAccountActionBusy.value = false
+            }
+        }
+    }
+
+    fun deactivateAccount(reason: String, onSuccess: () -> Unit) {
+        if (_isAccountActionBusy.value) return
+        val cleanReason = reason.trim()
+        if (cleanReason.isEmpty()) {
+            _toastMessage.value = appContext?.getString(R.string.account_reason_required)
+                ?: "يرجى كتابة السبب أولاً"
+            return
+        }
+        viewModelScope.launch {
+            _isAccountActionBusy.value = true
+            try {
+                prefsRepo?.setPendingAccountSignOutUid(currentUserId)
+                userRepo.deactivateAccount(cleanReason)
+                    .onSuccess {
+                        _toastMessage.value = appContext?.getString(R.string.account_deactivated_toast)
+                            ?: "تم تعطيل الحساب وإخفاء البيانات بنجاح"
+                        onSuccess()
+                    }
+                    .onFailure { err ->
+                        prefsRepo?.clearPendingAccountSignOutUid()
+                        _toastMessage.value = err.localizedMessage ?: "تعذر تعطيل الحساب"
+                    }
+            } finally {
+                _isAccountActionBusy.value = false
+            }
+        }
+    }
+
+    fun requestDeleteAccount(reason: String, onSuccess: () -> Unit) {
+        if (_isAccountActionBusy.value) return
+        val cleanReason = reason.trim()
+        if (cleanReason.isEmpty()) {
+            _toastMessage.value = appContext?.getString(R.string.account_reason_required)
+                ?: "يرجى كتابة السبب أولاً"
+            return
+        }
+        viewModelScope.launch {
+            _isAccountActionBusy.value = true
+            try {
+                prefsRepo?.setPendingAccountSignOutUid(currentUserId)
+                userRepo.requestDeleteAccount7Days(cleanReason)
+                    .onSuccess {
+                        onSuccess()
+                    }
+                    .onFailure { err ->
+                        prefsRepo?.clearPendingAccountSignOutUid()
+                        _toastMessage.value = err.localizedMessage ?: "تعذر تنفيذ طلب حذف الحساب"
+                    }
+            } finally {
+                _isAccountActionBusy.value = false
+            }
+        }
+    }
+
+    fun clearPendingAccountSignOut() {
+        viewModelScope.launch {
+            prefsRepo?.clearPendingAccountSignOutUid()
         }
     }
 

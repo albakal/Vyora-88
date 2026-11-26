@@ -699,4 +699,37 @@
     <string name="appcheck_clear_token_btn">Switch to reCAPTCHA</string>
     <string name="appcheck_token_saved_toast">App Check debug token saved and refreshed!</string>
     <string name="appcheck_token_cleared_toast">Switched back to reCAPTCHA App Check.</string>
+
+    <!-- Account Management & Paid Verification -->
+    <string name="settings_account_btn">Account</string>
+    <string name="account_menu_title">Account Settings</string>
+    <string name="account_verify_option">Verify Account</string>
+    <string name="account_verify_option_sub">Pay verification fee (%1$d pts) in Wallet</string>
+    <string name="account_verify_already_done">Your account is already verified ✓</string>
+    <string name="account_deactivate_option">Deactivate Account</string>
+    <string name="account_deactivate_option_sub">Temporarily hide your profile &amp; videos until you sign in again</string>
+    <string name="account_delete_option">Delete Account</string>
+    <string name="account_delete_option_sub">Account is suspended for 7 days then permanently deleted</string>
+    <string name="account_reason_label">Reason</string>
+    <string name="account_reason_hint">Write your reason before confirming...</string>
+    <string name="account_reason_required">Please enter a reason first</string>
+    <string name="account_deactivate_confirm_title">Deactivate Account</string>
+    <string name="account_deactivate_confirm_body">Your profile and videos will be hidden from the platform and you will be signed out until you sign in again.</string>
+    <string name="account_delete_confirm_title">Delete Account</string>
+    <string name="account_delete_confirm_body">Enter the reason you want to permanently delete your account.</string>
+    <string name="account_delete_7day_title">Account Deletion Scheduled</string>
+    <string name="account_delete_7day_message">Your account will be suspended for 7 days and then permanently deleted unless you sign in again.</string>
+    <string name="account_delete_signout_btn">OK &amp; Sign Out</string>
+    <string name="account_deactivated_toast">Account deactivated and hidden from platform</string>
+    <string name="account_permanently_deleted_toast">Account was permanently deleted after the 7-day period.</string>
+    <string name="account_unavailable_title">Account Unavailable</string>
+    <string name="account_unavailable_subtitle">This account is currently deactivated or scheduled for deletion.</string>
+    <string name="wallet_verify_title">Verify Account (Blue Badge)</string>
+    <string name="wallet_verify_fee_note">Verification fee: %1$d pts (%2$.2f EGP • $%3$.2f)</string>
+    <string name="wallet_verify_pay_btn">Pay %1$d pts &amp; Verify Now</string>
+    <string name="wallet_verify_insufficient">You need %1$d more pts to complete verification.</string>
+    <string name="wallet_verify_topup_btn">Top Up Wallet to Verify</string>
+    <string name="wallet_verify_success_toast">Fee paid! Your account is now verified ✓</string>
+    <string name="admin_verification_fee_label">Account Verification Fee (Points)</string>
+    <string name="admin_verification_fee_preview">Equivalent: %1$.2f EGP ($%2$.2f)</string>
 </resources>

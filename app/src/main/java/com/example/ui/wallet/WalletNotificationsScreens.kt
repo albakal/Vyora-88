@@ -46,11 +46,13 @@ import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Stars
+import androidx.compose.material.icons.filled.Verified
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -69,6 +71,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -96,37 +99,51 @@ import com.example.ui.theme.ElectricViolet
 import com.example.ui.theme.EmeraldLive
 import com.example.ui.theme.NeonCyan
 import com.example.ui.theme.PulseMagenta
+import com.example.ui.theme.VerifiedBlue
 import com.example.ui.theme.vString
+import kotlinx.coroutines.launch
 import java.util.Locale
+import kotlin.math.ceil
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun WalletScreen(
     viewModel: VyoraAppViewModel,
     openTopUpInitially: Boolean = false,
+    openVerifyInitially: Boolean = false,
     onBack: () -> Unit,
     onOpenEarnWithUs: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
+    val scope = rememberCoroutineScope()
     val wallet by viewModel.wallet.collectAsStateWithLifecycle()
     val transactions by viewModel.transactions.collectAsStateWithLifecycle()
     val withdrawals by viewModel.myWithdrawals.collectAsStateWithLifecycle()
     val myTopUps by viewModel.myTopUpRequests.collectAsStateWithLifecycle()
     val settings by viewModel.adminSettings.collectAsStateWithLifecycle()
+    val currentUserProfile by viewModel.currentUserProfile.collectAsStateWithLifecycle()
+    val isAccountActionBusy by viewModel.isAccountActionBusy.collectAsStateWithLifecycle()
     val ledgerSyncState by viewModel.ledgerSyncState.collectAsStateWithLifecycle()
     val listState = rememberLazyListState()
 
     val safePoints = (wallet?.points ?: 0L).coerceAtLeast(0L)
     val safeBalanceUsd = (wallet?.balanceUsd ?: 0.0).coerceAtLeast(0.0)
     val safeTotalEarnedUsd = (wallet?.totalEarnedUsd ?: 0.0).coerceAtLeast(0.0)
+    val verifyFeePts = settings.verificationFeePoints.coerceIn(1L, 1_000_000L)
+    val verifyFeeUsd = Math.round(verifyFeePts * settings.pointValueUsd.coerceIn(0.0001, 1.0) * 100.0) / 100.0
+    val verifyFeeEgp = settings.egpForPoints(verifyFeePts)
+    val isVerifiedAccount = currentUserProfile?.isVerified == true
+    val showVerifyCard = openVerifyInitially || !isVerifiedAccount
 
     LaunchedEffect(Unit) {
         viewModel.refreshAccountingSync()
     }
-    LaunchedEffect(openTopUpInitially) {
-        if (openTopUpInitially) {
+    LaunchedEffect(openTopUpInitially, openVerifyInitially, showVerifyCard) {
+        if (openVerifyInitially) {
             listState.animateScrollToItem(1)
+        } else if (openTopUpInitially) {
+            listState.animateScrollToItem(if (showVerifyCard) 2 else 1)
         }
     }
 
@@ -135,7 +152,7 @@ fun WalletScreen(
     var selectedMethod by remember { mutableStateOf(methods.first()) }
     var accountDetails by remember { mutableStateOf("") }
 
-    var showTopUpCard by remember(openTopUpInitially) { mutableStateOf(true) }
+    var showTopUpCard by remember(openTopUpInitially, openVerifyInitially) { mutableStateOf(true) }
     var topUpMethod by remember { mutableStateOf("vodafone_cash") }
     var topUpAmountEgp by remember { mutableStateOf("100") }
     var topUpReference by remember { mutableStateOf("") }
@@ -249,6 +266,128 @@ fun WalletScreen(
                             style = MaterialTheme.typography.labelSmall,
                             color = Color.White.copy(alpha = 0.85f)
                         )
+                    }
+                }
+            }
+
+            if (showVerifyCard) {
+                item {
+                    val hasEnoughForVerify = safePoints >= verifyFeePts
+                    val missingPts = (verifyFeePts - safePoints).coerceAtLeast(0L)
+                    Card(
+                        shape = MaterialTheme.shapes.large,
+                        colors = CardDefaults.cardColors(
+                            containerColor = if (openVerifyInitially) VerifiedBlue.copy(alpha = 0.14f) else MaterialTheme.colorScheme.surface
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("wallet_verify_account_card")
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Verified,
+                                    contentDescription = null,
+                                    tint = VerifiedBlue,
+                                    modifier = Modifier.size(24.dp)
+                                )
+                                Text(
+                                    text = vString(R.string.wallet_verify_title),
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                            Text(
+                                text = vString(
+                                    R.string.wallet_verify_fee_note,
+                                    verifyFeePts.toInt(),
+                                    verifyFeeEgp,
+                                    verifyFeeUsd
+                                ),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            if (isVerifiedAccount) {
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = EmeraldLive.copy(alpha = 0.16f),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text(
+                                        text = vString(R.string.account_verify_already_done),
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = EmeraldLive,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+                                    )
+                                }
+                            } else if (hasEnoughForVerify) {
+                                Button(
+                                    enabled = !isAccountActionBusy,
+                                    onClick = {
+                                        viewModel.purchaseAccountVerification(
+                                            onInsufficientBalance = { missing ->
+                                                val neededEgp = ceil(settings.egpForPoints(missing)).toInt().coerceAtLeast(1)
+                                                topUpAmountEgp = neededEgp.toString()
+                                                showTopUpCard = true
+                                            }
+                                        )
+                                    },
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = VerifiedBlue,
+                                        contentColor = Color.White
+                                    ),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(50.dp)
+                                        .testTag("wallet_pay_verify_button")
+                                ) {
+                                    if (isAccountActionBusy) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(20.dp),
+                                            color = Color.White,
+                                            strokeWidth = 2.dp
+                                        )
+                                    } else {
+                                        Icon(Icons.Filled.Verified, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Text(
+                                            text = vString(R.string.wallet_verify_pay_btn, verifyFeePts.toInt()),
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                }
+                            } else {
+                                Text(
+                                    text = vString(R.string.wallet_verify_insufficient, missingPts.toInt()),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = AmberGold,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                OutlinedButton(
+                                    onClick = {
+                                        val neededEgp = ceil(settings.egpForPoints(missingPts)).toInt().coerceAtLeast(1)
+                                        topUpAmountEgp = neededEgp.toString()
+                                        showTopUpCard = true
+                                        scope.launch { listState.animateScrollToItem(2) }
+                                    },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(48.dp)
+                                        .testTag("wallet_topup_for_verify_button")
+                                ) {
+                                    Icon(Icons.Filled.AddCard, contentDescription = null, tint = EmeraldLive)
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(vString(R.string.wallet_verify_topup_btn), fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        }
                     }
                 }
             }

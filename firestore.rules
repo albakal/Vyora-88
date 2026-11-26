@@ -95,6 +95,13 @@ service cloud.firestore {
       return ts is timestamp && ts <= request.time;
     }
 
+    function getVerificationFeePoints() {
+      return (exists(/databases/$(database)/documents/admin_settings/global) &&
+              'verificationFeePoints' in get(/databases/$(database)/documents/admin_settings/global).data)
+        ? get(/databases/$(database)/documents/admin_settings/global).data.verificationFeePoints
+        : 500;
+    }
+
     // --- Entity Validation Blueprints ---
     function isValidUserProfile(data) {
       return data.userId is string && isValidId(data.userId) &&
@@ -105,6 +112,10 @@ service cloud.firestore {
              data.isPrivate is bool &&
              data.isBanned is bool &&
              (!('isVerified' in data) || data.isVerified is bool) &&
+             (!('accountStatus' in data) || (data.accountStatus is string && data.accountStatus in ['active', 'deactivated', 'pending_deletion'])) &&
+             (!('statusReason' in data) || data.statusReason == null || (data.statusReason is string && data.statusReason.size() <= 400)) &&
+             (!('deactivatedAtMs' in data) || (data.deactivatedAtMs is int && data.deactivatedAtMs >= 0)) &&
+             (!('deletionScheduledAtMs' in data) || (data.deletionScheduledAtMs is int && data.deletionScheduledAtMs >= 0)) &&
              data.followersCount is int && data.followersCount >= 0 &&
              data.followingCount is int && data.followingCount >= 0 &&
              data.likesCount is int && data.likesCount >= 0 &&
@@ -162,7 +173,7 @@ service cloud.firestore {
              data.commentsCount is int && data.commentsCount >= 0 &&
              data.sharesCount is int && data.sharesCount >= 0 &&
              data.bookmarksCount is int && data.bookmarksCount >= 0 &&
-             data.status is string && data.status in ['active', 'removed'] &&
+             data.status is string && data.status in ['active', 'removed', 'hidden_account'] &&
              (!('contentHash' in data) || data.contentHash == null || (data.contentHash is string && data.contentHash.size() <= 128)) &&
              (!('fileSizeBytes' in data) || (data.fileSizeBytes is int && data.fileSizeBytes >= 0)) &&
              (!('isLiveReplay' in data) || data.isLiveReplay is bool);
@@ -341,6 +352,7 @@ service cloud.firestore {
              (!('usdToEgpRate' in data) || ((data.usdToEgpRate is float || data.usdToEgpRate is int) && data.usdToEgpRate > 0 && data.usdToEgpRate <= 5000)) &&
              (data.minWithdrawalUsd is float || data.minWithdrawalUsd is int) && data.minWithdrawalUsd >= 1 &&
              (!('hostGiftSharePercent' in data) || (data.hostGiftSharePercent is int && data.hostGiftSharePercent >= 0 && data.hostGiftSharePercent <= 100)) &&
+             (!('verificationFeePoints' in data) || (data.verificationFeePoints is int && data.verificationFeePoints >= 1 && data.verificationFeePoints <= 1000000)) &&
              data.rewardsEnabled is bool &&
              data.maxVideoDurationSec is int && data.maxVideoDurationSec >= 15 && data.maxVideoDurationSec <= 300 &&
              data.watchWheelEnabled is bool &&
@@ -584,11 +596,14 @@ service cloud.firestore {
                        incoming().userId == request.auth.uid &&
                        incoming().isBanned == false &&
                        (!('isVerified' in incoming()) || incoming().isVerified == false) &&
+                       (!('accountStatus' in incoming()) || incoming().accountStatus == 'active') &&
+                       (!('deactivatedAtMs' in incoming()) || incoming().deactivatedAtMs == 0) &&
+                       (!('deletionScheduledAtMs' in incoming()) || incoming().deletionScheduledAtMs == 0) &&
                        incoming().followersCount == 0 &&
                        incoming().followingCount == 0 &&
                        incoming().likesCount == 0 &&
                        incoming().keys().hasAll(['userId', 'username', 'isPrivate', 'isBanned', 'followersCount', 'followingCount', 'likesCount', 'createdAt']) &&
-                       incoming().keys().hasOnly(['userId', 'username', 'displayName', 'bio', 'avatarUrl', 'isPrivate', 'isBanned', 'isVerified', 'followersCount', 'followingCount', 'likesCount', 'interests', 'language', 'themeMode', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'username', 'displayName', 'bio', 'avatarUrl', 'isPrivate', 'isBanned', 'isVerified', 'accountStatus', 'statusReason', 'deactivatedAtMs', 'deletionScheduledAtMs', 'followersCount', 'followingCount', 'likesCount', 'interests', 'language', 'themeMode', 'createdAt', 'updatedAt']) &&
                        isValidTimestamp(incoming().createdAt) &&
                        isValidUserProfile(incoming());
 
@@ -602,7 +617,18 @@ service cloud.firestore {
                            isOwner(userId) &&
                            incoming().isBanned == existing().isBanned &&
                            (!('isVerified' in incoming()) || incoming().isVerified == (('isVerified' in existing()) ? existing().isVerified : false)) &&
-                           incoming().diff(existing()).affectedKeys().hasOnly(['username', 'displayName', 'bio', 'avatarUrl', 'isPrivate', 'interests', 'language', 'themeMode', 'followingCount', 'updatedAt'])
+                           incoming().diff(existing()).affectedKeys().hasOnly(['username', 'displayName', 'bio', 'avatarUrl', 'isPrivate', 'interests', 'language', 'themeMode', 'followingCount', 'accountStatus', 'statusReason', 'deactivatedAtMs', 'deletionScheduledAtMs', 'updatedAt'])
+                         ) ||
+                         (
+                           isOwner(userId) &&
+                           (('isVerified' in existing()) ? existing().isVerified == false : true) &&
+                           incoming().isVerified == true &&
+                           incoming().isBanned == existing().isBanned &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['isVerified', 'updatedAt']) &&
+                           exists(/databases/$(database)/documents/wallets/$(userId)) &&
+                           get(/databases/$(database)/documents/wallets/$(userId)).data.points >= getVerificationFeePoints() &&
+                           getAfter(/databases/$(database)/documents/wallets/$(userId)).data.points ==
+                             get(/databases/$(database)/documents/wallets/$(userId)).data.points - getVerificationFeePoints()
                          ) ||
                          (
                            incoming().diff(existing()).affectedKeys().hasOnly(['followersCount', 'updatedAt']) &&
@@ -613,6 +639,8 @@ service cloud.firestore {
                            (incoming().likesCount == existing().likesCount + 1 || incoming().likesCount == existing().likesCount - 1)
                          )
                        );
+
+      allow delete: if isSignedIn() && isValidId(userId) && (isOwner(userId) || hasAdminPermission('users'));
     }
 
     match /users/{userId}/private/info {
@@ -629,6 +657,7 @@ service cloud.firestore {
                        incoming().createdAt == existing().createdAt &&
                        isValidPrivateInfo(incoming()) &&
                        incoming().diff(existing()).affectedKeys().hasOnly(['email', 'displayName', 'updatedAt']);
+      allow delete: if isSignedIn() && isValidId(userId) && (isOwner(userId) || isAdmin());
     }
 
     match /users/{userId}/following/{targetId} {
@@ -726,6 +755,12 @@ service cloud.firestore {
                          (
                            existing().userId == request.auth.uid &&
                            incoming().diff(existing()).affectedKeys().hasOnly(['caption', 'hashtags', 'creatorAvatarUrl', 'updatedAt'])
+                         ) ||
+                         (
+                           existing().userId == request.auth.uid &&
+                           existing().status in ['active', 'hidden_account'] &&
+                           incoming().status in ['active', 'hidden_account'] &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
                          ) ||
                          (
                            existing().status == 'active' &&
@@ -1044,6 +1079,8 @@ service cloud.firestore {
                            incoming().totalEarnedUsd - existing().totalEarnedUsd <= 10000.0
                          )
                        );
+
+      allow delete: if isSignedIn() && isValidId(userId) && (isOwner(userId) || isAdmin());
 
       match /transactions/{txId} {
         allow get: if isSignedIn() && isValidId(userId) && isValidId(txId) && (isOwner(userId) || isAdmin());

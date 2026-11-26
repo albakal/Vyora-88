@@ -140,7 +140,7 @@ object VyoraRoutes {
     const val CREATE = "create"
     const val DISCOVER = "discover"
     const val NOTIFICATIONS = "notifications"
-    const val WALLET = "wallet?topUp={topUp}"
+    const val WALLET = "wallet?topUp={topUp}&verify={verify}"
     const val EARN_WITH_US = "earn_with_us"
     const val ADMIN = "admin"
     const val SUPPORT = "support"
@@ -151,7 +151,7 @@ object VyoraRoutes {
     const val USER_PROFILE = "user_profile/{userId}"
     const val SOUND = "sound?id={soundId}&title={soundTitle}&videoId={sourceVideoId}"
 
-    fun wallet(topUp: Boolean = false) = "wallet?topUp=$topUp"
+    fun wallet(topUp: Boolean = false, verify: Boolean = false) = "wallet?topUp=$topUp&verify=$verify"
     fun liveRoom(streamId: String, isHost: Boolean) = "live_room/${Uri.encode(streamId)}/$isHost"
     fun chat(convId: String, peerId: String) = "chat/${Uri.encode(convId)}/${Uri.encode(peerId)}"
     fun userProfile(userId: String) = "user_profile/${Uri.encode(userId)}"
@@ -248,6 +248,11 @@ class MainActivity : ComponentActivity() {
 
             VyoraTheme(themeMode = prefs.themeMode, language = prefs.language) {
                 val user = currentUser
+                LaunchedEffect(user?.uid) {
+                    if (user == null && prefs.pendingAccountSignOutUid.isNotEmpty()) {
+                        prefsRepo.clearPendingAccountSignOutUid()
+                    }
+                }
                 if (user == null) {
                     AuthScreen(
                         currentLanguage = prefs.language,
@@ -664,6 +669,7 @@ private fun VyoraAuthenticatedApp(
                         onChangeLanguage = onChangeLanguage,
                         onChangeTheme = onChangeTheme,
                         onOpenWallet = { navController.navigate(VyoraRoutes.wallet()) },
+                        onOpenWalletVerify = { navController.navigate(VyoraRoutes.wallet(verify = true)) },
                         onOpenAdmin = { navController.navigate(VyoraRoutes.ADMIN) },
                         onOpenNotifications = { navController.navigate(VyoraRoutes.NOTIFICATIONS) },
                         onOpenChat = { convId, peerId -> navController.navigate(VyoraRoutes.chat(convId, peerId)) },
@@ -717,13 +723,19 @@ private fun VyoraAuthenticatedApp(
                         navArgument("topUp") {
                             type = NavType.BoolType
                             defaultValue = false
+                        },
+                        navArgument("verify") {
+                            type = NavType.BoolType
+                            defaultValue = false
                         }
                     )
                 ) { entry ->
                     val openTopUp = entry.arguments?.getBoolean("topUp") ?: false
+                    val openVerify = entry.arguments?.getBoolean("verify") ?: false
                     WalletScreen(
                         viewModel = viewModel,
                         openTopUpInitially = openTopUp,
+                        openVerifyInitially = openVerify,
                         onBack = { navController.popBackStack() },
                         onOpenEarnWithUs = { navController.navigate(VyoraRoutes.EARN_WITH_US) }
                     )
@@ -823,6 +835,7 @@ private fun VyoraAuthenticatedApp(
                         onChangeLanguage = onChangeLanguage,
                         onChangeTheme = onChangeTheme,
                         onOpenWallet = { navController.navigate(VyoraRoutes.wallet()) },
+                        onOpenWalletVerify = { navController.navigate(VyoraRoutes.wallet(verify = true)) },
                         onOpenAdmin = { navController.navigate(VyoraRoutes.ADMIN) },
                         onOpenNotifications = { navController.navigate(VyoraRoutes.NOTIFICATIONS) },
                         onOpenChat = { convId, peerId -> navController.navigate(VyoraRoutes.chat(convId, peerId)) },
