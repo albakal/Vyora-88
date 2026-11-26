@@ -69,6 +69,10 @@ import com.example.data.model.SupportTicket
 import com.example.data.model.VideoPost
 import com.example.earn.EarnLogic
 import com.example.media.formatCompactCount
+import com.example.security.AppCheckProviderMode
+import com.example.security.clearManualAppCheckDebugToken
+import com.example.security.getAppCheckDiagnosticInfo
+import com.example.security.saveManualAppCheckDebugToken
 import com.example.ui.ReportedVideoPreviewUiState
 import com.example.ui.UiState
 import com.example.ui.VyoraAppViewModel
@@ -486,6 +490,105 @@ fun AdminSupportSection(
                             }
                         }
                         else -> Unit
+                    }
+
+                    val diagContext = LocalContext.current
+                    var diagTick by remember { mutableStateOf(0) }
+                    val appCheckDiag = remember(diagTick, aiTestState) {
+                        getAppCheckDiagnosticInfo(diagContext)
+                    }
+                    var debugTokenInput by remember { mutableStateOf("") }
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("admin_appcheck_diag_card")
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = vString(R.string.appcheck_diag_title),
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = NeonCyan
+                            )
+                            val modeLabel = when (appCheckDiag.activeMode) {
+                                AppCheckProviderMode.DEBUG_FROM_INTENT -> "Debug (Intent)"
+                                AppCheckProviderMode.DEBUG_FROM_TRUSTED_SAVED -> "Debug (${appCheckDiag.savedDebugTokenPreview})"
+                                AppCheckProviderMode.RECAPTCHA -> "reCAPTCHA Enterprise"
+                            }
+                            Text(
+                                text = vString(
+                                    R.string.appcheck_diag_summary,
+                                    appCheckDiag.packageName,
+                                    modeLabel,
+                                    appCheckDiag.siteKeyPreview
+                                ),
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                            Text(
+                                text = vString(R.string.appcheck_diag_sha1, appCheckDiag.sha1Expected),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            if (appCheckDiag.isDebugBuild) {
+                                OutlinedTextField(
+                                    value = debugTokenInput,
+                                    onValueChange = { debugTokenInput = it },
+                                    label = { Text(vString(R.string.appcheck_debug_token_label)) },
+                                    placeholder = { Text(vString(R.string.appcheck_debug_token_hint)) },
+                                    singleLine = true,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("appcheck_debug_token_input")
+                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Button(
+                                        onClick = {
+                                            saveManualAppCheckDebugToken(diagContext, debugTokenInput)
+                                                .onSuccess {
+                                                    debugTokenInput = ""
+                                                    diagTick++
+                                                    viewModel.showToast(diagContext.getString(R.string.appcheck_token_saved_toast))
+                                                }
+                                                .onFailure { err ->
+                                                    viewModel.showToast(err.localizedMessage ?: "Invalid UUID")
+                                                }
+                                        },
+                                        enabled = debugTokenInput.isNotBlank(),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .heightIn(min = 48.dp)
+                                            .testTag("appcheck_save_token_btn")
+                                    ) {
+                                        Text(
+                                            text = vString(R.string.appcheck_save_token_btn),
+                                            maxLines = 1
+                                        )
+                                    }
+                                    if (appCheckDiag.hasSavedDebugToken) {
+                                        OutlinedButton(
+                                            onClick = {
+                                                clearManualAppCheckDebugToken(diagContext)
+                                                diagTick++
+                                                viewModel.showToast(diagContext.getString(R.string.appcheck_token_cleared_toast))
+                                            },
+                                            modifier = Modifier
+                                                .heightIn(min = 48.dp)
+                                                .testTag("appcheck_clear_token_btn")
+                                        ) {
+                                            Text(vString(R.string.appcheck_clear_token_btn), maxLines = 1)
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }

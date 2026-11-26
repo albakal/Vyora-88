@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -36,6 +37,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ExitToApp
 import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.AdminPanelSettings
+import androidx.compose.material.icons.filled.Bookmarks
 import androidx.compose.material.icons.filled.Campaign
 import androidx.compose.material.icons.filled.CardGiftcard
 import androidx.compose.material.icons.filled.Close
@@ -145,6 +147,7 @@ fun ProfileScreen(
     onOpenSupport: () -> Unit = {},
     onOpenCreateAd: () -> Unit = {},
     onOpenSoundDetail: (String, String, String) -> Unit = { _, _, _ -> },
+    onOpenCreate: () -> Unit = {},
     onBack: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
@@ -159,6 +162,7 @@ fun ProfileScreen(
     val blockedIds by viewModel.blockedIds.collectAsStateWithLifecycle()
     val bookmarkedIds by viewModel.bookmarkedIds.collectAsStateWithLifecycle()
     val bookmarkedVideos by viewModel.bookmarkedVideos.collectAsStateWithLifecycle()
+    val drafts by viewModel.drafts.collectAsStateWithLifecycle()
     val profileVideos by viewModel.observeProfileVideos(targetUserId).collectAsStateWithLifecycle(initialValue = emptyList())
     val feedState by viewModel.feedVideos.collectAsStateWithLifecycle()
     val adminSettings by viewModel.adminSettings.collectAsStateWithLifecycle()
@@ -181,7 +185,7 @@ fun ProfileScreen(
     val allVideos = (feedState as? UiState.Success)?.data ?: emptyList()
     val isArabic = LocalLayoutDirection.current == LayoutDirection.Rtl
 
-    var selectedTab by remember { mutableIntStateOf(0) } // 0 = Videos, 1 = Saved
+    var selectedTab by remember { mutableIntStateOf(0) } // 0 = Videos, 1 = Saved, 2 = Drafts
     var showEditProfile by remember { mutableStateOf(false) }
     var showInterestsSheet by remember { mutableStateOf(false) }
     var showSettings by remember { mutableStateOf(false) }
@@ -189,12 +193,14 @@ fun ProfileScreen(
     var selectedOverlayVideoId by remember { mutableStateOf<String?>(null) }
 
     val displayedVideos = remember(profileVideos, allVideos, bookmarkedVideos, selectedTab, targetUserId, bookmarkedIds) {
-        if (selectedTab == 0) {
-            profileVideos
-        } else {
-            val fromBookmarks = bookmarkedVideos
-            if (fromBookmarks.isNotEmpty()) fromBookmarks
-            else allVideos.filter { it.id in bookmarkedIds }
+        when (selectedTab) {
+            0 -> profileVideos
+            1 -> {
+                val fromBookmarks = bookmarkedVideos
+                if (fromBookmarks.isNotEmpty()) fromBookmarks
+                else allVideos.filter { it.id in bookmarkedIds }
+            }
+            else -> emptyList()
         }
     }
 
@@ -572,11 +578,124 @@ fun ProfileScreen(
                             onClick = { selectedTab = 1 },
                             text = { Text(vString(R.string.tab_saved)) }
                         )
+                        Tab(
+                            selected = selectedTab == 2,
+                            onClick = { selectedTab = 2 },
+                            text = { Text("${vString(R.string.drafts_tab)} (${drafts.size})") },
+                            modifier = Modifier.testTag("profile_drafts_tab")
+                        )
                     }
                 }
             }
 
-            if (displayedVideos.isEmpty()) {
+            if (isOwnProfile && selectedTab == 2) {
+                if (drafts.isEmpty()) {
+                    item {
+                        VyoraEmptyState(
+                            icon = Icons.Filled.Bookmarks,
+                            title = vString(R.string.drafts_empty_title),
+                            subtitle = vString(R.string.drafts_empty_subtitle)
+                        )
+                    }
+                } else {
+                    val draftRows = drafts.chunked(2)
+                    items(draftRows, key = { row -> row.joinToString("_") { "dft_${it.id}" } }) { row ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            row.forEach { draft ->
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .aspectRatio(0.72f)
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .background(Color(0xFF140D26))
+                                        .clickable {
+                                            viewModel.openDraftInStudio(draft)
+                                            onOpenCreate()
+                                        }
+                                        .testTag("profile_draft_tile_${draft.id}")
+                                ) {
+                                    AsyncImage(
+                                        model = java.io.File(draft.coverFilePath.ifBlank { draft.videoFilePath }),
+                                        contentDescription = draft.caption.ifBlank { vString(R.string.drafts_untitled) },
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .background(Color.Black.copy(alpha = 0.28f))
+                                    )
+                                    Surface(
+                                        shape = RoundedCornerShape(8.dp),
+                                        color = ElectricViolet.copy(alpha = 0.88f),
+                                        modifier = Modifier
+                                            .align(Alignment.TopStart)
+                                            .padding(8.dp)
+                                    ) {
+                                        Text(
+                                            text = vString(R.string.drafts_badge),
+                                            color = Color.White,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = { viewModel.deleteVideoDraft(draft.id) },
+                                        modifier = Modifier
+                                            .align(Alignment.TopEnd)
+                                            .size(48.dp)
+                                            .testTag("delete_draft_btn_${draft.id}")
+                                    ) {
+                                        Surface(
+                                            shape = CircleShape,
+                                            color = Color.Black.copy(alpha = 0.65f),
+                                            modifier = Modifier.size(30.dp)
+                                        ) {
+                                            Box(contentAlignment = Alignment.Center) {
+                                                Icon(
+                                                    imageVector = Icons.Filled.Delete,
+                                                    contentDescription = vString(R.string.delete_video),
+                                                    tint = Color.White,
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                    Column(
+                                        modifier = Modifier
+                                            .align(Alignment.BottomStart)
+                                            .fillMaxWidth()
+                                            .background(Color.Black.copy(alpha = 0.62f))
+                                            .padding(8.dp),
+                                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                                    ) {
+                                        Text(
+                                            text = draft.caption.ifBlank { vString(R.string.drafts_untitled) },
+                                            color = Color.White,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = "${draft.durationSec}s · ${vString(R.string.drafts_edit_publish_btn)}",
+                                            color = NeonCyan,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                            }
+                            if (row.size == 1) Spacer(modifier = Modifier.weight(1f))
+                        }
+                    }
+                }
+            } else if (displayedVideos.isEmpty()) {
                 item {
                     VyoraEmptyState(
                         icon = Icons.Filled.VideoLibrary,
@@ -1105,9 +1224,12 @@ private fun ProfileVideosPlayerOverlay(
         val current = videos.getOrNull(pagerState.currentPage) ?: return@LaunchedEffect
         playerPool.pauseAllExcept(current.id)
         viewModel.recordView(current.id)
-        val next = videos.getOrNull(pagerState.currentPage + 1)
-        if (next != null) {
-            playerPool.preloadNext(next.id, next.videoUrl)
+        val upcomingUrls = listOfNotNull(
+            videos.getOrNull(pagerState.currentPage + 1)?.videoUrl,
+            videos.getOrNull(pagerState.currentPage + 2)?.videoUrl
+        )
+        if (upcomingUrls.isNotEmpty()) {
+            playerPool.prefetchUrls(upcomingUrls)
         }
     }
 

@@ -222,7 +222,8 @@ object VideoAudioMixer {
             preset = preset,
             faces = faces,
             scaleMode = ViewportScaleMode.EXACT_FRAME,
-            beautyIntensity = beautyIntensity
+            beautyIntensity = beautyIntensity,
+            animTimeSec = 0.65f
         )
         return bmp
     }

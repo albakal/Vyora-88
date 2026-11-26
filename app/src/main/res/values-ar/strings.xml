@@ -630,4 +630,66 @@
     <string name="ar_face_locked_badge">تتبع الوجه مفعّل</string>
     <string name="report_video_loading">جاري تحميل الفيديو المُبلغ عنه…</string>
     <string name="report_video_open_external">فتح رابط الفيديو</string>
+
+    <!-- صانع الفيديو من الصور -->
+    <string name="studio_photos_to_video">من الصور</string>
+    <string name="slideshow_editor_title">صناعة فيديو من الصور</string>
+    <string name="slideshow_pick_min_error">يرجى اختيار صورتين على الأقل لإنشاء فيديو.</string>
+    <string name="slideshow_add_more_photos">إضافة صور</string>
+    <string name="slideshow_photos_count">%1$d صور • مدة الفيديو %2$dث</string>
+    <string name="slideshow_transition_label">تأثير الانتقال بين الصور</string>
+    <string name="slideshow_duration_per_photo">مدة عرض كل صورة</string>
+    <string name="slideshow_music_label">الموسيقى المدمجة</string>
+    <string name="slideshow_music_volume">مستوى صوت الموسيقى (%1$d%%)</string>
+    <string name="slideshow_create_video_btn">إنشاء الفيديو والمتابعة</string>
+    <string name="slideshow_rendering_progress">جاري دمج الصور والموسيقى (%1$d%%)…</string>
+    <string name="slideshow_render_failed">تعذر إنشاء الفيديو: %1$s</string>
+    <string name="slideshow_render_success">تم إنشاء الفيديو بنجاح! يمكنك النشر الآن.</string>
+
+    <!-- شارة تتبع الوجه المجاني -->
+    <string name="ar_3d_free_badge">تتبع وجه ثلاثي الأبعاد مجاني</string>
+
+    <!-- مسودات الفيديو (الدرافت) -->
+    <string name="drafts_tab">المسودات</string>
+    <string name="drafts_save_btn">حفظ في الدرافت</string>
+    <string name="drafts_update_btn">تحديث المسودة</string>
+    <string name="drafts_saved_toast">تم الحفظ في الدرافت! يمكنك التعديل أو النشر في أي وقت.</string>
+    <string name="drafts_deleted_toast">تم حذف المسودة</string>
+    <string name="drafts_open_sheet_btn">الدرافت (%1$d)</string>
+    <string name="drafts_empty_title">لا توجد مسودات محفوظة</string>
+    <string name="drafts_empty_subtitle">اضغط على حفظ في الدرافت قبل النشر للاحتفاظ بالفيديو وتعديله لاحقاً.</string>
+    <string name="drafts_badge">درافت</string>
+    <string name="drafts_edit_publish_btn">تعديل ونشر</string>
+    <string name="drafts_untitled">مسودة بدون وصف</string>
+
+    <!-- البث المباشر متعدد المتحدثين (٢ إلى ٤ مشاركين) -->
+    <string name="live_speakers_count_badge">%1$d متحدثين</string>
+    <string name="live_host_badge">المضيف</string>
+    <string name="live_cohost_badge">مشارك</string>
+    <string name="live_request_join_btn">انضمام للبث</string>
+    <string name="live_request_pending_btn">بانتظار القبول</string>
+    <string name="live_request_sent_toast">تم إرسال طلب الانضمام لمضيف البث</string>
+    <string name="live_leave_stage_btn">مغادرة المايك</string>
+    <string name="live_manage_speakers_btn">المشاركون (%1$d/4)</string>
+    <string name="live_speakers_sheet_title">استضافة متعدد المتحدثين (٢–٤)</string>
+    <string name="live_speakers_limit_hint">تنقسم الشاشة تلقائياً بين ٢ إلى ٤ مشاركين في نفس الوقت.</string>
+    <string name="live_speaker_requests_section">طلبات الانضمام (%1$d)</string>
+    <string name="live_active_speakers_section">على الشاشة الآن (%1$d/4)</string>
+    <string name="live_approve_speaker_btn">قبول</string>
+    <string name="live_remove_speaker_btn">إزالة</string>
+    <string name="live_no_speaker_requests">لا توجد طلبات انضمام حالياً.</string>
+    <string name="live_max_speakers_reached">البث مكتمل (الحد الأقصى ٤ متحدثين).</string>
+    <string name="live_promoted_cohost_toast">تم قبولك! أنت الآن مشارك بالصوت والصورة.</string>
+    <string name="live_removed_cohost_toast">تمت إعادتك لوضع المشاهدة.</string>
+
+    <!-- تشخيص App Check والذكاء الاصطناعي -->
+    <string name="appcheck_diag_title">فحص App Check والرد الآلي AI</string>
+    <string name="appcheck_diag_summary">الحزمة: %1$s • الوضع: %2$s • المفتاح: %3$s</string>
+    <string name="appcheck_diag_sha1">بصمة SHA-1 المتوقعة: %1$s</string>
+    <string name="appcheck_debug_token_label">رمز Debug Token من Firebase (اختياري)</string>
+    <string name="appcheck_debug_token_hint">الصق UUID من Firebase Console ← App Check ← Manage debug tokens</string>
+    <string name="appcheck_save_token_btn">حفظ التوكن وتحديث الاتصال</string>
+    <string name="appcheck_clear_token_btn">العودة إلى reCAPTCHA</string>
+    <string name="appcheck_token_saved_toast">تم حفظ Debug Token وتحديث App Check بنجاح</string>
+    <string name="appcheck_token_cleared_toast">تم الرجوع لوضع reCAPTCHA التلقائي</string>
 </resources>

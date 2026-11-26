@@ -44,9 +44,11 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.FaceRetouchingNatural
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FiberManualRecord
+import androidx.compose.material.icons.filled.Group
 import androidx.compose.material.icons.filled.LiveTv
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MicOff
+import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.PersonRemove
 import androidx.compose.material.icons.filled.SportsEsports
 import androidx.compose.material.icons.filled.Visibility
@@ -59,6 +61,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
@@ -87,7 +90,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
@@ -95,6 +97,8 @@ import com.example.data.model.LiveComment
 import com.example.data.model.LiveGift
 import com.example.data.model.LiveGiftCatalog
 import com.example.data.model.LiveGiftItem
+import com.example.data.model.LiveStream
+import com.example.data.repository.LivePeerSignaling
 import com.example.live.WebRtcConnectionState
 import com.example.live.WebRtcLiveManager
 import com.example.media.FaceFilterPreset
@@ -113,8 +117,6 @@ import com.example.ui.theme.PulseMagenta
 import com.example.ui.theme.vString
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import org.webrtc.RendererCommon
-import org.webrtc.SurfaceViewRenderer
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -243,7 +245,14 @@ fun LiveLobbyScreen(
                                 color = PulseMagenta
                             ) {
                                 Text(
-                                    text = vString(R.string.live_viewers, stream.viewerCount.toInt()),
+                                    text = buildString {
+                                        append(vString(R.string.live_viewers, stream.viewerCount.toInt()))
+                                        val spkCount = stream.activeSpeakerIds().size
+                                        if (spkCount > 1) {
+                                            append(" • ")
+                                            append(vString(R.string.live_speakers_count_badge, spkCount))
+                                        }
+                                    },
                                     style = MaterialTheme.typography.labelSmall,
                                     color = Color.White,
                                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
@@ -338,8 +347,19 @@ fun LiveRoomScreen(
     var showGameBar by remember { mutableStateOf(false) }
     var activeGame by remember { mutableStateOf(InteractiveGameType.NONE) }
     var showGiftSheet by remember { mutableStateOf(false) }
+    var showSpeakersSheet by remember { mutableStateOf(false) }
     var sendingGiftId by remember { mutableStateOf<String?>(null) }
     var kickCandidateComment by remember { mutableStateOf<LiveComment?>(null) }
+
+    val activeStream = stream
+    val myUid = viewModel.currentUserId
+    val isCoHost = !isHost && activeStream != null && myUid in activeStream.coHostIds
+    val isSpeaker = isHost || isCoHost
+    val hasRequestedJoin = !isSpeaker && activeStream != null && myUid in activeStream.speakerRequestIds
+    val activeSpeakerIds = remember(activeStream, isHost, myUid) {
+        activeStream?.activeSpeakerIds(LiveStream.MAX_LIVE_SPEAKERS)
+            ?: if (isHost) listOf(myUid) else emptyList()
+    }
 
     var bannerGift by remember(streamId) { mutableStateOf<LiveGift?>(null) }
     var lastShownGiftId by remember(streamId) { mutableStateOf<String?>(null) }
@@ -372,21 +392,23 @@ fun LiveRoomScreen(
         }
     }
 
-    var hasHostPermissions by remember {
+    var hasSpeakerPermissions by remember {
         mutableStateOf(
-            !isHost || (
-                ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED &&
-                    ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
-                )
+            ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED &&
+                ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
         )
     }
-    val hostPermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { res ->
-        hasHostPermissions = res[Manifest.permission.CAMERA] == true && res[Manifest.permission.RECORD_AUDIO] == true
+    val speakerPermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { res ->
+        val granted = res[Manifest.permission.CAMERA] == true && res[Manifest.permission.RECORD_AUDIO] == true
+        hasSpeakerPermissions = granted
+        if (!granted) {
+            viewModel.showToast(context.getString(R.string.permission_camera_audio))
+        }
     }
 
-    LaunchedEffect(isHost) {
-        if (isHost && !hasHostPermissions) {
-            hostPermLauncher.launch(arrayOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO))
+    LaunchedEffect(isSpeaker) {
+        if (isSpeaker && !hasSpeakerPermissions) {
+            speakerPermLauncher.launch(arrayOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO))
         }
     }
 
@@ -399,34 +421,48 @@ fun LiveRoomScreen(
         }
     }
 
-    // Cardless free WebRTC Peer-to-Peer manager using Firestore signaling & Google public STUN servers
+    // Free multi-host WebRTC P2P manager supporting 1 host + up to 3 co-hosts (4 split-screen speakers)
     val webRtcManager = remember(streamId, isHost) {
         WebRtcLiveManager(
             context = context,
-            isHost = isHost,
-            onLocalOfferReady = { viewerId, sdp ->
-                scope.launch { viewModel.publishLiveHostOffer(streamId, viewerId, sdp) }
+            isPrimaryHost = isHost,
+            onLocalOfferReady = { peerDocId, sdp ->
+                scope.launch { viewModel.publishLiveHostOffer(streamId, peerDocId, sdp) }
             },
-            onLocalAnswerReady = { viewerId, sdp ->
-                scope.launch { viewModel.publishLiveViewerAnswer(streamId, viewerId, sdp) }
+            onLocalAnswerReady = { peerDocId, sdp ->
+                scope.launch { viewModel.publishLiveViewerAnswer(streamId, peerDocId, sdp) }
             },
-            onLocalIceCandidate = { viewerId, candidate ->
-                scope.launch { viewModel.appendLiveIceCandidate(streamId, viewerId, isHost, candidate) }
+            onLocalIceCandidate = { peerDocId, fromBroadcaster, candidate ->
+                scope.launch { viewModel.appendLiveIceCandidate(streamId, peerDocId, fromBroadcaster, candidate) }
             }
         )
     }
 
     val connState by webRtcManager.connectionState.collectAsStateWithLifecycle()
-    val hasRemoteVideo by webRtcManager.hasRemoteVideo.collectAsStateWithLifecycle()
+    val remoteVideoSpeakerIds by webRtcManager.remoteVideoSpeakerIds.collectAsStateWithLifecycle()
     val activeFilter by webRtcManager.filterPreset.collectAsStateWithLifecycle()
     val beautyIntensity by webRtcManager.beautyIntensityState.collectAsStateWithLifecycle()
     val detectedFaces by webRtcManager.detectedFaces.collectAsStateWithLifecycle()
     val isRecordingReplay by webRtcManager.isRecordingReplay.collectAsStateWithLifecycle()
     val hasExited = remember(streamId) { AtomicBoolean(false) }
 
-    LaunchedEffect(activeGame, isHost) {
-        if (isHost) {
+    var prevCoHostState by remember(streamId) { mutableStateOf(false) }
+    LaunchedEffect(isCoHost) {
+        if (!isHost && isCoHost != prevCoHostState) {
+            prevCoHostState = isCoHost
+            if (isCoHost) {
+                viewModel.showToast(context.getString(R.string.live_promoted_cohost_toast))
+            } else {
+                viewModel.showToast(context.getString(R.string.live_removed_cohost_toast))
+            }
+        }
+    }
+
+    LaunchedEffect(activeGame, isSpeaker) {
+        if (isSpeaker) {
             webRtcManager.setFaceTrackingEnabled(activeGame == InteractiveGameType.STAR_CATCHER)
+        } else {
+            webRtcManager.setFaceTrackingEnabled(false)
         }
     }
 
@@ -441,8 +477,14 @@ fun LiveRoomScreen(
                     recordedFilePath = finalized?.absolutePath
                 )
             } else {
+                if (isCoHost) {
+                    viewModel.removeLiveCoHost(streamId, myUid)
+                }
+                if (hasRequestedJoin) {
+                    viewModel.cancelLiveSpeakerRequest(streamId)
+                }
                 viewModel.joinOrLeaveLiveViewer(streamId, -1L)
-                viewModel.removeLivePeerSlot(streamId, viewModel.currentUserId)
+                viewModel.removeAllInboundLivePeersForMe(streamId)
             }
             navigateAction()
         }
@@ -451,7 +493,7 @@ fun LiveRoomScreen(
     val handleExit: () -> Unit = { exitLiveRoom(onExit) }
 
     LaunchedEffect(stream?.kickedUserIds, isHost) {
-        if (!isHost && stream != null && viewModel.currentUserId in stream!!.kickedUserIds) {
+        if (!isHost && stream != null && myUid in stream!!.kickedUserIds) {
             viewModel.showToast(context.getString(R.string.live_you_were_kicked))
             exitLiveRoom(onExit)
         }
@@ -459,49 +501,90 @@ fun LiveRoomScreen(
 
     BackHandler(onBack = handleExit)
 
-    DisposableEffect(streamId, isHost, hasHostPermissions) {
-        if (isHost && hasHostPermissions) {
-            webRtcManager.startLocalMedia(recordingOutputFile = replayFile)
+    // Viewer presence counter (once per join for non-primary-hosts)
+    DisposableEffect(streamId, isHost) {
+        if (!isHost) {
+            viewModel.joinOrLeaveLiveViewer(streamId, 1L)
         }
         onDispose {
             if (!isHost) {
-                viewModel.removeLivePeerSlot(streamId, viewModel.currentUserId)
+                if (isCoHost) {
+                    viewModel.removeLiveCoHost(streamId, myUid)
+                }
+                viewModel.removeAllInboundLivePeersForMe(streamId)
+                viewModel.removeAllOutboundLivePeersForMe(streamId)
             }
             webRtcManager.release()
         }
     }
 
-    // Register viewer presence + WebRTC signaling subscription
-    LaunchedEffect(streamId, isHost) {
-        if (isHost) {
-            viewModel.observeLivePeers(streamId).collect { peers ->
-                peers.forEach { peer ->
-                    if (peer.viewerId.isNotBlank()) {
+    // Start/stop local camera & mic dynamically when host or promoted co-host
+    LaunchedEffect(streamId, isSpeaker, hasSpeakerPermissions) {
+        if (isSpeaker && hasSpeakerPermissions) {
+            webRtcManager.startLocalMedia(recordingOutputFile = if (isHost) replayFile else null)
+        } else if (!isHost && !isCoHost) {
+            webRtcManager.stopLocalMediaForDemotion()
+            viewModel.removeAllOutboundLivePeersForMe(streamId)
+        }
+    }
+
+    // Ensure inbound receiver signaling slots exist for every active remote speaker (host + co-hosts)
+    LaunchedEffect(streamId, activeSpeakerIds, myUid) {
+        val remoteSpeakers = activeSpeakerIds.filter { it != myUid && it.isNotBlank() }
+        remoteSpeakers.forEach { spkId ->
+            viewModel.ensureLiveSpeakerReceiverSlot(streamId, spkId)
+        }
+    }
+
+    // Outbound broadcaster signaling (Host & Co-Hosts publish WebRTC offers to receivers)
+    LaunchedEffect(streamId, isSpeaker, hasSpeakerPermissions, myUid) {
+        if (isSpeaker && hasSpeakerPermissions) {
+            viewModel.observeOutboundLivePeers(streamId, myUid).collect { outboundPeers ->
+                outboundPeers.forEach { peer ->
+                    val peerDocId = peer.id.ifBlank { LivePeerSignaling.peerDocId(myUid, peer.viewerId) }
+                    if (peer.viewerId.isNotBlank() && peer.viewerId != myUid) {
                         if (peer.status == "waiting" && peer.offerSdp.isBlank()) {
-                            webRtcManager.createOfferForViewer(peer.viewerId)
+                            webRtcManager.createOfferForReceiver(peerDocId)
                         }
                         if (peer.answerSdp.isNotBlank()) {
-                            webRtcManager.applyViewerAnswer(peer.viewerId, peer.answerSdp)
+                            webRtcManager.applyReceiverAnswer(peerDocId, peer.answerSdp)
                         }
                         val viewerIce = peer.parsedViewerCandidates()
                         if (viewerIce.isNotEmpty()) {
-                            webRtcManager.applyRemoteIceCandidates(peer.viewerId, viewerIce)
+                            webRtcManager.applyRemoteIceCandidates(peerDocId, viewerIce)
                         }
                     }
                 }
             }
-        } else {
-            viewModel.joinOrLeaveLiveViewer(streamId, 1L)
-            viewModel.ensureLiveViewerSlot(streamId)
-            viewModel.observeMyLivePeer(streamId).collect { peer ->
-                if (peer != null) {
-                    if (peer.offerSdp.isNotBlank() && peer.answerSdp.isBlank()) {
-                        webRtcManager.applyHostOfferAndCreateAnswer(viewModel.currentUserId, peer.offerSdp)
+        }
+    }
+
+    // Inbound receiver signaling (All viewers & co-hosts receive video/audio from all remote speakers)
+    LaunchedEffect(streamId, myUid, stream?.hostId) {
+        val defaultHost = stream?.hostId.orEmpty()
+        viewModel.observeInboundLivePeers(streamId, myUid).collect { inboundPeers ->
+            val currentSpeakers = stream?.activeSpeakerIds(LiveStream.MAX_LIVE_SPEAKERS).orEmpty()
+            inboundPeers.forEach { peer ->
+                val spkId = peer.resolvedBroadcasterId(defaultHost)
+                val peerDocId = peer.id.ifBlank { LivePeerSignaling.peerDocId(spkId, myUid) }
+                if (spkId.isNotBlank() && spkId != myUid) {
+                    if (currentSpeakers.isNotEmpty() && spkId !in currentSpeakers) {
+                        webRtcManager.removePeer(peerDocId)
+                        viewModel.removeLivePeerSlot(streamId, peerDocId)
+                    } else {
+                        if (peer.offerSdp.isNotBlank() && peer.answerSdp.isBlank()) {
+                            webRtcManager.applySpeakerOfferAndCreateAnswer(peerDocId, spkId, peer.offerSdp)
+                        }
+                        val hostIce = peer.parsedHostCandidates()
+                        if (hostIce.isNotEmpty()) {
+                            webRtcManager.applyRemoteIceCandidates(peerDocId, hostIce)
+                        }
                     }
-                    val hostIce = peer.parsedHostCandidates()
-                    if (hostIce.isNotEmpty()) {
-                        webRtcManager.applyRemoteIceCandidates(viewModel.currentUserId, hostIce)
-                    }
+                }
+            }
+            if (currentSpeakers.isNotEmpty()) {
+                remoteVideoSpeakerIds.filter { it !in currentSpeakers }.forEach { departedId ->
+                    webRtcManager.removeSpeakerInboundConnections(departedId)
                 }
             }
         }
@@ -517,77 +600,22 @@ fun LiveRoomScreen(
             .navigationBarsPadding()
             .imePadding()
     ) {
-        if (isHost) {
-            if (hasHostPermissions) {
-                AndroidView(
-                    factory = { ctx ->
-                        SurfaceViewRenderer(ctx).apply {
-                            setScalingType(RendererCommon.ScalingType.SCALE_ASPECT_FILL)
-                            webRtcManager.attachLocalRenderer(this)
-                        }
-                    },
-                    onRelease = { renderer ->
-                        webRtcManager.detachLocalRenderer(renderer)
-                    },
-                    modifier = Modifier.fillMaxSize()
-                )
-            } else {
-                Column(
-                    modifier = Modifier
-                        .align(Alignment.Center)
-                        .padding(24.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Text(
-                        text = vString(R.string.permission_camera_audio),
-                        color = Color.White,
-                        style = MaterialTheme.typography.bodyLarge
-                    )
-                    Button(
-                        onClick = {
-                            hostPermLauncher.launch(arrayOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO))
-                        }
-                    ) {
-                        Text(vString(R.string.grant_permissions))
-                    }
-                }
-            }
-        } else {
-            AndroidView(
-                factory = { ctx ->
-                    SurfaceViewRenderer(ctx).apply {
-                        setScalingType(RendererCommon.ScalingType.SCALE_ASPECT_FILL)
-                        webRtcManager.attachRemoteRenderer(this)
-                    }
-                },
-                onRelease = { renderer ->
-                    webRtcManager.detachRemoteRenderer(renderer)
-                },
-                modifier = Modifier.fillMaxSize()
-            )
-
-            if (!hasRemoteVideo) {
-                Column(
-                    modifier = Modifier
-                        .align(Alignment.Center)
-                        .padding(24.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    CircularProgressIndicator(color = NeonCyan)
-                    Text(
-                        text = if (connState == WebRtcConnectionState.CONNECTED) {
-                            vString(R.string.live_waiting_host)
-                        } else {
-                            vString(R.string.live_connecting)
-                        },
-                        color = Color.White,
-                        style = MaterialTheme.typography.bodyLarge
-                    )
-                }
-            }
-        }
+        LiveMultiSpeakerGrid(
+            stream = activeStream,
+            fallbackHostId = activeStream?.hostId.orEmpty(),
+            currentUserId = myUid,
+            isPrimaryHost = isHost,
+            isLocalSpeakerActive = isSpeaker,
+            hasLocalPermissions = hasSpeakerPermissions,
+            remoteVideoSpeakerIds = remoteVideoSpeakerIds,
+            verifiedUserIds = verifiedUserIds,
+            webRtcManager = webRtcManager,
+            onRemoveCoHost = { coHostId -> viewModel.removeLiveCoHost(streamId, coHostId) },
+            onRequestPermissions = {
+                speakerPermLauncher.launch(arrayOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO))
+            },
+            modifier = Modifier.fillMaxSize()
+        )
 
         // Interactive AR / Mini-Games Layer over LIVE Video
         if (activeGame != InteractiveGameType.NONE) {
@@ -687,6 +715,75 @@ fun LiveRoomScreen(
                             ) {
                                 Icon(Icons.Filled.FiberManualRecord, contentDescription = null, tint = Color.White, modifier = Modifier.size(10.dp))
                                 Text(vString(R.string.live_rec_badge), style = MaterialTheme.typography.labelSmall, color = Color.White, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                    if (isHost) {
+                        val reqCount = activeStream?.speakerRequestIds?.count { it !in activeSpeakerIds } ?: 0
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = if (reqCount > 0) PulseMagenta else ElectricViolet.copy(alpha = 0.85f),
+                            modifier = Modifier
+                                .clickable { showSpeakersSheet = true }
+                                .testTag("live_manage_speakers_btn")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(Icons.Filled.Group, contentDescription = null, tint = Color.White, modifier = Modifier.size(15.dp))
+                                Text(
+                                    text = if (reqCount > 0) {
+                                        "${vString(R.string.live_manage_speakers_btn, activeSpeakerIds.size)} • +$reqCount"
+                                    } else {
+                                        vString(R.string.live_manage_speakers_btn, activeSpeakerIds.size)
+                                    },
+                                    color = Color.White,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                    } else if (isCoHost) {
+                        OutlinedButton(
+                            onClick = { viewModel.removeLiveCoHost(streamId, myUid) },
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                            modifier = Modifier
+                                .height(34.dp)
+                                .testTag("live_leave_stage_btn")
+                        ) {
+                            Text(vString(R.string.live_leave_stage_btn), color = NeonCyan, style = MaterialTheme.typography.labelSmall)
+                        }
+                    } else if (activeStream != null) {
+                        val stageHasRoom = activeSpeakerIds.size < LiveStream.MAX_LIVE_SPEAKERS
+                        if (hasRequestedJoin) {
+                            OutlinedButton(
+                                onClick = { viewModel.cancelLiveSpeakerRequest(streamId) },
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                modifier = Modifier
+                                    .height(34.dp)
+                                    .testTag("live_cancel_join_req_btn")
+                            ) {
+                                Text(vString(R.string.live_request_pending_btn), color = NeonCyan, style = MaterialTheme.typography.labelSmall)
+                            }
+                        } else if (stageHasRoom) {
+                            Button(
+                                onClick = {
+                                    if (!hasSpeakerPermissions) {
+                                        speakerPermLauncher.launch(arrayOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO))
+                                    }
+                                    viewModel.requestJoinLiveAsSpeaker(streamId)
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = ElectricViolet),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                modifier = Modifier
+                                    .height(34.dp)
+                                    .testTag("live_request_join_btn")
+                            ) {
+                                Icon(Icons.Filled.PersonAdd, contentDescription = null, tint = Color.White, modifier = Modifier.size(14.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(vString(R.string.live_request_join_btn), color = Color.White, style = MaterialTheme.typography.labelSmall)
                             }
                         }
                     }
@@ -842,7 +939,7 @@ fun LiveRoomScreen(
                 )
             }
 
-            AnimatedVisibility(visible = isHost && showFilters) {
+            AnimatedVisibility(visible = isSpeaker && showFilters) {
                 Surface(
                     shape = RoundedCornerShape(16.dp),
                     color = Color.Black.copy(alpha = 0.65f),
@@ -899,7 +996,7 @@ fun LiveRoomScreen(
                         tint = if (activeGame != InteractiveGameType.NONE || showGameBar) NeonCyan else Color.White
                     )
                 }
-                if (isHost) {
+                if (isSpeaker) {
                     IconButton(
                         onClick = {
                             showFilters = !showFilters
@@ -928,7 +1025,8 @@ fun LiveRoomScreen(
                     }) {
                         Icon(Icons.Filled.Cameraswitch, contentDescription = "Switch Camera", tint = Color.White)
                     }
-                } else {
+                }
+                if (!isHost) {
                     IconButton(
                         onClick = { showGiftSheet = true },
                         modifier = Modifier
@@ -952,6 +1050,23 @@ fun LiveRoomScreen(
                 }
             }
         }
+    }
+
+    if (showSpeakersSheet && isHost && activeStream != null) {
+        LiveSpeakersManagementSheet(
+            stream = activeStream,
+            verifiedUserIds = verifiedUserIds,
+            onApproveSpeaker = { uid, username ->
+                viewModel.approveLiveCoHost(streamId, uid, username)
+            },
+            onDeclineSpeaker = { uid ->
+                viewModel.declineLiveSpeakerRequest(streamId, uid)
+            },
+            onRemoveCoHost = { uid ->
+                viewModel.removeLiveCoHost(streamId, uid)
+            },
+            onDismiss = { showSpeakersSheet = false }
+        )
     }
 
     kickCandidateComment?.let { target ->

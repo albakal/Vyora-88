@@ -215,9 +215,42 @@ data class LiveStream(
     val giftsCount: Long = 0L,
     val giftsPointsTotal: Long = 0L,
     val kickedUserIds: List<String> = emptyList(),
+    val coHostIds: List<String> = emptyList(),
+    val coHostNames: Map<String, String> = emptyMap(),
+    val coHostAvatars: Map<String, String> = emptyMap(),
+    val speakerRequestIds: List<String> = emptyList(),
+    val speakerRequestNames: Map<String, String> = emptyMap(),
     @ServerTimestamp val startedAt: Timestamp? = null,
     val endedAt: Timestamp? = null
-)
+) {
+    fun activeSpeakerIds(maxSpeakers: Int = MAX_LIVE_SPEAKERS): List<String> {
+        val result = ArrayList<String>(maxSpeakers)
+        if (hostId.isNotBlank()) result.add(hostId)
+        coHostIds.forEach { uid ->
+            if (uid.isNotBlank() && uid !in result && result.size < maxSpeakers) {
+                result.add(uid)
+            }
+        }
+        return result
+    }
+
+    fun isSpeaker(uid: String): Boolean = uid.isNotBlank() && (uid == hostId || uid in coHostIds)
+
+    fun speakerUsername(uid: String): String = when {
+        uid == hostId -> hostUsername.ifBlank { "Host" }
+        else -> coHostNames[uid]?.takeIf { it.isNotBlank() } ?: "Guest"
+    }
+
+    fun speakerAvatar(uid: String): String = when {
+        uid == hostId -> hostAvatarUrl
+        else -> coHostAvatars[uid].orEmpty()
+    }
+
+    companion object {
+        const val MAX_LIVE_SPEAKERS = 4
+        const val MAX_CO_HOSTS = 3
+    }
+}
 
 @IgnoreExtraProperties
 data class LiveComment(

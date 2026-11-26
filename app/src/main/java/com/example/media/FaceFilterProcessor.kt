@@ -19,6 +19,7 @@ import androidx.camera.core.ExperimentalGetImage
 import androidx.camera.core.ImageProxy
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.face.Face
+import com.google.mlkit.vision.face.FaceContour
 import com.google.mlkit.vision.face.FaceDetection
 import com.google.mlkit.vision.face.FaceDetector
 import com.google.mlkit.vision.face.FaceDetectorOptions
@@ -30,6 +31,7 @@ import java.nio.ByteBuffer
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.atan2
+import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
@@ -68,7 +70,10 @@ enum class FaceFilterPreset(
     CLOWN_NOSE("clown_nose", FaceFilterCategory.FUNNY, "مهرج", "Clown", "🤡"),
     HEART_EYES("heart_eyes", FaceFilterCategory.FUNNY, "عيون قلوب", "Hearts", "😍"),
     CAT_WHISKERS("cat_whiskers", FaceFilterCategory.FUNNY, "قطة مرحة", "Kitty", "🐱"),
-    NEON_VISOR("neon_visor", FaceFilterCategory.FUNNY, "نظارة نيون", "Cyber", "🕶️");
+    NEON_VISOR("neon_visor", FaceFilterCategory.FUNNY, "نظارة نيون", "Cyber", "🕶️"),
+    CYBER_MESH("cyber_mesh", FaceFilterCategory.FUNNY, "شبكة ثلاثية", "3D Mesh", "💠"),
+    BUTTERFLY_AURA("butterfly_aura", FaceFilterCategory.FUNNY, "فراشات متحركة", "Butterflies", "🦋"),
+    FIRE_DRAGON("fire_dragon", FaceFilterCategory.FUNNY, "هالة النار", "Fire Aura", "🔥");
 
     fun localizedLabel(isArabic: Boolean): String = if (isArabic) labelAr else labelEn
 }
@@ -92,7 +97,18 @@ data class NormalizedFaceLandmarks(
     val rightCheekX: Float = (centerX + width * 0.24f).coerceIn(0f, 1f),
     val rightCheekY: Float = ((noseY + mouthY) * 0.5f).coerceIn(0f, 1f),
     val trackingId: Int? = null,
-    val sourceAspectRatio: Float = 0.75f
+    val sourceAspectRatio: Float = 0.75f,
+    val yawDegrees: Float = 0f,
+    val pitchDegrees: Float = 0f,
+    val smileProb: Float = 0f,
+    val leftEyeOpenProb: Float = 1f,
+    val rightEyeOpenProb: Float = 1f,
+    val mouthOpenRatio: Float = 0f,
+    val faceOvalContour: List<Pair<Float, Float>> = emptyList(),
+    val leftBrowContour: List<Pair<Float, Float>> = emptyList(),
+    val rightBrowContour: List<Pair<Float, Float>> = emptyList(),
+    val noseBridgeContour: List<Pair<Float, Float>> = emptyList(),
+    val lipsContour: List<Pair<Float, Float>> = emptyList()
 )
 
 data class MappedFacePixels(
@@ -113,7 +129,24 @@ data class MappedFacePixels(
     val rightCheekX: Float,
     val rightCheekY: Float,
     val eyeDist: Float,
-    val rollDegrees: Float
+    val rollDegrees: Float,
+    val yawDegrees: Float = 0f,
+    val pitchDegrees: Float = 0f,
+    val smileProb: Float = 0f,
+    val leftEyeOpenProb: Float = 1f,
+    val rightEyeOpenProb: Float = 1f,
+    val mouthOpenRatio: Float = 0f,
+    val faceOvalContour: List<Pair<Float, Float>> = emptyList(),
+    val leftBrowContour: List<Pair<Float, Float>> = emptyList(),
+    val rightBrowContour: List<Pair<Float, Float>> = emptyList(),
+    val noseBridgeContour: List<Pair<Float, Float>> = emptyList(),
+    val lipsContour: List<Pair<Float, Float>> = emptyList()
+)
+
+data class FacePerspectiveTransform(
+    val yawScaleX: Float,
+    val yawShiftX: Float,
+    val pitchShiftY: Float
 )
 
 object FaceFilterProcessor {
@@ -137,14 +170,29 @@ object FaceFilterProcessor {
         synchronized(detectorLock) {
             cachedDetector?.let { return it }
             val opts = FaceDetectorOptions.Builder()
-                .setPerformanceMode(FaceDetectorOptions.PERFORMANCE_MODE_ACCURATE)
+                .setPerformanceMode(FaceDetectorOptions.PERFORMANCE_MODE_FAST)
                 .setLandmarkMode(FaceDetectorOptions.LANDMARK_MODE_ALL)
-                .setClassificationMode(FaceDetectorOptions.CLASSIFICATION_MODE_NONE)
-                .setMinFaceSize(0.12f)
+                .setContourMode(FaceDetectorOptions.CONTOUR_MODE_ALL)
+                .setClassificationMode(FaceDetectorOptions.CLASSIFICATION_MODE_ALL)
+                .setMinFaceSize(0.14f)
                 .enableTracking()
                 .build()
             return FaceDetection.getClient(opts).also { cachedDetector = it }
         }
+    }
+
+    fun computePerspectiveTransform(
+        yawDegrees: Float,
+        pitchDegrees: Float,
+        eyeDist: Float
+    ): FacePerspectiveTransform {
+        val yawRad = yawDegrees.coerceIn(-50f, 50f) * (PI / 180.0)
+        val pitchRad = pitchDegrees.coerceIn(-40f, 40f) * (PI / 180.0)
+        return FacePerspectiveTransform(
+            yawScaleX = cos(yawRad).toFloat().coerceIn(0.45f, 1.0f),
+            yawShiftX = (sin(yawRad) * eyeDist * 0.24f).toFloat(),
+            pitchShiftY = (-sin(pitchRad) * eyeDist * 0.22f).toFloat()
+        )
     }
 
     fun resetSmoothing() {
@@ -223,6 +271,40 @@ object FaceFilterProcessor {
                 if (mirrorX) face.headEulerAngleZ else -face.headEulerAngleZ
             }
 
+            // Extract 133-point ML Kit contours & expressions (0-key, completely offline!)
+            fun mapContour(contourType: Int): List<Pair<Float, Float>> {
+                val pts = face.getContour(contourType)?.points ?: return emptyList()
+                return pts.map { pt -> normX(pt.x) to normY(pt.y) }
+            }
+
+            val faceOval = mapContour(FaceContour.FACE)
+            val leftBrow = mapContour(FaceContour.LEFT_EYEBROW_TOP)
+            val rightBrow = mapContour(FaceContour.RIGHT_EYEBROW_TOP)
+            val noseBridge = mapContour(FaceContour.NOSE_BRIDGE)
+            val upperLip = mapContour(FaceContour.UPPER_LIP_TOP)
+            val lowerLip = mapContour(FaceContour.LOWER_LIP_BOTTOM)
+            val lipsLoop = if (upperLip.isNotEmpty() && lowerLip.isNotEmpty()) {
+                upperLip + lowerLip.reversed()
+            } else {
+                emptyList()
+            }
+
+            val upperInnerLip = face.getContour(FaceContour.UPPER_LIP_BOTTOM)?.points
+            val lowerInnerLip = face.getContour(FaceContour.LOWER_LIP_TOP)?.points
+            val mouthGapRatio = if (!upperInnerLip.isNullOrEmpty() && !lowerInnerLip.isNullOrEmpty()) {
+                val topY = upperInnerLip[upperInnerLip.size / 2].y
+                val botY = lowerInnerLip[lowerInnerLip.size / 2].y
+                (abs(botY - topY) / max(1f, b.height().toFloat())).coerceIn(0f, 0.45f)
+            } else {
+                0f
+            }
+
+            val yawDeg = (if (mirrorX) -face.headEulerAngleY else face.headEulerAngleY).coerceIn(-55f, 55f)
+            val pitchDeg = face.headEulerAngleX.coerceIn(-45f, 45f)
+            val smile = (face.smilingProbability ?: 0f).coerceIn(0f, 1f)
+            val lOpen = (face.leftEyeOpenProbability ?: 1f).coerceIn(0f, 1f)
+            val rOpen = (face.rightEyeOpenProbability ?: 1f).coerceIn(0f, 1f)
+
             NormalizedFaceLandmarks(
                 centerX = cx,
                 centerY = cy,
@@ -242,7 +324,18 @@ object FaceFilterProcessor {
                 rightCheekX = rightCheekX,
                 rightCheekY = rightCheekY,
                 trackingId = face.trackingId ?: (10_000 + index),
-                sourceAspectRatio = srcAspect
+                sourceAspectRatio = srcAspect,
+                yawDegrees = yawDeg,
+                pitchDegrees = pitchDeg,
+                smileProb = smile,
+                leftEyeOpenProb = if (mirrorX) rOpen else lOpen,
+                rightEyeOpenProb = if (mirrorX) lOpen else rOpen,
+                mouthOpenRatio = mouthGapRatio,
+                faceOvalContour = faceOval,
+                leftBrowContour = if (mirrorX) rightBrow else leftBrow,
+                rightBrowContour = if (mirrorX) leftBrow else rightBrow,
+                noseBridgeContour = noseBridge,
+                lipsContour = lipsLoop
             )
         }
 
@@ -278,6 +371,17 @@ object FaceFilterProcessor {
                         else -> 0.72f
                     }
                     fun lerp(a: Float, b: Float): Float = a + (b - a) * alpha
+                    fun smoothContour(
+                        prevPts: List<Pair<Float, Float>>,
+                        currPts: List<Pair<Float, Float>>
+                    ): List<Pair<Float, Float>> {
+                        if (currPts.isEmpty()) return emptyList()
+                        if (prevPts.size != currPts.size) return currPts
+                        return currPts.indices.map { i ->
+                            lerp(prevPts[i].first, currPts[i].first) to lerp(prevPts[i].second, currPts[i].second)
+                        }
+                    }
+
                     NormalizedFaceLandmarks(
                         centerX = lerp(prev.centerX, curr.centerX),
                         centerY = lerp(prev.centerY, curr.centerY),
@@ -297,7 +401,18 @@ object FaceFilterProcessor {
                         rightCheekX = lerp(prev.rightCheekX, curr.rightCheekX),
                         rightCheekY = lerp(prev.rightCheekY, curr.rightCheekY),
                         trackingId = curr.trackingId,
-                        sourceAspectRatio = curr.sourceAspectRatio
+                        sourceAspectRatio = curr.sourceAspectRatio,
+                        yawDegrees = lerp(prev.yawDegrees, curr.yawDegrees),
+                        pitchDegrees = lerp(prev.pitchDegrees, curr.pitchDegrees),
+                        smileProb = lerp(prev.smileProb, curr.smileProb),
+                        leftEyeOpenProb = lerp(prev.leftEyeOpenProb, curr.leftEyeOpenProb),
+                        rightEyeOpenProb = lerp(prev.rightEyeOpenProb, curr.rightEyeOpenProb),
+                        mouthOpenRatio = lerp(prev.mouthOpenRatio, curr.mouthOpenRatio),
+                        faceOvalContour = smoothContour(prev.faceOvalContour, curr.faceOvalContour),
+                        leftBrowContour = smoothContour(prev.leftBrowContour, curr.leftBrowContour),
+                        rightBrowContour = smoothContour(prev.rightBrowContour, curr.rightBrowContour),
+                        noseBridgeContour = smoothContour(prev.noseBridgeContour, curr.noseBridgeContour),
+                        lipsContour = smoothContour(prev.lipsContour, curr.lipsContour)
                     )
                 }
                 trackState[key] = SmoothedTrackEntry(next, nowMs)
@@ -377,6 +492,11 @@ object FaceFilterProcessor {
             face.rollDegrees
         }
 
+        fun mapContourPixels(pts: List<Pair<Float, Float>>): List<Pair<Float, Float>> {
+            if (pts.isEmpty()) return emptyList()
+            return pts.map { (nx, ny) -> mx(nx) to my(ny) }
+        }
+
         return MappedFacePixels(
             centerX = mx(face.centerX),
             centerY = my(face.centerY),
@@ -395,7 +515,18 @@ object FaceFilterProcessor {
             rightCheekX = mx(face.rightCheekX),
             rightCheekY = my(face.rightCheekY),
             eyeDist = eyeDist,
-            rollDegrees = pixelRoll.coerceIn(-60f, 60f)
+            rollDegrees = pixelRoll.coerceIn(-60f, 60f),
+            yawDegrees = face.yawDegrees,
+            pitchDegrees = face.pitchDegrees,
+            smileProb = face.smileProb,
+            leftEyeOpenProb = face.leftEyeOpenProb,
+            rightEyeOpenProb = face.rightEyeOpenProb,
+            mouthOpenRatio = face.mouthOpenRatio,
+            faceOvalContour = mapContourPixels(face.faceOvalContour),
+            leftBrowContour = mapContourPixels(face.leftBrowContour),
+            rightBrowContour = mapContourPixels(face.rightBrowContour),
+            noseBridgeContour = mapContourPixels(face.noseBridgeContour),
+            lipsContour = mapContourPixels(face.lipsContour)
         )
     }
 
@@ -477,7 +608,8 @@ object FaceFilterProcessor {
         preset: FaceFilterPreset,
         faces: List<NormalizedFaceLandmarks>,
         scaleMode: ViewportScaleMode = ViewportScaleMode.FILL_CENTER,
-        beautyIntensity: Float = 0.72f
+        beautyIntensity: Float = 0.72f,
+        animTimeSec: Float = 0f
     ) {
         if (preset == FaceFilterPreset.NONE || width <= 0f || height <= 0f) return
         val intensity = beautyIntensity.coerceIn(0f, 1f)
@@ -494,7 +626,7 @@ object FaceFilterProcessor {
                 }
                 rawTargets.forEach { face ->
                     val mapped = mapSourceFaceToViewport(face, width, height, scaleMode)
-                    drawCalibratedAccessory(canvas, preset, mapped)
+                    drawCalibratedAccessory(canvas, preset, mapped, animTimeSec)
                 }
             }
         }
@@ -741,7 +873,8 @@ object FaceFilterProcessor {
     private fun drawCalibratedAccessory(
         canvas: Canvas,
         preset: FaceFilterPreset,
-        face: MappedFacePixels
+        face: MappedFacePixels,
+        animTimeSec: Float = 0f
     ) {
         val lx = face.leftEyeX
         val ly = face.leftEyeY
@@ -752,6 +885,7 @@ object FaceFilterProcessor {
         val eyeDist = face.eyeDist
         val faceW = max(face.width, eyeDist * 2.1f)
         val faceH = max(face.height, faceW * 1.15f)
+        val persp = computePerspectiveTransform(face.yawDegrees, face.pitchDegrees, eyeDist)
 
         // Transform nose & cheeks into the eye-aligned rotated coordinate frame so head tilts stay locked!
         val angleRad = -face.rollDegrees * (PI / 180.0)
@@ -764,21 +898,29 @@ object FaceFilterProcessor {
         }
 
         val (localNoseX, localNoseY) = toEyeLocal(face.noseX, face.noseY)
+        val (localMouthX, localMouthY) = toEyeLocal(face.mouthX, face.mouthY)
         val (localLeftCheekX, localLeftCheekY) = toEyeLocal(face.leftCheekX, face.leftCheekY)
         val (localRightCheekX, localRightCheekY) = toEyeLocal(face.rightCheekX, face.rightCheekY)
+
+        // Real-time 133-point contour overlay presets render directly in viewport space before eye-local rotation
+        if (preset == FaceFilterPreset.CYBER_MESH) {
+            drawCyberMeshOverlay(canvas, face, animTimeSec)
+            return
+        }
 
         canvas.save()
         canvas.rotate(face.rollDegrees, eyesMidX, eyesMidY)
 
         when (preset) {
             FaceFilterPreset.COOL_SHADES -> {
-                val lensW = eyeDist * 0.94f
-                val lensH = lensW * 0.62f
-                val frameCenterY = eyesMidY + lensH * 0.04f
+                val lensW = eyeDist * 0.94f * persp.yawScaleX
+                val lensH = eyeDist * 0.94f * 0.62f
+                val anchorX = eyesMidX + persp.yawShiftX * 0.55f
+                val frameCenterY = eyesMidY + lensH * 0.04f + persp.pitchShiftY * 0.35f
                 val framePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                     shader = LinearGradient(
-                        eyesMidX, frameCenterY - lensH * 0.5f,
-                        eyesMidX, frameCenterY + lensH * 0.5f,
+                        anchorX, frameCenterY - lensH * 0.5f,
+                        anchorX, frameCenterY + lensH * 0.5f,
                         intArrayOf(Color.rgb(24, 24, 38), Color.rgb(12, 12, 20)),
                         null,
                         Shader.TileMode.CLAMP
@@ -789,12 +931,12 @@ object FaceFilterProcessor {
                     style = Paint.Style.STROKE
                     strokeWidth = max(4f, eyeDist * 0.052f)
                 }
-                val leftCenterX = eyesMidX - eyeDist * 0.51f
-                val rightCenterX = eyesMidX + eyeDist * 0.51f
+                val halfEyeSep = eyeDist * 0.51f * persp.yawScaleX
+                val leftCenterX = anchorX - halfEyeSep
+                val rightCenterX = anchorX + halfEyeSep
                 val leftRect = RectF(leftCenterX - lensW * 0.5f, frameCenterY - lensH * 0.5f, leftCenterX + lensW * 0.5f, frameCenterY + lensH * 0.5f)
                 val rightRect = RectF(rightCenterX - lensW * 0.5f, frameCenterY - lensH * 0.5f, rightCenterX + lensW * 0.5f, frameCenterY + lensH * 0.5f)
 
-                // Soft nose-bridge shadow + temple arms toward ears
                 canvas.drawLine(leftRect.left - eyeDist * 0.20f, frameCenterY - lensH * 0.22f, leftRect.left, frameCenterY - lensH * 0.14f, rimPaint)
                 canvas.drawLine(rightRect.right, frameCenterY - lensH * 0.14f, rightRect.right + eyeDist * 0.20f, frameCenterY - lensH * 0.22f, rimPaint)
 
@@ -803,26 +945,33 @@ object FaceFilterProcessor {
                 canvas.drawRoundRect(leftRect, lensH * 0.30f, lensH * 0.30f, rimPaint)
                 canvas.drawRoundRect(rightRect, lensH * 0.30f, lensH * 0.30f, rimPaint)
 
-                // Curved nose bridge
                 val bridgePath = Path().apply {
                     moveTo(leftRect.right, frameCenterY - lensH * 0.12f)
-                    quadTo(eyesMidX, frameCenterY - lensH * 0.24f, rightRect.left, frameCenterY - lensH * 0.12f)
+                    quadTo(anchorX, frameCenterY - lensH * 0.24f, rightRect.left, frameCenterY - lensH * 0.12f)
                 }
                 canvas.drawPath(bridgePath, rimPaint)
 
+                // Animated moving sunlight reflection sweep across sunglasses
+                val sweep = ((animTimeSec * 0.55f) % 1f)
+                val sheenOffset = (sweep - 0.5f) * lensW * 0.45f
                 val sheenPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = Color.argb(128, 255, 255, 255)
+                    color = Color.argb(148, 255, 255, 255)
                     strokeWidth = max(3f, lensH * 0.11f)
                     strokeCap = Paint.Cap.ROUND
                 }
-                canvas.drawLine(leftRect.left + lensW * 0.18f, leftRect.top + lensH * 0.22f, leftRect.left + lensW * 0.42f, leftRect.bottom - lensH * 0.22f, sheenPaint)
-                canvas.drawLine(rightRect.left + lensW * 0.18f, rightRect.top + lensH * 0.22f, rightRect.left + lensW * 0.42f, rightRect.bottom - lensH * 0.22f, sheenPaint)
+                listOf(leftRect, rightRect).forEach { r ->
+                    val x1 = (r.centerX() - lensW * 0.16f + sheenOffset).coerceIn(r.left + lensW * 0.12f, r.right - lensW * 0.2f)
+                    val x2 = (x1 + lensW * 0.22f).coerceAtMost(r.right - lensW * 0.10f)
+                    canvas.drawLine(x1, r.top + lensH * 0.22f, x2, r.bottom - lensH * 0.22f, sheenPaint)
+                }
             }
 
             FaceFilterPreset.NEON_VISOR -> {
-                val visorW = eyeDist * 2.24f
+                val visorW = eyeDist * 2.24f * persp.yawScaleX
                 val visorH = eyeDist * 0.66f
-                val rect = RectF(eyesMidX - visorW * 0.5f, eyesMidY - visorH * 0.48f, eyesMidX + visorW * 0.5f, eyesMidY + visorH * 0.52f)
+                val anchorX = eyesMidX + persp.yawShiftX * 0.6f
+                val anchorY = eyesMidY + persp.pitchShiftY * 0.35f
+                val rect = RectF(anchorX - visorW * 0.5f, anchorY - visorH * 0.48f, anchorX + visorW * 0.5f, anchorY + visorH * 0.52f)
                 val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                     shader = LinearGradient(
                         rect.left, rect.top, rect.right, rect.bottom,
@@ -836,33 +985,37 @@ object FaceFilterProcessor {
                     style = Paint.Style.STROKE
                     strokeWidth = max(5f, eyeDist * 0.062f)
                 }
-                val noseCutout = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = Color.argb(220, 103, 232, 249)
-                    style = Paint.Style.STROKE
-                    strokeWidth = max(2.5f, eyeDist * 0.03f)
-                }
                 canvas.drawRoundRect(rect, visorH * 0.42f, visorH * 0.42f, fillPaint)
                 canvas.drawRoundRect(rect, visorH * 0.42f, visorH * 0.42f, glowBorder)
-                canvas.drawLine(rect.left + visorW * 0.10f, eyesMidY - visorH * 0.18f, rect.right - visorW * 0.10f, eyesMidY - visorH * 0.18f, noseCutout)
+
+                // Animated horizontal cyber HUD laser beam sweeping vertically inside visor
+                val scanFrac = 0.5f + 0.38f * sin(animTimeSec * 4.2f)
+                val scanY = rect.top + rect.height() * scanFrac
+                val scanPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = Color.argb(230, 103, 232, 249)
+                    strokeWidth = max(2.5f, eyeDist * 0.035f)
+                }
+                canvas.drawLine(rect.left + visorW * 0.08f, scanY, rect.right - visorW * 0.08f, scanY, scanPaint)
             }
 
             FaceFilterPreset.ROYAL_CROWN -> {
-                val crownW = eyeDist * 1.92f
-                val crownH = crownW * 0.52f
-                val baseY = eyesMidY - max(faceH * 0.42f, eyeDist * 1.15f)
+                val crownW = eyeDist * 1.92f * persp.yawScaleX
+                val crownH = eyeDist * 1.92f * 0.52f
+                val anchorX = eyesMidX + persp.yawShiftX * 0.85f
+                val baseY = eyesMidY - max(faceH * 0.42f, eyeDist * 1.15f) + persp.pitchShiftY * 0.7f
                 val crownPath = Path().apply {
-                    moveTo(eyesMidX - crownW * 0.45f, baseY)
-                    lineTo(eyesMidX - crownW * 0.50f, baseY - crownH * 0.78f)
-                    lineTo(eyesMidX - crownW * 0.22f, baseY - crownH * 0.36f)
-                    lineTo(eyesMidX, baseY - crownH)
-                    lineTo(eyesMidX + crownW * 0.22f, baseY - crownH * 0.36f)
-                    lineTo(eyesMidX + crownW * 0.50f, baseY - crownH * 0.78f)
-                    lineTo(eyesMidX + crownW * 0.45f, baseY)
+                    moveTo(anchorX - crownW * 0.45f, baseY)
+                    lineTo(anchorX - crownW * 0.50f, baseY - crownH * 0.78f)
+                    lineTo(anchorX - crownW * 0.22f, baseY - crownH * 0.36f)
+                    lineTo(anchorX, baseY - crownH)
+                    lineTo(anchorX + crownW * 0.22f, baseY - crownH * 0.36f)
+                    lineTo(anchorX + crownW * 0.50f, baseY - crownH * 0.78f)
+                    lineTo(anchorX + crownW * 0.45f, baseY)
                     close()
                 }
                 val goldPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                     shader = LinearGradient(
-                        eyesMidX - crownW * 0.5f, baseY - crownH, eyesMidX + crownW * 0.5f, baseY,
+                        anchorX - crownW * 0.5f, baseY - crownH, anchorX + crownW * 0.5f, baseY,
                         intArrayOf(Color.rgb(255, 224, 102), Color.rgb(245, 158, 11), Color.rgb(253, 230, 138)),
                         null,
                         Shader.TileMode.CLAMP
@@ -876,24 +1029,35 @@ object FaceFilterProcessor {
                 canvas.drawPath(crownPath, goldPaint)
                 canvas.drawPath(crownPath, outlinePaint)
 
-                val gemR = crownW * 0.055f
+                val gemR = max(6f, eyeDist * 0.10f)
                 val gemPaint = Paint(Paint.ANTI_ALIAS_FLAG)
                 gemPaint.color = Color.rgb(236, 72, 153)
-                canvas.drawCircle(eyesMidX, baseY - crownH * 0.35f, gemR, gemPaint)
+                canvas.drawCircle(anchorX, baseY - crownH * 0.35f, gemR, gemPaint)
                 gemPaint.color = Color.rgb(34, 211, 238)
-                canvas.drawCircle(eyesMidX - crownW * 0.26f, baseY - crownH * 0.24f, gemR * 0.85f, gemPaint)
-                canvas.drawCircle(eyesMidX + crownW * 0.26f, baseY - crownH * 0.24f, gemR * 0.85f, gemPaint)
+                canvas.drawCircle(anchorX - crownW * 0.26f, baseY - crownH * 0.24f, gemR * 0.85f, gemPaint)
+                canvas.drawCircle(anchorX + crownW * 0.26f, baseY - crownH * 0.24f, gemR * 0.85f, gemPaint)
+
+                // Twinkling animated sparkles above crown peaks (intensifies on smile)
+                val sparkleBoost = 1f + face.smileProb * 0.55f
+                val twinkle1 = (0.5f + 0.5f * sin(animTimeSec * 5.2f)) * sparkleBoost
+                val twinkle2 = (0.5f + 0.5f * cos(animTimeSec * 4.1f)) * sparkleBoost
+                drawSparkle(canvas, anchorX, baseY - crownH * 1.15f, gemR * 1.25f * twinkle1, Color.rgb(255, 250, 190))
+                drawSparkle(canvas, anchorX - crownW * 0.45f, baseY - crownH * 0.92f, gemR * 0.95f * twinkle2, Color.rgb(103, 232, 249))
+                drawSparkle(canvas, anchorX + crownW * 0.45f, baseY - crownH * 0.92f, gemR * 0.95f * twinkle1, Color.rgb(244, 114, 182))
             }
 
             FaceFilterPreset.BUNNY_EARS -> {
-                val earW = eyeDist * 0.56f
+                val earW = eyeDist * 0.56f * persp.yawScaleX
                 val earH = eyeDist * 1.56f
-                val topY = eyesMidY - max(faceH * 0.38f, eyeDist * 1.06f)
+                val anchorX = eyesMidX + persp.yawShiftX * 0.8f
+                val topY = eyesMidY - max(faceH * 0.38f, eyeDist * 1.06f) + persp.pitchShiftY * 0.6f
                 val outerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(250, 248, 255) }
                 val innerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(255, 145, 195) }
 
-                listOf(-1f to -11f, 1f to 11f).forEach { (side, tilt) ->
-                    val ex = eyesMidX + side * eyeDist * 0.56f
+                // Dynamic springy ear wiggle animation
+                val wiggle = sin(animTimeSec * 4.5f) * 6.5f + face.smileProb * 5f
+                listOf(-1f to (-11f - wiggle), 1f to (11f + wiggle)).forEach { (side, tilt) ->
+                    val ex = anchorX + side * eyeDist * 0.56f * persp.yawScaleX
                     canvas.save()
                     canvas.rotate(tilt, ex, topY)
                     val outerRect = RectF(ex - earW * 0.5f, topY - earH, ex + earW * 0.5f, topY + earW * 0.2f)
@@ -902,16 +1066,23 @@ object FaceFilterProcessor {
                     canvas.drawOval(innerRect, innerPaint)
                     canvas.restore()
                 }
+                val pulseNose = 1f + 0.08f * sin(animTimeSec * 6f) + face.smileProb * 0.14f
                 val bunnyNose = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(255, 118, 175) }
                 val noseAnchorY = localNoseY - eyeDist * 0.06f
                 canvas.drawOval(
-                    RectF(localNoseX - eyeDist * 0.19f, noseAnchorY - eyeDist * 0.12f, localNoseX + eyeDist * 0.19f, noseAnchorY + eyeDist * 0.12f),
+                    RectF(
+                        localNoseX - eyeDist * 0.19f * pulseNose,
+                        noseAnchorY - eyeDist * 0.12f * pulseNose,
+                        localNoseX + eyeDist * 0.19f * pulseNose,
+                        noseAnchorY + eyeDist * 0.12f * pulseNose
+                    ),
                     bunnyNose
                 )
             }
 
             FaceFilterPreset.CLOWN_NOSE -> {
-                val noseR = eyeDist * 0.36f
+                val bounce = 1f + 0.06f * sin(animTimeSec * 5f) + face.smileProb * 0.24f
+                val noseR = eyeDist * 0.36f * bounce
                 val noseAnchorY = localNoseY - noseR * 0.22f
                 val nosePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                     shader = RadialGradient(
@@ -923,13 +1094,12 @@ object FaceFilterProcessor {
                 }
                 canvas.drawCircle(localNoseX, noseAnchorY, noseR, nosePaint)
 
-                // Rosy clown cheeks anchored to real cheek landmarks
-                val cheekR = eyeDist * 0.28f
+                val cheekR = eyeDist * 0.28f * (1f + face.smileProb * 0.15f)
                 listOf(localLeftCheekX to localLeftCheekY, localRightCheekX to localRightCheekY).forEach { (cx, cy) ->
                     val cheekPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                         shader = RadialGradient(
                             cx, cy, cheekR,
-                            intArrayOf(Color.argb(135, 255, 70, 110), Color.TRANSPARENT),
+                            intArrayOf(Color.argb(145, 255, 70, 110), Color.TRANSPARENT),
                             floatArrayOf(0.25f, 1f),
                             Shader.TileMode.CLAMP
                         )
@@ -939,7 +1109,9 @@ object FaceFilterProcessor {
             }
 
             FaceFilterPreset.HEART_EYES -> {
-                val heartSize = eyeDist * 0.58f
+                // Real-time heartbeat pulse + floating hearts burst when smiling!
+                val pulse = 1f + 0.14f * sin(animTimeSec * 6.4f) + face.smileProb * 0.16f
+                val heartSize = eyeDist * 0.58f * pulse
                 val heartPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                     shader = LinearGradient(
                         0f, eyesMidY - heartSize, 0f, eyesMidY + heartSize,
@@ -951,34 +1123,49 @@ object FaceFilterProcessor {
                 val highlightPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                     color = Color.argb(145, 255, 255, 255)
                 }
-                // Place directly on the real left/right eye anchors
-                listOf(eyesMidX - eyeDist * 0.5f, eyesMidX + eyeDist * 0.5f).forEach { ex ->
+                val anchorX = eyesMidX + persp.yawShiftX * 0.35f
+                val halfSep = eyeDist * 0.5f * persp.yawScaleX
+                listOf(anchorX - halfSep, anchorX + halfSep).forEach { ex ->
                     drawHeart(canvas, ex, eyesMidY, heartSize, heartPaint)
                     canvas.drawCircle(ex - heartSize * 0.16f, eyesMidY - heartSize * 0.15f, heartSize * 0.08f, highlightPaint)
+                    if (face.smileProb > 0.45f) {
+                        val floatProgress = (animTimeSec * 1.1f) % 1f
+                        val floatY = eyesMidY - heartSize * (0.7f + floatProgress * 1.4f)
+                        val floatAlpha = ((1f - floatProgress) * 210f).toInt().coerceIn(0, 210)
+                        val miniPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                            color = Color.argb(floatAlpha, 255, 105, 180)
+                        }
+                        drawHeart(canvas, ex + sin(animTimeSec * 5f + ex) * eyeDist * 0.1f, floatY, heartSize * 0.42f, miniPaint)
+                    }
                 }
             }
 
             FaceFilterPreset.CAT_WHISKERS -> {
                 val earS = eyeDist * 0.66f
-                val foreheadY = eyesMidY - max(faceH * 0.36f, eyeDist * 1.00f)
+                val anchorX = eyesMidX + persp.yawShiftX * 0.8f
+                val foreheadY = eyesMidY - max(faceH * 0.36f, eyeDist * 1.00f) + persp.pitchShiftY * 0.6f
                 val catPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(34, 34, 48) }
                 val catInner = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(244, 114, 182) }
+                val earTwitch = sin(animTimeSec * 3.8f) * 3.5f
                 listOf(-1f, 1f).forEach { side ->
-                    val baseX = eyesMidX + side * eyeDist * 0.72f
+                    val baseX = anchorX + side * eyeDist * 0.72f * persp.yawScaleX
+                    canvas.save()
+                    canvas.rotate(side * earTwitch, baseX, foreheadY)
                     val outerEar = Path().apply {
-                        moveTo(baseX - earS * 0.5f, foreheadY + earS * 0.2f)
+                        moveTo(baseX - earS * 0.5f * persp.yawScaleX, foreheadY + earS * 0.2f)
                         lineTo(baseX + side * earS * 0.2f, foreheadY - earS * 0.9f)
-                        lineTo(baseX + earS * 0.5f, foreheadY + earS * 0.2f)
+                        lineTo(baseX + earS * 0.5f * persp.yawScaleX, foreheadY + earS * 0.2f)
                         close()
                     }
                     val innerEar = Path().apply {
-                        moveTo(baseX - earS * 0.26f, foreheadY + earS * 0.08f)
+                        moveTo(baseX - earS * 0.26f * persp.yawScaleX, foreheadY + earS * 0.08f)
                         lineTo(baseX + side * earS * 0.14f, foreheadY - earS * 0.54f)
-                        lineTo(baseX + earS * 0.26f, foreheadY + earS * 0.08f)
+                        lineTo(baseX + earS * 0.26f * persp.yawScaleX, foreheadY + earS * 0.08f)
                         close()
                     }
                     canvas.drawPath(outerEar, catPaint)
                     canvas.drawPath(innerEar, catInner)
+                    canvas.restore()
                 }
                 val whiskerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                     color = Color.WHITE
@@ -995,20 +1182,226 @@ object FaceFilterProcessor {
                 }
                 canvas.drawPath(nosePath, catInner)
 
+                val whiskerWave = sin(animTimeSec * 5.2f) * eyeDist * 0.055f
                 listOf(-1f to localLeftCheekX, 1f to localRightCheekX).forEach { (side, cheekX) ->
                     val startBaseX = (localNoseX + cheekX) * 0.5f + side * eyeDist * 0.08f
                     val startBaseY = (noseAnchorY + localLeftCheekY) * 0.5f
                     for (i in -1..1) {
                         val sy = startBaseY + i * eyeDist * 0.12f
                         val ex = cheekX + side * eyeDist * 0.56f
-                        val ey = startBaseY + i * eyeDist * 0.24f
+                        val ey = startBaseY + i * eyeDist * 0.24f + whiskerWave * (i + 2) * 0.4f
                         canvas.drawLine(startBaseX, sy, ex, ey, whiskerPaint)
+                    }
+                }
+            }
+
+            FaceFilterPreset.BUTTERFLY_AURA -> {
+                val orbitX = eyesMidX + persp.yawShiftX * 0.6f
+                val orbitY = eyesMidY - eyeDist * 0.45f + persp.pitchShiftY * 0.4f
+                val count = if (face.smileProb > 0.45f) 5 else 3
+                val flap = 0.42f + 0.58f * abs(cos(animTimeSec * 9.0f))
+                for (i in 0 until count) {
+                    val angle = animTimeSec * 1.8f + i * (2f * PI.toFloat() / count)
+                    val bx = orbitX + cos(angle) * eyeDist * 1.18f * persp.yawScaleX
+                    val by = orbitY + sin(angle) * eyeDist * 0.55f - i * eyeDist * 0.12f
+                    val bSize = eyeDist * (0.26f + 0.05f * sin(angle * 2f))
+                    val primary = if (i % 2 == 0) Color.rgb(34, 211, 238) else Color.rgb(244, 114, 182)
+                    val accent = if (i % 2 == 0) Color.rgb(168, 85, 247) else Color.rgb(250, 204, 21)
+                    drawButterfly(canvas, bx, by, bSize, flap, primary, accent)
+                }
+                // Shimmering cheek stardust sparkles
+                listOf(localLeftCheekX to localLeftCheekY, localRightCheekX to localRightCheekY).forEachIndexed { idx, (cx, cy) ->
+                    val tw = 0.6f + 0.4f * sin(animTimeSec * 6f + idx * 1.7f)
+                    drawSparkle(canvas, cx, cy, eyeDist * 0.14f * tw, Color.rgb(103, 232, 249))
+                    drawSparkle(canvas, cx + eyeDist * 0.12f, cy - eyeDist * 0.08f, eyeDist * 0.09f * tw, Color.rgb(244, 114, 182))
+                }
+            }
+
+            FaceFilterPreset.FIRE_DRAGON -> {
+                val crownX = eyesMidX + persp.yawShiftX * 0.8f
+                val crownY = eyesMidY - max(faceH * 0.36f, eyeDist * 0.98f) + persp.pitchShiftY * 0.6f
+                // Animated flickering flame crown above head
+                for (i in -3..3) {
+                    val fx = crownX + i * eyeDist * 0.25f * persp.yawScaleX
+                    val flicker = 0.82f + 0.28f * sin(animTimeSec * 11f + i * 1.4f)
+                    val fh = eyeDist * (0.72f - abs(i) * 0.09f) * flicker
+                    val fw = eyeDist * 0.24f
+                    val outerFlame = Path().apply {
+                        moveTo(fx - fw, crownY)
+                        quadTo(fx - fw * 0.4f, crownY - fh * 0.65f, fx + sin(animTimeSec * 9f + i) * fw * 0.25f, crownY - fh)
+                        quadTo(fx + fw * 0.4f, crownY - fh * 0.65f, fx + fw, crownY)
+                        close()
+                    }
+                    val flamePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                        shader = LinearGradient(
+                            fx, crownY, fx, crownY - fh,
+                            intArrayOf(Color.argb(235, 239, 68, 68), Color.argb(245, 249, 115, 22), Color.argb(255, 253, 224, 71)),
+                            null,
+                            Shader.TileMode.CLAMP
+                        )
+                    }
+                    canvas.drawPath(outerFlame, flamePaint)
+                }
+
+                // Glowing fiery eyes / cheek embers
+                val emberPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    shader = RadialGradient(
+                        localLeftCheekX, localLeftCheekY, eyeDist * 0.28f,
+                        intArrayOf(Color.argb(140, 249, 115, 22), Color.TRANSPARENT),
+                        null,
+                        Shader.TileMode.CLAMP
+                    )
+                }
+                canvas.drawCircle(localLeftCheekX, localLeftCheekY, eyeDist * 0.28f, emberPaint)
+                val emberRight = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    shader = RadialGradient(
+                        localRightCheekX, localRightCheekY, eyeDist * 0.28f,
+                        intArrayOf(Color.argb(140, 249, 115, 22), Color.TRANSPARENT),
+                        null,
+                        Shader.TileMode.CLAMP
+                    )
+                }
+                canvas.drawCircle(localRightCheekX, localRightCheekY, eyeDist * 0.28f, emberRight)
+
+                // Interactive Mouth-Open Fire Breath Burst!
+                if (face.mouthOpenRatio > 0.055f || face.smileProb > 0.72f) {
+                    val power = max(face.mouthOpenRatio * 5.5f, face.smileProb).coerceIn(0.45f, 1.35f)
+                    for (b in 0..5) {
+                        val prog = ((animTimeSec * 2.8f + b * 0.16f) % 1f)
+                        val px = localMouthX + sin(animTimeSec * 12f + b) * eyeDist * 0.18f * prog
+                        val py = localMouthY + eyeDist * (0.15f + prog * 0.95f * power)
+                        val pr = eyeDist * 0.20f * (1f - prog * 0.45f) * power
+                        val pAlpha = ((1f - prog) * 225f).toInt().coerceIn(0, 225)
+                        val breathPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                            color = if (prog < 0.45f) Color.argb(pAlpha, 253, 224, 71) else Color.argb(pAlpha, 239, 68, 68)
+                        }
+                        canvas.drawCircle(px, py, pr, breathPaint)
                     }
                 }
             }
             else -> Unit
         }
         canvas.restore()
+    }
+
+    private fun drawCyberMeshOverlay(
+        canvas: Canvas,
+        face: MappedFacePixels,
+        animTimeSec: Float
+    ) {
+        val pulse = 0.68f + 0.32f * sin(animTimeSec * 5f)
+        val glowAlpha = ((175 + face.smileProb * 75f) * pulse).toInt().coerceIn(110, 255)
+        val linePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(glowAlpha, 34, 211, 238)
+            style = Paint.Style.STROKE
+            strokeWidth = max(2.2f, face.eyeDist * 0.025f)
+        }
+        val accentPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(glowAlpha, 236, 72, 153)
+            style = Paint.Style.STROKE
+            strokeWidth = max(2.0f, face.eyeDist * 0.022f)
+        }
+        val nodePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(235, 167, 243, 208)
+        }
+
+        fun drawContourPolyline(pts: List<Pair<Float, Float>>, closed: Boolean, paint: Paint) {
+            if (pts.size < 2) return
+            val path = Path().apply {
+                moveTo(pts.first().first, pts.first().second)
+                for (i in 1 until pts.size) {
+                    lineTo(pts[i].first, pts[i].second)
+                }
+                if (closed) close()
+            }
+            canvas.drawPath(path, paint)
+            pts.forEachIndexed { idx, (px, py) ->
+                if (idx % 2 == 0) {
+                    canvas.drawCircle(px, py, max(2.5f, face.eyeDist * 0.026f), nodePaint)
+                }
+            }
+        }
+
+        if (face.faceOvalContour.size >= 6) {
+            drawContourPolyline(face.faceOvalContour, closed = true, paint = linePaint)
+            drawContourPolyline(face.leftBrowContour, closed = false, paint = accentPaint)
+            drawContourPolyline(face.rightBrowContour, closed = false, paint = accentPaint)
+            drawContourPolyline(face.noseBridgeContour, closed = false, paint = linePaint)
+            drawContourPolyline(face.lipsContour, closed = true, paint = accentPaint)
+        } else {
+            // Geometric wireframe fallback for synthetic/non-contour bitmaps
+            val rx = face.width * 0.45f
+            val ry = face.height * 0.52f
+            canvas.save()
+            canvas.rotate(face.rollDegrees, face.centerX, face.centerY)
+            canvas.drawOval(RectF(face.centerX - rx, face.centerY - ry, face.centerX + rx, face.centerY + ry), linePaint)
+            canvas.drawLine(face.leftEyeX, face.leftEyeY, face.rightEyeX, face.rightEyeY, accentPaint)
+            canvas.drawLine(face.leftEyeX, face.leftEyeY, face.noseX, face.noseY, linePaint)
+            canvas.drawLine(face.rightEyeX, face.rightEyeY, face.noseX, face.noseY, linePaint)
+            canvas.drawLine(face.noseX, face.noseY, face.mouthX, face.mouthY, accentPaint)
+            canvas.restore()
+        }
+
+        // Animated HUD scanner sweep line bounded across face height
+        val scanY = (face.centerY - face.height * 0.5f) + (((animTimeSec * 0.65f) % 1f) * face.height)
+        val scanPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(180, 103, 232, 249)
+            strokeWidth = max(2.5f, face.eyeDist * 0.03f)
+        }
+        canvas.drawLine(face.centerX - face.width * 0.46f, scanY, face.centerX + face.width * 0.46f, scanY, scanPaint)
+    }
+
+    private fun drawButterfly(
+        canvas: Canvas,
+        cx: Float,
+        cy: Float,
+        size: Float,
+        flapScale: Float,
+        primaryColor: Int,
+        accentColor: Int
+    ) {
+        val wingW = size * flapScale.coerceIn(0.25f, 1.0f)
+        val wingPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = primaryColor }
+        val innerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = accentColor }
+        listOf(-1f, 1f).forEach { side ->
+            val topWing = RectF(
+                cx + (if (side < 0) -wingW * 1.45f else 0f),
+                cy - size * 0.95f,
+                cx + (if (side < 0) 0f else wingW * 1.45f),
+                cy + size * 0.1f
+            )
+            val botWing = RectF(
+                cx + (if (side < 0) -wingW * 1.05f else 0f),
+                cy,
+                cx + (if (side < 0) 0f else wingW * 1.05f),
+                cy + size * 0.78f
+            )
+            canvas.drawOval(topWing, wingPaint)
+            canvas.drawOval(botWing, innerPaint)
+        }
+        val bodyPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            strokeWidth = max(2.5f, size * 0.15f)
+            strokeCap = Paint.Cap.ROUND
+        }
+        canvas.drawLine(cx, cy - size * 0.55f, cx, cy + size * 0.55f, bodyPaint)
+    }
+
+    private fun drawSparkle(canvas: Canvas, cx: Float, cy: Float, radius: Float, colorInt: Int) {
+        if (radius <= 1f) return
+        val p = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = colorInt }
+        val star = Path().apply {
+            moveTo(cx, cy - radius)
+            lineTo(cx + radius * 0.24f, cy - radius * 0.24f)
+            lineTo(cx + radius, cy)
+            lineTo(cx + radius * 0.24f, cy + radius * 0.24f)
+            lineTo(cx, cy + radius)
+            lineTo(cx - radius * 0.24f, cy + radius * 0.24f)
+            lineTo(cx - radius, cy)
+            lineTo(cx - radius * 0.24f, cy - radius * 0.24f)
+            close()
+        }
+        canvas.drawPath(star, p)
     }
 
     private fun drawHeart(canvas: Canvas, cx: Float, cy: Float, size: Float, paint: Paint) {
@@ -1053,6 +1446,7 @@ object FaceFilterProcessor {
             }
 
             val canvas = Canvas(rotatedBitmap)
+            val animSec = ((frame.timestampNs / 1_000_000_000.0) % 120.0).toFloat()
             drawFilterOnCanvas(
                 canvas = canvas,
                 width = rotatedBitmap.width.toFloat(),
@@ -1060,7 +1454,8 @@ object FaceFilterProcessor {
                 preset = preset,
                 faces = cachedFaces,
                 scaleMode = ViewportScaleMode.EXACT_FRAME,
-                beautyIntensity = beautyIntensity
+                beautyIntensity = beautyIntensity,
+                animTimeSec = animSec
             )
 
             val outI420 = bitmapToI420Buffer(rotatedBitmap)

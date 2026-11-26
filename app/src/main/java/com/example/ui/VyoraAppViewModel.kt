@@ -7,6 +7,8 @@ import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.R
+import com.example.data.local.VideoDraft
+import com.example.data.local.VideoDraftStore
 import com.example.data.model.AdCampaign
 import com.example.data.model.AdFrequencyScheduler
 import com.example.data.model.AdminAccessState
@@ -180,6 +182,14 @@ class VyoraAppViewModel(
 
     private val _preselectedStudioSound = MutableStateFlow<SoundTrack?>(null)
     val preselectedStudioSound: StateFlow<SoundTrack?> = _preselectedStudioSound.asStateFlow()
+
+    private val draftStore: VideoDraftStore? = appContext?.let { VideoDraftStore(it.applicationContext) }
+    private val _drafts = MutableStateFlow<List<VideoDraft>>(emptyList())
+    val drafts: StateFlow<List<VideoDraft>> = _drafts.asStateFlow()
+    private val _pendingDraftToEdit = MutableStateFlow<VideoDraft?>(null)
+    val pendingDraftToEdit: StateFlow<VideoDraft?> = _pendingDraftToEdit.asStateFlow()
+    private val _isSavingDraft = MutableStateFlow(false)
+    val isSavingDraft: StateFlow<Boolean> = _isSavingDraft.asStateFlow()
 
     private val _soundExtractionProgress = MutableStateFlow<Int?>(null)
     val soundExtractionProgress: StateFlow<Int?> = _soundExtractionProgress.asStateFlow()
@@ -452,6 +462,7 @@ class VyoraAppViewModel(
                 )
             }
         }
+        refreshDrafts()
         viewModelScope.launch {
             val user = auth.currentUser
             if (user != null) {
@@ -1090,37 +1101,104 @@ class VyoraAppViewModel(
     suspend fun fetchAgoraLiveSession(streamId: String): Result<AgoraLiveSession> =
         backendRepo.fetchAgoraLiveSession(streamId)
 
-    fun observeLivePeers(streamId: String): Flow<List<LivePeerSignaling>> =
-        liveRepo.observeAllPeers(streamId)
+    fun observeOutboundLivePeers(streamId: String, broadcasterId: String): Flow<List<LivePeerSignaling>> =
+        liveRepo.observeOutboundPeers(streamId, broadcasterId)
 
-    fun observeMyLivePeer(streamId: String): Flow<LivePeerSignaling?> =
-        liveRepo.observePeerSignaling(streamId, currentUserId)
+    fun observeInboundLivePeers(streamId: String, receiverId: String): Flow<List<LivePeerSignaling>> =
+        liveRepo.observeInboundPeers(streamId, receiverId)
 
-    suspend fun ensureLiveViewerSlot(streamId: String) {
+    suspend fun ensureLiveSpeakerReceiverSlot(streamId: String, broadcasterId: String) {
         val uname = resolveCurrentProfile()?.username ?: "viewer_${currentUserId.take(6)}"
-        liveRepo.ensureViewerPeerSlot(streamId, uname)
+        liveRepo.ensureSpeakerReceiverSlot(streamId, broadcasterId, uname)
     }
 
-    suspend fun publishLiveHostOffer(streamId: String, viewerId: String, offerSdp: String) {
-        liveRepo.publishHostOffer(streamId, viewerId, offerSdp)
+    suspend fun publishLiveHostOffer(streamId: String, peerDocId: String, offerSdp: String) {
+        liveRepo.publishHostOffer(streamId, peerDocId, offerSdp)
     }
 
-    suspend fun publishLiveViewerAnswer(streamId: String, viewerId: String, answerSdp: String) {
-        liveRepo.publishViewerAnswer(streamId, viewerId, answerSdp)
+    suspend fun publishLiveViewerAnswer(streamId: String, peerDocId: String, answerSdp: String) {
+        liveRepo.publishViewerAnswer(streamId, peerDocId, answerSdp)
     }
 
     suspend fun appendLiveIceCandidate(
         streamId: String,
-        viewerId: String,
+        peerDocId: String,
         fromHost: Boolean,
         candidate: IceCandidatePayload
     ) {
-        liveRepo.appendIceCandidate(streamId, viewerId, fromHost, candidate)
+        liveRepo.appendIceCandidate(streamId, peerDocId, fromHost, candidate)
     }
 
-    fun removeLivePeerSlot(streamId: String, viewerId: String) {
+    fun removeLivePeerSlot(streamId: String, peerDocId: String) {
         viewModelScope.launch {
-            liveRepo.removePeerSlot(streamId, viewerId)
+            liveRepo.removePeerSlot(streamId, peerDocId)
+        }
+    }
+
+    fun removeAllInboundLivePeersForMe(streamId: String) {
+        viewModelScope.launch {
+            liveRepo.removeAllInboundPeersForReceiver(streamId, currentUserId)
+        }
+    }
+
+    fun removeAllOutboundLivePeersForMe(streamId: String) {
+        viewModelScope.launch {
+            liveRepo.removeAllOutboundPeersForBroadcaster(streamId, currentUserId)
+        }
+    }
+
+    fun requestJoinLiveAsSpeaker(streamId: String) {
+        val actor = resolveCurrentProfile() ?: return
+        viewModelScope.launch {
+            liveRepo.requestToJoinAsSpeaker(streamId, actor)
+                .onSuccess {
+                    _toastMessage.value = appContext?.getString(R.string.live_request_sent_toast)
+                        ?: "تم إرسال طلب الانضمام للمضيف"
+                }
+                .onFailure { err ->
+                    _toastMessage.value = err.localizedMessage ?: "تعذر إرسال طلب الانضمام"
+                }
+        }
+    }
+
+    fun cancelLiveSpeakerRequest(streamId: String) {
+        viewModelScope.launch {
+            liveRepo.cancelSpeakerRequest(streamId)
+        }
+    }
+
+    fun declineLiveSpeakerRequest(streamId: String, targetUserId: String) {
+        viewModelScope.launch {
+            liveRepo.declineSpeakerRequest(streamId, targetUserId)
+        }
+    }
+
+    fun approveLiveCoHost(streamId: String, targetUserId: String, targetUsername: String) {
+        val targetAvatar = activeUsers.value.firstOrNull { it.resolvedUserId() == targetUserId }?.avatarUrl.orEmpty()
+        viewModelScope.launch {
+            liveRepo.approveCoHost(
+                streamId = streamId,
+                targetUserId = targetUserId,
+                targetUsername = targetUsername,
+                targetAvatarUrl = targetAvatar,
+                hostActor = resolveCurrentProfile()
+            ).onFailure { err ->
+                val msg = if (err.message == "MAX_SPEAKERS_REACHED") {
+                    appContext?.getString(R.string.live_max_speakers_reached) ?: "الحد الأقصى ٤ متحدثين"
+                } else {
+                    err.localizedMessage ?: "تعذر قبول المشارك"
+                }
+                _toastMessage.value = msg
+            }
+        }
+    }
+
+    fun removeLiveCoHost(streamId: String, targetUserId: String) {
+        viewModelScope.launch {
+            liveRepo.removeCoHost(streamId, targetUserId)
+                .onFailure { err ->
+                    _toastMessage.value = err.localizedMessage
+                }
         }
     }
 
@@ -1211,6 +1289,74 @@ class VyoraAppViewModel(
         }
     }
 
+    fun refreshDrafts() {
+        val store = draftStore ?: return
+        viewModelScope.launch {
+            _drafts.value = store.loadDrafts(currentUserId)
+        }
+    }
+
+    fun openDraftInStudio(draft: VideoDraft) {
+        _pendingDraftToEdit.value = draft
+    }
+
+    fun consumePendingDraftToEdit() {
+        _pendingDraftToEdit.value = null
+    }
+
+    fun saveVideoDraft(
+        context: Context,
+        existingDraftId: String?,
+        videoUri: Uri,
+        customCoverUri: Uri?,
+        caption: String,
+        sound: SoundTrack?,
+        durationSec: Long,
+        originalVolume: Float,
+        musicVolume: Float,
+        filterPreset: FaceFilterPreset,
+        beautyIntensity: Float,
+        onSaved: (VideoDraft) -> Unit
+    ) {
+        val appCtx = context.applicationContext
+        val store = draftStore ?: VideoDraftStore(appCtx)
+        viewModelScope.launch {
+            _isSavingDraft.value = true
+            store.saveDraft(
+                existingDraftId = existingDraftId,
+                userId = currentUserId,
+                sourceVideoUri = videoUri,
+                sourceCoverUri = customCoverUri,
+                caption = caption,
+                soundId = sound?.id.orEmpty(),
+                soundTitle = sound?.title.orEmpty(),
+                soundArtist = sound?.artist.orEmpty(),
+                soundAudioUrl = sound?.audioUrl.orEmpty(),
+                filterPreset = filterPreset,
+                beautyIntensity = beautyIntensity,
+                originalVolume = originalVolume,
+                musicVolume = musicVolume,
+                durationSec = durationSec
+            ).onSuccess { savedDraft ->
+                _drafts.value = store.loadDrafts(currentUserId)
+                _toastMessage.value = appCtx.getString(R.string.drafts_saved_toast)
+                onSaved(savedDraft)
+            }.onFailure { err ->
+                _toastMessage.value = err.localizedMessage ?: "Unable to save draft"
+            }
+            _isSavingDraft.value = false
+        }
+    }
+
+    fun deleteVideoDraft(draftId: String) {
+        val store = draftStore ?: appContext?.let { VideoDraftStore(it) } ?: return
+        viewModelScope.launch {
+            store.deleteDraft(draftId)
+            _drafts.value = store.loadDrafts(currentUserId)
+            _toastMessage.value = appContext?.getString(R.string.drafts_deleted_toast) ?: "Draft deleted"
+        }
+    }
+
     fun uploadAndPublishVideo(
         context: Context,
         videoUri: Uri,
@@ -1224,6 +1370,7 @@ class VyoraAppViewModel(
         musicVolume: Float = 1.0f,
         filterPreset: FaceFilterPreset = FaceFilterPreset.NONE,
         beautyIntensity: Float = 0.72f,
+        sourceDraftId: String? = null,
         onPublished: () -> Unit
     ) {
         val creator = resolveCurrentProfile() ?: run {
@@ -1317,6 +1464,11 @@ class VyoraAppViewModel(
                                     fileSizeBytes = status.fileSizeBytes,
                                     isLiveReplay = false
                                 ).onSuccess {
+                                    if (!sourceDraftId.isNullOrBlank()) {
+                                        val store = draftStore ?: VideoDraftStore(appCtx)
+                                        store.deleteDraft(sourceDraftId)
+                                        _drafts.value = store.loadDrafts(currentUserId)
+                                    }
                                     _toastMessage.value = appCtx.getString(R.string.video_published_toast)
                                     _videoPrepLabel.value = null
                                     retryFeed()

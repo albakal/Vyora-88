@@ -29,6 +29,7 @@ import java.util.UUID
 @IgnoreExtraProperties
 data class LivePeerSignaling(
     @DocumentId val id: String = "",
+    val broadcasterId: String = "",
     val viewerId: String = "",
     val viewerUsername: String = "",
     val status: String = "waiting",
@@ -37,10 +38,16 @@ data class LivePeerSignaling(
     val hostCandidates: List<String> = emptyList(),
     val viewerCandidates: List<String> = emptyList()
 ) {
+    fun resolvedBroadcasterId(defaultHostId: String): String =
+        broadcasterId.ifBlank { defaultHostId }
+
     fun parsedHostCandidates(): List<IceCandidatePayload> = decodeIceList(hostCandidates)
     fun parsedViewerCandidates(): List<IceCandidatePayload> = decodeIceList(viewerCandidates)
 
     companion object {
+        fun peerDocId(broadcasterId: String, receiverId: String): String =
+            "${broadcasterId}__${receiverId}"
+
         fun encodeIce(c: IceCandidatePayload): String =
             "${c.sdpMid.replace("|", "_")}||${c.sdpMLineIndex}||${c.candidate}"
 
@@ -124,8 +131,9 @@ class LiveRepository(
                 emit(emptyList())
             }
 
-    fun observeAllPeers(streamId: String): Flow<List<LivePeerSignaling>> =
+    fun observeOutboundPeers(streamId: String, broadcasterId: String): Flow<List<LivePeerSignaling>> =
         db.collection("live_streams").document(streamId).collection("peers")
+            .whereEqualTo("broadcasterId", broadcasterId)
             .snapshots()
             .map { snap ->
                 snap.documents.mapNotNull { doc ->
@@ -137,42 +145,54 @@ class LiveRepository(
                 emit(emptyList())
             }
 
-    fun observePeerSignaling(streamId: String, viewerId: String): Flow<LivePeerSignaling?> =
-        db.collection("live_streams").document(streamId)
-            .collection("peers").document(viewerId)
+    fun observeInboundPeers(streamId: String, receiverId: String): Flow<List<LivePeerSignaling>> =
+        db.collection("live_streams").document(streamId).collection("peers")
+            .whereEqualTo("viewerId", receiverId)
             .snapshots()
             .map { snap ->
-                if (!snap.exists()) null else snap.toObject(LivePeerSignaling::class.java)
+                snap.documents.mapNotNull { doc ->
+                    doc.toObject(LivePeerSignaling::class.java)
+                }
             }
             .catch { err ->
                 if (err is CancellationException) throw err
-                emit(null)
+                emit(emptyList())
             }
 
-    suspend fun ensureViewerPeerSlot(streamId: String, username: String): Result<Unit> = runCatching {
+    suspend fun ensureSpeakerReceiverSlot(
+        streamId: String,
+        broadcasterId: String,
+        username: String
+    ): Result<Unit> = runCatching {
         val uid = requireUid()
-        db.collection("live_streams").document(streamId)
-            .collection("peers").document(uid)
-            .set(
-                mapOf(
-                    "viewerId" to uid,
-                    "viewerUsername" to username.ifBlank { "viewer" }.take(50),
-                    "status" to "waiting",
-                    "offerSdp" to "",
-                    "answerSdp" to "",
-                    "hostCandidates" to emptyList<String>(),
-                    "viewerCandidates" to emptyList<String>(),
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
+        if (uid == broadcasterId) return@runCatching
+        val peerDocId = LivePeerSignaling.peerDocId(broadcasterId, uid)
+        val docRef = db.collection("live_streams").document(streamId)
+            .collection("peers").document(peerDocId)
+        val existing = runCatching { docRef.get().await() }.getOrNull()
+        if (existing != null && existing.exists()) {
+            return@runCatching
+        }
+        docRef.set(
+            mapOf(
+                "broadcasterId" to broadcasterId,
+                "viewerId" to uid,
+                "viewerUsername" to username.ifBlank { "viewer" }.take(50),
+                "status" to "waiting",
+                "offerSdp" to "",
+                "answerSdp" to "",
+                "hostCandidates" to emptyList<String>(),
+                "viewerCandidates" to emptyList<String>(),
+                "updatedAt" to FieldValue.serverTimestamp()
             )
-            .await()
+        ).await()
         Unit
     }
 
-    suspend fun publishHostOffer(streamId: String, viewerId: String, offerSdp: String): Result<Unit> = runCatching {
+    suspend fun publishHostOffer(streamId: String, peerDocId: String, offerSdp: String): Result<Unit> = runCatching {
         requireUid()
         db.collection("live_streams").document(streamId)
-            .collection("peers").document(viewerId)
+            .collection("peers").document(peerDocId)
             .update(
                 mapOf(
                     "offerSdp" to offerSdp.take(25000),
@@ -184,10 +204,10 @@ class LiveRepository(
         Unit
     }
 
-    suspend fun publishViewerAnswer(streamId: String, viewerId: String, answerSdp: String): Result<Unit> = runCatching {
+    suspend fun publishViewerAnswer(streamId: String, peerDocId: String, answerSdp: String): Result<Unit> = runCatching {
         requireUid()
         db.collection("live_streams").document(streamId)
-            .collection("peers").document(viewerId)
+            .collection("peers").document(peerDocId)
             .update(
                 mapOf(
                     "answerSdp" to answerSdp.take(25000),
@@ -201,7 +221,7 @@ class LiveRepository(
 
     suspend fun appendIceCandidate(
         streamId: String,
-        viewerId: String,
+        peerDocId: String,
         fromHost: Boolean,
         candidate: IceCandidatePayload
     ): Result<Unit> = runCatching {
@@ -209,7 +229,7 @@ class LiveRepository(
         val encoded = LivePeerSignaling.encodeIce(candidate).take(512)
         val field = if (fromHost) "hostCandidates" else "viewerCandidates"
         db.collection("live_streams").document(streamId)
-            .collection("peers").document(viewerId)
+            .collection("peers").document(peerDocId)
             .update(
                 mapOf(
                     field to FieldValue.arrayUnion(encoded),
@@ -220,13 +240,258 @@ class LiveRepository(
         Unit
     }
 
-    suspend fun removePeerSlot(streamId: String, viewerId: String) {
+    suspend fun removePeerSlot(streamId: String, peerDocId: String) {
         runCatching {
             db.collection("live_streams").document(streamId)
-                .collection("peers").document(viewerId)
+                .collection("peers").document(peerDocId)
                 .delete()
                 .await()
         }
+    }
+
+    suspend fun removeAllInboundPeersForReceiver(streamId: String, receiverId: String) {
+        runCatching {
+            val snap = db.collection("live_streams").document(streamId)
+                .collection("peers")
+                .whereEqualTo("viewerId", receiverId)
+                .get()
+                .await()
+            snap.documents.forEach { doc -> runCatching { doc.reference.delete().await() } }
+        }
+    }
+
+    suspend fun removeAllOutboundPeersForBroadcaster(streamId: String, broadcasterId: String) {
+        runCatching {
+            val snap = db.collection("live_streams").document(streamId)
+                .collection("peers")
+                .whereEqualTo("broadcasterId", broadcasterId)
+                .get()
+                .await()
+            snap.documents.forEach { doc -> runCatching { doc.reference.delete().await() } }
+        }
+    }
+
+    suspend fun requestToJoinAsSpeaker(streamId: String, actor: UserProfile): Result<Unit> = runCatching {
+        val uid = requireUid()
+        val streamRef = db.collection("live_streams").document(streamId)
+        val cleanName = actor.username.ifBlank { actor.displayName.ifBlank { "user_${uid.take(6)}" } }.take(50)
+        db.runTransaction { tx ->
+            val snap = tx.get(streamRef)
+            require(snap.exists() && snap.getBoolean("isActive") == true) {
+                "انتهى البث المباشر"
+            }
+            val hostId = snap.getString("hostId").orEmpty()
+            @Suppress("UNCHECKED_CAST")
+            val coHosts = (snap.get("coHostIds") as? List<*>)?.filterIsInstance<String>().orEmpty()
+            require(uid != hostId && uid !in coHosts) {
+                "أنت متحدث بالفعل في هذا البث"
+            }
+            require(coHosts.size < LiveStream.MAX_CO_HOSTS) {
+                "البث مكتمل (الحد الأقصى ٤ متحدثين)"
+            }
+            @Suppress("UNCHECKED_CAST")
+            val existingReqs = (snap.get("speakerRequestIds") as? List<*>)?.filterIsInstance<String>().orEmpty()
+            @Suppress("UNCHECKED_CAST")
+            val existingNames = (snap.get("speakerRequestNames") as? Map<*, *>)
+                ?.entries
+                ?.mapNotNull { (k, v) -> (k as? String)?.let { ks -> (v as? String)?.let { vs -> ks to vs } } }
+                ?.toMap()
+                .orEmpty()
+                .toMutableMap()
+
+            val updatedReqs = (existingReqs + uid).distinct().take(50)
+            existingNames[uid] = cleanName
+            val boundedNames = updatedReqs.associateWith { existingNames[it] ?: "Guest" }
+            tx.update(
+                streamRef,
+                mapOf(
+                    "speakerRequestIds" to updatedReqs,
+                    "speakerRequestNames" to boundedNames
+                )
+            )
+        }.await()
+        Unit
+    }.onFailure { err ->
+        if (err is CancellationException) throw err
+        FirestoreErrorHandler.handleFirestoreError(err as Exception, OperationType.UPDATE, "live_streams/$streamId", auth)
+    }
+
+    suspend fun cancelSpeakerRequest(streamId: String): Result<Unit> = runCatching {
+        val uid = requireUid()
+        val streamRef = db.collection("live_streams").document(streamId)
+        db.runTransaction { tx ->
+            val snap = tx.get(streamRef)
+            if (!snap.exists()) return@runTransaction
+            @Suppress("UNCHECKED_CAST")
+            val existingReqs = (snap.get("speakerRequestIds") as? List<*>)?.filterIsInstance<String>().orEmpty()
+            @Suppress("UNCHECKED_CAST")
+            val existingNames = (snap.get("speakerRequestNames") as? Map<*, *>)
+                ?.entries
+                ?.mapNotNull { (k, v) -> (k as? String)?.let { ks -> (v as? String)?.let { vs -> ks to vs } } }
+                ?.toMap()
+                .orEmpty()
+            val updatedReqs = existingReqs.filterNot { it == uid }
+            val updatedNames = existingNames.filterKeys { it != uid }
+            tx.update(
+                streamRef,
+                mapOf(
+                    "speakerRequestIds" to updatedReqs,
+                    "speakerRequestNames" to updatedNames
+                )
+            )
+        }.await()
+        Unit
+    }
+
+    suspend fun declineSpeakerRequest(streamId: String, targetUserId: String): Result<Unit> = runCatching {
+        val uid = requireUid()
+        val streamRef = db.collection("live_streams").document(streamId)
+        db.runTransaction { tx ->
+            val snap = tx.get(streamRef)
+            require(snap.exists() && snap.getString("hostId") == uid) {
+                "Only host can manage speaker requests"
+            }
+            @Suppress("UNCHECKED_CAST")
+            val existingReqs = (snap.get("speakerRequestIds") as? List<*>)?.filterIsInstance<String>().orEmpty()
+            @Suppress("UNCHECKED_CAST")
+            val existingNames = (snap.get("speakerRequestNames") as? Map<*, *>)
+                ?.entries
+                ?.mapNotNull { (k, v) -> (k as? String)?.let { ks -> (v as? String)?.let { vs -> ks to vs } } }
+                ?.toMap()
+                .orEmpty()
+            tx.update(
+                streamRef,
+                mapOf(
+                    "speakerRequestIds" to existingReqs.filterNot { it == targetUserId },
+                    "speakerRequestNames" to existingNames.filterKeys { it != targetUserId }
+                )
+            )
+        }.await()
+        Unit
+    }
+
+    suspend fun approveCoHost(
+        streamId: String,
+        targetUserId: String,
+        targetUsername: String,
+        targetAvatarUrl: String,
+        hostActor: UserProfile?
+    ): Result<Unit> = runCatching {
+        val uid = requireUid()
+        require(targetUserId.isNotBlank() && targetUserId != uid)
+        val cleanTargetName = targetUsername.trim().ifBlank { "guest_${targetUserId.take(5)}" }.take(50)
+        val streamRef = db.collection("live_streams").document(streamId)
+        db.runTransaction { tx ->
+            val snap = tx.get(streamRef)
+            require(snap.exists() && snap.getString("hostId") == uid && snap.getBoolean("isActive") == true) {
+                "Only active host can add co-hosts"
+            }
+            @Suppress("UNCHECKED_CAST")
+            val kicked = (snap.get("kickedUserIds") as? List<*>)?.filterIsInstance<String>().orEmpty()
+            require(targetUserId !in kicked) { "User is kicked from this stream" }
+
+            @Suppress("UNCHECKED_CAST")
+            val existingCoHosts = (snap.get("coHostIds") as? List<*>)?.filterIsInstance<String>().orEmpty()
+            require(targetUserId in existingCoHosts || existingCoHosts.size < LiveStream.MAX_CO_HOSTS) {
+                "MAX_SPEAKERS_REACHED"
+            }
+            @Suppress("UNCHECKED_CAST")
+            val existingNames = (snap.get("coHostNames") as? Map<*, *>)
+                ?.entries
+                ?.mapNotNull { (k, v) -> (k as? String)?.let { ks -> (v as? String)?.let { vs -> ks to vs } } }
+                ?.toMap()
+                .orEmpty()
+                .toMutableMap()
+            @Suppress("UNCHECKED_CAST")
+            val existingAvatars = (snap.get("coHostAvatars") as? Map<*, *>)
+                ?.entries
+                ?.mapNotNull { (k, v) -> (k as? String)?.let { ks -> (v as? String)?.let { vs -> ks to vs } } }
+                ?.toMap()
+                .orEmpty()
+                .toMutableMap()
+            @Suppress("UNCHECKED_CAST")
+            val existingReqs = (snap.get("speakerRequestIds") as? List<*>)?.filterIsInstance<String>().orEmpty()
+            @Suppress("UNCHECKED_CAST")
+            val existingReqNames = (snap.get("speakerRequestNames") as? Map<*, *>)
+                ?.entries
+                ?.mapNotNull { (k, v) -> (k as? String)?.let { ks -> (v as? String)?.let { vs -> ks to vs } } }
+                ?.toMap()
+                .orEmpty()
+
+            val updatedCoHosts = (existingCoHosts + targetUserId).distinct().take(LiveStream.MAX_CO_HOSTS)
+            existingNames[targetUserId] = cleanTargetName
+            existingAvatars[targetUserId] = targetAvatarUrl.take(2000)
+
+            tx.update(
+                streamRef,
+                mapOf(
+                    "coHostIds" to updatedCoHosts,
+                    "coHostNames" to existingNames.filterKeys { it in updatedCoHosts },
+                    "coHostAvatars" to existingAvatars.filterKeys { it in updatedCoHosts },
+                    "speakerRequestIds" to existingReqs.filterNot { it == targetUserId },
+                    "speakerRequestNames" to existingReqNames.filterKeys { it != targetUserId }
+                )
+            )
+        }.await()
+
+        runCatching {
+            val commentId = UUID.randomUUID().toString().replace("-", "")
+            streamRef.collection("comments").document(commentId).set(
+                mapOf(
+                    "streamId" to streamId,
+                    "userId" to uid,
+                    "username" to (hostActor?.username?.ifBlank { "Host" } ?: "Host").take(50),
+                    "text" to "🎙️ انضم @$cleanTargetName للبث كمشارك!",
+                    "createdAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+        }
+        Unit
+    }.onFailure { err ->
+        if (err is CancellationException) throw err
+        FirestoreErrorHandler.handleFirestoreError(err as Exception, OperationType.UPDATE, "live_streams/$streamId", auth)
+    }
+
+    suspend fun removeCoHost(streamId: String, targetUserId: String): Result<Unit> = runCatching {
+        val uid = requireUid()
+        val streamRef = db.collection("live_streams").document(streamId)
+        db.runTransaction { tx ->
+            val snap = tx.get(streamRef)
+            if (!snap.exists()) return@runTransaction
+            val hostId = snap.getString("hostId").orEmpty()
+            require(uid == hostId || uid == targetUserId) {
+                "Not authorized to remove speaker"
+            }
+            @Suppress("UNCHECKED_CAST")
+            val existingCoHosts = (snap.get("coHostIds") as? List<*>)?.filterIsInstance<String>().orEmpty()
+            @Suppress("UNCHECKED_CAST")
+            val existingNames = (snap.get("coHostNames") as? Map<*, *>)
+                ?.entries
+                ?.mapNotNull { (k, v) -> (k as? String)?.let { ks -> (v as? String)?.let { vs -> ks to vs } } }
+                ?.toMap()
+                .orEmpty()
+            @Suppress("UNCHECKED_CAST")
+            val existingAvatars = (snap.get("coHostAvatars") as? Map<*, *>)
+                ?.entries
+                ?.mapNotNull { (k, v) -> (k as? String)?.let { ks -> (v as? String)?.let { vs -> ks to vs } } }
+                ?.toMap()
+                .orEmpty()
+
+            tx.update(
+                streamRef,
+                mapOf(
+                    "coHostIds" to existingCoHosts.filterNot { it == targetUserId },
+                    "coHostNames" to existingNames.filterKeys { it != targetUserId },
+                    "coHostAvatars" to existingAvatars.filterKeys { it != targetUserId }
+                )
+            )
+        }.await()
+
+        removeAllOutboundPeersForBroadcaster(streamId, targetUserId)
+        Unit
+    }.onFailure { err ->
+        if (err is CancellationException) throw err
+        FirestoreErrorHandler.handleFirestoreError(err as Exception, OperationType.UPDATE, "live_streams/$streamId", auth)
     }
 
     suspend fun startStream(host: UserProfile, title: String): Result<LiveStream> = runCatching {
@@ -267,6 +532,11 @@ class LiveRepository(
                 "giftsCount" to 0L,
                 "giftsPointsTotal" to 0L,
                 "kickedUserIds" to emptyList<String>(),
+                "coHostIds" to emptyList<String>(),
+                "coHostNames" to emptyMap<String, String>(),
+                "coHostAvatars" to emptyMap<String, String>(),
+                "speakerRequestIds" to emptyList<String>(),
+                "speakerRequestNames" to emptyMap<String, String>(),
                 "startedAt" to FieldValue.serverTimestamp()
             )
         ).await()
@@ -568,6 +838,20 @@ class LiveRepository(
             val existingKicked = (snap.get("kickedUserIds") as? List<*>)
                 ?.filterIsInstance<String>()
                 .orEmpty()
+            @Suppress("UNCHECKED_CAST")
+            val existingCoHosts = (snap.get("coHostIds") as? List<*>)?.filterIsInstance<String>().orEmpty()
+            @Suppress("UNCHECKED_CAST")
+            val existingCoNames = (snap.get("coHostNames") as? Map<*, *>)
+                ?.entries?.mapNotNull { (k, v) -> (k as? String)?.let { ks -> (v as? String)?.let { vs -> ks to vs } } }?.toMap().orEmpty()
+            @Suppress("UNCHECKED_CAST")
+            val existingCoAvatars = (snap.get("coHostAvatars") as? Map<*, *>)
+                ?.entries?.mapNotNull { (k, v) -> (k as? String)?.let { ks -> (v as? String)?.let { vs -> ks to vs } } }?.toMap().orEmpty()
+            @Suppress("UNCHECKED_CAST")
+            val existingReqs = (snap.get("speakerRequestIds") as? List<*>)?.filterIsInstance<String>().orEmpty()
+            @Suppress("UNCHECKED_CAST")
+            val existingReqNames = (snap.get("speakerRequestNames") as? Map<*, *>)
+                ?.entries?.mapNotNull { (k, v) -> (k as? String)?.let { ks -> (v as? String)?.let { vs -> ks to vs } } }?.toMap().orEmpty()
+
             val updatedKicked = (existingKicked + targetUserId).distinct().take(200)
             val curViewers = snap.getLong("viewerCount") ?: 1L
             val nextViewers = if (targetUserId !in existingKicked && curViewers > 1L) curViewers - 1L else curViewers
@@ -575,14 +859,18 @@ class LiveRepository(
                 streamRef,
                 mapOf(
                     "kickedUserIds" to updatedKicked,
-                    "viewerCount" to nextViewers
+                    "viewerCount" to nextViewers,
+                    "coHostIds" to existingCoHosts.filterNot { it == targetUserId },
+                    "coHostNames" to existingCoNames.filterKeys { it != targetUserId },
+                    "coHostAvatars" to existingCoAvatars.filterKeys { it != targetUserId },
+                    "speakerRequestIds" to existingReqs.filterNot { it == targetUserId },
+                    "speakerRequestNames" to existingReqNames.filterKeys { it != targetUserId }
                 )
             )
         }.await()
 
-        runCatching {
-            streamRef.collection("peers").document(targetUserId).delete().await()
-        }
+        removeAllInboundPeersForReceiver(streamId, targetUserId)
+        removeAllOutboundPeersForBroadcaster(streamId, targetUserId)
 
         val cleanTarget = targetUsername.ifBlank { targetUserId.take(6) }.take(50)
         runCatching {

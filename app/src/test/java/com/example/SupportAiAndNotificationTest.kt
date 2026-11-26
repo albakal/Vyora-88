@@ -5,8 +5,15 @@ import com.example.data.model.SupportMessage
 import com.example.data.model.SupportTicket
 import com.example.data.remote.SupportAiChatHelper
 import com.example.media.BackgroundNotificationFilter
+import com.example.security.APPCHECK_CONFIG_EPOCH
 import com.example.security.AppCheckProviderMode
+import com.example.security.FIREBASE_APPCHECK_DUMMY_TOKEN
+import com.example.security.formatAppCheckFailureMessage
+import com.example.security.formatAppCheckServerRejectionMessage
+import com.example.security.isAppCheckTokenError
+import com.example.security.isUsableAppCheckToken
 import com.example.security.resolveAppCheckProviderMode
+import com.example.security.shouldResetAppCheckCache
 import com.google.firebase.Timestamp
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -199,5 +206,63 @@ class SupportAiAndNotificationTest {
                 hasTrustedSavedDebugToken = true
             )
         )
+    }
+
+    @Test
+    fun appCheckCacheReset_detectsProviderEpochSiteKeyAndVersionChanges() {
+        assertFalse(
+            shouldResetAppCheckCache(
+                storedEpoch = APPCHECK_CONFIG_EPOCH,
+                storedMode = AppCheckProviderMode.RECAPTCHA.name,
+                storedSiteKey = "site-123",
+                storedVersionCode = 3,
+                currentEpoch = APPCHECK_CONFIG_EPOCH,
+                currentMode = AppCheckProviderMode.RECAPTCHA,
+                currentSiteKey = "site-123",
+                currentVersionCode = 3,
+                hasNewIntentToken = false
+            )
+        )
+        assertTrue(
+            shouldResetAppCheckCache(
+                storedEpoch = 2,
+                storedMode = AppCheckProviderMode.RECAPTCHA.name,
+                storedSiteKey = "site-123",
+                storedVersionCode = 3,
+                currentEpoch = APPCHECK_CONFIG_EPOCH,
+                currentMode = AppCheckProviderMode.RECAPTCHA,
+                currentSiteKey = "site-123",
+                currentVersionCode = 3,
+                hasNewIntentToken = false
+            )
+        )
+        assertTrue(
+            shouldResetAppCheckCache(
+                storedEpoch = APPCHECK_CONFIG_EPOCH,
+                storedMode = AppCheckProviderMode.DEBUG_FROM_INTENT.name,
+                storedSiteKey = "",
+                storedVersionCode = 2,
+                currentEpoch = APPCHECK_CONFIG_EPOCH,
+                currentMode = AppCheckProviderMode.RECAPTCHA,
+                currentSiteKey = "site-123",
+                currentVersionCode = 3,
+                hasNewIntentToken = false
+            )
+        )
+    }
+
+    @Test
+    fun appCheckTokenValidation_rejectsDummyPlaceholderAndIdentifiesErrors() {
+        assertFalse(isUsableAppCheckToken(null))
+        assertFalse(isUsableAppCheckToken("   "))
+        assertFalse(isUsableAppCheckToken(FIREBASE_APPCHECK_DUMMY_TOKEN))
+        assertTrue(isUsableAppCheckToken("eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.valid_token_payload"))
+
+        assertTrue(isAppCheckTokenError("Firebase App Check token is invalid."))
+        assertTrue(isAppCheckTokenError("Recaptcha client initialization failed"))
+        assertFalse(isAppCheckTokenError("SocketTimeoutException"))
+
+        assertTrue(formatAppCheckFailureMessage(IllegalStateException("403")).contains("403"))
+        assertTrue(formatAppCheckServerRejectionMessage("Firebase App Check token is invalid").contains("App Check"))
     }
 }

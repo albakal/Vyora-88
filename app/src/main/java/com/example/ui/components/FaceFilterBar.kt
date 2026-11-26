@@ -37,11 +37,13 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -84,6 +86,21 @@ fun FaceFilterOverlayCanvas(
     beautyIntensity: Float = 0.72f
 ) {
     if (preset == FaceFilterPreset.NONE) return
+    var animTimeSec by remember(preset) { mutableFloatStateOf(0f) }
+
+    LaunchedEffect(preset) {
+        if (preset.category == FaceFilterCategory.FUNNY) {
+            val startNs = System.nanoTime()
+            while (true) {
+                withFrameNanos { nowNs ->
+                    animTimeSec = ((nowNs - startNs) / 1_000_000_000.0).toFloat()
+                }
+            }
+        } else {
+            animTimeSec = 0f
+        }
+    }
+
     Canvas(modifier = modifier) {
         drawIntoCanvas { canvas ->
             FaceFilterProcessor.drawFilterOnCanvas(
@@ -93,7 +110,8 @@ fun FaceFilterOverlayCanvas(
                 preset = preset,
                 faces = faces,
                 scaleMode = scaleMode,
-                beautyIntensity = beautyIntensity
+                beautyIntensity = beautyIntensity,
+                animTimeSec = animTimeSec
             )
         }
     }

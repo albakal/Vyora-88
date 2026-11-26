@@ -8,6 +8,7 @@ import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
 import android.provider.MediaStore
+import android.view.LayoutInflater
 import android.view.ViewGroup
 import android.widget.FrameLayout
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -48,19 +49,25 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.AutoFixHigh
+import androidx.compose.material.icons.filled.Bookmarks
 import androidx.compose.material.icons.filled.Cameraswitch
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.FaceRetouchingNatural
 import androidx.compose.material.icons.filled.FiberManualRecord
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.LiveTv
+import androidx.compose.material.icons.filled.MovieCreation
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.SportsEsports
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.VideoLibrary
 import androidx.compose.material.icons.filled.Videocam
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -69,6 +76,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
@@ -90,6 +98,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
@@ -107,6 +116,7 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
 import coil.compose.AsyncImage
 import com.example.R
+import com.example.data.local.VideoDraft
 import com.example.data.model.SoundTrack
 import com.example.data.remote.UploadStatus
 import com.example.media.FaceFilterPreset
@@ -127,6 +137,7 @@ import com.example.ui.theme.vString
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+import java.io.File
 import java.util.concurrent.Executors
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -147,6 +158,9 @@ fun CreateStudioScreen(
     val uploadState by viewModel.uploadState.collectAsStateWithLifecycle()
     val videoPrepLabel by viewModel.videoPrepLabel.collectAsStateWithLifecycle()
     val preselectedSound by viewModel.preselectedStudioSound.collectAsStateWithLifecycle()
+    val drafts by viewModel.drafts.collectAsStateWithLifecycle()
+    val pendingDraft by viewModel.pendingDraftToEdit.collectAsStateWithLifecycle()
+    val isSavingDraft by viewModel.isSavingDraft.collectAsStateWithLifecycle()
 
     var hasPermissions by remember {
         mutableStateOf(
@@ -164,8 +178,50 @@ fun CreateStudioScreen(
 
     var selectedVideoUri by remember { mutableStateOf<Uri?>(null) }
     var selectedCoverUri by remember { mutableStateOf<Uri?>(null) }
+    var selectedSlideshowPhotos by remember { mutableStateOf<List<Uri>>(emptyList()) }
     var selectedSound by remember { mutableStateOf<SoundTrack?>(null) }
     var showSoundPicker by remember { mutableStateOf(false) }
+    var showDraftsSheet by remember { mutableStateOf(false) }
+
+    var editingDraftId by remember { mutableStateOf<String?>(null) }
+    var draftInitialCaption by remember { mutableStateOf("") }
+    var draftInitialOrigVol by remember { mutableFloatStateOf(1.0f) }
+    var draftInitialMusicVol by remember { mutableFloatStateOf(0.85f) }
+    var selectedDurationSec by remember { mutableLongStateOf(5L) }
+
+    var selectedFilter by remember { mutableStateOf(FaceFilterPreset.NONE) }
+    var beautyIntensity by remember { mutableFloatStateOf(0.72f) }
+    var showFilterBar by remember { mutableStateOf(true) }
+    var activeGame by remember { mutableStateOf(InteractiveGameType.NONE) }
+    var showGameBar by remember { mutableStateOf(false) }
+    var detectedFaces by remember { mutableStateOf<List<NormalizedFaceLandmarks>>(emptyList()) }
+
+    fun loadDraftIntoEditor(draft: VideoDraft) {
+        val videoFile = File(draft.videoFilePath)
+        if (!videoFile.exists()) {
+            viewModel.deleteVideoDraft(draft.id)
+            return
+        }
+        selectedSlideshowPhotos = emptyList()
+        editingDraftId = draft.id
+        selectedDurationSec = draft.durationSec.coerceIn(1L, 300L)
+        selectedVideoUri = Uri.fromFile(videoFile)
+        selectedCoverUri = draft.coverFilePath.takeIf { it.isNotBlank() && File(it).exists() }?.let { Uri.fromFile(File(it)) }
+        selectedSound = if (draft.soundTitle.isNotBlank() || draft.soundAudioUrl.isNotBlank()) {
+            SoundTrack(
+                id = draft.soundId,
+                title = draft.soundTitle,
+                artist = draft.soundArtist,
+                audioUrl = draft.soundAudioUrl,
+                durationSec = draft.durationSec
+            )
+        } else null
+        selectedFilter = draft.resolvedFilterPreset()
+        beautyIntensity = draft.beautyIntensity
+        draftInitialCaption = draft.caption
+        draftInitialOrigVol = draft.originalVolume
+        draftInitialMusicVol = draft.musicVolume
+    }
 
     LaunchedEffect(preselectedSound) {
         val incoming = preselectedSound
@@ -175,12 +231,13 @@ fun CreateStudioScreen(
         }
     }
 
-    var selectedFilter by remember { mutableStateOf(FaceFilterPreset.NONE) }
-    var beautyIntensity by remember { mutableFloatStateOf(0.72f) }
-    var showFilterBar by remember { mutableStateOf(true) }
-    var activeGame by remember { mutableStateOf(InteractiveGameType.NONE) }
-    var showGameBar by remember { mutableStateOf(false) }
-    var detectedFaces by remember { mutableStateOf<List<NormalizedFaceLandmarks>>(emptyList()) }
+    LaunchedEffect(pendingDraft) {
+        val draft = pendingDraft
+        if (draft != null) {
+            loadDraftIntoEditor(draft)
+            viewModel.consumePendingDraftToEdit()
+        }
+    }
 
     var maxDurationSec by remember { mutableLongStateOf(15L) }
     var elapsedSec by remember { mutableLongStateOf(0L) }
@@ -229,6 +286,19 @@ fun CreateStudioScreen(
         }
     }
 
+    val multiPhotoSlideshowPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickMultipleVisualMedia(maxItems = 12)
+    ) { uris ->
+        if (uris.isNotEmpty()) {
+            val merged = (selectedSlideshowPhotos + uris).distinct().take(12)
+            if (merged.size < 2) {
+                viewModel.showToast(context.getString(R.string.slideshow_pick_min_error))
+            } else {
+                selectedSlideshowPhotos = merged
+            }
+        }
+    }
+
     val coverPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri ->
@@ -250,8 +320,6 @@ fun CreateStudioScreen(
         }
     }
 
-    var selectedDurationSec by remember { mutableLongStateOf(5L) }
-
     LaunchedEffect(selectedVideoUri) {
         val uri = selectedVideoUri ?: return@LaunchedEffect
         recordingMusicPlayer.pause()
@@ -267,10 +335,37 @@ fun CreateStudioScreen(
                 }
             }.getOrDefault(0L)
         }
-        selectedDurationSec = if (probedSec > 0L) probedSec else elapsedSec.coerceIn(5L, 300L)
+        selectedDurationSec = if (probedSec > 0L) {
+            probedSec
+        } else if (editingDraftId != null) {
+            selectedDurationSec.coerceIn(1L, 300L)
+        } else {
+            elapsedSec.coerceIn(5L, 300L)
+        }
     }
 
-    if (selectedVideoUri != null) {
+    if (selectedSlideshowPhotos.size >= 2 && selectedVideoUri == null) {
+        PhotoSlideshowEditorScreen(
+            photos = selectedSlideshowPhotos,
+            selectedSound = selectedSound,
+            onUpdatePhotos = { updated -> selectedSlideshowPhotos = updated },
+            onAddMorePhotos = {
+                multiPhotoSlideshowPicker.launch(
+                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                )
+            },
+            onOpenSounds = { showSoundPicker = true },
+            onShowMessage = { msg -> viewModel.showToast(msg) },
+            onVideoCreated = { uri, durSec ->
+                selectedSlideshowPhotos = emptyList()
+                selectedDurationSec = durSec
+                selectedVideoUri = uri
+            },
+            onCancel = {
+                selectedSlideshowPhotos = emptyList()
+            }
+        )
+    } else if (selectedVideoUri != null) {
         VideoPublishEditor(
             videoUri = selectedVideoUri!!,
             coverUri = selectedCoverUri,
@@ -279,6 +374,11 @@ fun CreateStudioScreen(
             beautyIntensity = beautyIntensity,
             uploadState = uploadState,
             videoPrepLabel = videoPrepLabel,
+            isEditingDraft = editingDraftId != null,
+            isSavingDraft = isSavingDraft,
+            initialCaption = draftInitialCaption,
+            initialOriginalVol = draftInitialOrigVol,
+            initialMusicVol = draftInitialMusicVol,
             onSelectFilter = { selectedFilter = it },
             onBeautyIntensityChange = { beautyIntensity = it },
             onPickCover = {
@@ -289,8 +389,37 @@ fun CreateStudioScreen(
                 viewModel.clearUploadState()
                 selectedVideoUri = null
                 selectedCoverUri = null
+                editingDraftId = null
+                draftInitialCaption = ""
+                draftInitialOrigVol = 1.0f
+                draftInitialMusicVol = 0.85f
                 elapsedSec = 0L
                 selectedDurationSec = 5L
+            },
+            onSaveDraft = { caption, origVol, musicVol ->
+                viewModel.saveVideoDraft(
+                    context = context,
+                    existingDraftId = editingDraftId,
+                    videoUri = selectedVideoUri!!,
+                    customCoverUri = selectedCoverUri,
+                    caption = caption,
+                    sound = selectedSound,
+                    durationSec = selectedDurationSec,
+                    originalVolume = origVol,
+                    musicVolume = musicVol,
+                    filterPreset = selectedFilter,
+                    beautyIntensity = beautyIntensity,
+                    onSaved = {
+                        viewModel.clearUploadState()
+                        selectedVideoUri = null
+                        selectedCoverUri = null
+                        editingDraftId = null
+                        draftInitialCaption = ""
+                        draftInitialOrigVol = 1.0f
+                        draftInitialMusicVol = 0.85f
+                        onClose()
+                    }
+                )
             },
             onPublish = { caption, origVol, musicVol ->
                 viewModel.uploadAndPublishVideo(
@@ -306,8 +435,10 @@ fun CreateStudioScreen(
                     musicVolume = musicVol,
                     filterPreset = selectedFilter,
                     beautyIntensity = beautyIntensity,
+                    sourceDraftId = editingDraftId,
                     onPublished = {
                         viewModel.clearUploadState()
+                        editingDraftId = null
                         onClose()
                     }
                 )
@@ -349,6 +480,28 @@ fun CreateStudioScreen(
                         Icon(Icons.Filled.VideoLibrary, contentDescription = null)
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(vString(R.string.studio_pick_gallery))
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            multiPhotoSlideshowPicker.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                            )
+                        },
+                        modifier = Modifier.testTag("studio_photos_to_video_fallback_btn")
+                    ) {
+                        Icon(Icons.Filled.MovieCreation, contentDescription = null)
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(vString(R.string.studio_photos_to_video))
+                    }
+                    if (drafts.isNotEmpty()) {
+                        OutlinedButton(
+                            onClick = { showDraftsSheet = true },
+                            modifier = Modifier.testTag("studio_open_drafts_fallback_btn")
+                        ) {
+                            Icon(Icons.Filled.Bookmarks, contentDescription = null, tint = NeonCyan)
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(vString(R.string.drafts_open_sheet_btn, drafts.size))
+                        }
                     }
                 }
             } else {
@@ -588,12 +741,31 @@ fun CreateStudioScreen(
                     }
 
                     if (!isRecording) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
                             listOf(15L to R.string.studio_duration_15, 60L to R.string.studio_duration_60, 180L to R.string.studio_duration_180).forEach { (sec, labelRes) ->
                                 FilterChip(
                                     selected = maxDurationSec == sec,
                                     onClick = { maxDurationSec = sec },
                                     label = { Text(vString(labelRes)) }
+                                )
+                            }
+                            if (drafts.isNotEmpty()) {
+                                FilterChip(
+                                    selected = false,
+                                    onClick = { showDraftsSheet = true },
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = Icons.Filled.Bookmarks,
+                                            contentDescription = null,
+                                            tint = NeonCyan,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    },
+                                    label = { Text(vString(R.string.drafts_open_sheet_btn, drafts.size)) },
+                                    modifier = Modifier.testTag("studio_open_drafts_btn")
                                 )
                             }
                         }
@@ -746,6 +918,20 @@ fun CreateStudioScreen(
                         Column(
                             horizontalAlignment = Alignment.CenterHorizontally,
                             modifier = Modifier
+                                .clickable {
+                                    multiPhotoSlideshowPicker.launch(
+                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                    )
+                                }
+                                .testTag("studio_photos_to_video_btn")
+                        ) {
+                            Icon(Icons.Filled.MovieCreation, contentDescription = null, tint = NeonCyan, modifier = Modifier.size(28.dp))
+                            Text(vString(R.string.studio_photos_to_video), style = MaterialTheme.typography.labelSmall, color = Color.White)
+                        }
+
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            modifier = Modifier
                                 .clickable { onGoLive() }
                                 .testTag("studio_go_live_btn")
                         ) {
@@ -764,6 +950,98 @@ fun CreateStudioScreen(
                         .padding(16.dp)
                 ) {
                     Icon(Icons.Filled.Close, contentDescription = "Close", tint = Color.White)
+                }
+            }
+        }
+    }
+
+    if (showDraftsSheet) {
+        ModalBottomSheet(onDismissRequest = { showDraftsSheet = false }) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 20.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(Icons.Filled.Bookmarks, contentDescription = null, tint = NeonCyan)
+                    Text(
+                        text = vString(R.string.drafts_open_sheet_btn, drafts.size),
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+                if (drafts.isEmpty()) {
+                    Text(
+                        text = vString(R.string.drafts_empty_subtitle),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(vertical = 12.dp)
+                    )
+                } else {
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(340.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        items(drafts, key = { it.id }) { draft ->
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        showDraftsSheet = false
+                                        loadDraftIntoEditor(draft)
+                                    }
+                                    .testTag("studio_draft_item_${draft.id}")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    AsyncImage(
+                                        model = File(draft.coverFilePath.ifBlank { draft.videoFilePath }),
+                                        contentDescription = draft.caption.ifBlank { vString(R.string.drafts_untitled) },
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier
+                                            .size(64.dp)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(Color.Black)
+                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = draft.caption.ifBlank { vString(R.string.drafts_untitled) },
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Spacer(modifier = Modifier.height(4.dp))
+                                        Text(
+                                            text = "${draft.durationSec}s" + if (draft.soundTitle.isNotBlank()) " · ${draft.soundTitle}" else "",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = NeonCyan,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = { viewModel.deleteVideoDraft(draft.id) },
+                                        modifier = Modifier.testTag("studio_delete_draft_${draft.id}")
+                                    ) {
+                                        Icon(Icons.Filled.Delete, contentDescription = vString(R.string.delete_video), tint = PulseMagenta)
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -800,17 +1078,23 @@ private fun VideoPublishEditor(
     beautyIntensity: Float,
     uploadState: UploadStatus?,
     videoPrepLabel: String? = null,
+    isEditingDraft: Boolean = false,
+    isSavingDraft: Boolean = false,
+    initialCaption: String = "",
+    initialOriginalVol: Float = 1.0f,
+    initialMusicVol: Float = 0.85f,
     onSelectFilter: (FaceFilterPreset) -> Unit,
     onBeautyIntensityChange: (Float) -> Unit,
     onPickCover: () -> Unit,
     onOpenSounds: () -> Unit,
     onDiscard: () -> Unit,
+    onSaveDraft: (caption: String, originalVol: Float, musicVol: Float) -> Unit,
     onPublish: (caption: String, originalVol: Float, musicVol: Float) -> Unit
 ) {
     val context = LocalContext.current
-    var caption by remember { mutableStateOf("") }
-    var videoVolume by remember { mutableFloatStateOf(1.0f) }
-    var musicVolume by remember { mutableFloatStateOf(0.85f) }
+    var caption by remember(videoUri, initialCaption, isEditingDraft) { mutableStateOf(initialCaption) }
+    var videoVolume by remember(videoUri, initialOriginalVol, isEditingDraft) { mutableFloatStateOf(initialOriginalVol) }
+    var musicVolume by remember(videoUri, initialMusicVol, isEditingDraft) { mutableFloatStateOf(initialMusicVol) }
     var editorDetectedFaces by remember { mutableStateOf<List<NormalizedFaceLandmarks>>(emptyList()) }
 
     val previewPlayer = remember(videoUri) {
@@ -907,7 +1191,7 @@ private fun VideoPublishEditor(
             ) {
                 AndroidView(
                     factory = { ctx ->
-                        PlayerView(ctx).apply {
+                        (LayoutInflater.from(ctx).inflate(R.layout.view_texture_player, null, false) as PlayerView).apply {
                             useController = true
                             player = previewPlayer
                             layoutParams = FrameLayout.LayoutParams(
@@ -916,6 +1200,12 @@ private fun VideoPublishEditor(
                             )
                         }
                     },
+                    update = { view ->
+                        if (view.player !== previewPlayer) {
+                            view.player = previewPlayer
+                        }
+                    },
+                    onRelease = { view -> view.player = null },
                     modifier = Modifier.fillMaxSize()
                 )
                 FaceFilterOverlayCanvas(
@@ -1034,9 +1324,25 @@ private fun VideoPublishEditor(
                 else -> {}
             }
 
+            OutlinedButton(
+                onClick = { onSaveDraft(caption, videoVolume, musicVolume) },
+                enabled = uploadState !is UploadStatus.Progress && !isSavingDraft,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+                    .testTag("save_draft_button")
+            ) {
+                Icon(Icons.Filled.Save, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = vString(if (isEditingDraft) R.string.drafts_update_btn else R.string.drafts_save_btn),
+                    style = MaterialTheme.typography.titleSmall
+                )
+            }
+
             Button(
                 onClick = { onPublish(caption, videoVolume, musicVolume) },
-                enabled = uploadState !is UploadStatus.Progress,
+                enabled = uploadState !is UploadStatus.Progress && !isSavingDraft,
                 colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
                 modifier = Modifier
                     .fillMaxWidth()

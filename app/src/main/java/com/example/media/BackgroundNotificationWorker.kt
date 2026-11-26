@@ -4,6 +4,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import androidx.work.BackoffPolicy
+import androidx.work.Configuration
 import androidx.work.Constraints
 import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.ExistingWorkPolicy
@@ -221,8 +222,16 @@ object BackgroundNotificationScheduler {
         .setRequiredNetworkType(NetworkType.CONNECTED)
         .build()
 
+    private fun workManagerOrNull(appCtx: Context): WorkManager? = runCatching {
+        WorkManager.getInstance(appCtx)
+    }.recoverCatching {
+        WorkManager.initialize(appCtx, Configuration.Builder().build())
+        WorkManager.getInstance(appCtx)
+    }.getOrNull()
+
     fun ensurePeriodicSync(context: Context) {
         val appCtx = context.applicationContext
+        val wm = workManagerOrNull(appCtx) ?: return
         val request = PeriodicWorkRequest.Builder(
             BackgroundNotificationWorker::class.java,
             15,
@@ -232,26 +241,31 @@ object BackgroundNotificationScheduler {
             .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
             .addTag(PERIODIC_WORK_NAME)
             .build()
-        WorkManager.getInstance(appCtx).enqueueUniquePeriodicWork(
-            PERIODIC_WORK_NAME,
-            ExistingPeriodicWorkPolicy.KEEP,
-            request
-        )
+        runCatching {
+            wm.enqueueUniquePeriodicWork(
+                PERIODIC_WORK_NAME,
+                ExistingPeriodicWorkPolicy.KEEP,
+                request
+            )
+        }
     }
 
     fun scheduleCatchUpOnInternet(context: Context, delaySeconds: Long = 15L) {
         val appCtx = context.applicationContext
+        val wm = workManagerOrNull(appCtx) ?: return
         val request = OneTimeWorkRequest.Builder(BackgroundNotificationWorker::class.java)
             .setConstraints(connectedConstraints())
             .setInitialDelay(delaySeconds, TimeUnit.SECONDS)
             .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
             .addTag(CATCHUP_WORK_NAME)
             .build()
-        WorkManager.getInstance(appCtx).enqueueUniqueWork(
-            CATCHUP_WORK_NAME,
-            ExistingWorkPolicy.REPLACE,
-            request
-        )
+        runCatching {
+            wm.enqueueUniqueWork(
+                CATCHUP_WORK_NAME,
+                ExistingWorkPolicy.REPLACE,
+                request
+            )
+        }
     }
 }
 

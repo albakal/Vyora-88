@@ -1,6 +1,7 @@
 package com.example.ui.feed
 
 import android.content.Intent
+import android.view.LayoutInflater
 import android.view.ViewGroup
 import android.widget.FrameLayout
 import androidx.annotation.OptIn
@@ -86,6 +87,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -108,8 +110,10 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import coil.compose.AsyncImage
@@ -284,9 +288,12 @@ fun HomeFeedScreen(
                             currentFocusedVideoId = currentVideo.id
                             playerPool.pauseAllExcept(currentVideo.id)
                             viewModel.recordView(currentVideo.id)
-                            val nextVideo = visibleVideos.getOrNull(pagerState.currentPage + 1)
-                            if (nextVideo != null) {
-                                playerPool.preloadNext(nextVideo.id, nextVideo.videoUrl)
+                            val upcomingUrls = listOfNotNull(
+                                visibleVideos.getOrNull(pagerState.currentPage + 1)?.videoUrl,
+                                visibleVideos.getOrNull(pagerState.currentPage + 2)?.videoUrl
+                            )
+                            if (upcomingUrls.isNotEmpty()) {
+                                playerPool.prefetchUrls(upcomingUrls)
                             }
                         } else {
                             currentFocusedVideoId = ""
@@ -537,32 +544,93 @@ internal fun VideoFeedItem(
     onOpenSound: () -> Unit,
     onReport: () -> Unit
 ) {
-    val player = remember(video.id, video.videoUrl) {
-        playerPool.getOrPreparePlayer(video.id, video.videoUrl)
+    var player by remember(video.id, video.videoUrl) {
+        mutableStateOf(playerPool.getOrPreparePlayer(video.id, video.videoUrl))
     }
     var isManuallyPaused by remember(video.id) { mutableStateOf(false) }
-    var isFirstFrameRendered by remember(video.id) { mutableStateOf(false) }
+    var isFirstFrameRendered by remember(video.id, video.videoUrl) { mutableStateOf(false) }
+    var isBuffering by remember(video.id, video.videoUrl) { mutableStateOf(true) }
+    var hasPlaybackError by remember(video.id, video.videoUrl) { mutableStateOf(false) }
+    var retryAttempts by remember(video.id, video.videoUrl) { mutableIntStateOf(0) }
     var showHeartBurst by remember(video.id) { mutableStateOf(false) }
     val currentIsLiked by rememberUpdatedState(isLiked)
     val currentOnToggleLike by rememberUpdatedState(onToggleLike)
 
-    LaunchedEffect(isFocused, isManuallyPaused) {
-        player.playWhenReady = isFocused && !isManuallyPaused
-        if (!isFocused) {
-            player.pause()
+    LaunchedEffect(isFocused, isManuallyPaused, video.id, video.videoUrl) {
+        if (isFocused) {
+            if (!playerPool.isPlayerAlive(video.id, player)) {
+                isFirstFrameRendered = false
+                hasPlaybackError = false
+                isBuffering = true
+                player = playerPool.getOrPreparePlayer(video.id, video.videoUrl)
+            }
+            if (player.playbackState == Player.STATE_IDLE && video.videoUrl.isNotBlank()) {
+                player.prepare()
+            }
+            player.playWhenReady = !isManuallyPaused
+            onFocusedPlaybackChanged(!isManuallyPaused && !hasPlaybackError)
         } else {
-            onFocusedPlaybackChanged(!isManuallyPaused)
+            if (playerPool.isPlayerAlive(video.id, player)) {
+                player.playWhenReady = false
+                player.pause()
+            }
         }
     }
 
-    DisposableEffect(player) {
+    DisposableEffect(player, isFocused) {
+        val currentPlayer = player
         val listener = object : Player.Listener {
             override fun onRenderedFirstFrame() {
                 isFirstFrameRendered = true
+                isBuffering = false
+                hasPlaybackError = false
+                retryAttempts = 0
+            }
+
+            override fun onIsPlayingChanged(isPlaying: Boolean) {
+                if (isPlaying) {
+                    isFirstFrameRendered = true
+                    isBuffering = false
+                    hasPlaybackError = false
+                }
+            }
+
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                when (playbackState) {
+                    Player.STATE_BUFFERING -> {
+                        isBuffering = true
+                    }
+                    Player.STATE_READY -> {
+                        isBuffering = false
+                        hasPlaybackError = false
+                    }
+                    Player.STATE_ENDED -> {
+                        isBuffering = false
+                    }
+                    else -> Unit
+                }
+            }
+
+            override fun onPlayerError(error: PlaybackException) {
+                isBuffering = false
+                if (retryAttempts < 2 && video.videoUrl.isNotBlank()) {
+                    retryAttempts += 1
+                    isFirstFrameRendered = false
+                    isBuffering = true
+                    player = playerPool.recoverFromPlaybackError(
+                        videoId = video.id,
+                        videoUrl = video.videoUrl,
+                        player = currentPlayer,
+                        error = error
+                    )
+                    player.playWhenReady = isFocused && !isManuallyPaused
+                } else {
+                    hasPlaybackError = true
+                }
             }
         }
-        player.addListener(listener)
-        onDispose { player.removeListener(listener) }
+        currentPlayer.addListener(listener)
+        onDispose { currentPlayer.removeListener(listener) }
     }
 
     LaunchedEffect(showHeartBurst) {
@@ -596,9 +664,11 @@ internal fun VideoFeedItem(
     ) {
         AndroidView(
             factory = { ctx ->
-                PlayerView(ctx).apply {
+                (LayoutInflater.from(ctx).inflate(R.layout.view_texture_player, null, false) as PlayerView).apply {
                     useController = false
                     resizeMode = AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                    setShowBuffering(PlayerView.SHOW_BUFFERING_NEVER)
+                    setKeepContentOnPlayerReset(false)
                     layoutParams = FrameLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT,
                         ViewGroup.LayoutParams.MATCH_PARENT
@@ -611,11 +681,14 @@ internal fun VideoFeedItem(
                     view.player = player
                 }
             },
+            onRelease = { view ->
+                view.player = null
+            },
             modifier = Modifier.fillMaxSize()
         )
 
         // Cover thumbnail shown until first video frame renders (prevents black screen!)
-        if (!isFirstFrameRendered && video.thumbnailUrl.isNotBlank()) {
+        if ((!isFirstFrameRendered || hasPlaybackError) && video.thumbnailUrl.isNotBlank()) {
             AsyncImage(
                 model = video.thumbnailUrl,
                 contentDescription = video.caption,
@@ -637,9 +710,54 @@ internal fun VideoFeedItem(
                 )
         )
 
+        // Smooth buffering spinner while loading/rebuffering focused stream
+        if (isFocused && isBuffering && !hasPlaybackError && !isManuallyPaused) {
+            CircularProgressIndicator(
+                color = NeonCyan,
+                strokeWidth = 3.dp,
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .size(44.dp)
+                    .testTag("video_buffering_indicator_${video.id}")
+            )
+        }
+
+        // Tap-to-retry pill if network/decoder failed after auto-retry
+        if (hasPlaybackError) {
+            Surface(
+                shape = RoundedCornerShape(24.dp),
+                color = Color.Black.copy(alpha = 0.72f),
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .clickable {
+                        retryAttempts = 0
+                        hasPlaybackError = false
+                        isFirstFrameRendered = false
+                        isBuffering = true
+                        player = playerPool.getOrPreparePlayer(video.id, video.videoUrl)
+                        player.prepare()
+                        player.playWhenReady = isFocused && !isManuallyPaused
+                    }
+                    .testTag("video_retry_pill_${video.id}")
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(Icons.Filled.Refresh, contentDescription = null, tint = NeonCyan, modifier = Modifier.size(20.dp))
+                    Text(
+                        text = vString(R.string.video_playback_error_retry),
+                        style = MaterialTheme.typography.labelLarge,
+                        color = Color.White
+                    )
+                }
+            }
+        }
+
         // Play / Pause Indicator
         AnimatedVisibility(
-            visible = isManuallyPaused,
+            visible = isManuallyPaused && !hasPlaybackError,
             enter = fadeIn() + scaleIn(spring()),
             exit = fadeOut() + scaleOut(),
             modifier = Modifier.align(Alignment.Center)

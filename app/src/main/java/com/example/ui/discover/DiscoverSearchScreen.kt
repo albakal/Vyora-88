@@ -1,6 +1,7 @@
 package com.example.ui.discover
 
 import android.content.Intent
+import android.view.LayoutInflater
 import android.view.ViewGroup
 import android.widget.FrameLayout
 import androidx.activity.compose.BackHandler
@@ -610,9 +611,10 @@ private fun ExploreMotionSpotlight(
                 if (isSettledCard && video.videoUrl.isNotBlank()) {
                     AndroidView(
                         factory = { ctx ->
-                            PlayerView(ctx).apply {
+                            (LayoutInflater.from(ctx).inflate(R.layout.view_texture_player, null, false) as PlayerView).apply {
                                 useController = false
                                 resizeMode = AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                                setShowBuffering(PlayerView.SHOW_BUFFERING_NEVER)
                                 player = previewPlayer
                                 layoutParams = FrameLayout.LayoutParams(
                                     ViewGroup.LayoutParams.MATCH_PARENT,
@@ -620,7 +622,12 @@ private fun ExploreMotionSpotlight(
                                 )
                             }
                         },
-                        update = { view -> view.player = previewPlayer },
+                        update = { view ->
+                            if (view.player !== previewPlayer) {
+                                view.player = previewPlayer
+                            }
+                        },
+                        onRelease = { view -> view.player = null },
                         modifier = Modifier.fillMaxSize()
                     )
                 }
@@ -732,9 +739,12 @@ private fun ExploreReelOverlay(
             lastTrackedReelVideoId = current.id
             playerPool.pauseAllExcept(current.id)
             viewModel.recordView(current.id)
-            val next = videos.getOrNull(pagerState.currentPage + 1)
-            if (next != null) {
-                playerPool.preloadNext(next.id, next.videoUrl)
+            val upcomingUrls = listOfNotNull(
+                videos.getOrNull(pagerState.currentPage + 1)?.videoUrl,
+                videos.getOrNull(pagerState.currentPage + 2)?.videoUrl
+            )
+            if (upcomingUrls.isNotEmpty()) {
+                playerPool.prefetchUrls(upcomingUrls)
             }
         }
     }

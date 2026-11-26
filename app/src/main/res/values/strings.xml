@@ -637,4 +637,66 @@
     <string name="ar_face_locked_badge">AR Face Locked</string>
     <string name="report_video_loading">Loading reported video…</string>
     <string name="report_video_open_external">Open Video Link</string>
+
+    <!-- Photo-to-Video Slideshow Maker -->
+    <string name="studio_photos_to_video">Photos to Video</string>
+    <string name="slideshow_editor_title">Photos to Video Studio</string>
+    <string name="slideshow_pick_min_error">Please select at least 2 photos to create a slideshow video.</string>
+    <string name="slideshow_add_more_photos">Add Photos</string>
+    <string name="slideshow_photos_count">%1$d photos • %2$ds video</string>
+    <string name="slideshow_transition_label">Transition Effect</string>
+    <string name="slideshow_duration_per_photo">Duration Per Photo</string>
+    <string name="slideshow_music_label">Background Music</string>
+    <string name="slideshow_music_volume">Music Volume (%1$d%%)</string>
+    <string name="slideshow_create_video_btn">Generate &amp; Preview Video</string>
+    <string name="slideshow_rendering_progress">Rendering slideshow video (%1$d%%)…</string>
+    <string name="slideshow_render_failed">Could not create slideshow video: %1$s</string>
+    <string name="slideshow_render_success">Slideshow video ready! Add caption or publish now.</string>
+
+    <!-- Free Offline 3D Contour AR Badge -->
+    <string name="ar_3d_free_badge">Free 3D AR Tracking</string>
+
+    <!-- Video Drafts -->
+    <string name="drafts_tab">Drafts</string>
+    <string name="drafts_save_btn">Save to Drafts</string>
+    <string name="drafts_update_btn">Update Draft</string>
+    <string name="drafts_saved_toast">Saved to Drafts! You can edit or publish anytime.</string>
+    <string name="drafts_deleted_toast">Draft deleted</string>
+    <string name="drafts_open_sheet_btn">Drafts (%1$d)</string>
+    <string name="drafts_empty_title">No Saved Drafts</string>
+    <string name="drafts_empty_subtitle">Tap Save to Drafts before publishing to keep videos for later.</string>
+    <string name="drafts_badge">Draft</string>
+    <string name="drafts_edit_publish_btn">Edit &amp; Publish</string>
+    <string name="drafts_untitled">Untitled draft</string>
+
+    <!-- Multi-Host Live (2 to 4 Speakers) -->
+    <string name="live_speakers_count_badge">%1$d Speakers</string>
+    <string name="live_host_badge">Host</string>
+    <string name="live_cohost_badge">Co-Host</string>
+    <string name="live_request_join_btn">Join Live</string>
+    <string name="live_request_pending_btn">Requested</string>
+    <string name="live_request_sent_toast">Join request sent to the host</string>
+    <string name="live_leave_stage_btn">Leave Stage</string>
+    <string name="live_manage_speakers_btn">Guests (%1$d/4)</string>
+    <string name="live_speakers_sheet_title">Multi-Host Stage (2–4 Speakers)</string>
+    <string name="live_speakers_limit_hint">Screen splits automatically between up to 4 live speakers.</string>
+    <string name="live_speaker_requests_section">Incoming Requests (%1$d)</string>
+    <string name="live_active_speakers_section">On Stage (%1$d/4)</string>
+    <string name="live_approve_speaker_btn">Accept</string>
+    <string name="live_remove_speaker_btn">Remove</string>
+    <string name="live_no_speaker_requests">No join requests right now.</string>
+    <string name="live_max_speakers_reached">Stage is full (maximum 4 speakers).</string>
+    <string name="live_promoted_cohost_toast">You are now live on stage!</string>
+    <string name="live_removed_cohost_toast">You returned to viewer mode.</string>
+
+    <!-- App Check Diagnostics -->
+    <string name="appcheck_diag_title">App Check &amp; AI Diagnostics</string>
+    <string name="appcheck_diag_summary">Package: %1$s • Mode: %2$s • Site Key: %3$s</string>
+    <string name="appcheck_diag_sha1">Expected Debug SHA-1: %1$s</string>
+    <string name="appcheck_debug_token_label">Firebase Console Debug Token (UUID)</string>
+    <string name="appcheck_debug_token_hint">Paste UUID from Firebase Console → App Check → Manage debug tokens</string>
+    <string name="appcheck_save_token_btn">Save Debug Token &amp; Refresh</string>
+    <string name="appcheck_clear_token_btn">Switch to reCAPTCHA</string>
+    <string name="appcheck_token_saved_toast">App Check debug token saved and refreshed!</string>
+    <string name="appcheck_token_cleared_toast">Switched back to reCAPTCHA App Check.</string>
 </resources>

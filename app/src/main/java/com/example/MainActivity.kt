@@ -280,7 +280,7 @@ class MainActivity : ComponentActivity() {
                                         storageRepo = StorageMediaRepository(appCtx, firebaseAuth),
                                         backendRepo = FirebaseBackendRepository(firestore, firebaseAuth),
                                         earnRepo = EarnProgramRepository(firestore, firebaseAuth),
-                                        supportRepo = SupportAiRepository(firestore, firebaseAuth),
+                                        supportRepo = SupportAiRepository(firestore, firebaseAuth, appCtx),
                                         deviceIntegrityHelper = DeviceIntegrityHelper(appCtx),
                                         prefsRepo = prefsRepo,
                                         appContext = appCtx
@@ -671,7 +671,8 @@ private fun VyoraAuthenticatedApp(
                         onOpenUserProfile = { uid -> navController.navigate(VyoraRoutes.userProfile(uid)) },
                         onOpenSupport = { navController.navigate(VyoraRoutes.SUPPORT) },
                         onOpenCreateAd = { navController.navigate(VyoraRoutes.CREATE_AD) },
-                        onOpenSoundDetail = { id, title, vidId -> navController.navigate(VyoraRoutes.sound(id, title, vidId)) }
+                        onOpenSoundDetail = { id, title, vidId -> navController.navigate(VyoraRoutes.sound(id, title, vidId)) },
+                        onOpenCreate = { navController.navigate(VyoraRoutes.CREATE) }
                     )
                 }
 

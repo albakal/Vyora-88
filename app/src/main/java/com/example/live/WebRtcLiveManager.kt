@@ -1,7 +1,6 @@
 package com.example.live
 
 import android.content.Context
-import android.media.AudioAttributes
 import android.media.AudioManager
 import android.os.Handler
 import android.os.Looper
@@ -18,7 +17,6 @@ import org.webrtc.Camera1Enumerator
 import org.webrtc.Camera2Enumerator
 import org.webrtc.CameraEnumerator
 import org.webrtc.CameraVideoCapturer
-import org.webrtc.CapturerObserver
 import org.webrtc.DataChannel
 import org.webrtc.DefaultVideoDecoderFactory
 import org.webrtc.DefaultVideoEncoderFactory
@@ -56,15 +54,16 @@ enum class WebRtcConnectionState {
 }
 
 /**
- * Free, cardless WebRTC live video + audio manager backed by Google public STUN servers
- * and Firestore realtime signaling (/live_streams/{streamId}/peers/{viewerId}).
+ * Free, cardless multi-host WebRTC live video + audio manager backed by Google public STUN servers
+ * and Firestore realtime signaling (/live_streams/{streamId}/peers/{broadcasterId}__{receiverId}).
+ * Supports 1 host + up to 3 co-hosts broadcasting simultaneously (up to 4 split-screen speakers).
  */
 class WebRtcLiveManager(
     context: Context,
-    private val isHost: Boolean,
-    private val onLocalOfferReady: (peerId: String, sdp: String) -> Unit = { _, _ -> },
-    private val onLocalAnswerReady: (peerId: String, sdp: String) -> Unit = { _, _ -> },
-    private val onLocalIceCandidate: (peerId: String, candidate: IceCandidatePayload) -> Unit = { _, _ -> }
+    private val isPrimaryHost: Boolean,
+    private val onLocalOfferReady: (peerDocId: String, sdp: String) -> Unit = { _, _ -> },
+    private val onLocalAnswerReady: (peerDocId: String, sdp: String) -> Unit = { _, _ -> },
+    private val onLocalIceCandidate: (peerDocId: String, fromBroadcaster: Boolean, candidate: IceCandidatePayload) -> Unit = { _, _, _ -> }
 ) {
     private val appContext = context.applicationContext
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -81,10 +80,12 @@ class WebRtcLiveManager(
     private var localAudioTrack: AudioTrack? = null
 
     private var localRenderer: SurfaceViewRenderer? = null
-    private var remoteRenderer: SurfaceViewRenderer? = null
-    private var remoteVideoTrack: VideoTrack? = null
+    private val remoteRenderers = LinkedHashMap<String, SurfaceViewRenderer>()
+    private val remoteVideoTrackMap = LinkedHashMap<String, VideoTrack>()
 
     private val peerConnections = LinkedHashMap<String, PeerConnection>()
+    private val outboundPeerIds = HashSet<String>()
+    private val inboundPeerToSpeaker = HashMap<String, String>()
     private val appliedRemoteCandidates = LinkedHashMap<String, MutableSet<String>>()
     private val remoteOfferApplied = HashSet<String>()
     private val remoteAnswerApplied = HashSet<String>()
@@ -94,6 +95,8 @@ class WebRtcLiveManager(
     private var isReleased = false
     private var currentFrontCamera = true
 
+    @Volatile
+    private var isBroadcasterActive: Boolean = isPrimaryHost
     @Volatile
     private var activeFilter: FaceFilterPreset = FaceFilterPreset.NONE
     @Volatile
@@ -123,8 +126,14 @@ class WebRtcLiveManager(
     private val _connectionState = MutableStateFlow(WebRtcConnectionState.IDLE)
     val connectionState: StateFlow<WebRtcConnectionState> = _connectionState.asStateFlow()
 
+    private val _remoteVideoSpeakerIds = MutableStateFlow<Set<String>>(emptySet())
+    val remoteVideoSpeakerIds: StateFlow<Set<String>> = _remoteVideoSpeakerIds.asStateFlow()
+
     private val _hasRemoteVideo = MutableStateFlow(false)
     val hasRemoteVideo: StateFlow<Boolean> = _hasRemoteVideo.asStateFlow()
+
+    private val _hasLocalVideo = MutableStateFlow(false)
+    val hasLocalVideo: StateFlow<Boolean> = _hasLocalVideo.asStateFlow()
 
     private val iceServers = listOf(
         PeerConnection.IceServer.builder("stun:stun.l.google.com:19302").createIceServer(),
@@ -149,10 +158,10 @@ class WebRtcLiveManager(
             .createPeerConnectionFactory()
 
         configureAudioForLive()
-        if (isHost) {
-            _connectionState.value = WebRtcConnectionState.CONNECTED
+        _connectionState.value = if (isPrimaryHost) {
+            WebRtcConnectionState.CONNECTED
         } else {
-            _connectionState.value = WebRtcConnectionState.CONNECTING
+            WebRtcConnectionState.CONNECTING
         }
     }
 
@@ -204,7 +213,7 @@ class WebRtcLiveManager(
     }
 
     fun startRecordingReplay(outputFile: File) {
-        if (!isHost || isReleased || liveRecorder != null) return
+        if (!isPrimaryHost || isReleased || liveRecorder != null) return
         liveRecorder = LiveBroadcastRecorder(outputFile)
         _isRecordingReplay.value = true
     }
@@ -217,8 +226,9 @@ class WebRtcLiveManager(
     }
 
     fun startLocalMedia(recordingOutputFile: File? = null) {
-        if (!isHost || isReleased || localVideoTrack != null) return
-        if (recordingOutputFile != null) {
+        if (isReleased || localVideoTrack != null) return
+        isBroadcasterActive = true
+        if (recordingOutputFile != null && isPrimaryHost) {
             startRecordingReplay(recordingOutputFile)
         }
         try {
@@ -283,7 +293,9 @@ class WebRtcLiveManager(
                                 frame
                             }
 
-                            liveRecorder?.onVideoFrame(outFrame)
+                            if (isPrimaryHost) {
+                                liveRecorder?.onVideoFrame(outFrame)
+                            }
                             videoSink?.onFrame(outFrame)
                             if (outFrame !== frame) {
                                 outFrame.release()
@@ -296,6 +308,7 @@ class WebRtcLiveManager(
                 localVideoTrack = peerConnectionFactory.createVideoTrack("vyora_video_0", videoSource).apply {
                     setEnabled(true)
                 }
+                _hasLocalVideo.value = true
                 localRenderer?.let { renderer ->
                     mainHandler.post {
                         runCatching { localVideoTrack?.addSink(renderer) }
@@ -306,6 +319,29 @@ class WebRtcLiveManager(
             Log.e(TAG, "Failed to initialize local WebRTC camera/audio", e)
             _connectionState.value = WebRtcConnectionState.FAILED
         }
+    }
+
+    fun stopLocalMediaForDemotion() {
+        if (isPrimaryHost || isReleased) return
+        isBroadcasterActive = false
+        _hasLocalVideo.value = false
+        outboundPeerIds.toList().forEach { peerDocId ->
+            removePeer(peerDocId)
+        }
+        runCatching { localRenderer?.let { localVideoTrack?.removeSink(it) } }
+        runCatching { videoCapturer?.stopCapture() }
+        runCatching { videoCapturer?.dispose() }
+        runCatching { localVideoTrack?.dispose() }
+        runCatching { localAudioTrack?.dispose() }
+        runCatching { videoSource?.dispose() }
+        runCatching { audioSource?.dispose() }
+        runCatching { surfaceTextureHelper?.dispose() }
+        videoCapturer = null
+        localVideoTrack = null
+        localAudioTrack = null
+        videoSource = null
+        audioSource = null
+        surfaceTextureHelper = null
     }
 
     fun attachLocalRenderer(renderer: SurfaceViewRenderer) {
@@ -329,23 +365,23 @@ class WebRtcLiveManager(
         runCatching { renderer.release() }
     }
 
-    fun attachRemoteRenderer(renderer: SurfaceViewRenderer) {
-        if (isReleased) return
-        if (remoteRenderer !== renderer) {
-            remoteRenderer = renderer
+    fun attachRemoteRenderer(speakerId: String, renderer: SurfaceViewRenderer) {
+        if (isReleased || speakerId.isBlank()) return
+        if (remoteRenderers[speakerId] !== renderer) {
+            remoteRenderers[speakerId] = renderer
             runCatching {
                 renderer.init(eglBase.eglBaseContext, null)
                 renderer.setMirror(false)
                 renderer.setEnableHardwareScaler(true)
-                remoteVideoTrack?.addSink(renderer)
+                remoteVideoTrackMap[speakerId]?.addSink(renderer)
             }
         }
     }
 
-    fun detachRemoteRenderer(renderer: SurfaceViewRenderer) {
-        runCatching { remoteVideoTrack?.removeSink(renderer) }
-        if (remoteRenderer === renderer) {
-            remoteRenderer = null
+    fun detachRemoteRenderer(speakerId: String, renderer: SurfaceViewRenderer) {
+        runCatching { remoteVideoTrackMap[speakerId]?.removeSink(renderer) }
+        if (remoteRenderers[speakerId] === renderer) {
+            remoteRenderers.remove(speakerId)
         }
         runCatching { renderer.release() }
     }
@@ -371,11 +407,12 @@ class WebRtcLiveManager(
         })
     }
 
-    /** Host side: creates an offer for a newly arrived viewer peerId. */
-    fun createOfferForViewer(viewerPeerId: String) {
-        if (!isHost || isReleased || viewerPeerId.isBlank()) return
-        if (peerConnections.containsKey(viewerPeerId)) return
-        val pc = createOrGetPeerConnection(viewerPeerId) ?: return
+    /** Broadcaster side (Host or Co-Host): creates an offer for a receiver peerDocId (`{myUid}__{receiverUid}`). */
+    fun createOfferForReceiver(peerDocId: String) {
+        if (!isBroadcasterActive || isReleased || peerDocId.isBlank()) return
+        if (peerConnections.containsKey(peerDocId)) return
+        outboundPeerIds.add(peerDocId)
+        val pc = createOrGetPeerConnection(peerDocId, isOutboundBroadcaster = true) ?: return
         localAudioTrack?.let { pc.addTrack(it, listOf("vyora_live_stream")) }
         localVideoTrack?.let { pc.addTrack(it, listOf("vyora_live_stream")) }
 
@@ -383,46 +420,49 @@ class WebRtcLiveManager(
             mandatory.add(MediaConstraints.KeyValuePair("OfferToReceiveAudio", "false"))
             mandatory.add(MediaConstraints.KeyValuePair("OfferToReceiveVideo", "false"))
         }
-        pc.createOffer(object : SimpleSdpObserver("hostCreateOffer") {
+        pc.createOffer(object : SimpleSdpObserver("broadcasterCreateOffer") {
             override fun onCreateSuccess(desc: SessionDescription?) {
                 val sdp = desc ?: return
-                pc.setLocalDescription(object : SimpleSdpObserver("hostSetLocalOffer") {
+                pc.setLocalDescription(object : SimpleSdpObserver("broadcasterSetLocalOffer") {
                     override fun onSetSuccess() {
-                        onLocalOfferReady(viewerPeerId, sdp.description)
+                        onLocalOfferReady(peerDocId, sdp.description)
                     }
                 }, sdp)
             }
         }, constraints)
     }
 
-    /** Host side: applies incoming viewer SDP Answer. */
-    fun applyViewerAnswer(viewerPeerId: String, answerSdp: String) {
-        if (!isHost || isReleased || answerSdp.isBlank()) return
-        if (!remoteAnswerApplied.add(viewerPeerId)) return
-        val pc = peerConnections[viewerPeerId] ?: return
+    /** Broadcaster side: applies incoming receiver SDP Answer. */
+    fun applyReceiverAnswer(peerDocId: String, answerSdp: String) {
+        if (!isBroadcasterActive || isReleased || answerSdp.isBlank()) return
+        if (!remoteAnswerApplied.add(peerDocId)) return
+        val pc = peerConnections[peerDocId] ?: return
         val desc = SessionDescription(SessionDescription.Type.ANSWER, answerSdp)
-        pc.setRemoteDescription(SimpleSdpObserver("hostSetRemoteAnswer"), desc)
+        pc.setRemoteDescription(SimpleSdpObserver("broadcasterSetRemoteAnswer"), desc)
     }
 
-    /** Viewer side: applies host SDP Offer and creates SDP Answer. */
-    fun applyHostOfferAndCreateAnswer(viewerPeerId: String, offerSdp: String) {
-        if (isHost || isReleased || offerSdp.isBlank()) return
-        if (!remoteOfferApplied.add(viewerPeerId)) return
-        val pc = createOrGetPeerConnection(viewerPeerId) ?: return
-        _connectionState.value = WebRtcConnectionState.CONNECTING
+    /** Receiver side: applies a speaker's SDP Offer and creates SDP Answer. */
+    fun applySpeakerOfferAndCreateAnswer(peerDocId: String, speakerId: String, offerSdp: String) {
+        if (isReleased || offerSdp.isBlank() || peerDocId.isBlank() || speakerId.isBlank()) return
+        if (!remoteOfferApplied.add(peerDocId)) return
+        inboundPeerToSpeaker[peerDocId] = speakerId
+        val pc = createOrGetPeerConnection(peerDocId, isOutboundBroadcaster = false) ?: return
+        if (!isBroadcasterActive) {
+            _connectionState.value = WebRtcConnectionState.CONNECTING
+        }
         val remoteDesc = SessionDescription(SessionDescription.Type.OFFER, offerSdp)
-        pc.setRemoteDescription(object : SimpleSdpObserver("viewerSetRemoteOffer") {
+        pc.setRemoteDescription(object : SimpleSdpObserver("receiverSetRemoteOffer") {
             override fun onSetSuccess() {
                 val constraints = MediaConstraints().apply {
                     mandatory.add(MediaConstraints.KeyValuePair("OfferToReceiveAudio", "true"))
                     mandatory.add(MediaConstraints.KeyValuePair("OfferToReceiveVideo", "true"))
                 }
-                pc.createAnswer(object : SimpleSdpObserver("viewerCreateAnswer") {
+                pc.createAnswer(object : SimpleSdpObserver("receiverCreateAnswer") {
                     override fun onCreateSuccess(desc: SessionDescription?) {
                         val answer = desc ?: return
-                        pc.setLocalDescription(object : SimpleSdpObserver("viewerSetLocalAnswer") {
+                        pc.setLocalDescription(object : SimpleSdpObserver("receiverSetLocalAnswer") {
                             override fun onSetSuccess() {
-                                onLocalAnswerReady(viewerPeerId, answer.description)
+                                onLocalAnswerReady(peerDocId, answer.description)
                             }
                         }, answer)
                     }
@@ -431,10 +471,10 @@ class WebRtcLiveManager(
         }, remoteDesc)
     }
 
-    fun applyRemoteIceCandidates(peerId: String, candidates: List<IceCandidatePayload>) {
+    fun applyRemoteIceCandidates(peerDocId: String, candidates: List<IceCandidatePayload>) {
         if (isReleased || candidates.isEmpty()) return
-        val pc = peerConnections[peerId] ?: return
-        val seen = appliedRemoteCandidates.getOrPut(peerId) { HashSet() }
+        val pc = peerConnections[peerDocId] ?: return
+        val seen = appliedRemoteCandidates.getOrPut(peerDocId) { HashSet() }
         candidates.forEach { item ->
             val dedupKey = "${item.sdpMid}:${item.sdpMLineIndex}:${item.candidate}"
             if (item.candidate.isNotBlank() && seen.add(dedupKey)) {
@@ -443,18 +483,39 @@ class WebRtcLiveManager(
         }
     }
 
-    fun removeViewerPeer(viewerPeerId: String) {
-        remoteOfferApplied.remove(viewerPeerId)
-        remoteAnswerApplied.remove(viewerPeerId)
-        appliedRemoteCandidates.remove(viewerPeerId)
-        peerConnections.remove(viewerPeerId)?.let { pc ->
+    fun removePeer(peerDocId: String) {
+        outboundPeerIds.remove(peerDocId)
+        val speakerId = inboundPeerToSpeaker.remove(peerDocId)
+        remoteOfferApplied.remove(peerDocId)
+        remoteAnswerApplied.remove(peerDocId)
+        appliedRemoteCandidates.remove(peerDocId)
+        peerConnections.remove(peerDocId)?.let { pc ->
             runCatching { pc.close() }
             runCatching { pc.dispose() }
         }
+        if (speakerId != null) {
+            val stillHasInbound = inboundPeerToSpeaker.containsValue(speakerId)
+            if (!stillHasInbound) {
+                val track = remoteVideoTrackMap.remove(speakerId)
+                val renderer = remoteRenderers[speakerId]
+                if (track != null && renderer != null) {
+                    mainHandler.post { runCatching { track.removeSink(renderer) } }
+                }
+                _remoteVideoSpeakerIds.value = remoteVideoTrackMap.keys.toSet()
+                _hasRemoteVideo.value = remoteVideoTrackMap.isNotEmpty()
+            }
+        }
     }
 
-    private fun createOrGetPeerConnection(peerId: String): PeerConnection? {
-        peerConnections[peerId]?.let { return it }
+    fun removeSpeakerInboundConnections(speakerId: String) {
+        val matchingPeers = inboundPeerToSpeaker.entries
+            .filter { it.value == speakerId }
+            .map { it.key }
+        matchingPeers.forEach { removePeer(it) }
+    }
+
+    private fun createOrGetPeerConnection(peerDocId: String, isOutboundBroadcaster: Boolean): PeerConnection? {
+        peerConnections[peerDocId]?.let { return it }
         val rtcConfig = PeerConnection.RTCConfiguration(iceServers).apply {
             sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
             continualGatheringPolicy = PeerConnection.ContinualGatheringPolicy.GATHER_CONTINUALLY
@@ -469,10 +530,14 @@ class WebRtcLiveManager(
                         _connectionState.value = WebRtcConnectionState.CONNECTED
                     }
                     PeerConnection.IceConnectionState.FAILED -> {
-                        _connectionState.value = WebRtcConnectionState.FAILED
+                        if (!isBroadcasterActive && remoteVideoTrackMap.isEmpty()) {
+                            _connectionState.value = WebRtcConnectionState.FAILED
+                        }
                     }
                     PeerConnection.IceConnectionState.DISCONNECTED -> {
-                        if (!isHost) _connectionState.value = WebRtcConnectionState.CONNECTING
+                        if (!isBroadcasterActive && remoteVideoTrackMap.isEmpty()) {
+                            _connectionState.value = WebRtcConnectionState.CONNECTING
+                        }
                     }
                     else -> Unit
                 }
@@ -484,7 +549,8 @@ class WebRtcLiveManager(
             override fun onIceCandidate(candidate: IceCandidate?) {
                 val c = candidate ?: return
                 onLocalIceCandidate(
-                    peerId,
+                    peerDocId,
+                    isOutboundBroadcaster,
                     IceCandidatePayload(
                         sdpMid = c.sdpMid ?: "0",
                         sdpMLineIndex = c.sdpMLineIndex,
@@ -497,8 +563,9 @@ class WebRtcLiveManager(
 
             override fun onAddStream(stream: MediaStream?) {
                 val track = stream?.videoTracks?.firstOrNull()
+                val speakerId = inboundPeerToSpeaker[peerDocId] ?: return
                 if (track != null) {
-                    bindRemoteVideoTrack(track)
+                    bindRemoteVideoTrack(speakerId, track)
                 }
             }
 
@@ -509,7 +576,8 @@ class WebRtcLiveManager(
             override fun onAddTrack(receiver: RtpReceiver?, streams: Array<out MediaStream>?) {
                 val track = receiver?.track()
                 if (track is VideoTrack) {
-                    bindRemoteVideoTrack(track)
+                    val speakerId = inboundPeerToSpeaker[peerDocId] ?: return
+                    bindRemoteVideoTrack(speakerId, track)
                 } else if (track is AudioTrack) {
                     track.setEnabled(true)
                     track.setVolume(1.0)
@@ -519,7 +587,8 @@ class WebRtcLiveManager(
             override fun onTrack(transceiver: org.webrtc.RtpTransceiver?) {
                 val track = transceiver?.receiver?.track()
                 if (track is VideoTrack) {
-                    bindRemoteVideoTrack(track)
+                    val speakerId = inboundPeerToSpeaker[peerDocId] ?: return
+                    bindRemoteVideoTrack(speakerId, track)
                 } else if (track is AudioTrack) {
                     track.setEnabled(true)
                     track.setVolume(1.0)
@@ -528,17 +597,18 @@ class WebRtcLiveManager(
         }
         val pc = peerConnectionFactory.createPeerConnection(rtcConfig, observer)
         if (pc != null) {
-            peerConnections[peerId] = pc
+            peerConnections[peerDocId] = pc
         }
         return pc
     }
 
-    private fun bindRemoteVideoTrack(track: VideoTrack) {
+    private fun bindRemoteVideoTrack(speakerId: String, track: VideoTrack) {
         track.setEnabled(true)
-        remoteVideoTrack = track
+        remoteVideoTrackMap[speakerId] = track
+        _remoteVideoSpeakerIds.value = remoteVideoTrackMap.keys.toSet()
         _hasRemoteVideo.value = true
         mainHandler.post {
-            remoteRenderer?.let { renderer ->
+            remoteRenderers[speakerId]?.let { renderer ->
                 runCatching { track.addSink(renderer) }
             }
         }
@@ -567,12 +637,16 @@ class WebRtcLiveManager(
             runCatching { pc.dispose() }
         }
         peerConnections.clear()
+        outboundPeerIds.clear()
+        inboundPeerToSpeaker.clear()
         runCatching {
             localRenderer?.let { localVideoTrack?.removeSink(it) }
         }
-        runCatching {
-            remoteRenderer?.let { remoteVideoTrack?.removeSink(it) }
+        remoteRenderers.forEach { (speakerId, renderer) ->
+            runCatching { remoteVideoTrackMap[speakerId]?.removeSink(renderer) }
         }
+        remoteRenderers.clear()
+        remoteVideoTrackMap.clear()
         runCatching { videoCapturer?.stopCapture() }
         runCatching { videoCapturer?.dispose() }
         runCatching { localVideoTrack?.dispose() }

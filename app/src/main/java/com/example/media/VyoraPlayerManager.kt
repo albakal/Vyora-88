@@ -2,21 +2,86 @@ package com.example.media
 
 import android.content.Context
 import android.net.Uri
+import android.util.Log
 import androidx.annotation.OptIn
+import androidx.media3.common.C
 import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.database.StandaloneDatabaseProvider
+import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.cache.CacheDataSource
+import androidx.media3.datasource.cache.CacheKeyFactory
+import androidx.media3.datasource.cache.CacheWriter
 import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
 import androidx.media3.datasource.cache.SimpleCache
 import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import java.io.File
 import java.util.Locale
+
+private const val PLAYER_POOL_TAG = "VyoraPlayerPool"
+
+/**
+ * Pure, framework-free LRU + active-pin eviction policy used by [VyoraPlayerPool].
+ * Guarantees that currently pinned (visible/focused) video IDs are never evicted while off-screen
+ * entries are evicted least-recently-used first.
+ */
+class LruPlayerPoolPolicy<T>(private val maxCapacity: Int = 2) {
+    private val map = LinkedHashMap<String, T>(maxCapacity + 2, 0.75f, true)
+    private var pinnedKey: String? = null
+
+    fun setPinned(key: String?) {
+        pinnedKey = key
+        key?.let { map[it] } // touch pinned entry as MRU
+    }
+
+    fun getPinned(): String? = pinnedKey
+
+    fun get(key: String): T? = map[key]
+
+    fun contains(key: String): Boolean = map.containsKey(key)
+
+    fun put(key: String, value: T): List<Pair<String, T>> {
+        val evicted = mutableListOf<Pair<String, T>>()
+        map[key] = value
+        while (map.size > maxCapacity) {
+            val candidate = map.keys.firstOrNull { it != key && it != pinnedKey }
+                ?: map.keys.firstOrNull { it != key }
+                ?: break
+            val removed = map.remove(candidate)
+            if (removed != null) {
+                evicted += candidate to removed
+            }
+        }
+        return evicted
+    }
+
+    fun remove(key: String): T? = map.remove(key)
+
+    fun entries(): List<Pair<String, T>> = map.entries.map { it.key to it.value }
+
+    fun clear(): List<T> {
+        val values = map.values.toList()
+        map.clear()
+        pinnedKey = null
+        return values
+    }
+
+    fun size(): Int = map.size
+}
 
 @OptIn(UnstableApi::class)
 object VyoraMediaCache {
@@ -27,10 +92,19 @@ object VyoraMediaCache {
         return simpleCache ?: synchronized(this) {
             simpleCache ?: run {
                 val cacheDir = File(context.applicationContext.cacheDir, "vyora_video_cache")
-                val evictor = LeastRecentlyUsedCacheEvictor(150L * 1024L * 1024L) // 150MB LRU cache
+                val evictor = LeastRecentlyUsedCacheEvictor(300L * 1024L * 1024L) // 300MB LRU cache
                 val dbProvider = StandaloneDatabaseProvider(context.applicationContext)
                 SimpleCache(cacheDir, evictor, dbProvider).also { simpleCache = it }
             }
+        }
+    }
+
+    fun evictVideoUrl(context: Context, videoUrl: String) {
+        if (videoUrl.isBlank()) return
+        runCatching {
+            val cache = getCache(context)
+            val key = CacheKeyFactory.DEFAULT.buildCacheKey(DataSpec(Uri.parse(videoUrl)))
+            cache.removeResource(key)
         }
     }
 }
@@ -40,76 +114,231 @@ class VyoraPlayerPool(private val context: Context) {
     private val appContext = context.applicationContext
     private val cache = VyoraMediaCache.getCache(appContext)
     private val httpFactory = DefaultHttpDataSource.Factory()
-        .setUserAgent("VYORA-Android/1.0")
+        .setUserAgent("VYORA-Android/1.2")
         .setAllowCrossProtocolRedirects(true)
         .setConnectTimeoutMs(10_000)
-        .setReadTimeoutMs(15_000)
+        .setReadTimeoutMs(18_000)
     private val upstreamFactory = DefaultDataSource.Factory(appContext, httpFactory)
     private val cacheDataSourceFactory = CacheDataSource.Factory()
         .setCache(cache)
         .setUpstreamDataSourceFactory(upstreamFactory)
         .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
 
-    private val players = mutableMapOf<String, ExoPlayer>()
+    private class PlayerSlot(
+        val videoUrl: String,
+        val player: ExoPlayer,
+        @Volatile var isReleased: Boolean = false
+    )
+
+    // Keep max 2 live hardware-decoded ExoPlayer instances simultaneously (prevents MediaCodec decoder
+    // exhaustion and black frames on real Android devices while prefetching upcoming videos via CacheWriter).
+    private val slotPolicy = LruPlayerPoolPolicy<PlayerSlot>(maxCapacity = 2)
+    private val prefetchScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val activePrefetchWriters = mutableMapOf<String, CacheWriter>()
+    private var prefetchJob: Job? = null
 
     private fun buildPlayer(): ExoPlayer {
         val loadControl = DefaultLoadControl.Builder()
-            .setBufferDurationsMs(1500, 12000, 800, 1500)
+            .setBufferDurationsMs(2_000, 20_000, 600, 1_200)
+            .setPrioritizeTimeOverSizeThresholds(true)
             .build()
-        return ExoPlayer.Builder(appContext)
+        val renderersFactory = DefaultRenderersFactory(appContext)
+            .setEnableDecoderFallback(true)
+        return ExoPlayer.Builder(appContext, renderersFactory)
             .setMediaSourceFactory(DefaultMediaSourceFactory(cacheDataSourceFactory))
             .setLoadControl(loadControl)
+            .setHandleAudioBecomingNoisy(true)
             .build()
             .apply {
                 repeatMode = Player.REPEAT_MODE_ONE
+                videoScalingMode = C.VIDEO_SCALING_MODE_SCALE_TO_FIT_WITH_CROPPING
             }
     }
 
+    /**
+     * Acquires a guaranteed-live [ExoPlayer] for [videoId].
+     * Never returns a previously released player; re-creates cleanly if evicted while off-screen.
+     */
     fun getOrPreparePlayer(videoId: String, videoUrl: String): ExoPlayer {
-        val existing = players[videoId]
-        if (existing != null) return existing
-
-        // Keep max 3 players in memory (current + previous + next preload)
-        if (players.size >= 3) {
-            val oldestKey = players.keys.firstOrNull()
-            if (oldestKey != null) {
-                players.remove(oldestKey)?.release()
+        val existing = slotPolicy.get(videoId)
+        if (existing != null && !existing.isReleased) {
+            if (existing.videoUrl != videoUrl && videoUrl.isNotBlank()) {
+                existing.player.stop()
+                existing.player.setMediaItem(MediaItem.fromUri(Uri.parse(videoUrl)))
+                existing.player.prepare()
+                slotPolicy.remove(videoId)
+                val replacedSlot = PlayerSlot(videoUrl, existing.player)
+                releaseEvictedSlots(slotPolicy.put(videoId, replacedSlot))
+                return replacedSlot.player
             }
+            return existing.player
         }
+        if (existing != null && existing.isReleased) {
+            slotPolicy.remove(videoId)
+        }
+
         val player = buildPlayer()
         if (videoUrl.isNotBlank()) {
             player.setMediaItem(MediaItem.fromUri(Uri.parse(videoUrl)))
             player.prepare()
         }
-        players[videoId] = player
+        val slot = PlayerSlot(videoUrl, player)
+        releaseEvictedSlots(slotPolicy.put(videoId, slot))
         return player
     }
 
-    fun preloadNext(videoId: String, videoUrl: String) {
-        if (videoUrl.isBlank() || players.containsKey(videoId)) return
-        val player = getOrPreparePlayer(videoId, videoUrl)
-        player.playWhenReady = false
+    /**
+     * Checks whether a given [ExoPlayer] instance is still live inside the pool and has not been evicted.
+     */
+    fun isPlayerAlive(videoId: String, candidate: ExoPlayer): Boolean {
+        val slot = slotPolicy.get(videoId) ?: return false
+        return !slot.isReleased && slot.player === candidate
     }
 
-    fun pauseAllExcept(activeVideoId: String?) {
-        players.forEach { (id, player) ->
-            if (id != activeVideoId && player.isPlaying) {
-                player.pause()
+    private fun releaseEvictedSlots(evicted: List<Pair<String, PlayerSlot>>) {
+        evicted.forEach { (_, oldSlot) ->
+            if (!oldSlot.isReleased) {
+                oldSlot.isReleased = true
+                runCatching {
+                    oldSlot.player.playWhenReady = false
+                    oldSlot.player.stop()
+                    oldSlot.player.clearVideoSurface()
+                    oldSlot.player.release()
+                }
             }
         }
     }
 
+    /**
+     * Marks [activeVideoId] as pinned so it can never be evicted while focused on screen,
+     * and pauses all non-focused players.
+     */
+    fun pauseAllExcept(activeVideoId: String?) {
+        slotPolicy.setPinned(activeVideoId)
+        slotPolicy.entries().forEach { (id, slot) ->
+            if (id != activeVideoId && !slot.isReleased) {
+                slot.player.playWhenReady = false
+                if (slot.player.isPlaying) {
+                    slot.player.pause()
+                }
+            }
+        }
+    }
+
+    /**
+     * Recovers smoothly from playback/cache/decoder errors by releasing idle players, optionally
+     * evicting corrupt cache entries for [videoUrl], and re-preparing [player].
+     */
+    fun recoverFromPlaybackError(
+        videoId: String,
+        videoUrl: String,
+        player: ExoPlayer,
+        error: PlaybackException
+    ): ExoPlayer {
+        Log.w(PLAYER_POOL_TAG, "Recovering playback for $videoId (${error.errorCodeName}): ${error.message}")
+        // Release all non-focused players first in case hardware MediaCodec decoders were saturated
+        val nonTargetIds = slotPolicy.entries().map { it.first }.filter { it != videoId }
+        nonTargetIds.forEach { id ->
+            slotPolicy.remove(id)?.let { oldSlot ->
+                releaseEvictedSlots(listOf(id to oldSlot))
+            }
+        }
+
+        // Purge cached chunks for this URL in case a partial range write corrupted the cache
+        VyoraMediaCache.evictVideoUrl(appContext, videoUrl)
+
+        return if (isPlayerAlive(videoId, player)) {
+            runCatching {
+                player.stop()
+                if (videoUrl.isNotBlank()) {
+                    player.setMediaItem(MediaItem.fromUri(Uri.parse(videoUrl)))
+                    player.prepare()
+                }
+            }
+            player
+        } else {
+            getOrPreparePlayer(videoId, videoUrl)
+        }
+    }
+
+    /**
+     * Pre-fetches upcoming video bytes directly into [VyoraMediaCache] using [CacheWriter] on IO
+     * without allocating additional hardware [ExoPlayer] / MediaCodec decoders.
+     */
+    fun preloadNext(videoId: String, videoUrl: String) {
+        if (videoUrl.isBlank()) return
+        prefetchUrls(listOf(videoUrl))
+    }
+
+    fun prefetchUrls(videoUrls: List<String>, bytesPerVideo: Long = 2_500_000L) {
+        val validUrls = videoUrls
+            .map { it.trim() }
+            .filter { it.startsWith("http://") || it.startsWith("https://") }
+            .distinct()
+            .take(2)
+        if (validUrls.isEmpty()) return
+
+        cancelActivePrefetches()
+        prefetchJob = prefetchScope.launch {
+            validUrls.forEach { url ->
+                if (!isActive) return@forEach
+                val spec = DataSpec.Builder()
+                    .setUri(Uri.parse(url))
+                    .setPosition(0L)
+                    .setLength(bytesPerVideo)
+                    .build()
+                val writerDataSource = cacheDataSourceFactory.createDataSourceForDownloading()
+                val writer = CacheWriter(writerDataSource, spec, null, null)
+                synchronized(activePrefetchWriters) {
+                    activePrefetchWriters[url] = writer
+                }
+                try {
+                    writer.cache()
+                } catch (_: Exception) {
+                    // Interrupted by fast scroll or temporary network blip — ignore cleanly
+                } finally {
+                    synchronized(activePrefetchWriters) {
+                        activePrefetchWriters.remove(url)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun cancelActivePrefetches() {
+        prefetchJob?.cancel()
+        prefetchJob = null
+        synchronized(activePrefetchWriters) {
+            activePrefetchWriters.values.forEach { runCatching { it.cancel() } }
+            activePrefetchWriters.clear()
+        }
+    }
+
     fun pauseAll() {
-        players.values.forEach { player ->
-            if (player.isPlaying) {
-                player.pause()
+        slotPolicy.entries().forEach { (_, slot) ->
+            if (!slot.isReleased) {
+                slot.player.playWhenReady = false
+                if (slot.player.isPlaying) {
+                    slot.player.pause()
+                }
             }
         }
     }
 
     fun releaseAll() {
-        players.values.forEach { it.release() }
-        players.clear()
+        cancelActivePrefetches()
+        prefetchScope.cancel()
+        slotPolicy.clear().forEach { slot ->
+            if (!slot.isReleased) {
+                slot.isReleased = true
+                runCatching {
+                    slot.player.playWhenReady = false
+                    slot.player.stop()
+                    slot.player.clearVideoSurface()
+                    slot.player.release()
+                }
+            }
+        }
     }
 }
 

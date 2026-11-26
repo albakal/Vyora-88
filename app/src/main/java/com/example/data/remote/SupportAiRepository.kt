@@ -6,6 +6,10 @@ import com.example.R
 import com.example.data.model.SupportMessage
 import com.example.data.model.SupportTicket
 import com.example.data.model.UserProfile
+import com.example.security.clearStoredAppCheckToken
+import com.example.security.ensureValidAppCheckToken
+import com.example.security.formatAppCheckServerRejectionMessage
+import com.example.security.isAppCheckTokenError
 import com.google.firebase.Firebase
 import com.google.firebase.Timestamp
 import com.google.firebase.ai.ai
@@ -101,11 +105,13 @@ object SupportAiChatHelper {
 
 class SupportAiRepository(
     private val db: FirebaseFirestore,
-    private val auth: FirebaseAuth = FirebaseAuth.getInstance()
+    private val auth: FirebaseAuth = FirebaseAuth.getInstance(),
+    private val appContext: Context? = null
 ) {
     constructor(context: Context) : this(
         db = FirebaseFirestore.getInstance(context.applicationContext.getString(R.string.firestore_database_id)),
-        auth = FirebaseAuth.getInstance()
+        auth = FirebaseAuth.getInstance(),
+        appContext = context.applicationContext
     )
 
     private val supportSystemInstruction by lazy {
@@ -152,25 +158,57 @@ class SupportAiRepository(
             }?.trim()?.take(1950).orEmpty()
         }
 
+        suspend fun invokeWithModelFallback(): String {
+            return try {
+                val primary = invokeModel(supportModel)
+                primary.ifBlank { invokeModel(liteFallbackModel) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                val msg = e.message.orEmpty()
+                val shouldFallback = msg.contains("quota", ignoreCase = true) ||
+                    msg.contains("RESOURCE_EXHAUSTED", ignoreCase = true) ||
+                    msg.contains("429", ignoreCase = true) ||
+                    msg.contains("503", ignoreCase = true) ||
+                    msg.contains("overloaded", ignoreCase = true) ||
+                    msg.contains("temporarily unavailable", ignoreCase = true) ||
+                    e is TimeoutCancellationException
+                if (shouldFallback) {
+                    Log.w(TAG, "Primary support AI model fallback triggered: ${e.message}")
+                    invokeModel(liteFallbackModel)
+                } else {
+                    throw e
+                }
+            }
+        }
+
+        // Verify or refresh App Check token BEFORE invoking Firebase.ai so underlying provider
+        // exceptions are surfaced directly instead of being masked by DUMMY_TOKEN.
+        ensureValidAppCheckToken(appContext, forceRefresh = false).getOrThrow()
+
         return try {
-            val primary = invokeModel(supportModel)
-            primary.ifBlank { invokeModel(liteFallbackModel) }
+            invokeWithModelFallback()
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            val msg = e.message.orEmpty()
-            val shouldFallback = msg.contains("quota", ignoreCase = true) ||
-                msg.contains("RESOURCE_EXHAUSTED", ignoreCase = true) ||
-                msg.contains("429", ignoreCase = true) ||
-                msg.contains("503", ignoreCase = true) ||
-                msg.contains("overloaded", ignoreCase = true) ||
-                msg.contains("temporarily unavailable", ignoreCase = true) ||
-                e is TimeoutCancellationException
-            if (shouldFallback) {
-                Log.w(TAG, "Primary support AI model fallback triggered: ${e.message}")
-                invokeModel(liteFallbackModel)
-            } else {
+            if (!isAppCheckTokenError(e.message)) {
                 throw e
+            }
+            Log.w(TAG, "Gemini rejected App Check token; clearing cache & forcing token refresh.", e)
+            clearStoredAppCheckToken(appContext)
+            ensureValidAppCheckToken(appContext, forceRefresh = true).getOrThrow()
+            try {
+                invokeWithModelFallback()
+            } catch (retryErr: CancellationException) {
+                throw retryErr
+            } catch (retryErr: Exception) {
+                if (isAppCheckTokenError(retryErr.message)) {
+                    throw IllegalStateException(
+                        formatAppCheckServerRejectionMessage(retryErr.message),
+                        retryErr
+                    )
+                }
+                throw retryErr
             }
         }
     }

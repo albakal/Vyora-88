@@ -199,9 +199,12 @@ fun FriendsScreen(
                             lastTrackedFriendVideoId = currentVideo.id
                             playerPool.pauseAllExcept(currentVideo.id)
                             viewModel.recordView(currentVideo.id)
-                            val nextVideo = friendsVideos.getOrNull(pagerState.currentPage + 1)
-                            if (nextVideo != null) {
-                                playerPool.preloadNext(nextVideo.id, nextVideo.videoUrl)
+                            val upcomingUrls = listOfNotNull(
+                                friendsVideos.getOrNull(pagerState.currentPage + 1)?.videoUrl,
+                                friendsVideos.getOrNull(pagerState.currentPage + 2)?.videoUrl
+                            )
+                            if (upcomingUrls.isNotEmpty()) {
+                                playerPool.prefetchUrls(upcomingUrls)
                             }
                         } else {
                             playerPool.pauseAll()

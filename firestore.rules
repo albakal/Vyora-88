@@ -245,7 +245,12 @@ service cloud.firestore {
              data.likesCount is int && data.likesCount >= 0 &&
              (!('giftsCount' in data) || (data.giftsCount is int && data.giftsCount >= 0)) &&
              (!('giftsPointsTotal' in data) || (data.giftsPointsTotal is int && data.giftsPointsTotal >= 0)) &&
-             (!('kickedUserIds' in data) || (data.kickedUserIds is list && data.kickedUserIds.size() <= 200 && (data.kickedUserIds.size() == 0 || data.kickedUserIds[0] is string)));
+             (!('kickedUserIds' in data) || (data.kickedUserIds is list && data.kickedUserIds.size() <= 200 && (data.kickedUserIds.size() == 0 || data.kickedUserIds[0] is string))) &&
+             (!('coHostIds' in data) || (data.coHostIds is list && data.coHostIds.size() <= 3 && (data.coHostIds.size() == 0 || data.coHostIds[0] is string))) &&
+             (!('coHostNames' in data) || (data.coHostNames is map && data.coHostNames.size() <= 3)) &&
+             (!('coHostAvatars' in data) || (data.coHostAvatars is map && data.coHostAvatars.size() <= 3)) &&
+             (!('speakerRequestIds' in data) || (data.speakerRequestIds is list && data.speakerRequestIds.size() <= 50 && (data.speakerRequestIds.size() == 0 || data.speakerRequestIds[0] is string))) &&
+             (!('speakerRequestNames' in data) || (data.speakerRequestNames is map && data.speakerRequestNames.size() <= 50));
     }
 
     function isValidLiveComment(data) {
@@ -278,7 +283,8 @@ service cloud.firestore {
     }
 
     function isValidLivePeer(data) {
-      return data.viewerId is string && isValidId(data.viewerId) &&
+      return (!('broadcasterId' in data) || (data.broadcasterId is string && isValidId(data.broadcasterId))) &&
+             data.viewerId is string && isValidId(data.viewerId) &&
              (!('viewerUsername' in data) || data.viewerUsername == null || (data.viewerUsername is string && data.viewerUsername.size() <= 50)) &&
              data.status is string && data.status in ['waiting', 'offered', 'connected', 'closed'] &&
              (!('offerSdp' in data) || data.offerSdp == null || (data.offerSdp is string && data.offerSdp.size() <= 25000)) &&
@@ -879,7 +885,7 @@ service cloud.firestore {
                        incoming().isActive == true &&
                        incoming().likesCount == 0 &&
                        incoming().keys().hasAll(['hostId', 'hostUsername', 'channelName', 'title', 'isActive', 'viewerCount', 'likesCount', 'startedAt']) &&
-                       incoming().keys().hasOnly(['hostId', 'hostUsername', 'hostAvatarUrl', 'channelName', 'title', 'isActive', 'viewerCount', 'likesCount', 'giftsCount', 'giftsPointsTotal', 'kickedUserIds', 'startedAt', 'endedAt']) &&
+                       incoming().keys().hasOnly(['hostId', 'hostUsername', 'hostAvatarUrl', 'channelName', 'title', 'isActive', 'viewerCount', 'likesCount', 'giftsCount', 'giftsPointsTotal', 'kickedUserIds', 'coHostIds', 'coHostNames', 'coHostAvatars', 'speakerRequestIds', 'speakerRequestNames', 'startedAt', 'endedAt']) &&
                        isValidTimestamp(incoming().startedAt) &&
                        isValidLiveStream(incoming());
       allow update: if isSignedIn() && isValidId(streamId) &&
@@ -889,7 +895,19 @@ service cloud.firestore {
                          isAdmin() ||
                          (
                            existing().hostId == request.auth.uid &&
-                           incoming().diff(existing()).affectedKeys().hasOnly(['isActive', 'endedAt', 'title', 'kickedUserIds', 'viewerCount'])
+                           incoming().diff(existing()).affectedKeys().hasOnly(['isActive', 'endedAt', 'title', 'kickedUserIds', 'viewerCount', 'coHostIds', 'coHostNames', 'coHostAvatars', 'speakerRequestIds', 'speakerRequestNames'])
+                         ) ||
+                         (
+                           existing().isActive == true &&
+                           !('kickedUserIds' in existing() && request.auth.uid in existing().kickedUserIds) &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['speakerRequestIds', 'speakerRequestNames'])
+                         ) ||
+                         (
+                           existing().isActive == true &&
+                           'coHostIds' in existing() &&
+                           request.auth.uid in existing().coHostIds &&
+                           !(request.auth.uid in incoming().coHostIds) &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['coHostIds', 'coHostNames', 'coHostAvatars'])
                          ) ||
                          (
                            existing().isActive == true &&
@@ -937,22 +955,32 @@ service cloud.firestore {
       match /peers/{peerId} {
         allow get, list: if isSignedIn() &&
                            (isOwner(peerId) ||
+                            existing().viewerId == request.auth.uid ||
+                            existing().broadcasterId == request.auth.uid ||
                             get(/databases/$(database)/documents/live_streams/$(streamId)).data.hostId == request.auth.uid);
         allow create: if isSignedIn() && isValidId(streamId) && isValidId(peerId) &&
-                         isOwner(peerId) &&
                          incoming().viewerId == request.auth.uid &&
                          incoming().status == 'waiting' &&
                          isValidLivePeer(incoming()) &&
                          exists(/databases/$(database)/documents/live_streams/$(streamId)) &&
                          !('kickedUserIds' in get(/databases/$(database)/documents/live_streams/$(streamId)).data &&
-                           request.auth.uid in get(/databases/$(database)/documents/live_streams/$(streamId)).data.kickedUserIds);
+                           request.auth.uid in get(/databases/$(database)/documents/live_streams/$(streamId)).data.kickedUserIds) &&
+                         (!('broadcasterId' in incoming()) ||
+                          incoming().broadcasterId == get(/databases/$(database)/documents/live_streams/$(streamId)).data.hostId ||
+                          ('coHostIds' in get(/databases/$(database)/documents/live_streams/$(streamId)).data &&
+                           incoming().broadcasterId in get(/databases/$(database)/documents/live_streams/$(streamId)).data.coHostIds));
         allow update: if isSignedIn() && isValidId(streamId) && isValidId(peerId) &&
                          isValidLivePeer(incoming()) &&
                          incoming().viewerId == existing().viewerId &&
+                         (!('broadcasterId' in existing()) || incoming().broadcasterId == existing().broadcasterId) &&
                          (isOwner(peerId) ||
+                          existing().viewerId == request.auth.uid ||
+                          existing().broadcasterId == request.auth.uid ||
                           get(/databases/$(database)/documents/live_streams/$(streamId)).data.hostId == request.auth.uid);
         allow delete: if isSignedIn() && isValidId(streamId) && isValidId(peerId) &&
                          (isOwner(peerId) ||
+                          existing().viewerId == request.auth.uid ||
+                          existing().broadcasterId == request.auth.uid ||
                           get(/databases/$(database)/documents/live_streams/$(streamId)).data.hostId == request.auth.uid);
       }
     }
