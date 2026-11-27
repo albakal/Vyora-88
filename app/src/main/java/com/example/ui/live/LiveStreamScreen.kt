@@ -125,6 +125,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 fun LiveLobbyScreen(
     viewModel: VyoraAppViewModel,
     onBack: () -> Unit,
+    onOpenAgencies: () -> Unit = {},
     onEnterStream: (streamId: String, isHost: Boolean) -> Unit
 ) {
     val context = LocalContext.current
@@ -160,6 +161,12 @@ fun LiveLobbyScreen(
                     }
                 },
                 actions = {
+                    TextButton(
+                        onClick = onOpenAgencies,
+                        modifier = Modifier.testTag("live_lobby_agencies_btn")
+                    ) {
+                        Text(vString(R.string.live_agencies_chip), color = NeonCyan)
+                    }
                     Button(
                         onClick = {
                             if (hasPermissions) {

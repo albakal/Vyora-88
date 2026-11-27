@@ -22,8 +22,10 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.AdminPanelSettings
@@ -32,11 +34,13 @@ import androidx.compose.material.icons.filled.CardGiftcard
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudQueue
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.LiveTv
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Payment
 import androidx.compose.material.icons.filled.PlayCircle
@@ -80,10 +84,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -144,6 +151,8 @@ fun AdminDashboardScreen(
     val inlineReportedReportId by viewModel.inlineReportedReportId.collectAsStateWithLifecycle()
     val inlineReportedVideo by viewModel.inlineReportedVideo.collectAsStateWithLifecycle()
     val isLoadingReportedVideo by viewModel.isLoadingReportedVideo.collectAsStateWithLifecycle()
+    val isGatewayBusy by viewModel.isGatewayBusy.collectAsStateWithLifecycle()
+    val gatewayConfigStatus by viewModel.gatewayConfigStatus.collectAsStateWithLifecycle()
 
     var selectedTab by remember { mutableIntStateOf(0) }
     var userSearch by remember { mutableStateOf("") }
@@ -193,13 +202,17 @@ fun AdminDashboardScreen(
             val trendsLabel = vString(R.string.admin_gifts_trends_tab)
             val supportLabel = vString(R.string.admin_support_tab)
             val adsLabel = vString(R.string.admin_ads_tab)
+            val agenciesLabel = vString(R.string.admin_agencies_tab)
 
-            val tabItems = remember(adminAccess, overviewLabel, usersLabel, reportsLabel, financeLabel, settingsLabel, earnLabel, trendsLabel, supportLabel, adsLabel) {
+            val tabItems = remember(adminAccess, overviewLabel, usersLabel, reportsLabel, financeLabel, settingsLabel, earnLabel, trendsLabel, supportLabel, adsLabel, agenciesLabel) {
                 buildList {
                     add("overview" to overviewLabel)
                     if (adminAccess.canAccess(ModeratorSpecialty.USERS)) add("users" to usersLabel)
                     if (adminAccess.canAccess(ModeratorSpecialty.REPORTS)) add("reports" to reportsLabel)
                     if (adminAccess.canAccess(ModeratorSpecialty.FINANCE)) add("finance" to financeLabel)
+                    if (adminAccess.canAccess(ModeratorSpecialty.AGENCIES) || adminAccess.canAccess(ModeratorSpecialty.FINANCE) || adminAccess.isSuperAdmin) {
+                        add("agencies" to agenciesLabel)
+                    }
                     if (adminAccess.canAccess(ModeratorSpecialty.REPORTS) || adminAccess.canAccess(ModeratorSpecialty.USERS) || adminAccess.isSuperAdmin) {
                         add("support" to supportLabel)
                     }
@@ -879,6 +892,26 @@ fun AdminDashboardScreen(
                                             )
                                         }
                                         Text("${req.method} • Ref: ${req.senderReference}", style = MaterialTheme.typography.bodyMedium)
+                                        if (req.webhookVerified) {
+                                            Surface(
+                                                shape = RoundedCornerShape(8.dp),
+                                                color = EmeraldLive.copy(alpha = 0.16f)
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                                ) {
+                                                    Icon(Icons.Filled.Verified, contentDescription = null, tint = EmeraldLive, modifier = Modifier.size(14.dp))
+                                                    Text(
+                                                        text = "${vString(R.string.wallet_gateway_webhook_badge)} • ${req.gatewayProvider.uppercase()} ${req.gatewayTransactionId}".trim(),
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = EmeraldLive,
+                                                        fontWeight = FontWeight.Bold
+                                                    )
+                                                }
+                                            }
+                                        }
                                         Text("@${req.username.ifBlank { req.userId }}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                         if (req.status == "pending") {
                                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -988,6 +1021,7 @@ fun AdminDashboardScreen(
 
                 "settings" -> {
                     val context = LocalContext.current
+                    val clipboard = LocalClipboardManager.current
                     val invalidUrlMsg = vString(R.string.admin_apk_url_invalid)
                     val selectSpecialtyErrMsg = vString(R.string.admin_select_specialty_error)
                     val canEditSettings = adminAccess.canAccess(ModeratorSpecialty.SETTINGS)
@@ -1002,6 +1036,18 @@ fun AdminDashboardScreen(
                     var instaPayHandleInput by remember(settings.instaPayHandle) { mutableStateOf(settings.instaPayHandle) }
                     var instaPayLinkInput by remember(settings.instaPayPaymentLink) { mutableStateOf(settings.instaPayPaymentLink) }
                     var autoGatewayInput by remember(settings.autoPaymentGatewayUrl) { mutableStateOf(settings.autoPaymentGatewayUrl) }
+                    var gatewayEnabled by remember(settings.paymentGatewayEnabled) { mutableStateOf(settings.paymentGatewayEnabled) }
+                    var gatewayProvider by remember(settings.paymentGatewayProvider) { mutableStateOf(settings.paymentGatewayProvider.ifBlank { "paymob" }) }
+                    var gatewayWorkerUrl by remember(settings.paymentGatewayWorkerBaseUrl, settings.r2SignerBaseUrl) {
+                        mutableStateOf(settings.paymentGatewayWorkerBaseUrl.ifBlank { settings.r2SignerBaseUrl })
+                    }
+                    var gatewayMerchantId by remember(settings.gatewayMerchantId) { mutableStateOf(settings.gatewayMerchantId) }
+                    var gatewayPublicKey by remember(settings.gatewayPublicKey) { mutableStateOf(settings.gatewayPublicKey) }
+                    var gatewayCardId by remember(settings.gatewayCardIntegrationId) { mutableStateOf(settings.gatewayCardIntegrationId) }
+                    var gatewayWalletId by remember(settings.gatewayWalletIntegrationId) { mutableStateOf(settings.gatewayWalletIntegrationId) }
+                    var gatewaySettlementAccount by remember(settings.gatewaySettlementAccount) { mutableStateOf(settings.gatewaySettlementAccount) }
+                    var gatewaySettlementWallet by remember(settings.gatewaySettlementWallet) { mutableStateOf(settings.gatewaySettlementWallet) }
+                    var showGatewaySecretsDialog by remember { mutableStateOf(false) }
                     var showPaymentConfirmDialog by remember { mutableStateOf(false) }
                     var rewardsEnabled by remember(settings.rewardsEnabled) { mutableStateOf(settings.rewardsEnabled) }
 
@@ -1035,6 +1081,12 @@ fun AdminDashboardScreen(
                         mutableStateOf(setOf(ModeratorSpecialty.REPORTS, ModeratorSpecialty.USERS))
                     }
 
+                    LaunchedEffect(settings.resolvedPaymentWorkerBaseUrl()) {
+                        if (settings.resolvedPaymentWorkerBaseUrl().startsWith("https://")) {
+                            viewModel.adminFetchGatewayConfigStatus()
+                        }
+                    }
+
                     LaunchedEffect(settings) {
                         pointValue = settings.pointValueUsd.toString()
                         usdToEgpRateInput = settings.usdToEgpRate.toString()
@@ -1046,6 +1098,15 @@ fun AdminDashboardScreen(
                         instaPayHandleInput = settings.instaPayHandle
                         instaPayLinkInput = settings.instaPayPaymentLink
                         autoGatewayInput = settings.autoPaymentGatewayUrl
+                        gatewayEnabled = settings.paymentGatewayEnabled
+                        gatewayProvider = settings.paymentGatewayProvider.ifBlank { "paymob" }
+                        gatewayWorkerUrl = settings.paymentGatewayWorkerBaseUrl.ifBlank { settings.r2SignerBaseUrl }
+                        gatewayMerchantId = settings.gatewayMerchantId
+                        gatewayPublicKey = settings.gatewayPublicKey
+                        gatewayCardId = settings.gatewayCardIntegrationId
+                        gatewayWalletId = settings.gatewayWalletIntegrationId
+                        gatewaySettlementAccount = settings.gatewaySettlementAccount
+                        gatewaySettlementWallet = settings.gatewaySettlementWallet
                         rewardsEnabled = settings.rewardsEnabled
                         watchWheelEnabled = settings.watchWheelEnabled
                         watchWheelCycleSec = settings.watchWheelCycleSec.toString()
@@ -1058,12 +1119,105 @@ fun AdminDashboardScreen(
                         apkDownloadUrlInput = settings.resolvedApkDownloadUrl()
                     }
 
+                    if (showGatewaySecretsDialog) {
+                        var secretApiKey by remember { mutableStateOf("") }
+                        var secretKeyInput by remember { mutableStateOf("") }
+                        var hmacSecretInput by remember { mutableStateOf("") }
+                        var saJsonInput by remember { mutableStateOf("") }
+
+                        AlertDialog(
+                            onDismissRequest = { showGatewaySecretsDialog = false },
+                            title = { Text(vString(R.string.admin_gateway_secrets_title), fontWeight = FontWeight.Bold) },
+                            text = {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .verticalScroll(rememberScrollState()),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    if (isGatewayBusy) {
+                                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                                    }
+                                    OutlinedTextField(
+                                        value = secretApiKey,
+                                        onValueChange = { secretApiKey = it },
+                                        label = { Text(vString(R.string.admin_gateway_api_key)) },
+                                        visualTransformation = PasswordVisualTransformation(),
+                                        singleLine = true,
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                    OutlinedTextField(
+                                        value = secretKeyInput,
+                                        onValueChange = { secretKeyInput = it },
+                                        label = { Text(vString(R.string.admin_gateway_secret_key)) },
+                                        visualTransformation = PasswordVisualTransformation(),
+                                        singleLine = true,
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                    OutlinedTextField(
+                                        value = hmacSecretInput,
+                                        onValueChange = { hmacSecretInput = it },
+                                        label = { Text(vString(R.string.admin_gateway_hmac_secret)) },
+                                        visualTransformation = PasswordVisualTransformation(),
+                                        singleLine = true,
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                    OutlinedTextField(
+                                        value = saJsonInput,
+                                        onValueChange = { saJsonInput = it },
+                                        label = { Text(vString(R.string.admin_gateway_sa_json)) },
+                                        minLines = 3,
+                                        maxLines = 6,
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                }
+                            },
+                            confirmButton = {
+                                Button(
+                                    enabled = !isGatewayBusy && (
+                                        secretApiKey.isNotBlank() ||
+                                            secretKeyInput.isNotBlank() ||
+                                            hmacSecretInput.isNotBlank() ||
+                                            saJsonInput.isNotBlank()
+                                        ),
+                                    onClick = {
+                                        viewModel.adminSyncGatewaySecretsAndWebhook(
+                                            workerBaseUrl = gatewayWorkerUrl,
+                                            provider = gatewayProvider,
+                                            merchantId = gatewayMerchantId,
+                                            publicKey = gatewayPublicKey,
+                                            cardIntegrationId = gatewayCardId,
+                                            walletIntegrationId = gatewayWalletId,
+                                            apiKey = secretApiKey,
+                                            secretKey = secretKeyInput,
+                                            hmacSecret = hmacSecretInput,
+                                            serviceAccountJson = saJsonInput
+                                        ) {
+                                            showGatewaySecretsDialog = false
+                                        }
+                                    },
+                                    colors = ButtonDefaults.buttonColors(containerColor = EmeraldLive, contentColor = Color.Black)
+                                ) {
+                                    Text(vString(R.string.save_changes), fontWeight = FontWeight.Bold)
+                                }
+                            },
+                            dismissButton = {
+                                TextButton(onClick = { showGatewaySecretsDialog = false }) {
+                                    Text(vString(R.string.cancel_action))
+                                }
+                            }
+                        )
+                    }
+
                     if (showPaymentConfirmDialog) {
                         val summaryLines = buildList {
                             if (vodafoneCashInput.isNotBlank()) add("• Vodafone Cash: ${vodafoneCashInput.trim()}")
                             if (instaPayHandleInput.isNotBlank()) add("• InstaPay: ${instaPayHandleInput.trim()}")
                             if (instaPayLinkInput.isNotBlank()) add("• InstaPay Link: ${instaPayLinkInput.trim()}")
-                            if (autoGatewayInput.isNotBlank()) add("• Auto Gateway: ${autoGatewayInput.trim()}")
+                            if (autoGatewayInput.isNotBlank()) add("• Auto Gateway URL: ${autoGatewayInput.trim()}")
+                            add("• Approved Gateway: ${gatewayProvider.uppercase()} (${if (gatewayEnabled) "ON" else "OFF"})")
+                            if (gatewaySettlementAccount.isNotBlank()) add("• Settlement Account: ${gatewaySettlementAccount.trim()}")
+                            if (gatewaySettlementWallet.isNotBlank()) add("• Settlement Wallet: ${gatewaySettlementWallet.trim()}")
                         }.ifEmpty { listOf("• Clear payment details") }.joinToString("\n")
 
                         AlertDialog(
@@ -1073,11 +1227,20 @@ fun AdminDashboardScreen(
                             confirmButton = {
                                 Button(
                                     onClick = {
-                                        viewModel.adminSavePaymentSettings(
+                                        viewModel.adminSaveGatewayAndPaymentSettings(
                                             vodafoneCashNumber = vodafoneCashInput,
                                             instaPayHandle = instaPayHandleInput,
                                             instaPayPaymentLink = instaPayLinkInput,
-                                            autoPaymentGatewayUrl = autoGatewayInput
+                                            autoPaymentGatewayUrl = autoGatewayInput,
+                                            paymentGatewayProvider = gatewayProvider,
+                                            paymentGatewayEnabled = gatewayEnabled,
+                                            paymentGatewayWorkerBaseUrl = gatewayWorkerUrl,
+                                            gatewayMerchantId = gatewayMerchantId,
+                                            gatewayPublicKey = gatewayPublicKey,
+                                            gatewayCardIntegrationId = gatewayCardId,
+                                            gatewayWalletIntegrationId = gatewayWalletId,
+                                            gatewaySettlementAccount = gatewaySettlementAccount,
+                                            gatewaySettlementWallet = gatewaySettlementWallet
                                         )
                                         showPaymentConfirmDialog = false
                                     },
@@ -1109,15 +1272,34 @@ fun AdminDashboardScreen(
                                 val hasAnyPaymentData = vodafoneCashInput.isNotBlank() ||
                                     instaPayHandleInput.isNotBlank() ||
                                     instaPayLinkInput.isNotBlank() ||
-                                    autoGatewayInput.isNotBlank()
+                                    autoGatewayInput.isNotBlank() ||
+                                    gatewayEnabled ||
+                                    gatewayWorkerUrl.isNotBlank() ||
+                                    gatewayMerchantId.isNotBlank() ||
+                                    gatewaySettlementAccount.isNotBlank() ||
+                                    gatewaySettlementWallet.isNotBlank()
                                 val savedHasAnyPaymentData = settings.vodafoneCashNumber.isNotBlank() ||
                                     settings.instaPayHandle.isNotBlank() ||
                                     settings.instaPayPaymentLink.isNotBlank() ||
-                                    settings.autoPaymentGatewayUrl.isNotBlank()
+                                    settings.autoPaymentGatewayUrl.isNotBlank() ||
+                                    settings.paymentGatewayEnabled ||
+                                    settings.paymentGatewayWorkerBaseUrl.isNotBlank() ||
+                                    settings.gatewayMerchantId.isNotBlank() ||
+                                    settings.gatewaySettlementAccount.isNotBlank() ||
+                                    settings.gatewaySettlementWallet.isNotBlank()
                                 val isPaymentModified = vodafoneCashInput.trim() != settings.vodafoneCashNumber.trim() ||
                                     instaPayHandleInput.trim() != settings.instaPayHandle.trim() ||
                                     instaPayLinkInput.trim() != settings.instaPayPaymentLink.trim() ||
-                                    autoGatewayInput.trim() != settings.autoPaymentGatewayUrl.trim()
+                                    autoGatewayInput.trim() != settings.autoPaymentGatewayUrl.trim() ||
+                                    gatewayEnabled != settings.paymentGatewayEnabled ||
+                                    gatewayProvider != settings.paymentGatewayProvider.ifBlank { "paymob" } ||
+                                    gatewayWorkerUrl.trim() != settings.paymentGatewayWorkerBaseUrl.ifBlank { settings.r2SignerBaseUrl }.trim() ||
+                                    gatewayMerchantId.trim() != settings.gatewayMerchantId.trim() ||
+                                    gatewayPublicKey.trim() != settings.gatewayPublicKey.trim() ||
+                                    gatewayCardId.trim() != settings.gatewayCardIntegrationId.trim() ||
+                                    gatewayWalletId.trim() != settings.gatewayWalletIntegrationId.trim() ||
+                                    gatewaySettlementAccount.trim() != settings.gatewaySettlementAccount.trim() ||
+                                    gatewaySettlementWallet.trim() != settings.gatewaySettlementWallet.trim()
                                 val canSavePayment = isPaymentModified && (hasAnyPaymentData || savedHasAnyPaymentData)
 
                                 Card(
@@ -1176,22 +1358,190 @@ fun AdminDashboardScreen(
                                                 .fillMaxWidth()
                                                 .testTag("admin_auto_gateway_input")
                                         )
+
+                                        // Programmatic Approved Payment Gateway + Webhooks Section
+                                        Surface(
+                                            shape = RoundedCornerShape(12.dp),
+                                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
+                                            Column(
+                                                modifier = Modifier.padding(12.dp),
+                                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                                            ) {
+                                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                    Icon(Icons.Filled.Lock, contentDescription = null, tint = NeonCyan, modifier = Modifier.size(18.dp))
+                                                    Text(
+                                                        text = vString(R.string.admin_gateway_section_title),
+                                                        style = MaterialTheme.typography.titleSmall,
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = NeonCyan
+                                                    )
+                                                }
+                                                Row(
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.SpaceBetween
+                                                ) {
+                                                    Text(
+                                                        text = vString(R.string.admin_gateway_enable),
+                                                        style = MaterialTheme.typography.bodyMedium,
+                                                        modifier = Modifier.weight(1f)
+                                                    )
+                                                    Switch(
+                                                        checked = gatewayEnabled,
+                                                        onCheckedChange = { gatewayEnabled = it },
+                                                        modifier = Modifier.testTag("admin_gateway_enabled_switch")
+                                                    )
+                                                }
+                                                Text(
+                                                    text = vString(R.string.admin_gateway_provider),
+                                                    style = MaterialTheme.typography.labelMedium
+                                                )
+                                                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                    items(listOf("paymob" to "Paymob", "kashier" to "Kashier", "stripe" to "Stripe")) { (key, title) ->
+                                                        FilterChip(
+                                                            selected = gatewayProvider == key,
+                                                            onClick = { gatewayProvider = key },
+                                                            label = { Text(title) },
+                                                            modifier = Modifier.testTag("admin_gateway_provider_$key")
+                                                        )
+                                                    }
+                                                }
+                                                OutlinedTextField(
+                                                    value = gatewayWorkerUrl,
+                                                    onValueChange = { gatewayWorkerUrl = it },
+                                                    label = { Text(vString(R.string.admin_gateway_worker_url)) },
+                                                    singleLine = true,
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .testTag("admin_gateway_worker_url_input")
+                                                )
+                                                OutlinedTextField(
+                                                    value = gatewayMerchantId,
+                                                    onValueChange = { gatewayMerchantId = it },
+                                                    label = { Text(vString(R.string.admin_gateway_merchant_id)) },
+                                                    singleLine = true,
+                                                    modifier = Modifier.fillMaxWidth()
+                                                )
+                                                OutlinedTextField(
+                                                    value = gatewayPublicKey,
+                                                    onValueChange = { gatewayPublicKey = it },
+                                                    label = { Text(vString(R.string.admin_gateway_public_key)) },
+                                                    singleLine = true,
+                                                    modifier = Modifier.fillMaxWidth()
+                                                )
+                                                if (gatewayProvider == "paymob") {
+                                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                        OutlinedTextField(
+                                                            value = gatewayCardId,
+                                                            onValueChange = { gatewayCardId = it },
+                                                            label = { Text(vString(R.string.admin_gateway_card_id)) },
+                                                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                                            singleLine = true,
+                                                            modifier = Modifier.weight(1f)
+                                                        )
+                                                        OutlinedTextField(
+                                                            value = gatewayWalletId,
+                                                            onValueChange = { gatewayWalletId = it },
+                                                            label = { Text(vString(R.string.admin_gateway_wallet_id)) },
+                                                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                                            singleLine = true,
+                                                            modifier = Modifier.weight(1f)
+                                                        )
+                                                    }
+                                                }
+                                                OutlinedTextField(
+                                                    value = gatewaySettlementAccount,
+                                                    onValueChange = { gatewaySettlementAccount = it },
+                                                    label = { Text(vString(R.string.admin_gateway_settlement_account)) },
+                                                    singleLine = true,
+                                                    modifier = Modifier.fillMaxWidth()
+                                                )
+                                                OutlinedTextField(
+                                                    value = gatewaySettlementWallet,
+                                                    onValueChange = { gatewaySettlementWallet = it },
+                                                    label = { Text(vString(R.string.admin_gateway_settlement_wallet)) },
+                                                    singleLine = true,
+                                                    modifier = Modifier.fillMaxWidth()
+                                                )
+
+                                                val cleanBase = gatewayWorkerUrl.trim().trimEnd('/')
+                                                if (cleanBase.startsWith("https://")) {
+                                                    val webhookUrl = "$cleanBase/v1/payments/webhook/$gatewayProvider"
+                                                    Surface(
+                                                        shape = RoundedCornerShape(10.dp),
+                                                        color = MaterialTheme.colorScheme.surface,
+                                                        modifier = Modifier.fillMaxWidth()
+                                                    ) {
+                                                        Row(
+                                                            modifier = Modifier.padding(10.dp),
+                                                            verticalAlignment = Alignment.CenterVertically
+                                                        ) {
+                                                            Column(modifier = Modifier.weight(1f)) {
+                                                                Text(
+                                                                    text = vString(R.string.admin_gateway_webhook_url_label),
+                                                                    style = MaterialTheme.typography.labelSmall,
+                                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                                )
+                                                                Text(
+                                                                    text = webhookUrl,
+                                                                    style = MaterialTheme.typography.bodySmall,
+                                                                    color = NeonCyan,
+                                                                    maxLines = 2
+                                                                )
+                                                            }
+                                                            IconButton(onClick = {
+                                                                clipboard.setText(AnnotatedString(webhookUrl))
+                                                                viewModel.showToast(context.getString(R.string.wallet_topup_copied))
+                                                            }) {
+                                                                Icon(Icons.Filled.ContentCopy, contentDescription = vString(R.string.wallet_topup_copy), tint = NeonCyan)
+                                                            }
+                                                        }
+                                                    }
+                                                }
+
+                                                val isSecretsReady = gatewayConfigStatus?.readyForAutoWebhooks ?: settings.gatewaySecretsConfigured
+                                                Text(
+                                                    text = if (isSecretsReady) vString(R.string.admin_gateway_secrets_ready) else vString(R.string.admin_gateway_secrets_missing),
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    color = if (isSecretsReady) EmeraldLive else AmberGold,
+                                                    fontWeight = FontWeight.SemiBold
+                                                )
+
+                                                OutlinedButton(
+                                                    onClick = { showGatewaySecretsDialog = true },
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .height(48.dp)
+                                                        .testTag("admin_gateway_secrets_btn")
+                                                ) {
+                                                    Icon(Icons.Filled.Security, contentDescription = null, modifier = Modifier.size(18.dp))
+                                                    Spacer(modifier = Modifier.width(6.dp))
+                                                    Text(vString(R.string.admin_gateway_secrets_btn), fontWeight = FontWeight.SemiBold)
+                                                }
+                                            }
+                                        }
+
                                         Button(
                                             onClick = {
                                                 val linkTrim = instaPayLinkInput.trim()
                                                 val gwTrim = autoGatewayInput.trim()
+                                                val workerTrim = gatewayWorkerUrl.trim()
                                                 if ((linkTrim.isNotEmpty() && !linkTrim.startsWith("https://")) ||
-                                                    (gwTrim.isNotEmpty() && !gwTrim.startsWith("https://"))
+                                                    (gwTrim.isNotEmpty() && !gwTrim.startsWith("https://")) ||
+                                                    (workerTrim.isNotEmpty() && !workerTrim.startsWith("https://"))
                                                 ) {
                                                     viewModel.showToast(invalidUrlMsg)
                                                 } else {
                                                     showPaymentConfirmDialog = true
                                                 }
                                             },
-                                            enabled = canSavePayment,
+                                            enabled = canSavePayment && !isGatewayBusy,
                                             colors = ButtonDefaults.buttonColors(containerColor = EmeraldLive, contentColor = Color.Black),
                                             modifier = Modifier
                                                 .fillMaxWidth()
+                                                .height(48.dp)
                                                 .testTag("admin_save_payment_button")
                                         ) {
                                             Text(vString(R.string.admin_save_payment_btn), fontWeight = FontWeight.Bold)
@@ -2018,6 +2368,15 @@ fun AdminDashboardScreen(
                             }
                         }
                     }
+                }
+
+                "agencies" -> {
+                    AdminAgenciesTab(
+                        viewModel = viewModel,
+                        users = users,
+                        settings = settings,
+                        onOpenUserProfile = onOpenUserProfile
+                    )
                 }
 
                 "support" -> {

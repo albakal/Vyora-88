@@ -84,8 +84,10 @@ import com.example.data.preferences.AppPreferences
 import com.example.data.preferences.AppPreferencesRepository
 import com.example.data.remote.EarnProgramRepository
 import com.example.data.remote.FirebaseBackendRepository
+import com.example.data.remote.PaymentGatewayRepository
 import com.example.data.remote.StorageMediaRepository
 import com.example.data.remote.SupportAiRepository
+import com.example.data.repository.AgencyRepository
 import com.example.data.repository.ChatRepository
 import com.example.data.repository.LiveRepository
 import com.example.data.repository.NotificationRepository
@@ -101,6 +103,7 @@ import android.app.Activity
 import com.example.ads.AdMobManager
 import com.example.ui.VyoraAppViewModel
 import com.example.ui.admin.AdminDashboardScreen
+import com.example.ui.agency.AgencyDashboardScreen
 import com.example.ui.auth.AuthScreen
 import com.example.ui.auth.attemptAutoGoogleSignIn
 import com.example.ui.auth.observeFirebaseAuthUser
@@ -145,6 +148,7 @@ object VyoraRoutes {
     const val ADMIN = "admin"
     const val SUPPORT = "support"
     const val CREATE_AD = "create_ad"
+    const val AGENCY_DASHBOARD = "agency_dashboard"
     const val LIVE_LOBBY = "live_lobby"
     const val LIVE_ROOM = "live_room/{streamId}/{isHost}"
     const val CHAT = "chat/{convId}/{peerId}"
@@ -168,6 +172,7 @@ data class PendingNotificationNav(
 class MainActivity : ComponentActivity() {
     private val pendingInviteReferralCode = MutableStateFlow("")
     private val pendingNotificationNav = MutableStateFlow<PendingNotificationNav?>(null)
+    private val pendingWalletOrderReturn = MutableStateFlow<String?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -181,6 +186,7 @@ class MainActivity : ComponentActivity() {
         BackgroundNotificationScheduler.ensurePeriodicSync(this)
         captureInviteReferralIntent(intent)
         captureNotificationIntent(intent)
+        captureWalletReturnIntent(intent)
 
         setContent {
             val context = LocalContext.current
@@ -193,6 +199,7 @@ class MainActivity : ComponentActivity() {
                 .collectAsStateWithLifecycle(initialValue = auth.currentUser)
             val incomingReferral by pendingInviteReferralCode.collectAsStateWithLifecycle()
             val incomingNotifNav by pendingNotificationNav.collectAsStateWithLifecycle()
+            val incomingWalletOrder by pendingWalletOrderReturn.collectAsStateWithLifecycle()
 
             LaunchedEffect(incomingReferral) {
                 val code = incomingReferral
@@ -273,13 +280,14 @@ class MainActivity : ComponentActivity() {
                                     val dbId = appCtx.getString(R.string.firestore_database_id)
                                     val firestore = FirebaseFirestore.getInstance(dbId)
                                     val firebaseAuth = FirebaseAuth.getInstance()
+                                    val agencyRepo = AgencyRepository(firestore, firebaseAuth)
                                     VyoraAppViewModel(
                                         currentUserId = user.uid,
                                         auth = firebaseAuth,
                                         userRepo = UserRepository(firestore, firebaseAuth),
                                         videoRepo = VideoRepository(firestore, firebaseAuth),
                                         chatRepo = ChatRepository(firestore, firebaseAuth),
-                                        liveRepo = LiveRepository(firestore, firebaseAuth),
+                                        liveRepo = LiveRepository(firestore, firebaseAuth, agencyRepo),
                                         notifRepo = NotificationRepository(firestore, firebaseAuth),
                                         walletAdminRepo = WalletAdminRepository(firestore, firebaseAuth),
                                         storageRepo = StorageMediaRepository(appCtx, firebaseAuth),
@@ -288,7 +296,9 @@ class MainActivity : ComponentActivity() {
                                         supportRepo = SupportAiRepository(firestore, firebaseAuth, appCtx),
                                         deviceIntegrityHelper = DeviceIntegrityHelper(appCtx),
                                         prefsRepo = prefsRepo,
-                                        appContext = appCtx
+                                        appContext = appCtx,
+                                        agencyRepo = agencyRepo,
+                                        paymentGatewayRepo = PaymentGatewayRepository(firebaseAuth)
                                     )
                                 }
                             }
@@ -310,6 +320,8 @@ class MainActivity : ComponentActivity() {
                             },
                             pendingNotificationNav = incomingNotifNav,
                             onConsumeNotificationNav = { pendingNotificationNav.value = null },
+                            pendingWalletOrderReturn = incomingWalletOrder,
+                            onConsumeWalletOrderReturn = { pendingWalletOrderReturn.value = null },
                             onChangeLanguage = { lang ->
                                 scope.launch {
                                     prefsRepo.setLanguage(lang)
@@ -337,6 +349,7 @@ class MainActivity : ComponentActivity() {
         }
         captureInviteReferralIntent(intent)
         captureNotificationIntent(intent)
+        captureWalletReturnIntent(intent)
     }
 
     private fun captureInviteReferralIntent(intent: Intent?) {
@@ -354,6 +367,14 @@ class MainActivity : ComponentActivity() {
             pendingNotificationNav.value = PendingNotificationNav(type, targetId, actorId)
         }
     }
+
+    private fun captureWalletReturnIntent(intent: Intent?) {
+        val uri = intent?.data ?: return
+        if (uri.scheme == "vyora" && uri.host == "wallet") {
+            val orderId = uri.getQueryParameter("orderId").orEmpty().trim()
+            pendingWalletOrderReturn.value = orderId.ifBlank { "__wallet_topup__" }
+        }
+    }
 }
 
 @Composable
@@ -363,6 +384,8 @@ private fun VyoraAuthenticatedApp(
     onMarkNotificationPrompted: () -> Unit,
     pendingNotificationNav: PendingNotificationNav?,
     onConsumeNotificationNav: () -> Unit,
+    pendingWalletOrderReturn: String?,
+    onConsumeWalletOrderReturn: () -> Unit,
     onChangeLanguage: (String) -> Unit,
     onChangeTheme: (String) -> Unit
 ) {
@@ -435,6 +458,17 @@ private fun VyoraAuthenticatedApp(
             else -> navController.navigate(VyoraRoutes.NOTIFICATIONS)
         }
         onConsumeNotificationNav()
+    }
+
+    LaunchedEffect(pendingWalletOrderReturn) {
+        val rawOrderId = pendingWalletOrderReturn ?: return@LaunchedEffect
+        navController.navigate(VyoraRoutes.wallet(topUp = true)) {
+            launchSingleTop = true
+        }
+        if (rawOrderId != "__wallet_topup__") {
+            viewModel.refreshGatewayOrderStatus(rawOrderId, silent = false)
+        }
+        onConsumeWalletOrderReturn()
     }
 
     DisposableEffect(lifecycleOwner, viewModel) {
@@ -677,6 +711,7 @@ private fun VyoraAuthenticatedApp(
                         onOpenUserProfile = { uid -> navController.navigate(VyoraRoutes.userProfile(uid)) },
                         onOpenSupport = { navController.navigate(VyoraRoutes.SUPPORT) },
                         onOpenCreateAd = { navController.navigate(VyoraRoutes.CREATE_AD) },
+                        onOpenAgencies = { navController.navigate(VyoraRoutes.AGENCY_DASHBOARD) },
                         onOpenSoundDetail = { id, title, vidId -> navController.navigate(VyoraRoutes.sound(id, title, vidId)) },
                         onOpenCreate = { navController.navigate(VyoraRoutes.CREATE) }
                     )
@@ -774,10 +809,18 @@ private fun VyoraAuthenticatedApp(
                     )
                 }
 
+                composable(VyoraRoutes.AGENCY_DASHBOARD) {
+                    AgencyDashboardScreen(
+                        viewModel = viewModel,
+                        onBack = { navController.popBackStack() }
+                    )
+                }
+
                 composable(VyoraRoutes.LIVE_LOBBY) {
                     LiveLobbyScreen(
                         viewModel = viewModel,
                         onBack = { navController.popBackStack() },
+                        onOpenAgencies = { navController.navigate(VyoraRoutes.AGENCY_DASHBOARD) },
                         onEnterStream = { streamId, isHost ->
                             navController.navigate(VyoraRoutes.liveRoom(streamId, isHost))
                         }

@@ -124,6 +124,8 @@ fun WalletScreen(
     val settings by viewModel.adminSettings.collectAsStateWithLifecycle()
     val currentUserProfile by viewModel.currentUserProfile.collectAsStateWithLifecycle()
     val isAccountActionBusy by viewModel.isAccountActionBusy.collectAsStateWithLifecycle()
+    val isGatewayBusy by viewModel.isGatewayBusy.collectAsStateWithLifecycle()
+    val activeGatewayOrder by viewModel.activeGatewayOrder.collectAsStateWithLifecycle()
     val ledgerSyncState by viewModel.ledgerSyncState.collectAsStateWithLifecycle()
     val listState = rememberLazyListState()
 
@@ -135,6 +137,7 @@ fun WalletScreen(
     val verifyFeeEgp = settings.egpForPoints(verifyFeePts)
     val isVerifiedAccount = currentUserProfile?.isVerified == true
     val showVerifyCard = openVerifyInitially || !isVerifiedAccount
+    val isProgrammaticGatewayReady = settings.paymentGatewayEnabled && settings.resolvedPaymentWorkerBaseUrl().isNotBlank()
 
     LaunchedEffect(Unit) {
         viewModel.refreshAccountingSync()
@@ -153,7 +156,10 @@ fun WalletScreen(
     var accountDetails by remember { mutableStateOf("") }
 
     var showTopUpCard by remember(openTopUpInitially, openVerifyInitially) { mutableStateOf(true) }
-    var topUpMethod by remember { mutableStateOf("vodafone_cash") }
+    var topUpMethod by remember(isProgrammaticGatewayReady) {
+        mutableStateOf(if (isProgrammaticGatewayReady) "instant_gateway" else "vodafone_cash")
+    }
+    var gatewayChannel by remember { mutableStateOf("card") }
     var topUpAmountEgp by remember { mutableStateOf("100") }
     var topUpReference by remember { mutableStateOf("") }
 
@@ -435,6 +441,16 @@ fun WalletScreen(
 
                         if (showTopUpCard) {
                             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                if (isProgrammaticGatewayReady) {
+                                    item {
+                                        FilterChip(
+                                            selected = topUpMethod == "instant_gateway",
+                                            onClick = { topUpMethod = "instant_gateway" },
+                                            label = { Text(vString(R.string.wallet_topup_method_gateway)) },
+                                            modifier = Modifier.testTag("topup_method_gateway")
+                                        )
+                                    }
+                                }
                                 item {
                                     FilterChip(
                                         selected = topUpMethod == "vodafone_cash",
@@ -465,6 +481,29 @@ fun WalletScreen(
 
                             val copiedMsg = vString(R.string.wallet_topup_copied)
                             when (topUpMethod) {
+                                "instant_gateway" -> {
+                                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            FilterChip(
+                                                selected = gatewayChannel == "card",
+                                                onClick = { gatewayChannel = "card" },
+                                                label = { Text(vString(R.string.wallet_gateway_channel_card)) },
+                                                modifier = Modifier.testTag("topup_gateway_channel_card")
+                                            )
+                                            FilterChip(
+                                                selected = gatewayChannel == "wallet",
+                                                onClick = { gatewayChannel = "wallet" },
+                                                label = { Text(vString(R.string.wallet_gateway_channel_wallet)) },
+                                                modifier = Modifier.testTag("topup_gateway_channel_wallet")
+                                            )
+                                        }
+                                        Text(
+                                            text = vString(R.string.wallet_gateway_pending_notice),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
                                 "vodafone_cash" -> {
                                     val vfcNum = settings.vodafoneCashNumber.trim()
                                     Surface(
@@ -589,38 +628,118 @@ fun WalletScreen(
                                 )
                             }
 
-                            OutlinedTextField(
-                                value = topUpReference,
-                                onValueChange = { topUpReference = it },
-                                label = { Text(vString(R.string.wallet_topup_reference_label)) },
-                                singleLine = true,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .testTag("topup_reference_input")
-                            )
-
-                            Button(
-                                onClick = {
-                                    val egp = topUpAmountEgp.toDoubleOrNull() ?: 0.0
-                                    if (egp <= 0.0 || topUpReference.isBlank()) {
-                                        viewModel.showToast("أدخل المبلغ ورقم المحفظة أو مرجع التحويل")
+                            if (topUpMethod == "instant_gateway") {
+                                Button(
+                                    enabled = !isGatewayBusy && parsedEgp >= 5.0,
+                                    onClick = {
+                                        viewModel.startProgrammaticGatewayTopUp(
+                                            context = context,
+                                            channel = gatewayChannel,
+                                            amountEgp = parsedEgp
+                                        )
+                                    },
+                                    colors = ButtonDefaults.buttonColors(containerColor = EmeraldLive, contentColor = Color.Black),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(50.dp)
+                                        .testTag("topup_gateway_pay_button")
+                                ) {
+                                    if (isGatewayBusy) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(20.dp),
+                                            color = Color.Black,
+                                            strokeWidth = 2.dp
+                                        )
                                     } else {
-                                        viewModel.submitTopUpRequest(
-                                            amountEgp = egp,
-                                            method = topUpMethod,
-                                            senderReference = topUpReference.trim()
+                                        Icon(Icons.Filled.AddCard, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Text(vString(R.string.wallet_gateway_pay_now_btn), fontWeight = FontWeight.Bold)
+                                    }
+                                }
+
+                                activeGatewayOrder?.let { order ->
+                                    val orderStatusColor = when (order.status) {
+                                        "approved" -> EmeraldLive
+                                        "rejected" -> CrimsonError
+                                        else -> AmberGold
+                                    }
+                                    Surface(
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = orderStatusColor.copy(alpha = 0.14f),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("wallet_active_gateway_order_card")
+                                    ) {
+                                        Column(
+                                            modifier = Modifier.padding(12.dp),
+                                            verticalArrangement = Arrangement.spacedBy(8.dp)
                                         ) {
-                                            topUpReference = ""
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Text(
+                                                    text = "${order.provider.uppercase()} • ${order.orderId}",
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    fontWeight = FontWeight.Bold
+                                                )
+                                                Text(
+                                                    text = if (order.webhookVerified) vString(R.string.wallet_gateway_webhook_badge) else order.status.uppercase(),
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = orderStatusColor,
+                                                    fontWeight = FontWeight.Bold
+                                                )
+                                            }
+                                            OutlinedButton(
+                                                enabled = !isGatewayBusy,
+                                                onClick = { viewModel.refreshGatewayOrderStatus(order.orderId, silent = false) },
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .height(48.dp)
+                                                    .testTag("wallet_gateway_refresh_btn")
+                                            ) {
+                                                Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                                                Spacer(modifier = Modifier.width(6.dp))
+                                                Text(vString(R.string.wallet_gateway_refresh_btn))
+                                            }
                                         }
                                     }
-                                },
-                                colors = ButtonDefaults.buttonColors(containerColor = EmeraldLive, contentColor = Color.Black),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(50.dp)
-                                    .testTag("topup_submit_button")
-                            ) {
-                                Text(vString(R.string.wallet_topup_submit), fontWeight = FontWeight.Bold)
+                                }
+                            } else {
+                                OutlinedTextField(
+                                    value = topUpReference,
+                                    onValueChange = { topUpReference = it },
+                                    label = { Text(vString(R.string.wallet_topup_reference_label)) },
+                                    singleLine = true,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("topup_reference_input")
+                                )
+
+                                Button(
+                                    onClick = {
+                                        val egp = topUpAmountEgp.toDoubleOrNull() ?: 0.0
+                                        if (egp <= 0.0 || topUpReference.isBlank()) {
+                                            viewModel.showToast("أدخل المبلغ ورقم المحفظة أو مرجع التحويل")
+                                        } else {
+                                            viewModel.submitTopUpRequest(
+                                                amountEgp = egp,
+                                                method = topUpMethod,
+                                                senderReference = topUpReference.trim()
+                                            ) {
+                                                topUpReference = ""
+                                            }
+                                        }
+                                    },
+                                    colors = ButtonDefaults.buttonColors(containerColor = EmeraldLive, contentColor = Color.Black),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(50.dp)
+                                        .testTag("topup_submit_button")
+                                ) {
+                                    Text(vString(R.string.wallet_topup_submit), fontWeight = FontWeight.Bold)
+                                }
                             }
                         }
                     }
@@ -651,7 +770,7 @@ fun WalletScreen(
                             modifier = Modifier.padding(14.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Column(modifier = Modifier.weight(1f)) {
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                 Text(
                                     text = "${req.method} • ${req.senderReference}",
                                     style = MaterialTheme.typography.titleSmall
@@ -661,6 +780,20 @@ fun WalletScreen(
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
+                                if (req.webhookVerified) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Icon(Icons.Filled.Verified, contentDescription = null, tint = EmeraldLive, modifier = Modifier.size(14.dp))
+                                        Text(
+                                            text = vString(R.string.wallet_gateway_webhook_badge),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = EmeraldLive,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                }
                             }
                             Surface(
                                 shape = RoundedCornerShape(10.dp),

@@ -23,10 +23,14 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Campaign
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.MenuBook
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.SupportAgent
 import androidx.compose.material3.AlertDialog
@@ -58,6 +62,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -65,14 +70,11 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.data.model.AdCampaign
 import com.example.data.model.AdminSettings
+import com.example.data.model.SupportFaqEntry
 import com.example.data.model.SupportTicket
 import com.example.data.model.VideoPost
 import com.example.earn.EarnLogic
 import com.example.media.formatCompactCount
-import com.example.security.AppCheckProviderMode
-import com.example.security.clearManualAppCheckDebugToken
-import com.example.security.getAppCheckDiagnosticInfo
-import com.example.security.saveManualAppCheckDebugToken
 import com.example.ui.ReportedVideoPreviewUiState
 import com.example.ui.UiState
 import com.example.ui.VyoraAppViewModel
@@ -321,14 +323,21 @@ fun AdminSupportSection(
     settings: AdminSettings
 ) {
     val tickets by viewModel.adminSupportTickets.collectAsStateWithLifecycle()
+    val adminFaqs by viewModel.adminSupportFaqs.collectAsStateWithLifecycle()
+    val privateWhatsappTarget by viewModel.adminPrivateWhatsappTarget.collectAsStateWithLifecycle()
     val isSupportBusy by viewModel.isSupportBusy.collectAsStateWithLifecycle()
     val aiTestState by viewModel.supportAiTestState.collectAsStateWithLifecycle()
 
     var supportEnabled by remember(settings.supportEnabled) { mutableStateOf(settings.supportEnabled) }
     var aiAutoEnabled by remember(settings.supportAiAutoReplyEnabled) { mutableStateOf(settings.supportAiAutoReplyEnabled) }
+    var whatsappHandoffEnabled by remember(settings.whatsappHandoffEnabled) { mutableStateOf(settings.whatsappHandoffEnabled) }
     var welcomeNote by remember(settings.supportWelcomeMessage) { mutableStateOf(settings.supportWelcomeMessage) }
+    var whatsappInput by remember { mutableStateOf("") }
     var aiTestQuery by remember { mutableStateOf("") }
     var activeTicketId by remember { mutableStateOf<String?>(null) }
+    var editingFaq by remember { mutableStateOf<SupportFaqEntry?>(null) }
+    var showCreateFaqDialog by remember { mutableStateOf(false) }
+
     val selectedTicket = remember(tickets, activeTicketId) {
         tickets.firstOrNull { it.id == activeTicketId }
     }
@@ -372,7 +381,8 @@ fun AdminSupportSection(
                                 viewModel.adminSaveSupportSettings(
                                     supportEnabled = next,
                                     aiAutoReplyEnabled = aiAutoEnabled,
-                                    welcomeMessage = welcomeNote
+                                    welcomeMessage = welcomeNote,
+                                    whatsappHandoffEnabled = whatsappHandoffEnabled
                                 )
                             },
                             modifier = Modifier.testTag("admin_support_enabled_switch")
@@ -395,10 +405,35 @@ fun AdminSupportSection(
                                 viewModel.adminSaveSupportSettings(
                                     supportEnabled = supportEnabled,
                                     aiAutoReplyEnabled = next,
-                                    welcomeMessage = welcomeNote
+                                    welcomeMessage = welcomeNote,
+                                    whatsappHandoffEnabled = whatsappHandoffEnabled
                                 )
                             },
                             modifier = Modifier.testTag("admin_support_ai_switch")
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = vString(R.string.admin_whatsapp_enable_label),
+                            style = MaterialTheme.typography.bodyMedium,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Switch(
+                            checked = whatsappHandoffEnabled,
+                            onCheckedChange = { next ->
+                                whatsappHandoffEnabled = next
+                                viewModel.adminSaveSupportSettings(
+                                    supportEnabled = supportEnabled,
+                                    aiAutoReplyEnabled = aiAutoEnabled,
+                                    welcomeMessage = welcomeNote,
+                                    whatsappHandoffEnabled = next
+                                )
+                            },
+                            modifier = Modifier.testTag("admin_support_whatsapp_switch")
                         )
                     }
                     OutlinedTextField(
@@ -415,7 +450,8 @@ fun AdminSupportSection(
                             viewModel.adminSaveSupportSettings(
                                 supportEnabled = supportEnabled,
                                 aiAutoReplyEnabled = aiAutoEnabled,
-                                welcomeMessage = welcomeNote
+                                welcomeMessage = welcomeNote,
+                                whatsappHandoffEnabled = whatsappHandoffEnabled
                             )
                         },
                         colors = ButtonDefaults.buttonColors(containerColor = NeonCyan, contentColor = Color.Black),
@@ -427,6 +463,75 @@ fun AdminSupportSection(
                         Text(vString(R.string.admin_save_support_settings_btn), fontWeight = FontWeight.Bold)
                     }
 
+                    // Privacy-Preserving WhatsApp Handoff Card
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("admin_whatsapp_privacy_card")
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(Icons.Filled.Lock, contentDescription = null, tint = EmeraldLive, modifier = Modifier.size(18.dp))
+                                Text(
+                                    text = vString(R.string.admin_whatsapp_section_title),
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = EmeraldLive
+                                )
+                            }
+                            Text(
+                                text = vString(R.string.admin_whatsapp_privacy_hint),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            val activeRouteMask = when {
+                                settings.whatsappMaskLabel.isNotBlank() -> settings.whatsappMaskLabel
+                                privateWhatsappTarget.isNotBlank() -> "Configured privately ✓"
+                                else -> "Not configured"
+                            }
+                            Text(
+                                text = vString(R.string.admin_whatsapp_saved_mask, activeRouteMask),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = NeonCyan,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            OutlinedTextField(
+                                value = whatsappInput,
+                                onValueChange = { whatsappInput = it },
+                                label = { Text(vString(R.string.admin_whatsapp_input_label)) },
+                                visualTransformation = PasswordVisualTransformation(),
+                                singleLine = true,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("admin_whatsapp_private_input")
+                            )
+                            Button(
+                                onClick = {
+                                    viewModel.savePrivateSupportWhatsapp(whatsappInput) {
+                                        whatsappInput = ""
+                                    }
+                                },
+                                enabled = !isSupportBusy && whatsappInput.isNotBlank(),
+                                colors = ButtonDefaults.buttonColors(containerColor = EmeraldLive, contentColor = Color.Black),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp)
+                                    .testTag("admin_whatsapp_save_btn")
+                            ) {
+                                Text(vString(R.string.admin_whatsapp_save_btn), fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+
+                    // Live Community Library Match Test
                     OutlinedTextField(
                         value = aiTestQuery,
                         onValueChange = { aiTestQuery = it },
@@ -491,100 +596,134 @@ fun AdminSupportSection(
                         }
                         else -> Unit
                     }
+                }
+            }
+        }
 
-                    val diagContext = LocalContext.current
-                    var diagTick by remember { mutableStateOf(0) }
-                    val appCheckDiag = remember(diagTick, aiTestState) {
-                        getAppCheckDiagnosticInfo(diagContext)
-                    }
-                    var debugTokenInput by remember { mutableStateOf("") }
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("admin_appcheck_diag_card")
+        // Community Replies Library Q&A Manager
+        item {
+            Card(
+                shape = RoundedCornerShape(16.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Column(
-                            modifier = Modifier.padding(12.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.weight(1f)
                         ) {
+                            Icon(Icons.Filled.MenuBook, contentDescription = null, tint = NeonCyan)
                             Text(
-                                text = vString(R.string.appcheck_diag_title),
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = NeonCyan
+                                text = vString(R.string.admin_faq_manager_title, adminFaqs.size),
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold
                             )
-                            val modeLabel = when (appCheckDiag.activeMode) {
-                                AppCheckProviderMode.DEBUG_FROM_INTENT -> "Debug (Intent)"
-                                AppCheckProviderMode.DEBUG_FROM_TRUSTED_SAVED -> "Debug (${appCheckDiag.savedDebugTokenPreview})"
-                                AppCheckProviderMode.RECAPTCHA -> "reCAPTCHA Enterprise"
-                            }
-                            Text(
-                                text = vString(
-                                    R.string.appcheck_diag_summary,
-                                    appCheckDiag.packageName,
-                                    modeLabel,
-                                    appCheckDiag.siteKeyPreview
-                                ),
-                                style = MaterialTheme.typography.bodySmall
-                            )
-                            Text(
-                                text = vString(R.string.appcheck_diag_sha1, appCheckDiag.sha1Expected),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            if (appCheckDiag.isDebugBuild) {
-                                OutlinedTextField(
-                                    value = debugTokenInput,
-                                    onValueChange = { debugTokenInput = it },
-                                    label = { Text(vString(R.string.appcheck_debug_token_label)) },
-                                    placeholder = { Text(vString(R.string.appcheck_debug_token_hint)) },
-                                    singleLine = true,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .testTag("appcheck_debug_token_input")
-                                )
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Button(
+                            onClick = { showCreateFaqDialog = true },
+                            colors = ButtonDefaults.buttonColors(containerColor = ElectricViolet),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("admin_faq_add_btn")
+                        ) {
+                            Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(vString(R.string.admin_faq_add_btn))
+                        }
+                        OutlinedButton(
+                            onClick = { viewModel.seedDefaultSupportFaqs() },
+                            enabled = !isSupportBusy,
+                            modifier = Modifier
+                                .height(48.dp)
+                                .testTag("admin_faq_seed_btn")
+                        ) {
+                            Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(vString(R.string.admin_faq_seed_btn))
+                        }
+                    }
+
+                    adminFaqs.forEach { faq ->
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
                                 ) {
-                                    Button(
-                                        onClick = {
-                                            saveManualAppCheckDebugToken(diagContext, debugTokenInput)
-                                                .onSuccess {
-                                                    debugTokenInput = ""
-                                                    diagTick++
-                                                    viewModel.showToast(diagContext.getString(R.string.appcheck_token_saved_toast))
-                                                }
-                                                .onFailure { err ->
-                                                    viewModel.showToast(err.localizedMessage ?: "Invalid UUID")
-                                                }
-                                        },
-                                        enabled = debugTokenInput.isNotBlank(),
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .heightIn(min = 48.dp)
-                                            .testTag("appcheck_save_token_btn")
-                                    ) {
+                                    Column(modifier = Modifier.weight(1f)) {
                                         Text(
-                                            text = vString(R.string.appcheck_save_token_btn),
-                                            maxLines = 1
+                                            text = faq.questionAr.ifBlank { faq.questionEn },
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                        Text(
+                                            text = "${faq.category} • #${faq.sortOrder} • ${faq.keywords.take(4).joinToString(", ")}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = NeonCyan
                                         )
                                     }
-                                    if (appCheckDiag.hasSavedDebugToken) {
-                                        OutlinedButton(
-                                            onClick = {
-                                                clearManualAppCheckDebugToken(diagContext)
-                                                diagTick++
-                                                viewModel.showToast(diagContext.getString(R.string.appcheck_token_cleared_toast))
-                                            },
-                                            modifier = Modifier
-                                                .heightIn(min = 48.dp)
-                                                .testTag("appcheck_clear_token_btn")
-                                        ) {
-                                            Text(vString(R.string.appcheck_clear_token_btn), maxLines = 1)
+                                    Switch(
+                                        checked = faq.isActive,
+                                        onCheckedChange = { checked ->
+                                            viewModel.upsertSupportFaq(
+                                                faqId = faq.id,
+                                                category = faq.category,
+                                                questionAr = faq.questionAr,
+                                                questionEn = faq.questionEn,
+                                                answerAr = faq.answerAr,
+                                                answerEn = faq.answerEn,
+                                                keywordsCsv = faq.keywords.joinToString(", "),
+                                                isActive = checked,
+                                                sortOrder = faq.sortOrder
+                                            )
                                         }
+                                    )
+                                }
+                                Text(
+                                    text = faq.answerAr.ifBlank { faq.answerEn },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 3
+                                )
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    OutlinedButton(
+                                        onClick = { editingFaq = faq },
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Icon(Icons.Filled.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text(vString(R.string.agency_admin_edit_btn))
+                                    }
+                                    OutlinedButton(
+                                        onClick = { viewModel.deleteSupportFaq(faq.id) },
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Icon(Icons.Filled.Delete, contentDescription = null, tint = CrimsonError, modifier = Modifier.size(16.dp))
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text(vString(R.string.ad_delete_btn), color = CrimsonError)
                                     }
                                 }
                             }
@@ -682,6 +821,165 @@ fun AdminSupportSection(
             onDismiss = { activeTicketId = null }
         )
     }
+
+    if (showCreateFaqDialog || editingFaq != null) {
+        AdminFaqEditorDialog(
+            initialFaq = editingFaq,
+            isBusy = isSupportBusy,
+            onDismiss = {
+                showCreateFaqDialog = false
+                editingFaq = null
+            },
+            onSave = { id, cat, qAr, qEn, aAr, aEn, kwCsv, active, order ->
+                viewModel.upsertSupportFaq(
+                    faqId = id,
+                    category = cat,
+                    questionAr = qAr,
+                    questionEn = qEn,
+                    answerAr = aAr,
+                    answerEn = aEn,
+                    keywordsCsv = kwCsv,
+                    isActive = active,
+                    sortOrder = order
+                ) {
+                    showCreateFaqDialog = false
+                    editingFaq = null
+                }
+            }
+        )
+    }
+}
+
+@Composable
+private fun AdminFaqEditorDialog(
+    initialFaq: SupportFaqEntry?,
+    isBusy: Boolean,
+    onDismiss: () -> Unit,
+    onSave: (
+        faqId: String,
+        category: String,
+        questionAr: String,
+        questionEn: String,
+        answerAr: String,
+        answerEn: String,
+        keywordsCsv: String,
+        isActive: Boolean,
+        sortOrder: Long
+    ) -> Unit
+) {
+    var category by remember(initialFaq) { mutableStateOf(initialFaq?.category?.ifBlank { "general" } ?: "general") }
+    var questionAr by remember(initialFaq) { mutableStateOf(initialFaq?.questionAr.orEmpty()) }
+    var questionEn by remember(initialFaq) { mutableStateOf(initialFaq?.questionEn.orEmpty()) }
+    var answerAr by remember(initialFaq) { mutableStateOf(initialFaq?.answerAr.orEmpty()) }
+    var answerEn by remember(initialFaq) { mutableStateOf(initialFaq?.answerEn.orEmpty()) }
+    var keywordsCsv by remember(initialFaq) { mutableStateOf(initialFaq?.keywords?.joinToString(", ").orEmpty()) }
+    var sortOrderText by remember(initialFaq) { mutableStateOf((initialFaq?.sortOrder ?: 10L).toString()) }
+    var isActive by remember(initialFaq) { mutableStateOf(initialFaq?.isActive ?: true) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(
+                text = if (initialFaq == null) vString(R.string.admin_faq_create_title) else vString(R.string.admin_faq_edit_title),
+                fontWeight = FontWeight.Bold
+            )
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedTextField(
+                    value = category,
+                    onValueChange = { category = it },
+                    label = { Text(vString(R.string.admin_faq_category)) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = questionAr,
+                    onValueChange = { questionAr = it },
+                    label = { Text(vString(R.string.admin_faq_q_ar)) },
+                    maxLines = 3,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = questionEn,
+                    onValueChange = { questionEn = it },
+                    label = { Text(vString(R.string.admin_faq_q_en)) },
+                    maxLines = 3,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = answerAr,
+                    onValueChange = { answerAr = it },
+                    label = { Text(vString(R.string.admin_faq_a_ar)) },
+                    minLines = 3,
+                    maxLines = 6,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = answerEn,
+                    onValueChange = { answerEn = it },
+                    label = { Text(vString(R.string.admin_faq_a_en)) },
+                    minLines = 2,
+                    maxLines = 5,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = keywordsCsv,
+                    onValueChange = { keywordsCsv = it },
+                    label = { Text(vString(R.string.admin_faq_keywords)) },
+                    maxLines = 3,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = sortOrderText,
+                    onValueChange = { sortOrderText = it.filter { ch -> ch.isDigit() } },
+                    label = { Text(vString(R.string.admin_faq_sort_order)) },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(vString(R.string.admin_faq_active), modifier = Modifier.weight(1f))
+                    Switch(checked = isActive, onCheckedChange = { isActive = it })
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    onSave(
+                        initialFaq?.id.orEmpty(),
+                        category,
+                        questionAr,
+                        questionEn,
+                        answerAr,
+                        answerEn,
+                        keywordsCsv,
+                        isActive,
+                        sortOrderText.toLongOrNull() ?: 10L
+                    )
+                },
+                enabled = !isBusy && questionAr.isNotBlank() && answerAr.isNotBlank(),
+                colors = ButtonDefaults.buttonColors(containerColor = EmeraldLive, contentColor = Color.Black)
+            ) {
+                Text(vString(R.string.save_changes), fontWeight = FontWeight.Bold)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(vString(R.string.cancel_action))
+            }
+        }
+    )
 }
 
 @Composable

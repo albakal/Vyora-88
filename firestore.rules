@@ -83,6 +83,21 @@ service cloud.firestore {
       );
     }
 
+    function isAgencyAdminDoc(adminDoc) {
+      return adminDoc.role == 'super_admin' ||
+             !('permissions' in adminDoc) ||
+             'agencies' in adminDoc.permissions ||
+             'finance' in adminDoc.permissions;
+    }
+
+    function hasAgencyAdminPermission() {
+      return isVerifiedAdminEmail() || (
+        isSignedIn() &&
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid)) &&
+        isAgencyAdminDoc(get(/databases/$(database)/documents/admins/$(request.auth.uid)).data)
+      );
+    }
+
     function isValidUntilDepletedAdSpend(oldData, newData, cpi, rem, spent) {
       return rem >= cpi &&
              newData.impressionsCount == oldData.impressionsCount + 1 &&
@@ -121,7 +136,10 @@ service cloud.firestore {
              data.likesCount is int && data.likesCount >= 0 &&
              (!('interests' in data) || (data.interests is list && data.interests.size() <= 20 && (data.interests.size() == 0 || data.interests[0] is string))) &&
              (!('language' in data) || (data.language is string && data.language in ['ar', 'en'])) &&
-             (!('themeMode' in data) || (data.themeMode is string && data.themeMode in ['dark', 'light', 'system']));
+             (!('themeMode' in data) || (data.themeMode is string && data.themeMode in ['dark', 'light', 'system'])) &&
+             (!('agencyId' in data) || data.agencyId == null || (data.agencyId is string && data.agencyId.size() <= 128)) &&
+             (!('agencyName' in data) || data.agencyName == null || (data.agencyName is string && data.agencyName.size() <= 100)) &&
+             (!('agencyRole' in data) || data.agencyRole == null || (data.agencyRole is string && data.agencyRole in ['', 'manager', 'host']));
     }
 
     function isValidPrivateInfo(data) {
@@ -349,39 +367,59 @@ service cloud.firestore {
 
     function isValidAdminSettings(data) {
       return (data.pointValueUsd is float || data.pointValueUsd is int) && data.pointValueUsd > 0 &&
-             (!('usdToEgpRate' in data) || ((data.usdToEgpRate is float || data.usdToEgpRate is int) && data.usdToEgpRate > 0 && data.usdToEgpRate <= 5000)) &&
+             (data.get('usdToEgpRate', 50) is float || data.get('usdToEgpRate', 50) is int) &&
              (data.minWithdrawalUsd is float || data.minWithdrawalUsd is int) && data.minWithdrawalUsd >= 1 &&
-             (!('hostGiftSharePercent' in data) || (data.hostGiftSharePercent is int && data.hostGiftSharePercent >= 0 && data.hostGiftSharePercent <= 100)) &&
-             (!('verificationFeePoints' in data) || (data.verificationFeePoints is int && data.verificationFeePoints >= 1 && data.verificationFeePoints <= 1000000)) &&
              data.rewardsEnabled is bool &&
              data.maxVideoDurationSec is int && data.maxVideoDurationSec >= 15 && data.maxVideoDurationSec <= 300 &&
              data.watchWheelEnabled is bool &&
              data.watchWheelCycleSec is int && data.watchWheelCycleSec >= 10 && data.watchWheelCycleSec <= 180 &&
              data.watchWheelPointsPerCycle is int && data.watchWheelPointsPerCycle >= 1 && data.watchWheelPointsPerCycle <= 500 &&
              data.watchWheelDailyCapCycles is int && data.watchWheelDailyCapCycles >= 1 && data.watchWheelDailyCapCycles <= 500 &&
-             (!('r2SignerBaseUrl' in data) || data.r2SignerBaseUrl == null || (data.r2SignerBaseUrl is string && data.r2SignerBaseUrl.size() <= 500 && (data.r2SignerBaseUrl == '' || data.r2SignerBaseUrl.matches('^https://.*')))) &&
-             (!('storageBackend' in data) || data.storageBackend == null || (data.storageBackend is string && data.storageBackend in ['', 'auto', 'cloudinary', 'supabase', 'worker_s3'])) &&
-             (!('cloudinaryCloudName' in data) || data.cloudinaryCloudName == null || (data.cloudinaryCloudName is string && data.cloudinaryCloudName.size() <= 120 && data.cloudinaryCloudName.matches('^[a-zA-Z0-9_\\-]*$'))) &&
-             (!('cloudinaryUploadPreset' in data) || data.cloudinaryUploadPreset == null || (data.cloudinaryUploadPreset is string && data.cloudinaryUploadPreset.size() <= 120 && data.cloudinaryUploadPreset.matches('^[a-zA-Z0-9_\\-]*$'))) &&
-             (!('apkDownloadUrl' in data) || data.apkDownloadUrl == null || (data.apkDownloadUrl is string && data.apkDownloadUrl.size() <= 500 && (data.apkDownloadUrl == '' || data.apkDownloadUrl.matches('^https://.*')))) &&
-             (!('vodafoneCashNumber' in data) || data.vodafoneCashNumber == null || (data.vodafoneCashNumber is string && data.vodafoneCashNumber.size() <= 40)) &&
-             (!('instaPayHandle' in data) || data.instaPayHandle == null || (data.instaPayHandle is string && data.instaPayHandle.size() <= 120)) &&
-             (!('instaPayPaymentLink' in data) || data.instaPayPaymentLink == null || (data.instaPayPaymentLink is string && data.instaPayPaymentLink.size() <= 500 && (data.instaPayPaymentLink == '' || data.instaPayPaymentLink.matches('^https://.*')))) &&
-             (!('autoPaymentGatewayUrl' in data) || data.autoPaymentGatewayUrl == null || (data.autoPaymentGatewayUrl is string && data.autoPaymentGatewayUrl.size() <= 500 && (data.autoPaymentGatewayUrl == '' || data.autoPaymentGatewayUrl.matches('^https://.*')))) &&
-             (!('supportEnabled' in data) || data.supportEnabled is bool) &&
-             (!('supportAiAutoReplyEnabled' in data) || data.supportAiAutoReplyEnabled is bool) &&
-             (!('supportWelcomeMessage' in data) || data.supportWelcomeMessage == null || (data.supportWelcomeMessage is string && data.supportWelcomeMessage.size() <= 400)) &&
-             (!('adsEnabled' in data) || data.adsEnabled is bool) &&
-             (!('interstitialAdPricePoints' in data) || (data.interstitialAdPricePoints is int && data.interstitialAdPricePoints >= 1 && data.interstitialAdPricePoints <= 100000)) &&
-             (!('bannerAdPricePoints' in data) || (data.bannerAdPricePoints is int && data.bannerAdPricePoints >= 1 && data.bannerAdPricePoints <= 100000)) &&
-             (!('bannerImpressionCostPoints' in data) || (data.bannerImpressionCostPoints is int && data.bannerImpressionCostPoints >= 1 && data.bannerImpressionCostPoints <= 1000)) &&
-             (!('interstitialImpressionCostPoints' in data) || (data.interstitialImpressionCostPoints is int && data.interstitialImpressionCostPoints >= 1 && data.interstitialImpressionCostPoints <= 1000)) &&
-             (!('interstitialCooldownSec' in data) || (data.interstitialCooldownSec is int && data.interstitialCooldownSec >= 5 && data.interstitialCooldownSec <= 3600)) &&
-             (!('interstitialMaxPerDayPerUser' in data) || (data.interstitialMaxPerDayPerUser is int && data.interstitialMaxPerDayPerUser >= 1 && data.interstitialMaxPerDayPerUser <= 50)) &&
-             (!('interstitialMinVideosGap' in data) || (data.interstitialMinVideosGap is int && data.interstitialMinVideosGap >= 1 && data.interstitialMinVideosGap <= 50)) &&
-             (!('interstitialMaxVideosGap' in data) || (data.interstitialMaxVideosGap is int && data.interstitialMaxVideosGap >= 1 && data.interstitialMaxVideosGap <= 100 && (!('interstitialMinVideosGap' in data) || data.interstitialMaxVideosGap >= data.interstitialMinVideosGap))) &&
-             (!('autoFailoverEnabled' in data) || data.autoFailoverEnabled is bool) &&
-             (!('updatedBy' in data) || data.updatedBy == null || (data.updatedBy is string && data.updatedBy.size() <= 128));
+             data.get('hostGiftSharePercent', 75) is int &&
+             data.get('verificationFeePoints', 500) is int &&
+             data.get('r2SignerBaseUrl', '').matches('^(|https://.*)$') &&
+             data.get('apkDownloadUrl', '').matches('^(|https://.*)$') &&
+             data.get('instaPayPaymentLink', '').matches('^(|https://.*)$') &&
+             data.get('autoPaymentGatewayUrl', '').matches('^(|https://.*)$') &&
+             data.get('paymentGatewayWorkerBaseUrl', '').matches('^(|https://.*)$') &&
+             data.get('storageBackend', '') in ['', 'auto', 'cloudinary', 'supabase', 'worker_s3'] &&
+             data.get('paymentGatewayProvider', '') in ['', 'paymob', 'kashier', 'stripe'] &&
+             data.get('cloudinaryCloudName', '').matches('^[a-zA-Z0-9_\\-]{0,120}$') &&
+             data.get('cloudinaryUploadPreset', '').matches('^[a-zA-Z0-9_\\-]{0,120}$') &&
+             data.get('vodafoneCashNumber', '') is string &&
+             data.get('instaPayHandle', '') is string &&
+             data.get('gatewayMerchantId', '') is string &&
+             data.get('gatewayPublicKey', '') is string &&
+             data.get('gatewayCardIntegrationId', '') is string &&
+             data.get('gatewayWalletIntegrationId', '') is string &&
+             data.get('gatewaySettlementAccount', '') is string &&
+             data.get('gatewaySettlementWallet', '') is string &&
+             data.get('supportWelcomeMessage', '') is string &&
+             data.get('whatsappMaskLabel', '') is string &&
+             data.get('whatsappProtectedRouteToken', '') is string &&
+             data.get('updatedBy', '') is string &&
+             data.get('paymentGatewayEnabled', false) is bool &&
+             data.get('gatewaySecretsConfigured', false) is bool &&
+             data.get('supportEnabled', true) is bool &&
+             data.get('supportAiAutoReplyEnabled', true) is bool &&
+             data.get('whatsappHandoffEnabled', true) is bool &&
+             data.get('whatsappWorkerConfigured', false) is bool &&
+             data.get('adsEnabled', true) is bool &&
+             data.get('autoFailoverEnabled', true) is bool &&
+             data.get('agencyBonusEnabled', true) is bool &&
+             data.get('interstitialAdPricePoints', 100) is int &&
+             data.get('bannerAdPricePoints', 50) is int &&
+             data.get('bannerImpressionCostPoints', 1) is int &&
+             data.get('interstitialImpressionCostPoints', 2) is int &&
+             data.get('interstitialCooldownSec', 25) is int &&
+             data.get('interstitialMaxPerDayPerUser', 5) is int &&
+             data.get('interstitialMinVideosGap', 3) is int &&
+             data.get('interstitialMaxVideosGap', 6) is int &&
+             data.get('agencyMinMonthlyHours', 20) is int &&
+             data.get('agencyMinActiveHosts', 2) is int &&
+             data.get('agencyMinMonthlyGiftPoints', 2000) is int &&
+             data.get('agencyDefaultBonusPercent', 5) is int &&
+             data.get('agencyDefaultFlatBonusPoints', 500) is int;
     }
 
     function isValidStoragePool(data) {
@@ -519,6 +557,11 @@ service cloud.firestore {
              (data.amountUsd is float || data.amountUsd is int) && data.amountUsd > 0 && data.amountUsd <= 10000 &&
              data.pointsRequested is int && data.pointsRequested >= 1 && data.pointsRequested <= 10000000 &&
              data.senderReference is string && data.senderReference.size() >= 1 && data.senderReference.size() <= 150 &&
+             (!('gatewayProvider' in data) || data.gatewayProvider == null || (data.gatewayProvider is string && data.gatewayProvider.size() <= 40)) &&
+             (!('gatewayOrderId' in data) || data.gatewayOrderId == null || (data.gatewayOrderId is string && data.gatewayOrderId.size() <= 140)) &&
+             (!('gatewayTransactionId' in data) || data.gatewayTransactionId == null || (data.gatewayTransactionId is string && data.gatewayTransactionId.size() <= 140)) &&
+             (!('checkoutUrl' in data) || data.checkoutUrl == null || (data.checkoutUrl is string && data.checkoutUrl.size() <= 1000)) &&
+             (!('webhookVerified' in data) || data.webhookVerified is bool) &&
              data.status is string && data.status in ['pending', 'approved', 'rejected'] &&
              (!('reviewedBy' in data) || data.reviewedBy == null || (data.reviewedBy is string && data.reviewedBy.size() <= 128)) &&
              (!('reviewNote' in data) || data.reviewNote == null || (data.reviewNote is string && data.reviewNote.size() <= 300));
@@ -537,17 +580,32 @@ service cloud.firestore {
              isValidTimestamp(data.createdAt);
     }
 
+    function isValidSupportFaq(data) {
+      return data.category is string && data.category.size() >= 1 && data.category.size() <= 40 &&
+             data.questionAr is string && data.questionAr.size() >= 2 && data.questionAr.size() <= 300 &&
+             (!('questionEn' in data) || data.questionEn == null || (data.questionEn is string && data.questionEn.size() <= 300)) &&
+             data.answerAr is string && data.answerAr.size() >= 2 && data.answerAr.size() <= 2000 &&
+             (!('answerEn' in data) || data.answerEn == null || (data.answerEn is string && data.answerEn.size() <= 2000)) &&
+             (!('keywords' in data) || (data.keywords is list && data.keywords.size() <= 30)) &&
+             data.isActive is bool &&
+             (!('sortOrder' in data) || (data.sortOrder is int && data.sortOrder >= 0 && data.sortOrder <= 10000)) &&
+             (!('hitCount' in data) || (data.hitCount is int && data.hitCount >= 0)) &&
+             (!('updatedBy' in data) || data.updatedBy == null || (data.updatedBy is string && data.updatedBy.size() <= 128));
+    }
+
     function isValidSupportTicket(data) {
       return data.userId is string && isValidId(data.userId) &&
              (!('username' in data) || data.username == null || (data.username is string && data.username.size() <= 50)) &&
              (!('displayName' in data) || data.displayName == null || (data.displayName is string && data.displayName.size() <= 80)) &&
              data.subject is string && data.subject.size() >= 1 && data.subject.size() <= 150 &&
-             data.status is string && data.status in ['open', 'ai_replied', 'human_active', 'resolved'] &&
+             data.status is string && data.status in ['open', 'library_replied', 'whatsapp_handoff', 'ai_replied', 'human_active', 'resolved'] &&
              data.handledByHuman is bool &&
+             (!('whatsappHandoffSuggested' in data) || data.whatsappHandoffSuggested is bool) &&
+             (!('matchedFaqId' in data) || data.matchedFaqId == null || (data.matchedFaqId is string && data.matchedFaqId.size() <= 128)) &&
              (!('assignedModeratorId' in data) || data.assignedModeratorId == null || (data.assignedModeratorId is string && data.assignedModeratorId.size() <= 128)) &&
              (!('assignedModeratorName' in data) || data.assignedModeratorName == null || (data.assignedModeratorName is string && data.assignedModeratorName.size() <= 80)) &&
              (!('lastMessage' in data) || data.lastMessage == null || (data.lastMessage is string && data.lastMessage.size() <= 2000)) &&
-             data.lastSenderRole is string && data.lastSenderRole in ['user', 'ai', 'moderator'] &&
+             data.lastSenderRole is string && data.lastSenderRole in ['user', 'library', 'ai', 'moderator'] &&
              (!('updatedAt' in data) || isValidTimestamp(data.updatedAt));
     }
 
@@ -555,8 +613,10 @@ service cloud.firestore {
       return data.ticketId is string && isValidId(data.ticketId) &&
              data.senderId is string && isValidId(data.senderId) &&
              (!('senderName' in data) || data.senderName == null || (data.senderName is string && data.senderName.size() <= 80)) &&
-             data.senderRole is string && data.senderRole in ['user', 'ai', 'moderator'] &&
+             data.senderRole is string && data.senderRole in ['user', 'library', 'ai', 'moderator'] &&
              data.text is string && data.text.size() >= 1 && data.text.size() <= 2000 &&
+             (!('matchedFaqId' in data) || data.matchedFaqId == null || (data.matchedFaqId is string && data.matchedFaqId.size() <= 128)) &&
+             (!('whatsappHandoffSuggested' in data) || data.whatsappHandoffSuggested is bool) &&
              isValidTimestamp(data.createdAt);
     }
 
@@ -584,6 +644,110 @@ service cloud.firestore {
              (!('updatedAt' in data) || isValidTimestamp(data.updatedAt));
     }
 
+    function isValidAgency(data) {
+      return data.name is string && data.name.size() >= 1 && data.name.size() <= 100 &&
+             data.inviteCode is string && isValidId(data.inviteCode) && data.inviteCode.size() >= 4 && data.inviteCode.size() <= 24 &&
+             data.status in ['active', 'paused'] &&
+             data.managerUserId is string && isValidId(data.managerUserId) &&
+             data.commissionPercent is int && data.commissionPercent >= 0 && data.commissionPercent <= 50 &&
+             data.membersCount is int && data.membersCount >= 0 &&
+             data.totalLiveSeconds is int && data.totalLiveSeconds >= 0 &&
+             data.totalGiftPoints is int && data.totalGiftPoints >= 0 &&
+             data.totalCommissionPoints is int && data.totalCommissionPoints >= 0 &&
+             data.totalBonusPoints is int && data.totalBonusPoints >= 0 &&
+             data.totalEarnedPoints is int && data.totalEarnedPoints >= 0 &&
+             data.availableBalancePoints is int && data.availableBalancePoints >= 0 &&
+             data.pendingPayoutPoints is int && data.pendingPayoutPoints >= 0 &&
+             data.totalPaidOutPoints is int && data.totalPaidOutPoints >= 0;
+    }
+
+    function isValidAgencyCodeMap(data) {
+      return data.code is string && isValidId(data.code) && data.code.size() >= 4 && data.code.size() <= 24 &&
+             data.agencyId is string && isValidId(data.agencyId) &&
+             data.agencyName is string && data.agencyName.size() >= 1 && data.agencyName.size() <= 100 &&
+             data.status in ['active', 'paused'];
+    }
+
+    function isValidAgencyJoinRequest(data) {
+      return data.agencyId is string && isValidId(data.agencyId) &&
+             data.agencyName is string && data.agencyName.size() >= 1 && data.agencyName.size() <= 100 &&
+             data.inviteCode is string && isValidId(data.inviteCode) &&
+             data.hostUserId is string && isValidId(data.hostUserId) &&
+             data.status in ['pending', 'approved', 'rejected'];
+    }
+
+    function isValidAgencyMember(data) {
+      return data.agencyId is string && isValidId(data.agencyId) &&
+             data.agencyName is string && data.agencyName.size() >= 1 && data.agencyName.size() <= 100 &&
+             data.hostUserId is string && isValidId(data.hostUserId) &&
+             data.status in ['active', 'removed'] &&
+             data.liveSecondsTotal is int && data.liveSecondsTotal >= 0 &&
+             data.liveSessionsCount is int && data.liveSessionsCount >= 0 &&
+             data.totalGiftsCount is int && data.totalGiftsCount >= 0 &&
+             data.totalGiftPoints is int && data.totalGiftPoints >= 0 &&
+             data.hostEarningsPoints is int && data.hostEarningsPoints >= 0 &&
+             data.agencyCommissionPoints is int && data.agencyCommissionPoints >= 0;
+    }
+
+    function isValidAgencyLedgerEntry(data) {
+      return data.agencyId is string && isValidId(data.agencyId) &&
+             data.managerUserId is string && isValidId(data.managerUserId) &&
+             data.type in ['commission', 'monthly_bonus', 'payout_debit'] &&
+             data.grossPoints is int && data.grossPoints >= 0 &&
+             data.ratePercent is int && data.ratePercent >= 0 && data.ratePercent <= 100 &&
+             data.pointsAmount is int &&
+             (data.amountUsd is float || data.amountUsd is int) &&
+             data.status in ['credited', 'approved', 'pending', 'rejected'] &&
+             isValidTimestamp(data.createdAt);
+    }
+
+    function isValidAgencyPayoutRequest(data) {
+      return data.agencyId is string && isValidId(data.agencyId) &&
+             data.agencyName is string && data.agencyName.size() >= 1 && data.agencyName.size() <= 100 &&
+             data.managerUserId is string && isValidId(data.managerUserId) &&
+             data.pointsRequested is int && data.pointsRequested >= 1 && data.pointsRequested <= 100000000 &&
+             (data.amountUsd is float || data.amountUsd is int) && data.amountUsd > 0 &&
+             data.method in ['wallet_transfer', 'vodafone_cash', 'instapay', 'bank'] &&
+             data.accountDetails is string && data.accountDetails.size() >= 1 && data.accountDetails.size() <= 240 &&
+             data.status in ['pending', 'approved', 'rejected'];
+    }
+
+    function isValidAgencyBonusClaim(data) {
+      return data.agencyId is string && isValidId(data.agencyId) &&
+             data.monthKey is string && data.monthKey.matches('^[0-9]{4}-[0-9]{2}$') &&
+             data.activeHostsCount is int && data.activeHostsCount >= 0 &&
+             data.totalLiveSeconds is int && data.totalLiveSeconds >= 0 &&
+             data.totalGiftPoints is int && data.totalGiftPoints >= 0 &&
+             data.bonusPoints is int && data.bonusPoints >= 1 &&
+             (data.bonusUsd is float || data.bonusUsd is int) && data.bonusUsd >= 0 &&
+             data.awardedBy is string && isValidId(data.awardedBy) &&
+             isValidTimestamp(data.createdAt);
+    }
+
+    function isMatchingAgencyGiftUpdate(oldData, newData, giftData) {
+      return giftData.senderId == request.auth.uid &&
+             newData.availableBalancePoints >= oldData.availableBalancePoints &&
+             newData.availableBalancePoints - oldData.availableBalancePoints <= giftData.pointsCost &&
+             newData.totalCommissionPoints - oldData.totalCommissionPoints == newData.availableBalancePoints - oldData.availableBalancePoints &&
+             newData.totalEarnedPoints - oldData.totalEarnedPoints == newData.availableBalancePoints - oldData.availableBalancePoints &&
+             newData.totalGiftPoints == oldData.totalGiftPoints + giftData.pointsCost;
+    }
+
+    function isMatchingMemberGiftUpdate(oldData, newData, giftData) {
+      return giftData.senderId == request.auth.uid &&
+             giftData.hostId == oldData.hostUserId &&
+             newData.totalGiftsCount == oldData.totalGiftsCount + 1 &&
+             newData.totalGiftPoints == oldData.totalGiftPoints + giftData.pointsCost;
+    }
+
+    function isMatchingLedgerGiftCreate(newData, giftData) {
+      return giftData.senderId == request.auth.uid &&
+             giftData.hostId == newData.hostUserId &&
+             giftData.pointsCost == newData.grossPoints &&
+             newData.pointsAmount >= 0 &&
+             newData.pointsAmount <= newData.grossPoints;
+    }
+
     // --- Collection Rules ---
 
     match /profiles/{userId} {
@@ -599,11 +763,14 @@ service cloud.firestore {
                        (!('accountStatus' in incoming()) || incoming().accountStatus == 'active') &&
                        (!('deactivatedAtMs' in incoming()) || incoming().deactivatedAtMs == 0) &&
                        (!('deletionScheduledAtMs' in incoming()) || incoming().deletionScheduledAtMs == 0) &&
+                       (!('agencyId' in incoming()) || incoming().agencyId == '') &&
+                       (!('agencyName' in incoming()) || incoming().agencyName == '') &&
+                       (!('agencyRole' in incoming()) || incoming().agencyRole == '') &&
                        incoming().followersCount == 0 &&
                        incoming().followingCount == 0 &&
                        incoming().likesCount == 0 &&
                        incoming().keys().hasAll(['userId', 'username', 'isPrivate', 'isBanned', 'followersCount', 'followingCount', 'likesCount', 'createdAt']) &&
-                       incoming().keys().hasOnly(['userId', 'username', 'displayName', 'bio', 'avatarUrl', 'isPrivate', 'isBanned', 'isVerified', 'accountStatus', 'statusReason', 'deactivatedAtMs', 'deletionScheduledAtMs', 'followersCount', 'followingCount', 'likesCount', 'interests', 'language', 'themeMode', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'username', 'displayName', 'bio', 'avatarUrl', 'isPrivate', 'isBanned', 'isVerified', 'accountStatus', 'statusReason', 'deactivatedAtMs', 'deletionScheduledAtMs', 'followersCount', 'followingCount', 'likesCount', 'interests', 'language', 'themeMode', 'agencyId', 'agencyName', 'agencyRole', 'createdAt', 'updatedAt']) &&
                        isValidTimestamp(incoming().createdAt) &&
                        isValidUserProfile(incoming());
 
@@ -613,6 +780,10 @@ service cloud.firestore {
                        incoming().userId == existing().userId &&
                        incoming().createdAt == existing().createdAt && (
                          hasAdminPermission('users') ||
+                         (
+                           hasAgencyAdminPermission() &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['agencyId', 'agencyName', 'agencyRole', 'updatedAt'])
+                         ) ||
                          (
                            isOwner(userId) &&
                            incoming().isBanned == existing().isBanned &&
@@ -1127,10 +1298,26 @@ service cloud.firestore {
     match /admin_settings/{settingId} {
       allow get: if isSignedIn() && isValidId(settingId);
       allow list: if false;
-      allow create, update: if isValidId(settingId) &&
-                               (settingId != 'global' || (hasAdminPermission('settings') && isValidAdminSettings(incoming()))) &&
-                               (settingId != 'earn_program' || (hasAdminPermission('earn') && isValidEarnConfig(incoming()))) &&
-                               ((settingId in ['global', 'earn_program']) || isSuperAdmin());
+      allow create, update: if isValidId(settingId) && (
+        (
+          settingId == 'global' &&
+          (
+            hasAdminPermission('settings') ||
+            (
+              hasAgencyAdminPermission() &&
+              resource != null &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'agencyBonusEnabled', 'agencyMinMonthlyHours', 'agencyMinActiveHosts',
+                'agencyMinMonthlyGiftPoints', 'agencyDefaultBonusPercent',
+                'agencyDefaultFlatBonusPoints', 'updatedBy', 'updatedAt'
+              ])
+            )
+          ) &&
+          isValidAdminSettings(incoming())
+        ) ||
+        (settingId == 'earn_program' && hasAdminPermission('earn') && isValidEarnConfig(incoming())) ||
+        (!(settingId in ['global', 'earn_program']) && isSuperAdmin())
+      );
     }
 
     match /admins/{userId} {
@@ -1254,6 +1441,7 @@ service cloud.firestore {
       allow create: if isSignedIn() && isValidId(requestId) &&
                        incoming().userId == request.auth.uid &&
                        incoming().status == 'pending' &&
+                       (!('webhookVerified' in incoming()) || incoming().webhookVerified == false) &&
                        isValidTimestamp(incoming().createdAt) &&
                        isValidTopUpRequest(incoming());
       allow update: if hasAdminPermission('finance') && isValidId(requestId) &&
@@ -1308,6 +1496,23 @@ service cloud.firestore {
       allow delete: if isSignedIn() && isValidId(poolId) && hasAdminPermission('settings');
     }
 
+    match /support_faq/{faqId} {
+      allow get, list: if isSignedIn() && (
+        isAdmin() ||
+        existing().isActive == true
+      );
+      allow create, update: if isValidId(faqId) &&
+                               isValidSupportFaq(incoming()) &&
+                               (hasAdminPermission('reports') || hasAdminPermission('users') || hasAdminPermission('settings') || hasAdminPermission('support'));
+      allow delete: if isValidId(faqId) &&
+                       (hasAdminPermission('reports') || hasAdminPermission('users') || hasAdminPermission('settings') || hasAdminPermission('support'));
+    }
+
+    match /admin_private_config/{docId} {
+      allow get, list: if isValidId(docId) && (hasAdminPermission('settings') || hasAdminPermission('reports'));
+      allow create, update, delete: if isValidId(docId) && (hasAdminPermission('settings') || hasAdminPermission('reports'));
+    }
+
     match /support_tickets/{ticketId} {
       allow get: if isSignedIn() && isValidId(ticketId) &&
                     (resource == null || existing().userId == request.auth.uid || isAdmin());
@@ -1332,10 +1537,10 @@ service cloud.firestore {
                            incoming().handledByHuman == existing().handledByHuman &&
                            (!('assignedModeratorId' in incoming()) || incoming().assignedModeratorId == (('assignedModeratorId' in existing()) ? existing().assignedModeratorId : '')) &&
                            (!('assignedModeratorName' in incoming()) || incoming().assignedModeratorName == (('assignedModeratorName' in existing()) ? existing().assignedModeratorName : '')) &&
-                           incoming().status in ['open', 'ai_replied', 'human_active', 'resolved'] &&
-                           incoming().lastSenderRole in ['user', 'ai'] &&
-                           (incoming().lastSenderRole != 'ai' || existing().handledByHuman == false) &&
-                           incoming().diff(existing()).affectedKeys().hasOnly(['status', 'lastMessage', 'lastSenderRole', 'updatedAt'])
+                           incoming().status in ['open', 'library_replied', 'whatsapp_handoff', 'ai_replied', 'human_active', 'resolved'] &&
+                           incoming().lastSenderRole in ['user', 'library', 'ai'] &&
+                           (!(incoming().lastSenderRole in ['library', 'ai']) || existing().handledByHuman == false) &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['status', 'lastMessage', 'lastSenderRole', 'whatsappHandoffSuggested', 'matchedFaqId', 'updatedAt'])
                          )
                        );
       allow delete: if isSignedIn() && isValidId(ticketId) &&
@@ -1361,9 +1566,9 @@ service cloud.firestore {
                                  : getAfter(/databases/$(database)/documents/support_tickets/$(ticketId)).data.userId == request.auth.uid
                              ) &&
                              incoming().senderId == request.auth.uid &&
-                             incoming().senderRole in ['user', 'ai'] &&
+                             incoming().senderRole in ['user', 'library', 'ai'] &&
                              (
-                               incoming().senderRole != 'ai' || (
+                               !(incoming().senderRole in ['library', 'ai']) || (
                                  exists(/databases/$(database)/documents/support_tickets/$(ticketId))
                                    ? get(/databases/$(database)/documents/support_tickets/$(ticketId)).data.handledByHuman == false
                                    : getAfter(/databases/$(database)/documents/support_tickets/$(ticketId)).data.handledByHuman == false
@@ -1466,6 +1671,228 @@ service cloud.firestore {
                        );
       allow delete: if isSignedIn() && isValidId(adId) &&
                        (existing().userId == request.auth.uid || hasAdAdminPermission());
+    }
+
+    match /agencies/{agencyId} {
+      allow get: if isSignedIn() && isValidId(agencyId);
+      allow list: if isSignedIn() && (existing().managerUserId == request.auth.uid || isAdmin());
+      allow create: if hasAgencyAdminPermission() && isValidId(agencyId) &&
+                       isValidTimestamp(incoming().createdAt) &&
+                       isValidAgency(incoming());
+      allow update: if isSignedIn() && isValidId(agencyId) &&
+                       isValidAgency(incoming()) &&
+                       (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt) && (
+                         (
+                           existing().status == 'active' &&
+                           'lastGiftStreamId' in incoming() && 'lastGiftId' in incoming() &&
+                           incoming().lastGiftStreamId is string && incoming().lastGiftId is string &&
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'monthKey', 'monthGiftPoints', 'totalGiftPoints',
+                             'totalCommissionPoints', 'totalEarnedPoints', 'availableBalancePoints',
+                             'lastGiftStreamId', 'lastGiftId', 'updatedAt'
+                           ]) &&
+                           !exists(/databases/$(database)/documents/live_streams/$(incoming().lastGiftStreamId)/gifts/$(incoming().lastGiftId)) &&
+                           existsAfter(/databases/$(database)/documents/live_streams/$(incoming().lastGiftStreamId)/gifts/$(incoming().lastGiftId)) &&
+                           isMatchingAgencyGiftUpdate(
+                             existing(),
+                             incoming(),
+                             getAfter(/databases/$(database)/documents/live_streams/$(incoming().lastGiftStreamId)/gifts/$(incoming().lastGiftId)).data
+                           )
+                         ) ||
+                         (
+                           existing().status == 'active' &&
+                           exists(/databases/$(database)/documents/agency_members/$(request.auth.uid)) &&
+                           get(/databases/$(database)/documents/agency_members/$(request.auth.uid)).data.agencyId == agencyId &&
+                           get(/databases/$(database)/documents/agency_members/$(request.auth.uid)).data.status == 'active' &&
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'totalLiveSeconds', 'monthKey', 'monthLiveSeconds', 'updatedAt'
+                           ]) &&
+                           incoming().totalLiveSeconds >= existing().totalLiveSeconds &&
+                           incoming().totalLiveSeconds - existing().totalLiveSeconds <= 86400
+                         ) ||
+                         (
+                           existing().managerUserId == request.auth.uid &&
+                           existing().status == 'active' &&
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'availableBalancePoints', 'pendingPayoutPoints', 'updatedAt'
+                           ]) &&
+                           incoming().availableBalancePoints >= 0 &&
+                           incoming().availableBalancePoints < existing().availableBalancePoints &&
+                           incoming().pendingPayoutPoints == existing().pendingPayoutPoints + (existing().availableBalancePoints - incoming().availableBalancePoints)
+                         ) ||
+                         hasAgencyAdminPermission()
+                       );
+      allow delete: if hasAgencyAdminPermission() && isValidId(agencyId);
+    }
+
+    match /agency_codes/{code} {
+      allow get: if isSignedIn() && isValidId(code);
+      allow list: if isSignedIn() && isAdmin();
+      allow create, update: if hasAgencyAdminPermission() && isValidId(code) &&
+                               incoming().code == code &&
+                               isValidAgencyCodeMap(incoming());
+      allow delete: if hasAgencyAdminPermission() && isValidId(code);
+    }
+
+    match /agency_join_requests/{requestId} {
+      allow get: if isSignedIn() && isValidId(requestId) && (
+        resource == null ||
+        existing().hostUserId == request.auth.uid ||
+        existing().get('managerUserId', '') == request.auth.uid ||
+        isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        existing().hostUserId == request.auth.uid ||
+        existing().get('managerUserId', '') == request.auth.uid ||
+        isAdmin()
+      );
+      allow create: if isSignedIn() && isValidId(requestId) &&
+                       incoming().hostUserId == request.auth.uid &&
+                       incoming().status == 'pending' &&
+                       isValidTimestamp(incoming().createdAt) &&
+                       isValidAgencyJoinRequest(incoming()) &&
+                       exists(/databases/$(database)/documents/agencies/$(incoming().agencyId)) &&
+                       get(/databases/$(database)/documents/agencies/$(incoming().agencyId)).data.status == 'active' &&
+                       incoming().get('managerUserId', '') == get(/databases/$(database)/documents/agencies/$(incoming().agencyId)).data.managerUserId;
+      allow update: if isSignedIn() && isValidId(requestId) &&
+                       isValidAgencyJoinRequest(incoming()) &&
+                       incoming().hostUserId == existing().hostUserId &&
+                       incoming().createdAt == existing().createdAt && (
+                         (
+                           hasAgencyAdminPermission() &&
+                           existing().status == 'pending' &&
+                           incoming().status in ['approved', 'rejected'] &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['status', 'reviewedBy', 'reviewNote', 'updatedAt'])
+                         ) ||
+                         (
+                           existing().hostUserId == request.auth.uid &&
+                           existing().status == 'rejected' &&
+                           incoming().status == 'pending' &&
+                           incoming().agencyId == existing().agencyId &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['status', 'note', 'reviewedBy', 'reviewNote', 'updatedAt'])
+                         )
+                       );
+      allow delete: if hasAgencyAdminPermission() && isValidId(requestId);
+    }
+
+    match /agency_members/{memberId} {
+      allow get: if isSignedIn() && isValidId(memberId);
+      allow list: if isSignedIn() && (
+        existing().hostUserId == request.auth.uid ||
+        existing().get('managerUserId', '') == request.auth.uid ||
+        isAdmin()
+      );
+      allow create: if hasAgencyAdminPermission() && isValidId(memberId) &&
+                       incoming().hostUserId == memberId &&
+                       isValidAgencyMember(incoming());
+      allow update: if isSignedIn() && isValidId(memberId) &&
+                       isValidAgencyMember(incoming()) && (
+                         (
+                           existing().status == 'active' &&
+                           'lastGiftStreamId' in incoming() && 'lastGiftId' in incoming() &&
+                           incoming().lastGiftStreamId is string && incoming().lastGiftId is string &&
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'monthKey', 'monthGiftPoints', 'totalGiftsCount', 'totalGiftPoints',
+                             'hostEarningsPoints', 'agencyCommissionPoints',
+                             'lastGiftStreamId', 'lastGiftId', 'updatedAt'
+                           ]) &&
+                           !exists(/databases/$(database)/documents/live_streams/$(incoming().lastGiftStreamId)/gifts/$(incoming().lastGiftId)) &&
+                           existsAfter(/databases/$(database)/documents/live_streams/$(incoming().lastGiftStreamId)/gifts/$(incoming().lastGiftId)) &&
+                           isMatchingMemberGiftUpdate(
+                             existing(),
+                             incoming(),
+                             getAfter(/databases/$(database)/documents/live_streams/$(incoming().lastGiftStreamId)/gifts/$(incoming().lastGiftId)).data
+                           )
+                         ) ||
+                         (
+                           existing().hostUserId == request.auth.uid &&
+                           existing().status == 'active' &&
+                           incoming().agencyId == existing().agencyId &&
+                           incoming().hostUserId == existing().hostUserId &&
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'liveSecondsTotal', 'liveSessionsCount', 'monthKey', 'monthLiveSeconds', 'lastLiveAtMs', 'updatedAt'
+                           ]) &&
+                           incoming().liveSecondsTotal >= existing().liveSecondsTotal &&
+                           incoming().liveSecondsTotal - existing().liveSecondsTotal <= 86400 &&
+                           incoming().liveSessionsCount == existing().liveSessionsCount + 1
+                         ) ||
+                         hasAgencyAdminPermission()
+                       );
+      allow delete: if hasAgencyAdminPermission() && isValidId(memberId);
+    }
+
+    match /agency_ledger/{entryId} {
+      allow get: if isSignedIn() && isValidId(entryId) && (
+        existing().managerUserId == request.auth.uid ||
+        existing().get('hostUserId', '') == request.auth.uid ||
+        isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        existing().managerUserId == request.auth.uid ||
+        existing().get('hostUserId', '') == request.auth.uid ||
+        isAdmin()
+      );
+      allow create: if isSignedIn() && isValidId(entryId) &&
+                       isValidAgencyLedgerEntry(incoming()) && (
+                         (
+                           incoming().type == 'commission' &&
+                           entryId == incoming().giftId &&
+                           incoming().senderId == request.auth.uid &&
+                           !exists(/databases/$(database)/documents/live_streams/$(incoming().streamId)/gifts/$(incoming().giftId)) &&
+                           existsAfter(/databases/$(database)/documents/live_streams/$(incoming().streamId)/gifts/$(incoming().giftId)) &&
+                           isMatchingLedgerGiftCreate(
+                             incoming(),
+                             getAfter(/databases/$(database)/documents/live_streams/$(incoming().streamId)/gifts/$(incoming().giftId)).data
+                           )
+                         ) ||
+                         hasAgencyAdminPermission()
+                       );
+      allow update, delete: if false;
+    }
+
+    match /agency_payout_requests/{payoutId} {
+      allow get: if isSignedIn() && isValidId(payoutId) && (
+        existing().managerUserId == request.auth.uid || isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        existing().managerUserId == request.auth.uid || isAdmin()
+      );
+      allow create: if isSignedIn() && isValidId(payoutId) &&
+                       isValidAgencyPayoutRequest(incoming()) &&
+                       incoming().managerUserId == request.auth.uid &&
+                       incoming().status == 'pending' &&
+                       isValidTimestamp(incoming().createdAt) &&
+                       exists(/databases/$(database)/documents/agencies/$(incoming().agencyId)) &&
+                       get(/databases/$(database)/documents/agencies/$(incoming().agencyId)).data.managerUserId == request.auth.uid &&
+                       get(/databases/$(database)/documents/agencies/$(incoming().agencyId)).data.status == 'active' &&
+                       getAfter(/databases/$(database)/documents/agencies/$(incoming().agencyId)).data.availableBalancePoints ==
+                         get(/databases/$(database)/documents/agencies/$(incoming().agencyId)).data.availableBalancePoints - incoming().pointsRequested;
+      allow update: if hasAgencyAdminPermission() && isValidId(payoutId) &&
+                       isValidAgencyPayoutRequest(incoming()) &&
+                       existing().status == 'pending' &&
+                       incoming().status in ['approved', 'rejected'] &&
+                       incoming().agencyId == existing().agencyId &&
+                       incoming().managerUserId == existing().managerUserId &&
+                       incoming().pointsRequested == existing().pointsRequested &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['status', 'reviewedBy', 'reviewNote', 'updatedAt']);
+      allow delete: if false;
+    }
+
+    match /agency_bonus_claims/{claimId} {
+      allow get: if isSignedIn() && isValidId(claimId) && (
+        resource == null ||
+        existing().get('managerUserId', '') == request.auth.uid ||
+        isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        existing().get('managerUserId', '') == request.auth.uid ||
+        isAdmin()
+      );
+      allow create: if hasAgencyAdminPermission() && isValidId(claimId) &&
+                       isValidAgencyBonusClaim(incoming()) &&
+                       claimId == incoming().agencyId + '_' + incoming().monthKey;
+      allow update, delete: if false;
     }
   }
 }

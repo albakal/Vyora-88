@@ -397,4 +397,389 @@ test("serves Google AdMob /app-ads.txt with text/plain header for GET and HEAD",
   assert.equal(await headRes.text(), "");
 });
 
+test("WhatsApp privacy proxy hides raw phone number from /health & admin responses and redirects with 302", async () => {
+  const kv = createMemoryKv();
+  const worker = createWorkerHandler({
+    nowMs: 1_750_000_000_000,
+    verifySignatureOverride: async () => true,
+  });
+  const env = baseB2Env(kv);
+
+  const userToken = buildTestJwt({ email: "user@example.com", email_verified: true });
+  const forbidRes = await worker.fetch(
+    new Request("https://vyora-b2.workers.dev/v1/admin/support-whatsapp", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${userToken}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ whatsappTarget: "+201099887766" }),
+    }),
+    env,
+    { waitUntil() {} }
+  );
+  assert.equal(forbidRes.status, 403);
+
+  const adminToken = buildTestJwt({ email: "omranyehya210@gmail.com", email_verified: true });
+  const saveRes = await worker.fetch(
+    new Request("https://vyora-b2.workers.dev/v1/admin/support-whatsapp", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${adminToken}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ whatsappTarget: "+201099887766" }),
+    }),
+    env,
+    { waitUntil() {} }
+  );
+  assert.equal(saveRes.status, 200);
+  const saveJson = await saveRes.json();
+  assert.equal(saveJson.ok, true);
+  assert.equal(saveJson.configured, true);
+  assert.equal(JSON.stringify(saveJson).includes("201099887766"), false);
+
+  const healthRes = await worker.fetch(new Request("https://vyora-b2.workers.dev/health"), env, { waitUntil() {} });
+  const healthJson = await healthRes.json();
+  assert.equal(healthJson.whatsappProxyConfigured, true);
+  assert.equal(JSON.stringify(healthJson).includes("201099887766"), false);
+
+  const redirRes = await worker.fetch(
+    new Request("https://vyora-b2.workers.dev/v1/support/whatsapp?ticketId=tkt_9&user=nadia&topic=wallet", {
+      redirect: "manual",
+    }),
+    env,
+    { waitUntil() {} }
+  );
+  assert.equal(redirRes.status, 302);
+  assert.equal(redirRes.headers.get("Referrer-Policy"), "no-referrer");
+  const loc = redirRes.headers.get("Location") || "";
+  assert.match(loc, /^https:\/\/wa\.me\/201099887766\?text=/);
+  assert.match(decodeURIComponent(loc), /tkt_9/);
+});
+
+test("Paymob checkout creation and HMAC-SHA512 webhook atomically credit Firestore wallet and block tampered/replayed webhooks", async () => {
+  const cryptoMod = await import("node:crypto");
+  const kv = createMemoryKv();
+  const firestoreState = {
+    docs: new Map([
+      [
+        "wallets/user_alice_001",
+        {
+          updateTime: "2026-11-26T10:00:00Z",
+          fields: {
+            userId: { stringValue: "user_alice_001" },
+            points: { integerValue: "50" },
+            balanceUsd: { doubleValue: 0.5 },
+            totalEarnedUsd: { doubleValue: 0.5 },
+          },
+        },
+      ],
+    ]),
+    commits: [],
+  };
+
+  const worker = createWorkerHandler({
+    nowMs: 1_750_000_000_000,
+    verifySignatureOverride: async () => true,
+    firestoreAccessTokenOverride: "mock_firestore_oauth_token",
+    fetcher: async (url, init) => {
+      if (String(url) === "https://accept.paymob.com/v1/intention/") {
+        return new Response(
+          JSON.stringify({ id: "int_999", intention_order_id: 778899, client_secret: "cs_live_123" }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+      if (String(url).includes("firestore.googleapis.com/v1/") && String(url).endsWith(":commit")) {
+        const body = JSON.parse(init.body);
+        firestoreState.commits.push(body);
+        for (const w of body.writes) {
+          const rel = w.update.name.split("/documents/")[1];
+          firestoreState.docs.set(rel, { updateTime: "2026-11-26T10:05:00Z", fields: w.update.fields });
+        }
+        return new Response(JSON.stringify({ writeResults: [{ updateTime: "2026-11-26T10:05:00Z" }] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (String(url).includes("firestore.googleapis.com/v1/")) {
+        const rel = decodeURIComponent(String(url).split("/documents/")[1]);
+        if (init?.method === "PATCH") {
+          const body = JSON.parse(init.body);
+          firestoreState.docs.set(rel, { updateTime: "2026-11-26T10:01:00Z", fields: body.fields });
+          return new Response(JSON.stringify({ name: rel, updateTime: "2026-11-26T10:01:00Z", fields: body.fields }), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
+        const existing = firestoreState.docs.get(rel);
+        if (!existing) return new Response("{}", { status: 404 });
+        return new Response(JSON.stringify({ name: rel, ...existing }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      return new Response("not found", { status: 404 });
+    },
+  });
+
+  const saJson = JSON.stringify({
+    client_email: "firebase-adminsdk@tikto-514706-13d4b.iam.gserviceaccount.com",
+    private_key: "-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQCtest\n-----END PRIVATE KEY-----",
+  });
+  const env = baseB2Env(kv, { GOOGLE_SERVICE_ACCOUNT_JSON: saJson });
+
+  const adminToken = buildTestJwt({ email: "omranyehya210@gmail.com", email_verified: true });
+  const saveCfgRes = await worker.fetch(
+    new Request("https://vyora-b2.workers.dev/v1/admin/payment-config", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${adminToken}`, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        provider: "paymob",
+        merchantId: "90123",
+        publicKey: "egy_pk_test_123",
+        secretKey: "egy_sk_test_secret",
+        hmacSecret: "hmac_secret_xyz",
+        cardIntegrationId: "445566",
+        walletIntegrationId: "445577",
+      }),
+    }),
+    env,
+    { waitUntil() {} }
+  );
+  assert.equal(saveCfgRes.status, 200);
+  const saveCfgBody = await saveCfgRes.json();
+  assert.equal(saveCfgBody.config.readyForAutoWebhooks, true);
+  assert.equal(JSON.stringify(saveCfgBody).includes("egy_sk_test_secret"), false);
+  assert.equal(JSON.stringify(saveCfgBody).includes("hmac_secret_xyz"), false);
+
+  const aliceToken = buildTestJwt({ sub: "user_alice_001", email: "alice@example.com", email_verified: true });
+  const checkoutRes = await worker.fetch(
+    new Request("https://vyora-b2.workers.dev/v1/payments/create-checkout", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${aliceToken}`, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        provider: "paymob",
+        channel: "card",
+        amountEgp: 100,
+        amountUsd: 2.0,
+        pointsRequested: 200,
+        username: "alice",
+      }),
+    }),
+    env,
+    { waitUntil() {} }
+  );
+  assert.equal(checkoutRes.status, 200);
+  const checkoutJson = await checkoutRes.json();
+  assert.match(checkoutJson.checkoutUrl, /^https:\/\/accept\.paymob\.com\/unifiedcheckout\//);
+  const orderId = checkoutJson.orderId;
+
+  const paymobTxObj = {
+    amount_cents: 10000,
+    created_at: "2026-11-26T10:02:00Z",
+    currency: "EGP",
+    error_occured: false,
+    has_parent_transaction: false,
+    id: 99887766,
+    integration_id: 445566,
+    is_3d_secure: true,
+    is_auth: false,
+    is_capture: false,
+    is_refunded: false,
+    is_standalone_payment: true,
+    is_voided: false,
+    order: { id: 778899, merchant_order_id: orderId },
+    owner: 90123,
+    pending: false,
+    source_data: { pan: "1234", sub_type: "MasterCard", type: "card" },
+    success: true,
+  };
+
+  // Tampered HMAC must be rejected with 401
+  const badWebhookRes = await worker.fetch(
+    new Request("https://vyora-b2.workers.dev/v1/payments/webhook/paymob?hmac=deadbeef", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ obj: paymobTxObj }),
+    }),
+    env,
+    { waitUntil() {} }
+  );
+  assert.equal(badWebhookRes.status, 401);
+  assert.equal(firestoreState.commits.length, 0);
+
+  // Compute genuine Paymob 20-field SHA-512 HMAC
+  const hmacString = [
+    paymobTxObj.amount_cents,
+    paymobTxObj.created_at,
+    paymobTxObj.currency,
+    paymobTxObj.error_occured,
+    paymobTxObj.has_parent_transaction,
+    paymobTxObj.id,
+    paymobTxObj.integration_id,
+    paymobTxObj.is_3d_secure,
+    paymobTxObj.is_auth,
+    paymobTxObj.is_capture,
+    paymobTxObj.is_refunded,
+    paymobTxObj.is_standalone_payment,
+    paymobTxObj.is_voided,
+    paymobTxObj.order.id,
+    paymobTxObj.owner,
+    paymobTxObj.pending,
+    paymobTxObj.source_data.pan,
+    paymobTxObj.source_data.sub_type,
+    paymobTxObj.source_data.type,
+    paymobTxObj.success,
+  ].join("");
+  const validHmac = cryptoMod.createHmac("sha512", "hmac_secret_xyz").update(hmacString).digest("hex");
+
+  const okWebhookRes = await worker.fetch(
+    new Request(`https://vyora-b2.workers.dev/v1/payments/webhook/paymob?hmac=${validHmac}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ obj: paymobTxObj }),
+    }),
+    env,
+    { waitUntil() {} }
+  );
+  assert.equal(okWebhookRes.status, 200);
+  const hookJson = await okWebhookRes.json();
+  assert.equal(hookJson.ok, true);
+  assert.equal(hookJson.alreadyProcessed, false);
+  assert.equal(hookJson.pointsCredited, 200);
+  assert.equal(hookJson.newBalancePoints, 250);
+  assert.equal(firestoreState.commits.length, 1);
+
+  // Replay webhook must be idempotent and NOT double-credit
+  const replayRes = await worker.fetch(
+    new Request(`https://vyora-b2.workers.dev/v1/payments/webhook/paymob?hmac=${validHmac}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ obj: paymobTxObj }),
+    }),
+    env,
+    { waitUntil() {} }
+  );
+  assert.equal(replayRes.status, 200);
+  const replayJson = await replayRes.json();
+  assert.equal(replayJson.alreadyProcessed, true);
+  assert.equal(firestoreState.commits.length, 1);
+});
+
+test("Stripe & Kashier webhooks verify cryptographic signatures and credit Firestore atomically", async () => {
+  const cryptoMod = await import("node:crypto");
+  const kv = createMemoryKv();
+  const docs = new Map([
+    [
+      "topup_requests/gw_stripe_1",
+      {
+        updateTime: "2026-11-26T10:00:00Z",
+        fields: {
+          userId: { stringValue: "user_bob_002" },
+          amountEgp: { doubleValue: 250 },
+          amountUsd: { doubleValue: 5.0 },
+          pointsRequested: { integerValue: "500" },
+          status: { stringValue: "pending" },
+        },
+      },
+    ],
+    [
+      "topup_requests/gw_kashier_1",
+      {
+        updateTime: "2026-11-26T10:00:00Z",
+        fields: {
+          userId: { stringValue: "user_bob_002" },
+          amountEgp: { doubleValue: 100 },
+          amountUsd: { doubleValue: 2.0 },
+          pointsRequested: { integerValue: "200" },
+          status: { stringValue: "pending" },
+        },
+      },
+    ],
+  ]);
+
+  const worker = createWorkerHandler({
+    nowMs: 1_750_000_000_000,
+    firestoreAccessTokenOverride: "mock_tok",
+    fetcher: async (url, init) => {
+      if (String(url).endsWith(":commit")) {
+        const body = JSON.parse(init.body);
+        for (const w of body.writes) {
+          const rel = w.update.name.split("/documents/")[1];
+          docs.set(rel, { updateTime: "2026-11-26T10:05:00Z", fields: w.update.fields });
+        }
+        return new Response(JSON.stringify({ writeResults: [] }), { status: 200 });
+      }
+      const rel = decodeURIComponent(String(url).split("/documents/")[1]);
+      const found = docs.get(rel);
+      if (!found) return new Response("{}", { status: 404 });
+      return new Response(JSON.stringify({ name: rel, ...found }), { status: 200 });
+    },
+  });
+
+  const saJson = JSON.stringify({
+    client_email: "sa@tikto-514706-13d4b.iam.gserviceaccount.com",
+    private_key: "-----BEGIN PRIVATE KEY-----\nTEST\n-----END PRIVATE KEY-----",
+  });
+
+  // 1. Stripe
+  const stripeEnv = baseB2Env(kv, {
+    GOOGLE_SERVICE_ACCOUNT_JSON: saJson,
+    STRIPE_SECRET_KEY: "sk_test_123",
+    STRIPE_WEBHOOK_SECRET: "whsec_test_abc",
+  });
+  const stripeBody = JSON.stringify({
+    type: "checkout.session.completed",
+    data: {
+      object: {
+        id: "cs_test_1",
+        payment_intent: "pi_123",
+        payment_status: "paid",
+        client_reference_id: "gw_stripe_1",
+      },
+    },
+  });
+  const ts = 1_750_000_000;
+  const v1 = cryptoMod.createHmac("sha256", "whsec_test_abc").update(`${ts}.${stripeBody}`).digest("hex");
+  const stripeRes = await worker.fetch(
+    new Request("https://vyora-b2.workers.dev/v1/payments/webhook/stripe", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "stripe-signature": `t=${ts},v1=${v1}` },
+      body: stripeBody,
+    }),
+    stripeEnv,
+    { waitUntil() {} }
+  );
+  assert.equal(stripeRes.status, 200);
+  const stripeJson = await stripeRes.json();
+  assert.equal(stripeJson.pointsCredited, 500);
+
+  // 2. Kashier
+  const kashierEnv = baseB2Env(kv, {
+    GOOGLE_SERVICE_ACCOUNT_JSON: saJson,
+    KASHIER_MERCHANT_ID: "MID-123",
+    KASHIER_SECRET_KEY: "kashier_secret_key",
+  });
+  const kashierPayload = {
+    data: {
+      merchantOrderId: "gw_kashier_1",
+      transactionId: "TX-KASH-88",
+      amount: "100.00",
+      currency: "EGP",
+      status: "SUCCESS",
+      signatureKeys: ["amount", "currency", "merchantOrderId", "status", "transactionId"],
+    },
+  };
+  const kSignStr = "amount=100.00&currency=EGP&merchantOrderId=gw_kashier_1&status=SUCCESS&transactionId=TX-KASH-88";
+  const kSig = cryptoMod.createHmac("sha256", "kashier_secret_key").update(kSignStr).digest("hex");
+  const kashierRes = await worker.fetch(
+    new Request("https://vyora-b2.workers.dev/v1/payments/webhook/kashier", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "x-kashier-signature": kSig },
+      body: JSON.stringify(kashierPayload),
+    }),
+    kashierEnv,
+    { waitUntil() {} }
+  );
+  assert.equal(kashierRes.status, 200);
+  const kashierJson = await kashierRes.json();
+  assert.equal(kashierJson.newBalancePoints, 700);
+});
+
+
 

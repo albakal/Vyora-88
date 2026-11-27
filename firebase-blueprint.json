@@ -382,9 +382,23 @@
         "instaPayHandle": { "type": "string" },
         "instaPayPaymentLink": { "type": "string" },
         "autoPaymentGatewayUrl": { "type": "string" },
+        "paymentGatewayProvider": { "type": "string", "enum": ["paymob", "kashier", "stripe"] },
+        "paymentGatewayEnabled": { "type": "boolean" },
+        "paymentGatewayWorkerBaseUrl": { "type": "string" },
+        "gatewayMerchantId": { "type": "string" },
+        "gatewayPublicKey": { "type": "string" },
+        "gatewayCardIntegrationId": { "type": "string" },
+        "gatewayWalletIntegrationId": { "type": "string" },
+        "gatewaySettlementAccount": { "type": "string" },
+        "gatewaySettlementWallet": { "type": "string" },
+        "gatewaySecretsConfigured": { "type": "boolean" },
         "supportEnabled": { "type": "boolean" },
         "supportAiAutoReplyEnabled": { "type": "boolean" },
         "supportWelcomeMessage": { "type": "string" },
+        "whatsappHandoffEnabled": { "type": "boolean" },
+        "whatsappMaskLabel": { "type": "string" },
+        "whatsappProtectedRouteToken": { "type": "string" },
+        "whatsappWorkerConfigured": { "type": "boolean" },
         "adsEnabled": { "type": "boolean" },
         "interstitialAdPricePoints": { "type": "integer" },
         "bannerAdPricePoints": { "type": "integer" },
@@ -571,7 +585,7 @@
     },
     "TopUpRequest": {
       "title": "TopUpRequest",
-      "description": "Wallet top-up request via Vodafone Cash, InstaPay, or automated payment link.",
+      "description": "Wallet top-up request via Vodafone Cash, InstaPay, or automated webhook-verified payment gateway.",
       "type": "object",
       "properties": {
         "userId": { "type": "string" },
@@ -581,6 +595,11 @@
         "amountUsd": { "type": "number" },
         "pointsRequested": { "type": "integer" },
         "senderReference": { "type": "string" },
+        "gatewayProvider": { "type": "string" },
+        "gatewayOrderId": { "type": "string" },
+        "gatewayTransactionId": { "type": "string" },
+        "checkoutUrl": { "type": "string" },
+        "webhookVerified": { "type": "boolean" },
         "status": { "type": "string", "enum": ["pending", "approved", "rejected"] },
         "reviewedBy": { "type": "string" },
         "reviewNote": { "type": "string" },
@@ -607,21 +626,55 @@
       },
       "required": ["giftId", "streamId", "senderId", "hostId", "grossPoints", "hostPoints", "appPointsEarned", "appSharePercent", "amountUsd", "createdAt"]
     },
+    "SupportFaqEntry": {
+      "title": "SupportFaqEntry",
+      "description": "Community Replies Library Q&A managed by admins for deterministic instant support.",
+      "type": "object",
+      "properties": {
+        "category": { "type": "string" },
+        "questionAr": { "type": "string" },
+        "questionEn": { "type": "string" },
+        "answerAr": { "type": "string" },
+        "answerEn": { "type": "string" },
+        "keywords": { "type": "array" },
+        "isActive": { "type": "boolean" },
+        "sortOrder": { "type": "integer" },
+        "hitCount": { "type": "integer" },
+        "updatedBy": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["category", "questionAr", "answerAr", "isActive", "updatedAt"]
+    },
+    "AdminPrivateSupportConfig": {
+      "title": "AdminPrivateSupportConfig",
+      "description": "Admin-only private WhatsApp handoff target never readable by standard users.",
+      "type": "object",
+      "properties": {
+        "rawWhatsappTarget": { "type": "string" },
+        "maskedLabel": { "type": "string" },
+        "updatedBy": { "type": "string" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["rawWhatsappTarget", "updatedAt"]
+    },
     "SupportTicket": {
       "title": "SupportTicket",
-      "description": "User support ticket with Gemini AI initial handling and human moderator handoff.",
+      "description": "User support ticket with Community Library auto-reply and privacy-preserving WhatsApp/Moderator handoff.",
       "type": "object",
       "properties": {
         "userId": { "type": "string" },
         "username": { "type": "string" },
         "displayName": { "type": "string" },
         "subject": { "type": "string" },
-        "status": { "type": "string", "enum": ["open", "ai_replied", "human_active", "resolved"] },
+        "status": { "type": "string", "enum": ["open", "library_replied", "whatsapp_handoff", "ai_replied", "human_active", "resolved"] },
         "handledByHuman": { "type": "boolean" },
+        "whatsappHandoffSuggested": { "type": "boolean" },
+        "matchedFaqId": { "type": "string" },
         "assignedModeratorId": { "type": "string" },
         "assignedModeratorName": { "type": "string" },
         "lastMessage": { "type": "string" },
-        "lastSenderRole": { "type": "string", "enum": ["user", "ai", "moderator"] },
+        "lastSenderRole": { "type": "string", "enum": ["user", "library", "ai", "moderator"] },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -629,14 +682,16 @@
     },
     "SupportMessage": {
       "title": "SupportMessage",
-      "description": "Individual message inside a support ticket from user, AI, or moderator.",
+      "description": "Individual message inside a support ticket from user, community library, or moderator.",
       "type": "object",
       "properties": {
         "ticketId": { "type": "string" },
         "senderId": { "type": "string" },
         "senderName": { "type": "string" },
-        "senderRole": { "type": "string", "enum": ["user", "ai", "moderator"] },
+        "senderRole": { "type": "string", "enum": ["user", "library", "ai", "moderator"] },
         "text": { "type": "string" },
+        "matchedFaqId": { "type": "string" },
+        "whatsappHandoffSuggested": { "type": "boolean" },
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["ticketId", "senderId", "senderRole", "text", "createdAt"]
@@ -820,6 +875,14 @@
     "/ad_campaigns/{adId}": {
       "schema": { "$ref": "#/entities/AdCampaign" },
       "description": "User-funded interstitial and fixed banner advertisements."
+    },
+    "/support_faq/{faqId}": {
+      "schema": { "$ref": "#/entities/SupportFaqEntry" },
+      "description": "Community replies Q&A library."
+    },
+    "/admin_private_config/{docId}": {
+      "schema": { "$ref": "#/entities/AdminPrivateSupportConfig" },
+      "description": "Admin-only private WhatsApp routing configuration."
     },
     "/storage_pools/{poolId}": {
       "schema": { "$ref": "#/entities/StoragePool" },

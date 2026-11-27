@@ -1,9 +1,11 @@
 package com.example
 
+import com.example.data.model.AdminSettings
 import com.example.data.model.AppNotification
-import com.example.data.model.SupportMessage
 import com.example.data.model.SupportTicket
-import com.example.data.remote.SupportAiChatHelper
+import com.example.data.remote.SupportLibraryDefaults
+import com.example.data.remote.SupportLibraryMatcher
+import com.example.data.remote.WhatsappPrivacyHelper
 import com.example.media.BackgroundNotificationFilter
 import com.example.security.APPCHECK_CONFIG_EPOCH
 import com.example.security.AppCheckProviderMode
@@ -17,53 +19,78 @@ import com.example.security.shouldResetAppCheckCache
 import com.google.firebase.Timestamp
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36])
 class SupportAiAndNotificationTest {
 
     @Test
-    fun prepareConversation_mergesConsecutiveSameRoles_andEndsWithModel() {
-        val messages = listOf(
-            SupportMessage(id = "m0", senderRole = "ai", text = "Welcome message", createdAt = Timestamp(100, 0)),
-            SupportMessage(id = "m1", senderRole = "user", text = "First question", createdAt = Timestamp(200, 0)),
-            SupportMessage(id = "m2", senderRole = "user", text = "Follow-up before AI", createdAt = Timestamp(210, 0)),
-            SupportMessage(id = "m3", senderRole = "ai", text = "AI answer 1", createdAt = Timestamp(300, 0)),
-            SupportMessage(id = "m4", senderRole = "user", text = "Trailing prior user turn", createdAt = Timestamp(400, 0)),
-            SupportMessage(id = "m5", senderRole = "user", text = "Latest message", createdAt = Timestamp(500, 0))
+    fun supportLibraryMatcher_matchesArabicAndEnglishInquiries_andFlagsOutOfLibraryForWhatsapp() {
+        val arabicMatch = SupportLibraryMatcher.matchInquiry(
+            query = "كيف اشحن رصيد المحفظة والنقاط عبر فودافون كاش؟",
+            faqs = SupportLibraryDefaults.items
         )
+        assertNotNull(arabicMatch.matchedFaq)
+        assertEquals("faq_wallet_topup", arabicMatch.matchedFaq?.id)
+        assertFalse(arabicMatch.whatsappHandoffSuggested)
+        assertTrue(arabicMatch.score >= 0.28)
 
-        val prepared = SupportAiChatHelper.prepareConversation(
-            messages = messages,
-            excludeMessageId = "m5",
-            contextPrefix = "Ticket subject: Wallet\n",
-            latestUserText = "Latest message"
+        val englishMatch = SupportLibraryMatcher.matchInquiry(
+            query = "How do I join an agency and track commissions?",
+            faqs = SupportLibraryDefaults.items
         )
+        assertNotNull(englishMatch.matchedFaq)
+        assertEquals("faq_agencies", englishMatch.matchedFaq?.id)
+        assertFalse(englishMatch.whatsappHandoffSuggested)
 
-        assertEquals(2, prepared.historyTurns.size)
-        assertEquals("user" to "First question\nFollow-up before AI", prepared.historyTurns[0])
-        assertEquals("model" to "AI answer 1", prepared.historyTurns[1])
-        assertTrue(prepared.outgoingMessage.contains("Previous user message: Trailing prior user turn"))
-        assertTrue(prepared.outgoingMessage.endsWith("User message: Latest message"))
+        val outOfLibrary = SupportLibraryMatcher.matchInquiry(
+            query = "لدي مشكلة تعاقدية مخصصة مع شركة إعلانات خارجية وأحتاج مراجعة العقد المرفق",
+            faqs = SupportLibraryDefaults.items
+        )
+        assertNull(outOfLibrary.matchedFaq)
+        assertTrue(outOfLibrary.whatsappHandoffSuggested)
     }
 
     @Test
-    fun prepareConversation_onlyUserHistory_foldsIntoSingleOutgoingMessage() {
-        val messages = listOf(
-            SupportMessage(id = "m1", senderRole = "user", text = "Previous unacknowledged", createdAt = Timestamp(100, 0)),
-            SupportMessage(id = "m2", senderRole = "user", text = "New attempt", createdAt = Timestamp(200, 0))
-        )
+    fun whatsappPrivacyHelper_masksRawPhoneNumber_andPrefersWorkerProxyRoute() {
+        val rawPhone = "+20 100 123 4567"
+        val masked = WhatsappPrivacyHelper.maskTargetLabel(rawPhone)
+        assertTrue(masked.contains("67"))
+        assertFalse(masked.contains("10012345"))
 
-        val prepared = SupportAiChatHelper.prepareConversation(
-            messages = messages,
-            excludeMessageId = "m2",
-            contextPrefix = "Ticket subject: Ads\n",
-            latestUserText = "New attempt"
-        )
+        val obfuscated = WhatsappPrivacyHelper.obfuscateToken(rawPhone)
+        assertTrue(obfuscated.startsWith("vw1:"))
+        assertFalse(obfuscated.contains("201001234567"))
+        val decoded = WhatsappPrivacyHelper.decodeObfuscatedTarget(obfuscated)
+        assertEquals("phone", decoded?.type)
+        assertEquals("201001234567", decoded?.normalizedValue)
 
-        assertTrue(prepared.historyTurns.isEmpty())
-        assertTrue(prepared.outgoingMessage.contains("Previous unacknowledged"))
-        assertTrue(prepared.outgoingMessage.contains("New attempt"))
+        val workerSettings = AdminSettings(
+            id = "global",
+            whatsappHandoffEnabled = true,
+            whatsappWorkerConfigured = true,
+            paymentGatewayWorkerBaseUrl = "https://vyora-worker.example.workers.dev",
+            whatsappProtectedRouteToken = obfuscated
+        )
+        val proxyUrl = WhatsappPrivacyHelper.buildProtectedHandoffUrl(
+            settings = workerSettings,
+            ticketId = "tkt_123",
+            username = "creator_ar",
+            topic = "استفسار خارج المكتبة"
+        )
+        assertNotNull(proxyUrl)
+        assertTrue(proxyUrl!!.startsWith("https://vyora-worker.example.workers.dev/v1/support/whatsapp"))
+        assertFalse(proxyUrl.contains("201001234567"))
+
+        val messageLink = "https://wa.me/message/ABC123XYZ"
+        assertEquals("WhatsApp Official Channel ✓", WhatsappPrivacyHelper.maskTargetLabel(messageLink))
     }
 
     @Test
@@ -120,7 +147,7 @@ class SupportAiAndNotificationTest {
     }
 
     @Test
-    fun backgroundFilter_firstRunUses24hWindow_andSurfacesSupportReplies() {
+    fun backgroundFilter_firstRunUses24hWindow_andSurfacesLibraryAndModeratorReplies() {
         val nowMs = 1_700_100_000_000L
         val staleNotif = AppNotification(
             id = "n_stale",
@@ -150,25 +177,33 @@ class SupportAiAndNotificationTest {
             lastMessage = "Approved your request",
             updatedAt = Timestamp((nowMs - 120_000L) / 1000L, 0)
         )
+        val libraryReplyTicket = SupportTicket(
+            id = "t_lib",
+            subject = "Top up",
+            status = "library_replied",
+            lastSenderRole = "library",
+            lastMessage = "Matched community reply",
+            updatedAt = Timestamp((nowMs - 90_000L) / 1000L, 0)
+        )
         val resolvedTicket = SupportTicket(
             id = "t_done",
             subject = "Closed",
             status = "resolved",
-            lastSenderRole = "ai",
+            lastSenderRole = "library",
             lastMessage = "Done",
             updatedAt = Timestamp((nowMs - 120_000L) / 1000L, 0)
         )
 
         val selection = BackgroundNotificationFilter.selectPendingNotifications(
             notifications = listOf(staleNotif, recentNotif),
-            supportTickets = listOf(userWaitingTicket, modReplyTicket, resolvedTicket),
+            supportTickets = listOf(userWaitingTicket, modReplyTicket, libraryReplyTicket, resolvedTicket),
             alreadyNotifiedIds = emptySet(),
             lastNotifiedEpochMs = 0L,
             nowMs = nowMs
         )
 
         assertEquals(listOf("n_recent"), selection.notificationsToShow.map { it.id })
-        assertEquals(listOf("t_mod"), selection.supportRepliesToShow.map { it.id })
+        assertEquals(setOf("t_mod", "t_lib"), selection.supportRepliesToShow.map { it.id }.toSet())
         assertFalse(selection.supportDedupeKeys.isEmpty())
     }
 

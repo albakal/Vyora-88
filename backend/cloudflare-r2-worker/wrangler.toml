@@ -3,8 +3,9 @@ main = "src/index.mjs"
 compatibility_date = "2025-02-01"
 
 [vars]
-# Firebase project allowed to issue ID tokens for upload requests
+# Firebase project allowed to issue ID tokens for upload & payment requests
 FIREBASE_PROJECT_ID = "tikto-514706-13d4b"
+FIRESTORE_DATABASE_ID = "ai-studio-android-vyora-09b7e2be-39f1-49bc-910d-92eb9b4daa3f"
 
 # Backblaze B2 Free Tier (No credit card required for Private buckets)
 B2_BUCKET = "vyora-media"
@@ -28,13 +29,18 @@ USER_DAILY_MAX_UPLOADS = "30"
 PRESIGN_TTL_SECONDS = "300"
 CDN_SIGN_TTL_SECONDS = "120"
 
-# Bind your free KV namespace for real-time quota counters & deduplicated webhook alerts
+# Bind your free KV namespace for real-time quota counters, webhook idempotency & merchant config
 # Create with: npx wrangler kv namespace create USAGE_KV
 # [[kv_namespaces]]
 # binding = "USAGE_KV"
 # id = "REPLACE_WITH_YOUR_KV_NAMESPACE_ID"
 
-# Store sensitive Backblaze B2 credentials strictly as Cloudflare Worker Secrets (NEVER in git or Android):
+# Store sensitive credentials strictly as Cloudflare Worker Secrets (or via Admin Dashboard -> KV):
 # npx wrangler secret put B2_KEY_ID
 # npx wrangler secret put B2_APPLICATION_KEY
 # npx wrangler secret put ALERT_WEBHOOK_URL
+# npx wrangler secret put GOOGLE_SERVICE_ACCOUNT_JSON
+# npx wrangler secret put PAYMOB_SECRET_KEY
+# npx wrangler secret put PAYMOB_HMAC_SECRET
+# npx wrangler secret put WHATSAPP_SUPPORT_NUMBER
+

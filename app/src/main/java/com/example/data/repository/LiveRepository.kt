@@ -2,6 +2,7 @@ package com.example.data.repository
 
 import android.content.Context
 import com.example.R
+import com.example.data.model.AgencyCalculator
 import com.example.data.model.GiftSplitCalculator
 import com.example.data.model.LiveComment
 import com.example.data.model.LiveGift
@@ -65,11 +66,13 @@ data class LivePeerSignaling(
 
 class LiveRepository(
     private val db: FirebaseFirestore,
-    private val auth: FirebaseAuth = FirebaseAuth.getInstance()
+    private val auth: FirebaseAuth = FirebaseAuth.getInstance(),
+    private val agencyRepo: AgencyRepository? = null
 ) {
     constructor(context: Context) : this(
         db = FirebaseFirestore.getInstance(context.applicationContext.getString(R.string.firestore_database_id)),
-        auth = FirebaseAuth.getInstance()
+        auth = FirebaseAuth.getInstance(),
+        agencyRepo = null
     )
 
     private fun requireUid(): String =
@@ -657,10 +660,19 @@ class LiveRepository(
         val cost = split.grossPoints
         val cleanSenderUsername = sender.username.ifBlank { "viewer_${uid.take(6)}" }.take(50)
 
+        val agencyMemberRef = db.collection("agency_members").document(stream.hostId)
+        val agencyLedgerRef = db.collection("agency_ledger").document(giftRecordId)
+
         db.runTransaction { tx ->
             val streamSnap = tx.get(streamRef)
             val senderWalletSnap = tx.get(senderWalletRef)
             val hostWalletSnap = tx.get(hostWalletRef)
+            val memberSnap = tx.get(agencyMemberRef)
+            val linkedAgencyId = if (memberSnap.exists() && memberSnap.getString("status") == "active") {
+                memberSnap.getString("agencyId").orEmpty()
+            } else ""
+            val agencyRef = if (linkedAgencyId.isNotBlank()) db.collection("agencies").document(linkedAgencyId) else null
+            val agencySnap = agencyRef?.let { tx.get(it) }
 
             require(streamSnap.exists() && streamSnap.getBoolean("isActive") == true) {
                 "انتهى البث المباشر"
@@ -791,6 +803,84 @@ class LiveRepository(
                     "giftsPointsTotal" to curGiftsPoints + cost
                 )
             )
+            if (agencyRef != null && agencySnap != null && agencySnap.exists() && agencySnap.getString("status") == "active") {
+                val commissionPercent = (agencySnap.getLong("commissionPercent") ?: 10L).coerceIn(0L, 50L)
+                val commissionPts = AgencyCalculator.calculateCommissionPoints(cost, commissionPercent)
+                val commissionUsd = AgencyCalculator.calculateUsd(commissionPts, pointValueUsd)
+                val monthKey = AgencyCalculator.currentMonthKey()
+                val managerUid = agencySnap.getString("managerUserId").orEmpty()
+                val agencyName = agencySnap.getString("name").orEmpty().ifBlank { stream.hostUsername }
+
+                val prevMemberMonth = memberSnap.getString("monthKey").orEmpty()
+                val nextMemberMonthGifts = if (prevMemberMonth == monthKey) {
+                    (memberSnap.getLong("monthGiftPoints") ?: 0L) + cost
+                } else cost
+                val nextMemberGiftsCount = (memberSnap.getLong("totalGiftsCount") ?: 0L) + 1L
+                val nextMemberGiftPoints = (memberSnap.getLong("totalGiftPoints") ?: 0L) + cost
+                val nextMemberHostEarnings = (memberSnap.getLong("hostEarningsPoints") ?: 0L) + split.hostPointsEarned
+                val nextMemberCommission = (memberSnap.getLong("agencyCommissionPoints") ?: 0L) + commissionPts
+
+                val prevAgencyMonth = agencySnap.getString("monthKey").orEmpty()
+                val nextAgencyMonthGifts = if (prevAgencyMonth == monthKey) {
+                    (agencySnap.getLong("monthGiftPoints") ?: 0L) + cost
+                } else cost
+                val nextAgencyGiftPoints = (agencySnap.getLong("totalGiftPoints") ?: 0L) + cost
+                val nextAgencyCommission = (agencySnap.getLong("totalCommissionPoints") ?: 0L) + commissionPts
+                val nextAgencyEarned = (agencySnap.getLong("totalEarnedPoints") ?: 0L) + commissionPts
+                val nextAgencyBalance = (agencySnap.getLong("availableBalancePoints") ?: 0L) + commissionPts
+
+                tx.update(
+                    agencyMemberRef,
+                    mapOf(
+                        "monthKey" to monthKey,
+                        "monthGiftPoints" to nextMemberMonthGifts,
+                        "totalGiftsCount" to nextMemberGiftsCount,
+                        "totalGiftPoints" to nextMemberGiftPoints,
+                        "hostEarningsPoints" to nextMemberHostEarnings,
+                        "agencyCommissionPoints" to nextMemberCommission,
+                        "lastGiftStreamId" to stream.id,
+                        "lastGiftId" to giftRecordId,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+                tx.update(
+                    agencyRef,
+                    mapOf(
+                        "monthKey" to monthKey,
+                        "monthGiftPoints" to nextAgencyMonthGifts,
+                        "totalGiftPoints" to nextAgencyGiftPoints,
+                        "totalCommissionPoints" to nextAgencyCommission,
+                        "totalEarnedPoints" to nextAgencyEarned,
+                        "availableBalancePoints" to nextAgencyBalance,
+                        "lastGiftStreamId" to stream.id,
+                        "lastGiftId" to giftRecordId,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+                tx.set(
+                    agencyLedgerRef,
+                    mapOf(
+                        "agencyId" to linkedAgencyId,
+                        "agencyName" to agencyName.take(100),
+                        "managerUserId" to managerUid,
+                        "type" to "commission",
+                        "monthKey" to monthKey,
+                        "hostUserId" to stream.hostId,
+                        "hostUsername" to stream.hostUsername.take(50),
+                        "senderId" to uid,
+                        "streamId" to stream.id,
+                        "giftId" to giftRecordId,
+                        "grossPoints" to cost,
+                        "ratePercent" to commissionPercent,
+                        "pointsAmount" to commissionPts,
+                        "amountUsd" to commissionUsd,
+                        "description" to "عمولة هدية ${gift.emoji} (${commissionPercent}%) من بث @${stream.hostUsername}".take(400),
+                        "status" to "credited",
+                        "createdBy" to uid,
+                        "createdAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            }
         }.await()
 
         LiveGift(
@@ -893,14 +983,23 @@ class LiveRepository(
 
     suspend fun endStream(streamId: String): Result<Unit> = runCatching {
         requireUid()
-        db.collection("live_streams").document(streamId)
-            .update(
-                mapOf(
-                    "isActive" to false,
-                    "endedAt" to FieldValue.serverTimestamp()
-                )
+        val streamRef = db.collection("live_streams").document(streamId)
+        val snap = runCatching { streamRef.get().await() }.getOrNull()
+        val wasActive = snap?.getBoolean("isActive") == true
+        val hostId = snap?.getString("hostId").orEmpty()
+        val startedAtMs = snap?.getTimestamp("startedAt")?.toDate()?.time ?: 0L
+
+        streamRef.update(
+            mapOf(
+                "isActive" to false,
+                "endedAt" to FieldValue.serverTimestamp()
             )
-            .await()
+        ).await()
+
+        if (wasActive && hostId.isNotBlank() && startedAtMs > 0L) {
+            val elapsedSec = ((System.currentTimeMillis() - startedAtMs) / 1000L).coerceIn(1L, 86_400L)
+            runCatching { agencyRepo?.recordLiveSessionDurationForHost(hostId, elapsedSec) }
+        }
         Unit
     }.onFailure { err ->
         if (err is CancellationException) throw err

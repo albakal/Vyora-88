@@ -41,6 +41,7 @@ import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.Bookmarks
+import androidx.compose.material.icons.filled.Business
 import androidx.compose.material.icons.filled.Campaign
 import androidx.compose.material.icons.filled.CardGiftcard
 import androidx.compose.material.icons.filled.Close
@@ -153,6 +154,7 @@ fun ProfileScreen(
     onOpenUserProfile: (String) -> Unit = {},
     onOpenSupport: () -> Unit = {},
     onOpenCreateAd: () -> Unit = {},
+    onOpenAgencies: () -> Unit = {},
     onOpenSoundDetail: (String, String, String) -> Unit = { _, _, _ -> },
     onOpenCreate: () -> Unit = {},
     onBack: (() -> Unit)? = null
@@ -921,6 +923,20 @@ fun ProfileScreen(
                     Icon(Icons.Filled.AccountBalanceWallet, contentDescription = null, tint = EmeraldLive)
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(vString(R.string.wallet_earnings))
+                }
+
+                OutlinedButton(
+                    onClick = {
+                        showSettings = false
+                        onOpenAgencies()
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("settings_agencies_button")
+                ) {
+                    Icon(Icons.Filled.Business, contentDescription = null, tint = AmberGold)
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(vString(R.string.settings_agencies_btn))
                 }
 
                 if (adminSettings.supportEnabled || isAdmin) {

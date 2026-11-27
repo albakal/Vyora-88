@@ -1,6 +1,7 @@
 package com.example.ui.profile
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -18,13 +19,20 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.automirrored.filled.Send
-import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.Forum
+import androidx.compose.material.icons.filled.MenuBook
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.SupportAgent
 import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material3.Button
@@ -33,10 +41,12 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
@@ -51,14 +61,19 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
+import com.example.data.model.AdminSettings
+import com.example.data.model.SupportFaqEntry
 import com.example.data.model.SupportMessage
 import com.example.data.model.SupportTicket
+import com.example.data.remote.SupportLibraryMatcher
+import com.example.data.remote.WhatsappPrivacyHelper
 import com.example.ui.VyoraAppViewModel
 import com.example.ui.components.VyoraEmptyState
 import com.example.ui.theme.AmberGold
@@ -67,6 +82,7 @@ import com.example.ui.theme.ElectricViolet
 import com.example.ui.theme.EmeraldLive
 import com.example.ui.theme.NeonCyan
 import com.example.ui.theme.vString
+import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -74,11 +90,14 @@ fun SupportScreen(
     viewModel: VyoraAppViewModel,
     onBack: () -> Unit
 ) {
+    val context = LocalContext.current
     val tickets by viewModel.mySupportTickets.collectAsStateWithLifecycle()
+    val faqs by viewModel.supportFaqs.collectAsStateWithLifecycle()
     val adminSettings by viewModel.adminSettings.collectAsStateWithLifecycle()
     val isSupportBusy by viewModel.isSupportBusy.collectAsStateWithLifecycle()
     val supportAiError by viewModel.supportAiError.collectAsStateWithLifecycle()
 
+    val isArabic = remember { Locale.getDefault().language == "ar" }
     var activeTicketId by remember { mutableStateOf<String?>(null) }
     val selectedTicket = remember(tickets, activeTicketId) {
         tickets.firstOrNull { it.id == activeTicketId }
@@ -92,7 +111,7 @@ fun SupportScreen(
         SupportConversationScreen(
             ticket = selectedTicket,
             viewModel = viewModel,
-            aiAutoReplyEnabled = adminSettings.supportAiAutoReplyEnabled,
+            adminSettings = adminSettings,
             isBusy = isSupportBusy,
             aiError = supportAiError,
             onBack = {
@@ -103,8 +122,41 @@ fun SupportScreen(
         return
     }
 
+    var searchQuery by remember { mutableStateOf("") }
+    var selectedCategory by remember { mutableStateOf("all") }
+    var expandedFaqId by remember { mutableStateOf<String?>(null) }
     var subject by remember { mutableStateOf("") }
     var message by remember { mutableStateOf("") }
+
+    val categories = remember {
+        listOf(
+            "all" to R.string.support_library_category_all,
+            "wallet" to R.string.support_library_category_wallet,
+            "live" to R.string.support_library_category_live,
+            "agency" to R.string.support_library_category_agency,
+            "account" to R.string.support_library_category_account,
+            "studio" to R.string.support_library_category_studio,
+            "earn" to R.string.support_library_category_earn
+        )
+    }
+
+    val filteredFaqs = remember(faqs, searchQuery, selectedCategory) {
+        val normQuery = SupportLibraryMatcher.normalizeText(searchQuery)
+        val queryTokens = SupportLibraryMatcher.tokenize(searchQuery)
+        faqs.filter { faq ->
+            val catOk = selectedCategory == "all" || faq.category.equals(selectedCategory, ignoreCase = true)
+            if (!catOk) return@filter false
+            if (normQuery.isBlank()) return@filter true
+            val combined = SupportLibraryMatcher.normalizeText(
+                "${faq.questionAr} ${faq.questionEn} ${faq.answerAr} ${faq.answerEn} ${faq.keywords.joinToString(" ")}"
+            )
+            combined.contains(normQuery) || (queryTokens.isNotEmpty() && queryTokens.any { combined.contains(it) })
+        }
+    }
+
+    val whatsappAvailable = remember(adminSettings) {
+        WhatsappPrivacyHelper.isWhatsappHandoffConfigured(adminSettings)
+    }
 
     Scaffold(
         topBar = {
@@ -155,7 +207,7 @@ fun SupportScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            Icon(Icons.Filled.AutoAwesome, contentDescription = null, tint = NeonCyan)
+                            Icon(Icons.Filled.MenuBook, contentDescription = null, tint = NeonCyan)
                             Text(
                                 text = adminSettings.supportWelcomeMessage,
                                 style = MaterialTheme.typography.bodyMedium
@@ -165,6 +217,114 @@ fun SupportScreen(
                 }
             }
 
+            // Community Replies Library Section
+            item {
+                Card(
+                    shape = RoundedCornerShape(18.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(Icons.Filled.MenuBook, contentDescription = null, tint = NeonCyan)
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = vString(R.string.support_library_title),
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = vString(R.string.support_library_subtitle),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+
+                        OutlinedTextField(
+                            value = searchQuery,
+                            onValueChange = { searchQuery = it },
+                            placeholder = { Text(vString(R.string.support_library_search_hint)) },
+                            leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+                            singleLine = true,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("support_library_search_input")
+                        )
+
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            items(categories, key = { it.first }) { (catKey, labelRes) ->
+                                FilterChip(
+                                    selected = selectedCategory == catKey,
+                                    onClick = { selectedCategory = catKey },
+                                    label = { Text(vString(labelRes)) },
+                                    modifier = Modifier.testTag("support_cat_$catKey")
+                                )
+                            }
+                        }
+
+                        if (filteredFaqs.isEmpty()) {
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = AmberGold.copy(alpha = 0.12f),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Text(
+                                        text = vString(R.string.support_library_empty),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    if (whatsappAvailable) {
+                                        Button(
+                                            onClick = {
+                                                viewModel.openSmartWhatsappSupport(
+                                                    context = context,
+                                                    ticket = SupportTicket(subject = searchQuery.trim())
+                                                )
+                                            },
+                                            colors = ButtonDefaults.buttonColors(
+                                                containerColor = EmeraldLive,
+                                                contentColor = Color.Black
+                                            ),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(48.dp)
+                                                .testTag("support_library_whatsapp_btn")
+                                        ) {
+                                            Icon(Icons.AutoMirrored.Filled.Chat, contentDescription = null)
+                                            Spacer(modifier = Modifier.width(8.dp))
+                                            Text(vString(R.string.support_whatsapp_cta), fontWeight = FontWeight.Bold)
+                                        }
+                                    }
+                                }
+                            }
+                        } else {
+                            filteredFaqs.take(8).forEach { faq ->
+                                val expanded = expandedFaqId == faq.id
+                                SupportFaqExpandableItem(
+                                    faq = faq,
+                                    isArabic = isArabic,
+                                    expanded = expanded,
+                                    onToggle = {
+                                        expandedFaqId = if (expanded) null else faq.id
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // New Inquiry Ticket Form
             item {
                 Card(
                     shape = RoundedCornerShape(18.dp),
@@ -259,6 +419,54 @@ fun SupportScreen(
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(vString(R.string.support_send_btn), fontWeight = FontWeight.Bold)
                         }
+
+                        if (whatsappAvailable) {
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = EmeraldLive.copy(alpha = 0.1f),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Icon(
+                                            Icons.Filled.Shield,
+                                            contentDescription = null,
+                                            tint = EmeraldLive,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Text(
+                                            text = vString(R.string.support_whatsapp_privacy_note),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    OutlinedButton(
+                                        onClick = {
+                                            viewModel.openSmartWhatsappSupport(
+                                                context = context,
+                                                ticket = SupportTicket(
+                                                    subject = subject.trim().ifBlank { message.trim() }
+                                                )
+                                            )
+                                        },
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(48.dp)
+                                            .testTag("support_whatsapp_direct_btn")
+                                    ) {
+                                        Icon(Icons.AutoMirrored.Filled.Chat, contentDescription = null, tint = EmeraldLive)
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Text(vString(R.string.support_whatsapp_cta), fontWeight = FontWeight.SemiBold)
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -286,6 +494,53 @@ fun SupportScreen(
                         onClick = { activeTicketId = ticket.id }
                     )
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SupportFaqExpandableItem(
+    faq: SupportFaqEntry,
+    isArabic: Boolean,
+    expanded: Boolean,
+    onToggle: () -> Unit
+) {
+    val questionText = if (isArabic) faq.questionAr.ifBlank { faq.questionEn } else faq.questionEn.ifBlank { faq.questionAr }
+    val answerText = if (isArabic) faq.answerAr.ifBlank { faq.answerEn } else faq.answerEn.ifBlank { faq.answerAr }
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onToggle)
+            .testTag("support_faq_item_${faq.id}")
+    ) {
+        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = questionText,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.weight(1f)
+                )
+                Icon(
+                    imageVector = if (expanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
+                    contentDescription = null,
+                    tint = NeonCyan
+                )
+            }
+            AnimatedVisibility(visible = expanded) {
+                Text(
+                    text = answerText,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 4.dp)
+                )
             }
         }
     }
@@ -346,6 +601,9 @@ fun SupportTicketStatusBadge(ticket: SupportTicket) {
             val modName = ticket.assignedModeratorName.ifBlank { "Staff" }
             vString(R.string.support_mod_badge, modName) to EmeraldLive
         }
+        ticket.whatsappHandoffSuggested || ticket.status == "whatsapp_handoff" -> {
+            vString(R.string.support_whatsapp_badge) to AmberGold
+        }
         else -> vString(R.string.support_ai_badge) to NeonCyan
     }
     Surface(
@@ -367,15 +625,19 @@ fun SupportTicketStatusBadge(ticket: SupportTicket) {
 private fun SupportConversationScreen(
     ticket: SupportTicket,
     viewModel: VyoraAppViewModel,
-    aiAutoReplyEnabled: Boolean,
+    adminSettings: AdminSettings,
     isBusy: Boolean,
     aiError: String?,
     onBack: () -> Unit
 ) {
+    val context = LocalContext.current
     val messages by viewModel.observeSupportMessages(ticket.id)
         .collectAsStateWithLifecycle(initialValue = emptyList())
     val listState = rememberLazyListState()
     var replyText by remember { mutableStateOf("") }
+    val whatsappAvailable = remember(adminSettings) {
+        WhatsappPrivacyHelper.isWhatsappHandoffConfigured(adminSettings)
+    }
 
     LaunchedEffect(messages.size) {
         if (messages.isNotEmpty()) {
@@ -394,13 +656,17 @@ private fun SupportConversationScreen(
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
-                            text = if (ticket.handledByHuman) {
-                                vString(R.string.support_mod_badge, ticket.assignedModeratorName.ifBlank { "Staff" })
-                            } else {
-                                vString(R.string.support_ai_badge)
+                            text = when {
+                                ticket.handledByHuman -> vString(R.string.support_mod_badge, ticket.assignedModeratorName.ifBlank { "Staff" })
+                                ticket.whatsappHandoffSuggested || ticket.status == "whatsapp_handoff" -> vString(R.string.support_whatsapp_badge)
+                                else -> vString(R.string.support_ai_badge)
                             },
                             style = MaterialTheme.typography.labelSmall,
-                            color = if (ticket.handledByHuman) EmeraldLive else NeonCyan
+                            color = when {
+                                ticket.handledByHuman -> EmeraldLive
+                                ticket.whatsappHandoffSuggested || ticket.status == "whatsapp_handoff" -> AmberGold
+                                else -> NeonCyan
+                            }
                         )
                     }
                 },
@@ -437,7 +703,7 @@ private fun SupportConversationScreen(
                         )
                     }
                 }
-            } else if (!aiAutoReplyEnabled && ticket.status != "resolved") {
+            } else if (!adminSettings.supportAiAutoReplyEnabled && ticket.status != "resolved") {
                 Surface(
                     color = AmberGold.copy(alpha = 0.14f),
                     modifier = Modifier.fillMaxWidth()
@@ -448,6 +714,47 @@ private fun SupportConversationScreen(
                         color = AmberGold,
                         modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
                     )
+                }
+            }
+
+            if (whatsappAvailable && ticket.status != "resolved" &&
+                (ticket.whatsappHandoffSuggested || ticket.status == "whatsapp_handoff")
+            ) {
+                Surface(
+                    color = EmeraldLive.copy(alpha = 0.14f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(Icons.Filled.Forum, contentDescription = null, tint = EmeraldLive, modifier = Modifier.size(18.dp))
+                            Text(
+                                text = vString(R.string.support_whatsapp_privacy_note),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                        Button(
+                            onClick = { viewModel.openSmartWhatsappSupport(context, ticket) },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = EmeraldLive,
+                                contentColor = Color.Black
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("support_thread_whatsapp_btn")
+                        ) {
+                            Icon(Icons.AutoMirrored.Filled.Chat, contentDescription = null)
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(vString(R.string.support_whatsapp_cta), fontWeight = FontWeight.Bold)
+                        }
+                    }
                 }
             }
 
@@ -466,7 +773,7 @@ private fun SupportConversationScreen(
                             color = CrimsonError
                         )
                         if (!ticket.handledByHuman && ticket.status != "resolved") {
-                            androidx.compose.material3.OutlinedButton(
+                            OutlinedButton(
                                 onClick = { viewModel.retrySupportAiReply(ticket.id) },
                                 enabled = !isBusy,
                                 modifier = Modifier.testTag("support_retry_ai_btn")
@@ -555,20 +862,20 @@ private fun SupportConversationScreen(
 @Composable
 fun SupportMessageBubble(message: SupportMessage) {
     val isUser = message.senderRole == "user"
-    val isAi = message.senderRole == "ai"
+    val isLibrary = message.senderRole == "library" || message.senderRole == "ai"
     val bubbleColor = when {
         isUser -> ElectricViolet.copy(alpha = 0.25f)
-        isAi -> NeonCyan.copy(alpha = 0.14f)
+        isLibrary -> NeonCyan.copy(alpha = 0.14f)
         else -> AmberGold.copy(alpha = 0.18f)
     }
     val senderLabel = when {
         isUser -> vString(R.string.support_user_sender_label)
-        isAi -> vString(R.string.support_ai_sender_name)
+        isLibrary -> vString(R.string.support_ai_sender_name)
         else -> vString(R.string.support_mod_sender_prefix, message.senderName.ifBlank { "Moderator" })
     }
     val senderColor = when {
         isUser -> NeonCyan
-        isAi -> NeonCyan
+        isLibrary -> NeonCyan
         else -> AmberGold
     }
 

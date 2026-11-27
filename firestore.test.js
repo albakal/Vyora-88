@@ -1714,3 +1714,306 @@ test("Storage pools allow admin setup, creator telemetry increments & auto-full 
     })
   );
 });
+
+test("Agencies system enforces admin creation, admin-only join approval, gift commission atomicity, bonus idempotency, and payout review", async () => {
+  const firebaseCompat = require("/usr/local/lib/node_modules/@firebase/rules-unit-testing/node_modules/firebase/compat/app").default;
+  require("/usr/local/lib/node_modules/@firebase/rules-unit-testing/node_modules/firebase/compat/firestore");
+  const increment = (n) => firebaseCompat.firestore.FieldValue.increment(n);
+
+  const superAdmin = dbFor(testEnv.authenticatedContext("admin_1", { email: ADMIN_EMAIL, email_verified: true }));
+  const manager = dbFor(testEnv.authenticatedContext(ALICE_UID, { email: "alice@example.com", email_verified: true }));
+  const host = dbFor(testEnv.authenticatedContext(BOB_UID, { email: "bob@example.com", email_verified: true }));
+  const viewer = dbFor(testEnv.authenticatedContext("viewer_999", { email: "v@example.com", email_verified: true }));
+
+  // Seed profiles & wallets
+  await assertSucceeds(manager.collection("profiles").doc(ALICE_UID).set({
+    userId: ALICE_UID, username: "alice_mgr", displayName: "Alice Mgr",
+    isPrivate: false, isBanned: false, followersCount: 0, followingCount: 0, likesCount: 0,
+    createdAt: pastTimestamp(), updatedAt: pastTimestamp(),
+  }));
+  await assertSucceeds(host.collection("profiles").doc(BOB_UID).set({
+    userId: BOB_UID, username: "bob_host", displayName: "Bob Host",
+    isPrivate: false, isBanned: false, followersCount: 0, followingCount: 0, likesCount: 0,
+    createdAt: pastTimestamp(), updatedAt: pastTimestamp(),
+  }));
+  await assertSucceeds(superAdmin.collection("wallets").doc(BOB_UID).set({
+    userId: BOB_UID, points: 0, balanceUsd: 0.0, totalEarnedUsd: 0.0, updatedAt: pastTimestamp(),
+  }));
+  await assertSucceeds(superAdmin.collection("wallets").doc("viewer_999").set({
+    userId: "viewer_999", points: 500, balanceUsd: 5.0, totalEarnedUsd: 5.0, updatedAt: pastTimestamp(),
+  }));
+
+  // Non-admin cannot create an agency or invite code
+  await assertFails(manager.collection("agencies").doc("ag_1").set({
+    name: "Fake Agency", inviteCode: "AGFAKE11", status: "active", managerUserId: ALICE_UID,
+    commissionPercent: 10, membersCount: 0, totalLiveSeconds: 0, totalGiftPoints: 0,
+    totalCommissionPoints: 0, totalBonusPoints: 0, totalEarnedPoints: 0,
+    availableBalancePoints: 0, pendingPayoutPoints: 0, totalPaidOutPoints: 0,
+    createdAt: pastTimestamp(), updatedAt: pastTimestamp(),
+  }));
+
+  // SuperAdmin creates Agency + Code Map
+  await assertSucceeds(superAdmin.collection("agencies").doc("ag_1").set({
+    name: "Nile Stars Agency", description: "Top live creators", inviteCode: "AGNILE01",
+    status: "active", managerUserId: ALICE_UID, managerUsername: "alice_mgr", managerDisplayName: "Alice Mgr",
+    commissionPercent: 10, bonusPercent: 5, flatBonusPoints: 200, minMonthlyHours: 10, minActiveHosts: 1, minMonthlyGiftPoints: 50,
+    useCustomBonusRules: true, membersCount: 0, totalLiveSeconds: 0, monthKey: "2026-11",
+    monthLiveSeconds: 0, monthGiftPoints: 0, totalGiftPoints: 0, totalCommissionPoints: 0,
+    totalBonusPoints: 0, totalEarnedPoints: 0, availableBalancePoints: 0, pendingPayoutPoints: 0, totalPaidOutPoints: 0,
+    createdBy: "admin_1", createdAt: pastTimestamp(), updatedAt: pastTimestamp(),
+  }));
+  await assertSucceeds(superAdmin.collection("agency_codes").doc("AGNILE01").set({
+    code: "AGNILE01", agencyId: "ag_1", agencyName: "Nile Stars Agency", status: "active",
+    createdAt: pastTimestamp(), updatedAt: pastTimestamp(),
+  }));
+
+  // Host looks up invite code and sends join request
+  await assertSucceeds(host.collection("agency_codes").doc("AGNILE01").get());
+  await assertSucceeds(host.collection("agency_join_requests").doc(`ag_1_${BOB_UID}`).set({
+    agencyId: "ag_1", agencyName: "Nile Stars Agency", inviteCode: "AGNILE01",
+    managerUserId: ALICE_UID, hostUserId: BOB_UID, hostUsername: "bob_host", hostDisplayName: "Bob Host",
+    hostAvatarUrl: "", note: "Daily live streamer", status: "pending", reviewedBy: "", reviewNote: "",
+    createdAt: pastTimestamp(), updatedAt: pastTimestamp(),
+  }));
+
+  // Neither host nor agency manager can self-approve join request or directly create membership
+  await assertFails(host.collection("agency_join_requests").doc(`ag_1_${BOB_UID}`).update({
+    status: "approved", reviewedBy: BOB_UID, reviewNote: "self", updatedAt: pastTimestamp(),
+  }));
+  await assertFails(manager.collection("agency_join_requests").doc(`ag_1_${BOB_UID}`).update({
+    status: "approved", reviewedBy: ALICE_UID, reviewNote: "mgr", updatedAt: pastTimestamp(),
+  }));
+  await assertFails(manager.collection("agency_members").doc(BOB_UID).set({
+    agencyId: "ag_1", agencyName: "Nile Stars Agency", managerUserId: ALICE_UID,
+    hostUserId: BOB_UID, hostUsername: "bob_host", status: "active",
+    liveSecondsTotal: 0, liveSessionsCount: 0, totalGiftsCount: 0, totalGiftPoints: 0,
+    hostEarningsPoints: 0, agencyCommissionPoints: 0,
+  }));
+
+  // Admin approves join request and links host atomically
+  const approveBatch = superAdmin.batch();
+  approveBatch.update(superAdmin.collection("agency_join_requests").doc(`ag_1_${BOB_UID}`), {
+    status: "approved", reviewedBy: "admin_1", reviewNote: "Welcome!", updatedAt: pastTimestamp(),
+  });
+  approveBatch.set(superAdmin.collection("agency_members").doc(BOB_UID), {
+    agencyId: "ag_1", agencyName: "Nile Stars Agency", managerUserId: ALICE_UID,
+    hostUserId: BOB_UID, hostUsername: "bob_host", hostDisplayName: "Bob Host", hostAvatarUrl: "",
+    status: "active", liveSecondsTotal: 0, liveSessionsCount: 0, monthKey: "2026-11",
+    monthLiveSeconds: 0, monthGiftPoints: 0, totalGiftsCount: 0, totalGiftPoints: 0,
+    hostEarningsPoints: 0, agencyCommissionPoints: 0, lastLiveAtMs: 0,
+    joinedAt: pastTimestamp(), updatedAt: pastTimestamp(),
+  });
+  approveBatch.update(superAdmin.collection("agencies").doc("ag_1"), {
+    membersCount: 1, updatedAt: pastTimestamp(),
+  });
+  approveBatch.update(superAdmin.collection("profiles").doc(BOB_UID), {
+    agencyId: "ag_1", agencyName: "Nile Stars Agency", agencyRole: "host", updatedAt: pastTimestamp(),
+  });
+  await assertSucceeds(approveBatch.commit());
+
+  // Host starts live, then accumulates live broadcast duration on stream end
+  await assertSucceeds(host.collection("live_streams").doc("stream_ag_1").set({
+    hostId: BOB_UID, hostUsername: "bob_host", hostAvatarUrl: "", channelName: "vy_bob_1",
+    title: "Agency Stream", isActive: true, viewerCount: 1, likesCount: 0, giftsCount: 0, giftsPointsTotal: 0,
+    startedAt: pastTimestamp(),
+  }));
+
+  // Viewer sends 100-pt gift -> atomically updates host wallet + agency + member + agency_ledger
+  const giftId = "gift_ag_100";
+  const giftBatch = viewer.batch();
+  const streamRef = viewer.collection("live_streams").doc("stream_ag_1");
+  giftBatch.set(streamRef.collection("gifts").doc(giftId), {
+    streamId: "stream_ag_1", giftId: "firework", giftName: "Firework", giftEmoji: "🎆",
+    pointsCost: 100, amountUsd: 1.0, grossAmountUsd: 1.0,
+    hostSharePercent: 75, hostPointsEarned: 75, hostAmountUsd: 0.75,
+    appSharePercent: 25, appPointsEarned: 25, appAmountUsd: 0.25,
+    senderId: "viewer_999", senderUsername: "viewer", hostId: BOB_UID, createdAt: pastTimestamp(),
+  });
+  giftBatch.update(viewer.collection("wallets").doc("viewer_999"), {
+    points: 400, balanceUsd: 4.0, updatedAt: pastTimestamp(),
+  });
+  giftBatch.set(viewer.collection("wallets").doc("viewer_999").collection("transactions").doc("tx_v_1"), {
+    userId: "viewer_999", type: "live_gift_sent", pointsDelta: -100, amountDelta: -1.0,
+    streamId: "stream_ag_1", giftId, status: "completed", createdAt: pastTimestamp(),
+  });
+  giftBatch.update(viewer.collection("wallets").doc(BOB_UID), {
+    points: increment(75), balanceUsd: increment(0.75), totalEarnedUsd: increment(0.75),
+    lastGiftStreamId: "stream_ag_1", lastGiftId: giftId, updatedAt: pastTimestamp(),
+  });
+  giftBatch.set(viewer.collection("wallets").doc(BOB_UID).collection("transactions").doc("tx_h_1"), {
+    userId: BOB_UID, type: "live_gift_received", pointsDelta: 75, amountDelta: 0.75,
+    streamId: "stream_ag_1", giftId, status: "completed", createdAt: pastTimestamp(),
+  });
+  giftBatch.set(viewer.collection("app_revenue").doc(giftId), {
+    giftId, streamId: "stream_ag_1", senderId: "viewer_999", hostId: BOB_UID,
+    grossPoints: 100, hostPoints: 75, appPointsEarned: 25, appSharePercent: 25, amountUsd: 0.25,
+    createdAt: pastTimestamp(),
+  });
+  giftBatch.update(streamRef, { giftsCount: 1, giftsPointsTotal: 100 });
+  giftBatch.update(viewer.collection("agency_members").doc(BOB_UID), {
+    monthKey: "2026-11", monthGiftPoints: 100, totalGiftsCount: 1, totalGiftPoints: 100,
+    hostEarningsPoints: 75, agencyCommissionPoints: 10,
+    lastGiftStreamId: "stream_ag_1", lastGiftId: giftId, updatedAt: pastTimestamp(),
+  });
+  giftBatch.update(viewer.collection("agencies").doc("ag_1"), {
+    monthKey: "2026-11", monthGiftPoints: 100, totalGiftPoints: 100,
+    totalCommissionPoints: 10, totalEarnedPoints: 10, availableBalancePoints: 10,
+    lastGiftStreamId: "stream_ag_1", lastGiftId: giftId, updatedAt: pastTimestamp(),
+  });
+  giftBatch.set(viewer.collection("agency_ledger").doc(giftId), {
+    agencyId: "ag_1", agencyName: "Nile Stars Agency", managerUserId: ALICE_UID,
+    type: "commission", monthKey: "2026-11", hostUserId: BOB_UID, hostUsername: "bob_host",
+    senderId: "viewer_999", streamId: "stream_ag_1", giftId, grossPoints: 100, ratePercent: 10,
+    pointsAmount: 10, amountUsd: 0.1, description: "Gift commission 10%", status: "credited",
+    createdBy: "viewer_999", createdAt: pastTimestamp(),
+  });
+  await assertSucceeds(giftBatch.commit());
+
+  // Host records live broadcast seconds (e.g. 1800s) atomically on member + agency
+  const liveDurBatch = host.batch();
+  liveDurBatch.update(host.collection("agency_members").doc(BOB_UID), {
+    liveSecondsTotal: 1800, liveSessionsCount: 1, monthKey: "2026-11", monthLiveSeconds: 1800,
+    lastLiveAtMs: Date.now(), updatedAt: pastTimestamp(),
+  });
+  liveDurBatch.update(host.collection("agencies").doc("ag_1"), {
+    totalLiveSeconds: 1800, monthKey: "2026-11", monthLiveSeconds: 1800, updatedAt: pastTimestamp(),
+  });
+  await assertSucceeds(liveDurBatch.commit());
+
+  // Manager can read ledger & members, and submit payout request deducting availableBalancePoints atomically
+  await assertSucceeds(manager.collection("agency_ledger").where("managerUserId", "==", ALICE_UID).get());
+  await assertSucceeds(manager.collection("agency_members").where("managerUserId", "==", ALICE_UID).get());
+
+  // Forging payout without deducting availableBalancePoints fails
+  await assertFails(manager.collection("agency_payout_requests").doc("pay_spoof").set({
+    agencyId: "ag_1", agencyName: "Nile Stars Agency", managerUserId: ALICE_UID, managerUsername: "alice_mgr",
+    pointsRequested: 10, amountUsd: 0.1, method: "wallet_transfer", accountDetails: ALICE_UID,
+    status: "pending", reviewedBy: "", reviewNote: "", createdAt: pastTimestamp(), updatedAt: pastTimestamp(),
+  }));
+
+  // Valid payout request succeeds
+  const payBatch = manager.batch();
+  payBatch.update(manager.collection("agencies").doc("ag_1"), {
+    availableBalancePoints: 0, pendingPayoutPoints: 10, updatedAt: pastTimestamp(),
+  });
+  payBatch.set(manager.collection("agency_payout_requests").doc("pay_1"), {
+    agencyId: "ag_1", agencyName: "Nile Stars Agency", managerUserId: ALICE_UID, managerUsername: "alice_mgr",
+    pointsRequested: 10, amountUsd: 0.1, method: "wallet_transfer", accountDetails: ALICE_UID,
+    status: "pending", reviewedBy: "", reviewNote: "", createdAt: pastTimestamp(), updatedAt: pastTimestamp(),
+  });
+  await assertSucceeds(payBatch.commit());
+
+  // Manager cannot self-approve own payout; SuperAdmin approves & credits wallet
+  await assertFails(manager.collection("agency_payout_requests").doc("pay_1").update({
+    status: "approved", reviewedBy: ALICE_UID, reviewNote: "self", updatedAt: pastTimestamp(),
+  }));
+  await assertSucceeds(superAdmin.collection("agency_payout_requests").doc("pay_1").update({
+    status: "approved", reviewedBy: "admin_1", reviewNote: "Paid to wallet", updatedAt: pastTimestamp(),
+  }));
+});
+
+test("Community replies library, private WhatsApp config, and gateway top-up webhook security rules", async () => {
+  const superAdmin = dbFor(testEnv.authenticatedContext("admin_1", { email: ADMIN_EMAIL, email_verified: true }));
+  const alice = dbFor(testEnv.authenticatedContext(ALICE_UID, { email: "alice@example.com", email_verified: true }));
+
+  // Admin creates active & inactive FAQ items
+  await assertSucceeds(superAdmin.collection("support_faq").doc("faq_wallet").set({
+    category: "wallet",
+    questionAr: "كيف أشحن رصيد المحفظة؟",
+    questionEn: "How do I top up?",
+    answerAr: "اختر الشحن الفوري عبر البوابة المعتمدة أو التحويل.",
+    answerEn: "Use instant gateway or local transfer.",
+    keywords: ["شحن", "محفظة", "topup"],
+    isActive: true,
+    sortOrder: 1,
+    hitCount: 0,
+    updatedBy: "admin_1",
+    createdAt: pastTimestamp(),
+    updatedAt: pastTimestamp(),
+  }));
+  await assertSucceeds(superAdmin.collection("support_faq").doc("faq_draft").set({
+    category: "general",
+    questionAr: "مسودة مخفية",
+    questionEn: "Hidden draft",
+    answerAr: "لا يجب أن يراها المستخدم العادي",
+    answerEn: "Hidden",
+    keywords: [],
+    isActive: false,
+    sortOrder: 2,
+    hitCount: 0,
+    updatedBy: "admin_1",
+    createdAt: pastTimestamp(),
+    updatedAt: pastTimestamp(),
+  }));
+
+  // Regular user can read active FAQ, cannot read inactive FAQ or write FAQ
+  await assertSucceeds(alice.collection("support_faq").doc("faq_wallet").get());
+  await assertFails(alice.collection("support_faq").doc("faq_draft").get());
+  await assertFails(alice.collection("support_faq").doc("faq_hack").set({
+    category: "wallet", questionAr: "سؤال", answerAr: "جواب", isActive: true,
+    createdAt: pastTimestamp(), updatedAt: pastTimestamp(),
+  }));
+
+  // Private admin WhatsApp config is completely locked from regular users
+  await assertSucceeds(superAdmin.collection("admin_private_config").doc("support").set({
+    rawWhatsappTarget: "+201000000001",
+    maskedLabel: "دعم واتساب المباشر",
+    updatedBy: "admin_1",
+    updatedAt: pastTimestamp(),
+  }));
+  await assertFails(alice.collection("admin_private_config").doc("support").get());
+  await assertFails(alice.collection("admin_private_config").doc("support").set({
+    rawWhatsappTarget: "+201111111111", updatedAt: pastTimestamp(),
+  }));
+
+  // User creates support ticket & records library reply + WhatsApp handoff suggestion
+  await assertSucceeds(alice.collection("support_tickets").doc("tk_lib_1").set({
+    userId: ALICE_UID,
+    username: "alice",
+    displayName: "Alice",
+    subject: "مشكلة خاصة بالبث",
+    status: "open",
+    handledByHuman: false,
+    whatsappHandoffSuggested: false,
+    matchedFaqId: "",
+    lastMessage: "لدي استفسار خارج المكتبة",
+    lastSenderRole: "user",
+    createdAt: pastTimestamp(),
+    updatedAt: pastTimestamp(),
+  }));
+  await assertSucceeds(alice.collection("support_tickets").doc("tk_lib_1").collection("messages").doc("msg_lib_1").set({
+    ticketId: "tk_lib_1",
+    senderId: ALICE_UID,
+    senderName: "مكتبة الدعم",
+    senderRole: "library",
+    text: "لم نجد إجابة مطابقة — يمكنك التحويل إلى واتساب الدعم.",
+    matchedFaqId: "",
+    whatsappHandoffSuggested: true,
+    createdAt: pastTimestamp(),
+  }));
+  await assertSucceeds(alice.collection("support_tickets").doc("tk_lib_1").update({
+    status: "whatsapp_handoff",
+    lastMessage: "لم نجد إجابة مطابقة — يمكنك التحويل إلى واتساب الدعم.",
+    lastSenderRole: "library",
+    whatsappHandoffSuggested: true,
+    matchedFaqId: "",
+    updatedAt: pastTimestamp(),
+  }));
+
+  // User cannot forge webhookVerified=true or status=approved on topup_requests
+  await assertFails(alice.collection("topup_requests").doc("topup_spoof").set({
+    userId: ALICE_UID,
+    username: "alice",
+    method: "auto_gateway",
+    amountEgp: 100,
+    amountUsd: 2,
+    pointsRequested: 200,
+    senderReference: "paymob:spoof",
+    gatewayProvider: "paymob",
+    webhookVerified: true,
+    status: "pending",
+    createdAt: pastTimestamp(),
+    updatedAt: pastTimestamp(),
+  }));
+});
+

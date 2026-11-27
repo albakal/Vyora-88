@@ -111,9 +111,9 @@ dependencies {
   implementation(libs.androidx.credentials.play.services)
   implementation(libs.googleid)
 
-  // Firebase (Auth, Firestore, AI Logic, App Check) — Media uses Cloudflare R2 / Cloudinary
+  // Firebase (Auth, Firestore, App Check) — Support uses Community Replies Library (Gemini removed)
   implementation(platform(libs.firebase.bom))
-  implementation(libs.firebase.ai)
+  // implementation(libs.firebase.ai)
   implementation(libs.firebase.appcheck.recaptcha)
   implementation(libs.firebase.appcheck.debug)
   implementation(libs.firebase.auth)

@@ -28,6 +28,9 @@ data class UserProfile(
     val interests: List<String> = emptyList(),
     val language: String = "ar",
     val themeMode: String = "dark",
+    val agencyId: String = "",
+    val agencyName: String = "",
+    val agencyRole: String = "",
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
@@ -434,6 +437,11 @@ data class TopUpRequest(
     val amountUsd: Double = 0.0,
     val pointsRequested: Long = 0L,
     val senderReference: String = "",
+    val gatewayProvider: String = "",
+    val gatewayOrderId: String = "",
+    val gatewayTransactionId: String = "",
+    val checkoutUrl: String = "",
+    @get:PropertyName("webhookVerified") val webhookVerified: Boolean = false,
     val status: String = "pending",
     val reviewedBy: String = "",
     val reviewNote: String = "",
@@ -529,9 +537,23 @@ data class AdminSettings(
     val instaPayHandle: String = "",
     val instaPayPaymentLink: String = "",
     val autoPaymentGatewayUrl: String = "",
+    val paymentGatewayProvider: String = "paymob",
+    @get:PropertyName("paymentGatewayEnabled") val paymentGatewayEnabled: Boolean = false,
+    val paymentGatewayWorkerBaseUrl: String = "",
+    val gatewayMerchantId: String = "",
+    val gatewayPublicKey: String = "",
+    val gatewayCardIntegrationId: String = "",
+    val gatewayWalletIntegrationId: String = "",
+    val gatewaySettlementAccount: String = "",
+    val gatewaySettlementWallet: String = "",
+    @get:PropertyName("gatewaySecretsConfigured") val gatewaySecretsConfigured: Boolean = false,
     @get:PropertyName("supportEnabled") val supportEnabled: Boolean = true,
     @get:PropertyName("supportAiAutoReplyEnabled") val supportAiAutoReplyEnabled: Boolean = true,
     val supportWelcomeMessage: String = "",
+    @get:PropertyName("whatsappHandoffEnabled") val whatsappHandoffEnabled: Boolean = true,
+    val whatsappMaskLabel: String = "",
+    val whatsappProtectedRouteToken: String = "",
+    @get:PropertyName("whatsappWorkerConfigured") val whatsappWorkerConfigured: Boolean = false,
     @get:PropertyName("adsEnabled") val adsEnabled: Boolean = true,
     val interstitialAdPricePoints: Long = 100L,
     val bannerAdPricePoints: Long = 50L,
@@ -542,12 +564,25 @@ data class AdminSettings(
     val interstitialMinVideosGap: Long = 3L,
     val interstitialMaxVideosGap: Long = 6L,
     @get:PropertyName("autoFailoverEnabled") val autoFailoverEnabled: Boolean = true,
+    @get:PropertyName("agencyBonusEnabled") val agencyBonusEnabled: Boolean = true,
+    val agencyMinMonthlyHours: Long = 20L,
+    val agencyMinActiveHosts: Long = 2L,
+    val agencyMinMonthlyGiftPoints: Long = 2000L,
+    val agencyDefaultBonusPercent: Long = 5L,
+    val agencyDefaultFlatBonusPoints: Long = 500L,
     val updatedBy: String = "",
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
     fun resolvedApkDownloadUrl(): String {
         val trimmed = apkDownloadUrl.trim()
         return if (trimmed.startsWith("https://")) trimmed else DEFAULT_APK_DOWNLOAD_URL
+    }
+
+    fun resolvedPaymentWorkerBaseUrl(): String {
+        val dedicated = paymentGatewayWorkerBaseUrl.trim().trimEnd('/')
+        if (dedicated.startsWith("https://")) return dedicated
+        val shared = r2SignerBaseUrl.trim().trimEnd('/')
+        return if (shared.startsWith("https://")) shared else ""
     }
 
     fun usdForEgp(egpAmount: Double): Double {
@@ -599,6 +634,7 @@ enum class ModeratorSpecialty(
     FINANCE("finance", com.example.R.string.mod_spec_finance),
     EARN("earn", com.example.R.string.mod_spec_earn),
     TRENDS_GIFTS("trends_gifts", com.example.R.string.mod_spec_trends_gifts),
+    AGENCIES("agencies", com.example.R.string.mod_spec_agencies),
     SETTINGS("settings", com.example.R.string.mod_spec_settings);
 
     companion object {
@@ -635,18 +671,37 @@ data class AdminRole(
 )
 
 @IgnoreExtraProperties
+data class SupportFaqEntry(
+    @DocumentId val id: String = "",
+    val category: String = "general",
+    val questionAr: String = "",
+    val questionEn: String = "",
+    val answerAr: String = "",
+    val answerEn: String = "",
+    val keywords: List<String> = emptyList(),
+    @get:PropertyName("isActive") val isActive: Boolean = true,
+    val sortOrder: Long = 0L,
+    val hitCount: Long = 0L,
+    val updatedBy: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+@IgnoreExtraProperties
 data class SupportTicket(
     @DocumentId val id: String = "",
     val userId: String = "",
     val username: String = "",
     val displayName: String = "",
     val subject: String = "",
-    val status: String = "open", // "open", "ai_replied", "human_active", "resolved"
+    val status: String = "open", // "open", "library_replied", "whatsapp_handoff", "ai_replied", "human_active", "resolved"
     @get:PropertyName("handledByHuman") val handledByHuman: Boolean = false,
+    @get:PropertyName("whatsappHandoffSuggested") val whatsappHandoffSuggested: Boolean = false,
+    val matchedFaqId: String = "",
     val assignedModeratorId: String = "",
     val assignedModeratorName: String = "",
     val lastMessage: String = "",
-    val lastSenderRole: String = "user", // "user", "ai", "moderator"
+    val lastSenderRole: String = "user", // "user", "library", "ai", "moderator"
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
@@ -657,8 +712,10 @@ data class SupportMessage(
     val ticketId: String = "",
     val senderId: String = "",
     val senderName: String = "",
-    val senderRole: String = "user", // "user", "ai", "moderator"
+    val senderRole: String = "user", // "user", "library", "ai", "moderator"
     val text: String = "",
+    val matchedFaqId: String = "",
+    @get:PropertyName("whatsappHandoffSuggested") val whatsappHandoffSuggested: Boolean = false,
     @ServerTimestamp val createdAt: Timestamp? = null
 )
 

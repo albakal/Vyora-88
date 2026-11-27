@@ -357,9 +357,23 @@ class WalletAdminRepository(
         "instaPayHandle" to settings.instaPayHandle.trim().take(120),
         "instaPayPaymentLink" to settings.instaPayPaymentLink.trim().take(500),
         "autoPaymentGatewayUrl" to settings.autoPaymentGatewayUrl.trim().take(500),
+        "paymentGatewayProvider" to settings.paymentGatewayProvider.trim().ifBlank { "paymob" }.take(20),
+        "paymentGatewayEnabled" to settings.paymentGatewayEnabled,
+        "paymentGatewayWorkerBaseUrl" to settings.paymentGatewayWorkerBaseUrl.trim().trimEnd('/').take(500),
+        "gatewayMerchantId" to settings.gatewayMerchantId.trim().take(120),
+        "gatewayPublicKey" to settings.gatewayPublicKey.trim().take(300),
+        "gatewayCardIntegrationId" to settings.gatewayCardIntegrationId.trim().take(80),
+        "gatewayWalletIntegrationId" to settings.gatewayWalletIntegrationId.trim().take(80),
+        "gatewaySettlementAccount" to settings.gatewaySettlementAccount.trim().take(200),
+        "gatewaySettlementWallet" to settings.gatewaySettlementWallet.trim().take(120),
+        "gatewaySecretsConfigured" to settings.gatewaySecretsConfigured,
         "supportEnabled" to settings.supportEnabled,
         "supportAiAutoReplyEnabled" to settings.supportAiAutoReplyEnabled,
         "supportWelcomeMessage" to settings.supportWelcomeMessage.trim().take(400),
+        "whatsappHandoffEnabled" to settings.whatsappHandoffEnabled,
+        "whatsappMaskLabel" to settings.whatsappMaskLabel.trim().take(80),
+        "whatsappProtectedRouteToken" to settings.whatsappProtectedRouteToken.trim().take(300),
+        "whatsappWorkerConfigured" to settings.whatsappWorkerConfigured,
         "adsEnabled" to settings.adsEnabled,
         "interstitialAdPricePoints" to settings.interstitialAdPricePoints.coerceIn(1L, 100_000L),
         "bannerAdPricePoints" to settings.bannerAdPricePoints.coerceIn(1L, 100_000L),
@@ -370,6 +384,12 @@ class WalletAdminRepository(
         "interstitialMinVideosGap" to settings.interstitialMinVideosGap.coerceIn(1L, 50L),
         "interstitialMaxVideosGap" to settings.interstitialMaxVideosGap.coerceIn(settings.interstitialMinVideosGap.coerceIn(1L, 50L), 100L),
         "autoFailoverEnabled" to settings.autoFailoverEnabled,
+        "agencyBonusEnabled" to settings.agencyBonusEnabled,
+        "agencyMinMonthlyHours" to settings.agencyMinMonthlyHours.coerceIn(1L, 10_000L),
+        "agencyMinActiveHosts" to settings.agencyMinActiveHosts.coerceIn(1L, 500L),
+        "agencyMinMonthlyGiftPoints" to settings.agencyMinMonthlyGiftPoints.coerceIn(1L, 100_000_000L),
+        "agencyDefaultBonusPercent" to settings.agencyDefaultBonusPercent.coerceIn(0L, 50L),
+        "agencyDefaultFlatBonusPoints" to settings.agencyDefaultFlatBonusPoints.coerceIn(0L, 10_000_000L),
         "updatedBy" to adminUid,
         "updatedAt" to FieldValue.serverTimestamp()
     )
@@ -471,6 +491,124 @@ class WalletAdminRepository(
         )
         db.collection("admin_settings").document("global")
             .set(buildSettingsMap(updated, adminUid)).await()
+        Unit
+    }.onFailure { err ->
+        if (err is CancellationException) throw err
+        FirestoreErrorHandler.handleFirestoreError(err as Exception, OperationType.WRITE, "admin_settings/global", auth)
+    }
+
+    suspend fun saveGatewayAndPaymentSettings(
+        pointValueUsd: Double,
+        usdToEgpRate: Double,
+        minWithdrawalUsd: Double,
+        hostGiftSharePercent: Long,
+        verificationFeePoints: Long,
+        rewardsEnabled: Boolean,
+        maxVideoDurationSec: Long,
+        vodafoneCashNumber: String,
+        instaPayHandle: String,
+        instaPayPaymentLink: String,
+        autoPaymentGatewayUrl: String,
+        paymentGatewayProvider: String,
+        paymentGatewayEnabled: Boolean,
+        paymentGatewayWorkerBaseUrl: String,
+        gatewayMerchantId: String,
+        gatewayPublicKey: String,
+        gatewayCardIntegrationId: String,
+        gatewayWalletIntegrationId: String,
+        gatewaySettlementAccount: String,
+        gatewaySettlementWallet: String,
+        gatewaySecretsConfigured: Boolean? = null
+    ): Result<Unit> = runCatching {
+        val adminUid = requireUid()
+        val cleanInstaLink = instaPayPaymentLink.trim().take(500)
+        val cleanAutoUrl = autoPaymentGatewayUrl.trim().take(500)
+        val cleanWorkerUrl = paymentGatewayWorkerBaseUrl.trim().trimEnd('/').take(500)
+        val cleanProvider = paymentGatewayProvider.trim().lowercase().let {
+            if (it in listOf("paymob", "kashier", "stripe")) it else "paymob"
+        }
+        require(cleanInstaLink.isEmpty() || cleanInstaLink.startsWith("https://")) {
+            "InstaPay link must start with https://"
+        }
+        require(cleanAutoUrl.isEmpty() || cleanAutoUrl.startsWith("https://")) {
+            "Automated payment gateway URL must start with https://"
+        }
+        require(cleanWorkerUrl.isEmpty() || cleanWorkerUrl.startsWith("https://")) {
+            "Payment gateway Worker URL must start with https://"
+        }
+        val current = getCurrentGlobalSettings()
+        val updated = current.copy(
+            pointValueUsd = pointValueUsd.coerceIn(0.0001, 1.0),
+            usdToEgpRate = usdToEgpRate.coerceIn(1.0, 5000.0),
+            minWithdrawalUsd = minWithdrawalUsd.coerceAtLeast(1.0),
+            hostGiftSharePercent = hostGiftSharePercent.coerceIn(0L, 100L),
+            verificationFeePoints = verificationFeePoints.coerceIn(1L, 1_000_000L),
+            rewardsEnabled = rewardsEnabled,
+            maxVideoDurationSec = maxVideoDurationSec.coerceIn(15L, 300L),
+            vodafoneCashNumber = vodafoneCashNumber.trim().take(40),
+            instaPayHandle = instaPayHandle.trim().take(120),
+            instaPayPaymentLink = cleanInstaLink,
+            autoPaymentGatewayUrl = cleanAutoUrl,
+            paymentGatewayProvider = cleanProvider,
+            paymentGatewayEnabled = paymentGatewayEnabled,
+            paymentGatewayWorkerBaseUrl = cleanWorkerUrl,
+            gatewayMerchantId = gatewayMerchantId.trim().take(120),
+            gatewayPublicKey = gatewayPublicKey.trim().take(300),
+            gatewayCardIntegrationId = gatewayCardIntegrationId.trim().take(80),
+            gatewayWalletIntegrationId = gatewayWalletIntegrationId.trim().take(80),
+            gatewaySettlementAccount = gatewaySettlementAccount.trim().take(200),
+            gatewaySettlementWallet = gatewaySettlementWallet.trim().take(120),
+            gatewaySecretsConfigured = gatewaySecretsConfigured ?: current.gatewaySecretsConfigured
+        )
+        db.collection("admin_settings").document("global")
+            .set(buildSettingsMap(updated, adminUid)).await()
+        Unit
+    }.onFailure { err ->
+        if (err is CancellationException) throw err
+        FirestoreErrorHandler.handleFirestoreError(err as Exception, OperationType.WRITE, "admin_settings/global", auth)
+    }
+
+    suspend fun saveAgencyBonusSettings(
+        bonusEnabled: Boolean,
+        minMonthlyHours: Long,
+        minActiveHosts: Long,
+        minMonthlyGiftPoints: Long,
+        defaultBonusPercent: Long,
+        defaultFlatBonusPoints: Long
+    ): Result<Unit> = runCatching {
+        val adminUid = requireUid()
+        val settingsRef = db.collection("admin_settings").document("global")
+        val snap = settingsRef.get().await()
+        val cleanHours = minMonthlyHours.coerceIn(1L, 10_000L)
+        val cleanHosts = minActiveHosts.coerceIn(1L, 500L)
+        val cleanGifts = minMonthlyGiftPoints.coerceIn(1L, 100_000_000L)
+        val cleanPct = defaultBonusPercent.coerceIn(0L, 50L)
+        val cleanFlat = defaultFlatBonusPoints.coerceIn(0L, 10_000_000L)
+        if (snap.exists()) {
+            settingsRef.update(
+                mapOf(
+                    "agencyBonusEnabled" to bonusEnabled,
+                    "agencyMinMonthlyHours" to cleanHours,
+                    "agencyMinActiveHosts" to cleanHosts,
+                    "agencyMinMonthlyGiftPoints" to cleanGifts,
+                    "agencyDefaultBonusPercent" to cleanPct,
+                    "agencyDefaultFlatBonusPoints" to cleanFlat,
+                    "updatedBy" to adminUid,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+        } else {
+            val updated = AdminSettings(
+                id = "global",
+                agencyBonusEnabled = bonusEnabled,
+                agencyMinMonthlyHours = cleanHours,
+                agencyMinActiveHosts = cleanHosts,
+                agencyMinMonthlyGiftPoints = cleanGifts,
+                agencyDefaultBonusPercent = cleanPct,
+                agencyDefaultFlatBonusPoints = cleanFlat
+            )
+            settingsRef.set(buildSettingsMap(updated, adminUid)).await()
+        }
         Unit
     }.onFailure { err ->
         if (err is CancellationException) throw err
@@ -942,14 +1080,22 @@ class WalletAdminRepository(
     suspend fun saveSupportSettings(
         supportEnabled: Boolean,
         supportAiAutoReplyEnabled: Boolean,
-        supportWelcomeMessage: String
+        supportWelcomeMessage: String,
+        whatsappHandoffEnabled: Boolean? = null,
+        whatsappMaskLabel: String? = null,
+        whatsappProtectedRouteToken: String? = null,
+        whatsappWorkerConfigured: Boolean? = null
     ): Result<Unit> = runCatching {
         val adminUid = requireUid()
         val current = getCurrentGlobalSettings()
         val updated = current.copy(
             supportEnabled = supportEnabled,
             supportAiAutoReplyEnabled = supportAiAutoReplyEnabled,
-            supportWelcomeMessage = supportWelcomeMessage.trim().take(400)
+            supportWelcomeMessage = supportWelcomeMessage.trim().take(400),
+            whatsappHandoffEnabled = whatsappHandoffEnabled ?: current.whatsappHandoffEnabled,
+            whatsappMaskLabel = (whatsappMaskLabel ?: current.whatsappMaskLabel).trim().take(80),
+            whatsappProtectedRouteToken = (whatsappProtectedRouteToken ?: current.whatsappProtectedRouteToken).trim().take(300),
+            whatsappWorkerConfigured = whatsappWorkerConfigured ?: current.whatsappWorkerConfigured
         )
         db.collection("admin_settings").document("global")
             .set(buildSettingsMap(updated, adminUid)).await()

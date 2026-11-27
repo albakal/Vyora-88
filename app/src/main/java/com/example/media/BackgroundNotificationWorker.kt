@@ -79,7 +79,7 @@ object BackgroundNotificationFilter {
             .filter { ticket ->
                 ticket.id.isNotBlank() &&
                     ticket.status != "resolved" &&
-                    (ticket.lastSenderRole == "ai" || ticket.lastSenderRole == "moderator") &&
+                    (ticket.lastSenderRole == "library" || ticket.lastSenderRole == "ai" || ticket.lastSenderRole == "moderator") &&
                     ticket.lastMessage.isNotBlank()
             }
             .sortedByDescending { it.updatedAt?.toDate()?.time ?: 0L }

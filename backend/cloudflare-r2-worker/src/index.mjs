@@ -8,6 +8,19 @@ import {
   recordUploadConfirmed,
   resolveQuotaConfig,
 } from "./quota.mjs";
+import {
+  handleAdminPaymentConfigGet,
+  handleAdminPaymentConfigSave,
+  handleAdminWhatsappSave,
+  handleCreatePaymentCheckout,
+  handlePaymentOrderStatus,
+  handlePaymentReturnPage,
+  handlePaymentWebhook,
+  handleSupportWhatsappRedirect,
+  resolvePaymentConfig,
+  resolveWhatsappTarget,
+} from "./payments.mjs";
+import { resolveServiceAccount } from "./firestoreRest.mjs";
 
 const ALLOWED_FOLDERS = {
   videos: { maxBytes: 80 * 1024 * 1024, exts: new Set(["mp4", "mov", "webm"]), defaultMime: "video/mp4" },
@@ -176,6 +189,9 @@ export function createWorkerHandler(deps = {}) {
       }
 
       if (request.method === "GET" && url.pathname === "/health") {
+        const payCfg = await resolvePaymentConfig(env);
+        const sa = await resolveServiceAccount(env);
+        const waTarget = await resolveWhatsappTarget(env);
         return jsonResponse(200, {
           ok: true,
           service: "vyora-b2-signer",
@@ -185,7 +201,31 @@ export function createWorkerHandler(deps = {}) {
           firebaseProjectId,
           b2Configured: Boolean(s3.endpointHost && s3.accessKeyId && s3.secretAccessKey),
           kvBound: Boolean(env.USAGE_KV),
+          paymentGatewayConfigured: Boolean(sa && payCfg.hmacSecret && payCfg.secretKey),
+          paymentProvider: payCfg.provider,
+          whatsappProxyConfigured: Boolean(waTarget && waTarget.value),
           apkDownloadUrl: await resolveApkDownloadUrl(env),
+        });
+      }
+
+      if (request.method === "GET" && url.pathname === "/v1/support/whatsapp") {
+        return handleSupportWhatsappRedirect(url, env);
+      }
+
+      if (request.method === "GET" && url.pathname === "/v1/payments/return") {
+        return handlePaymentReturnPage(url);
+      }
+
+      if (request.method === "POST" && url.pathname.startsWith("/v1/payments/webhook/")) {
+        const provider = url.pathname.slice("/v1/payments/webhook/".length).split("/")[0];
+        return handlePaymentWebhook({
+          provider,
+          request,
+          url,
+          env,
+          firebaseProjectId,
+          jsonResponse,
+          deps,
         });
       }
 
@@ -471,6 +511,51 @@ export function createWorkerHandler(deps = {}) {
           await env.USAGE_KV.put(APK_DOWNLOAD_URL_KV_KEY, normalized);
         }
         return jsonResponse(200, { ok: true, apkDownloadUrl: normalized });
+      }
+
+      if (request.method === "GET" && url.pathname === "/v1/admin/payment-config") {
+        if (!isVerifiedAdminUser(authUser)) {
+          return jsonResponse(403, { code: "FORBIDDEN", error: "Admin privileges required" });
+        }
+        return handleAdminPaymentConfigGet(env, jsonResponse);
+      }
+
+      if (request.method === "POST" && url.pathname === "/v1/admin/payment-config") {
+        if (!isVerifiedAdminUser(authUser)) {
+          return jsonResponse(403, { code: "FORBIDDEN", error: "Admin privileges required" });
+        }
+        return handleAdminPaymentConfigSave(request, env, jsonResponse);
+      }
+
+      if (request.method === "POST" && url.pathname === "/v1/admin/support-whatsapp") {
+        if (!isVerifiedAdminUser(authUser)) {
+          return jsonResponse(403, { code: "FORBIDDEN", error: "Admin privileges required" });
+        }
+        return handleAdminWhatsappSave(request, env, jsonResponse);
+      }
+
+      if (request.method === "POST" && url.pathname === "/v1/payments/create-checkout") {
+        return handleCreatePaymentCheckout({
+          request,
+          url,
+          env,
+          authUser,
+          firebaseProjectId,
+          jsonResponse,
+          deps,
+        });
+      }
+
+      if (request.method === "GET" && url.pathname === "/v1/payments/order-status") {
+        return handlePaymentOrderStatus({
+          url,
+          env,
+          authUser,
+          firebaseProjectId,
+          isAdmin: isVerifiedAdminUser(authUser),
+          jsonResponse,
+          deps,
+        });
       }
 
       if (request.method === "POST" && url.pathname === "/v1/uploads/sign") {

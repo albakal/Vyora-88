@@ -14,6 +14,12 @@ import com.example.data.model.AdFrequencyScheduler
 import com.example.data.model.AdminAccessState
 import com.example.data.model.AdminRole
 import com.example.data.model.AdminSettings
+import com.example.data.model.Agency
+import com.example.data.model.AgencyCalculator
+import com.example.data.model.AgencyJoinRequest
+import com.example.data.model.AgencyLedgerEntry
+import com.example.data.model.AgencyMember
+import com.example.data.model.AgencyPayoutRequest
 import com.example.data.model.AppNotification
 import com.example.data.model.AppRevenueEntry
 import com.example.data.model.ChatMessage
@@ -32,6 +38,7 @@ import com.example.data.model.LiveGiftItem
 import com.example.data.model.LiveStream
 import com.example.data.model.ModerationReport
 import com.example.data.model.SoundTrack
+import com.example.data.model.SupportFaqEntry
 import com.example.data.model.SupportMessage
 import com.example.data.model.SupportTicket
 import com.example.data.model.TopUpRequest
@@ -47,11 +54,17 @@ import com.example.data.remote.AgoraLiveSession
 import com.example.data.remote.EarnProgramRepository
 import com.example.data.remote.FirebaseBackendRepository
 import com.example.data.remote.FirebaseCloudSummary
+import com.example.data.remote.GatewayConfigStatus
+import com.example.data.remote.GatewayOrderStatus
+import com.example.data.remote.PaymentGatewayRepository
 import com.example.data.remote.R2QuotaSummary
 import com.example.data.remote.StorageMediaRepository
 import com.example.data.remote.SupportAiRepository
+import com.example.data.remote.SupportLibraryDefaults
 import com.example.data.remote.UploadStatus
+import com.example.data.remote.WhatsappPrivacyHelper
 import com.example.data.repository.AccountPermanentlyDeletedException
+import com.example.data.repository.AgencyRepository
 import com.example.data.repository.ChatRepository
 import com.example.data.repository.InsufficientWalletBalanceException
 import com.example.data.repository.LivePeerSignaling
@@ -126,7 +139,9 @@ class VyoraAppViewModel(
     private val supportRepo: SupportAiRepository? = null,
     private val deviceIntegrityHelper: DeviceIntegrityHelper? = null,
     private val prefsRepo: AppPreferencesRepository? = null,
-    private val appContext: Context? = null
+    private val appContext: Context? = null,
+    private val agencyRepo: AgencyRepository? = null,
+    private val paymentGatewayRepo: PaymentGatewayRepository? = null
 ) : ViewModel() {
 
     private val _isAdmin = MutableStateFlow(false)
@@ -248,6 +263,21 @@ class VyoraAppViewModel(
 
     private val _isAdMobInterstitialActive = MutableStateFlow(false)
     val isAdMobInterstitialActive: StateFlow<Boolean> = _isAdMobInterstitialActive.asStateFlow()
+
+    private val _lookedUpAgency = MutableStateFlow<Agency?>(null)
+    val lookedUpAgency: StateFlow<Agency?> = _lookedUpAgency.asStateFlow()
+
+    private val _isAgencyBusy = MutableStateFlow(false)
+    val isAgencyBusy: StateFlow<Boolean> = _isAgencyBusy.asStateFlow()
+
+    private val _gatewayConfigStatus = MutableStateFlow<GatewayConfigStatus?>(null)
+    val gatewayConfigStatus: StateFlow<GatewayConfigStatus?> = _gatewayConfigStatus.asStateFlow()
+
+    private val _isGatewayBusy = MutableStateFlow(false)
+    val isGatewayBusy: StateFlow<Boolean> = _isGatewayBusy.asStateFlow()
+
+    private val _activeGatewayOrder = MutableStateFlow<GatewayOrderStatus?>(null)
+    val activeGatewayOrder: StateFlow<GatewayOrderStatus?> = _activeGatewayOrder.asStateFlow()
 
     private val recordedAdImpressionsAtMs = HashMap<String, Long>()
     private var swipesSinceLastAd: Int = 0
@@ -439,6 +469,27 @@ class VyoraAppViewModel(
         .catch { e -> if (e is CancellationException) throw e }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
 
+    val supportFaqs: StateFlow<List<SupportFaqEntry>> =
+        (supportRepo?.observeActiveFaqs() ?: flowOf(SupportLibraryDefaults.items))
+            .catch { e -> if (e is CancellationException) throw e }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), SupportLibraryDefaults.items)
+
+    val adminSupportFaqs: StateFlow<List<SupportFaqEntry>> = _isAdmin
+        .flatMapLatest { admin ->
+            if (admin && supportRepo != null) supportRepo.observeAllFaqsAdmin()
+            else flowOf(emptyList())
+        }
+        .catch { e -> if (e is CancellationException) throw e }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    val adminPrivateWhatsappTarget: StateFlow<String> = _isAdmin
+        .flatMapLatest { admin ->
+            if (admin && supportRepo != null) supportRepo.observePrivateWhatsappTarget()
+            else flowOf("")
+        }
+        .catch { e -> if (e is CancellationException) throw e }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), "")
+
     val activeAds: StateFlow<List<AdCampaign>> = walletAdminRepo.observeActiveAds()
         .catch { e -> if (e is CancellationException) throw e }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
@@ -453,6 +504,67 @@ class VyoraAppViewModel(
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
 
     val storagePools: StateFlow<List<CloudStoragePool>> = walletAdminRepo.observeStoragePools()
+        .catch { e -> if (e is CancellationException) throw e }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    // --- Agencies System Flows ---
+    val myManagedAgencies: StateFlow<List<Agency>> =
+        (agencyRepo?.observeManagedAgencies(currentUserId) ?: flowOf(emptyList()))
+            .catch { e -> if (e is CancellationException) throw e }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    val myAgencyMembership: StateFlow<AgencyMember?> =
+        (agencyRepo?.observeMyAgencyMembership(currentUserId) ?: flowOf(null))
+            .catch { e -> if (e is CancellationException) throw e }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), null)
+
+    val myAgencyJoinRequests: StateFlow<List<AgencyJoinRequest>> =
+        (agencyRepo?.observeMyJoinRequests(currentUserId) ?: flowOf(emptyList()))
+            .catch { e -> if (e is CancellationException) throw e }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    val managedAgencyMembers: StateFlow<List<AgencyMember>> =
+        (agencyRepo?.observeManagedMembers(currentUserId) ?: flowOf(emptyList()))
+            .catch { e -> if (e is CancellationException) throw e }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    val managedAgencyJoinRequests: StateFlow<List<AgencyJoinRequest>> =
+        (agencyRepo?.observeManagedJoinRequests(currentUserId) ?: flowOf(emptyList()))
+            .catch { e -> if (e is CancellationException) throw e }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    val managedAgencyLedger: StateFlow<List<AgencyLedgerEntry>> =
+        (agencyRepo?.observeManagedLedger(currentUserId) ?: flowOf(emptyList()))
+            .catch { e -> if (e is CancellationException) throw e }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    val managedAgencyPayouts: StateFlow<List<AgencyPayoutRequest>> =
+        (agencyRepo?.observeManagedPayouts(currentUserId) ?: flowOf(emptyList()))
+            .catch { e -> if (e is CancellationException) throw e }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    val adminAgencies: StateFlow<List<Agency>> = _isAdmin
+        .flatMapLatest { admin -> if (admin && agencyRepo != null) agencyRepo.observeAllAgenciesAdmin() else flowOf(emptyList()) }
+        .catch { e -> if (e is CancellationException) throw e }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    val adminAgencyMembers: StateFlow<List<AgencyMember>> = _isAdmin
+        .flatMapLatest { admin -> if (admin && agencyRepo != null) agencyRepo.observeAllMembersAdmin() else flowOf(emptyList()) }
+        .catch { e -> if (e is CancellationException) throw e }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    val adminAgencyJoinRequests: StateFlow<List<AgencyJoinRequest>> = _isAdmin
+        .flatMapLatest { admin -> if (admin && agencyRepo != null) agencyRepo.observeAllJoinRequestsAdmin() else flowOf(emptyList()) }
+        .catch { e -> if (e is CancellationException) throw e }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    val adminAgencyLedger: StateFlow<List<AgencyLedgerEntry>> = _isAdmin
+        .flatMapLatest { admin -> if (admin && agencyRepo != null) agencyRepo.observeAllLedgerAdmin() else flowOf(emptyList()) }
+        .catch { e -> if (e is CancellationException) throw e }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    val adminAgencyPayouts: StateFlow<List<AgencyPayoutRequest>> = _isAdmin
+        .flatMapLatest { admin -> if (admin && agencyRepo != null) agencyRepo.observeAllPayoutsAdmin() else flowOf(emptyList()) }
         .catch { e -> if (e is CancellationException) throw e }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
 
@@ -2024,6 +2136,232 @@ class VyoraAppViewModel(
         }
     }
 
+    fun adminSaveGatewayAndPaymentSettings(
+        vodafoneCashNumber: String,
+        instaPayHandle: String,
+        instaPayPaymentLink: String,
+        autoPaymentGatewayUrl: String,
+        paymentGatewayProvider: String,
+        paymentGatewayEnabled: Boolean,
+        paymentGatewayWorkerBaseUrl: String,
+        gatewayMerchantId: String,
+        gatewayPublicKey: String,
+        gatewayCardIntegrationId: String,
+        gatewayWalletIntegrationId: String,
+        gatewaySettlementAccount: String,
+        gatewaySettlementWallet: String
+    ) {
+        val current = adminSettings.value
+        viewModelScope.launch {
+            _isGatewayBusy.value = true
+            try {
+                walletAdminRepo.saveGatewayAndPaymentSettings(
+                    pointValueUsd = current.pointValueUsd,
+                    usdToEgpRate = current.usdToEgpRate,
+                    minWithdrawalUsd = current.minWithdrawalUsd,
+                    hostGiftSharePercent = current.hostGiftSharePercent,
+                    verificationFeePoints = current.verificationFeePoints,
+                    rewardsEnabled = current.rewardsEnabled,
+                    maxVideoDurationSec = current.maxVideoDurationSec,
+                    vodafoneCashNumber = vodafoneCashNumber,
+                    instaPayHandle = instaPayHandle,
+                    instaPayPaymentLink = instaPayPaymentLink,
+                    autoPaymentGatewayUrl = autoPaymentGatewayUrl,
+                    paymentGatewayProvider = paymentGatewayProvider,
+                    paymentGatewayEnabled = paymentGatewayEnabled,
+                    paymentGatewayWorkerBaseUrl = paymentGatewayWorkerBaseUrl,
+                    gatewayMerchantId = gatewayMerchantId,
+                    gatewayPublicKey = gatewayPublicKey,
+                    gatewayCardIntegrationId = gatewayCardIntegrationId,
+                    gatewayWalletIntegrationId = gatewayWalletIntegrationId,
+                    gatewaySettlementAccount = gatewaySettlementAccount,
+                    gatewaySettlementWallet = gatewaySettlementWallet
+                ).onSuccess {
+                    _toastMessage.value = appContext?.getString(R.string.admin_gateway_saved_toast)
+                        ?: "تم حفظ بيانات بوابة الدفع وحسابات التحصيل"
+                }.onFailure { err ->
+                    _toastMessage.value = err.localizedMessage
+                }
+            } finally {
+                _isGatewayBusy.value = false
+            }
+        }
+    }
+
+    fun adminFetchGatewayConfigStatus(customWorkerUrl: String = "") {
+        val repo = paymentGatewayRepo ?: return
+        val workerBase = customWorkerUrl.trim().ifBlank {
+            adminSettings.value.resolvedPaymentWorkerBaseUrl()
+        }
+        if (!workerBase.startsWith("https://")) return
+        viewModelScope.launch {
+            repo.adminGetPaymentConfig(workerBase)
+                .onSuccess { status -> _gatewayConfigStatus.value = status }
+        }
+    }
+
+    fun adminSyncGatewaySecretsAndWebhook(
+        workerBaseUrl: String,
+        provider: String,
+        merchantId: String,
+        publicKey: String,
+        cardIntegrationId: String,
+        walletIntegrationId: String,
+        apiKey: String,
+        secretKey: String,
+        hmacSecret: String,
+        serviceAccountJson: String,
+        onSuccess: () -> Unit = {}
+    ) {
+        val repo = paymentGatewayRepo ?: return
+        val effectiveBase = workerBaseUrl.trim().ifBlank { adminSettings.value.resolvedPaymentWorkerBaseUrl() }
+        if (!effectiveBase.startsWith("https://")) {
+            _toastMessage.value = "أدخل رابط خادم بوابة الدفع والـ Webhook (https://...)"
+            return
+        }
+        viewModelScope.launch {
+            _isGatewayBusy.value = true
+            try {
+                repo.adminSavePaymentConfig(
+                    workerBaseUrl = effectiveBase,
+                    provider = provider,
+                    merchantId = merchantId,
+                    publicKey = publicKey,
+                    cardIntegrationId = cardIntegrationId,
+                    walletIntegrationId = walletIntegrationId,
+                    apiKey = apiKey,
+                    secretKey = secretKey,
+                    hmacSecret = hmacSecret,
+                    serviceAccountJson = serviceAccountJson
+                ).onSuccess { status ->
+                    _gatewayConfigStatus.value = status
+                    val current = adminSettings.value
+                    walletAdminRepo.saveGatewayAndPaymentSettings(
+                        pointValueUsd = current.pointValueUsd,
+                        usdToEgpRate = current.usdToEgpRate,
+                        minWithdrawalUsd = current.minWithdrawalUsd,
+                        hostGiftSharePercent = current.hostGiftSharePercent,
+                        verificationFeePoints = current.verificationFeePoints,
+                        rewardsEnabled = current.rewardsEnabled,
+                        maxVideoDurationSec = current.maxVideoDurationSec,
+                        vodafoneCashNumber = current.vodafoneCashNumber,
+                        instaPayHandle = current.instaPayHandle,
+                        instaPayPaymentLink = current.instaPayPaymentLink,
+                        autoPaymentGatewayUrl = current.autoPaymentGatewayUrl,
+                        paymentGatewayProvider = provider,
+                        paymentGatewayEnabled = current.paymentGatewayEnabled,
+                        paymentGatewayWorkerBaseUrl = effectiveBase,
+                        gatewayMerchantId = merchantId,
+                        gatewayPublicKey = publicKey,
+                        gatewayCardIntegrationId = cardIntegrationId,
+                        gatewayWalletIntegrationId = walletIntegrationId,
+                        gatewaySettlementAccount = current.gatewaySettlementAccount,
+                        gatewaySettlementWallet = current.gatewaySettlementWallet,
+                        gatewaySecretsConfigured = status.readyForAutoWebhooks
+                    )
+                    _toastMessage.value = appContext?.getString(R.string.admin_gateway_secrets_saved_toast)
+                        ?: "تم حفظ مفاتيح البوابة والتحقق التلقائي على الخادم ✓"
+                    onSuccess()
+                }.onFailure { err ->
+                    _toastMessage.value = err.localizedMessage ?: "تعذر حفظ مفاتيح البوابة"
+                }
+            } finally {
+                _isGatewayBusy.value = false
+            }
+        }
+    }
+
+    fun startProgrammaticGatewayTopUp(
+        context: Context,
+        channel: String,
+        amountEgp: Double
+    ) {
+        val repo = paymentGatewayRepo ?: return
+        val settings = adminSettings.value
+        val workerBase = settings.resolvedPaymentWorkerBaseUrl()
+        if (!settings.paymentGatewayEnabled || !workerBase.startsWith("https://")) {
+            _toastMessage.value = "بوابة الدفع الفوري غير مفعّلة بعد من لوحة التحكم"
+            return
+        }
+        val cleanEgp = amountEgp.coerceAtLeast(0.0)
+        if (cleanEgp < 5.0) {
+            _toastMessage.value = "الحد الأدنى للشحن الفوري هو 5 جنيه"
+            return
+        }
+        val amountUsd = settings.usdForEgp(cleanEgp)
+        val pointsRequested = settings.pointsForEgp(cleanEgp)
+        if (pointsRequested <= 0L) {
+            _toastMessage.value = "المبلغ غير كافٍ لإضافة نقاط"
+            return
+        }
+        val username = currentUserProfile.value?.username.orEmpty().ifBlank { "user_${currentUserId.take(6)}" }
+        viewModelScope.launch {
+            _isGatewayBusy.value = true
+            try {
+                repo.createCheckout(
+                    workerBaseUrl = workerBase,
+                    provider = settings.paymentGatewayProvider.ifBlank { "paymob" },
+                    channel = channel,
+                    amountEgp = cleanEgp,
+                    amountUsd = amountUsd,
+                    pointsRequested = pointsRequested,
+                    username = username
+                ).onSuccess { session ->
+                    _activeGatewayOrder.value = GatewayOrderStatus(
+                        orderId = session.orderId,
+                        status = "pending",
+                        webhookVerified = false,
+                        provider = session.provider,
+                        gatewayTransactionId = "",
+                        pointsRequested = pointsRequested
+                    )
+                    EarnLogic.openExternalUrl(context, session.checkoutUrl)
+                }.onFailure { err ->
+                    _toastMessage.value = err.localizedMessage ?: "تعذر بدء جلسة الدفع"
+                }
+            } finally {
+                _isGatewayBusy.value = false
+            }
+        }
+    }
+
+    fun refreshGatewayOrderStatus(orderId: String, silent: Boolean = false) {
+        val repo = paymentGatewayRepo ?: return
+        val cleanOrderId = orderId.trim().ifBlank { _activeGatewayOrder.value?.orderId.orEmpty() }
+        if (cleanOrderId.isBlank()) return
+        val workerBase = adminSettings.value.resolvedPaymentWorkerBaseUrl()
+        if (!workerBase.startsWith("https://")) return
+        viewModelScope.launch {
+            if (!silent) _isGatewayBusy.value = true
+            try {
+                repo.getOrderStatus(workerBase, cleanOrderId)
+                    .onSuccess { status ->
+                        _activeGatewayOrder.value = status
+                        if (status.status == "approved" && status.webhookVerified) {
+                            refreshAccountingSync()
+                            _toastMessage.value = appContext?.getString(R.string.wallet_gateway_verified_toast)
+                                ?: "تم التحقق التلقائي من الدفع عبر Webhook وإضافة الرصيد لمحفظتك ✓"
+                        } else if (!silent && status.status == "pending") {
+                            _toastMessage.value = "بانتظار إخطار التأكيد (Webhook) من بوابة الدفع..."
+                        } else if (!silent && status.status == "rejected") {
+                            _toastMessage.value = "لم تكتمل عملية الدفع أو تم رفضها من البوابة"
+                        }
+                    }
+                    .onFailure { err ->
+                        if (!silent) {
+                            _toastMessage.value = err.localizedMessage ?: "تعذر فحص حالة الطلب"
+                        }
+                    }
+            } finally {
+                if (!silent) _isGatewayBusy.value = false
+            }
+        }
+    }
+
+    fun clearActiveGatewayOrder() {
+        _activeGatewayOrder.value = null
+    }
+
     fun purchaseAccountVerification(
         onInsufficientBalance: (Long) -> Unit = {},
         onSuccess: () -> Unit = {}
@@ -2760,13 +3098,13 @@ class VyoraAppViewModel(
         val repo = supportRepo ?: return
         viewModelScope.launch {
             _supportAiTestState.value = UiState.Loading
-            repo.testAiConnection(sampleQuestion)
+            repo.testLibraryMatch(sampleQuestion)
                 .onSuccess { reply ->
                     _supportAiTestState.value = UiState.Success(reply)
                 }
                 .onFailure { err ->
                     _supportAiTestState.value = UiState.Error(
-                        err.localizedMessage ?: "AI auto-reply test failed."
+                        err.localizedMessage ?: "تعذر اختبار مطابقة مكتبة الردود."
                     )
                 }
         }
@@ -2774,6 +3112,135 @@ class VyoraAppViewModel(
 
     fun clearSupportAiTestState() {
         _supportAiTestState.value = null
+    }
+
+    fun upsertSupportFaq(
+        faqId: String,
+        category: String,
+        questionAr: String,
+        questionEn: String,
+        answerAr: String,
+        answerEn: String,
+        keywordsCsv: String,
+        isActive: Boolean,
+        sortOrder: Long,
+        onDone: () -> Unit = {}
+    ) {
+        val repo = supportRepo ?: return
+        val keywords = keywordsCsv
+            .split(',', '،', '\n')
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+        viewModelScope.launch {
+            _isSupportBusy.value = true
+            try {
+                repo.upsertFaq(
+                    faqId = faqId,
+                    category = category,
+                    questionAr = questionAr,
+                    questionEn = questionEn,
+                    answerAr = answerAr,
+                    answerEn = answerEn,
+                    keywords = keywords,
+                    isActive = isActive,
+                    sortOrder = sortOrder
+                ).onSuccess {
+                    _toastMessage.value = appContext?.getString(R.string.admin_faq_saved_toast)
+                        ?: "تم حفظ السؤال والإجابة في المكتبة ✓"
+                    onDone()
+                }.onFailure { err ->
+                    _toastMessage.value = err.localizedMessage ?: "تعذر حفظ السؤال"
+                }
+            } finally {
+                _isSupportBusy.value = false
+            }
+        }
+    }
+
+    fun deleteSupportFaq(faqId: String) {
+        val repo = supportRepo ?: return
+        viewModelScope.launch {
+            repo.deleteFaq(faqId)
+                .onSuccess {
+                    _toastMessage.value = appContext?.getString(R.string.admin_faq_deleted_toast)
+                        ?: "تم حذف السؤال من المكتبة"
+                }
+                .onFailure { err ->
+                    _toastMessage.value = err.localizedMessage ?: "تعذر حذف السؤال"
+                }
+        }
+    }
+
+    fun seedDefaultSupportFaqs() {
+        val repo = supportRepo ?: return
+        viewModelScope.launch {
+            _isSupportBusy.value = true
+            try {
+                repo.seedDefaultFaqs()
+                    .onSuccess { count ->
+                        _toastMessage.value = appContext?.getString(R.string.admin_faq_seeded_toast, count)
+                            ?: "تمت مزامنة الردود الافتراضية ($count)"
+                    }
+                    .onFailure { err ->
+                        _toastMessage.value = err.localizedMessage ?: "تعذر استعادة الردود الافتراضية"
+                    }
+            } finally {
+                _isSupportBusy.value = false
+            }
+        }
+    }
+
+    fun savePrivateSupportWhatsapp(rawTarget: String, onDone: () -> Unit = {}) {
+        val repo = supportRepo ?: return
+        viewModelScope.launch {
+            _isSupportBusy.value = true
+            try {
+                repo.savePrivateWhatsappConfig(rawTarget)
+                    .onSuccess { (maskedLabel, obfuscatedToken) ->
+                        val workerBase = adminSettings.value.resolvedPaymentWorkerBaseUrl()
+                        var syncedWorker = false
+                        if (workerBase.startsWith("https://") && paymentGatewayRepo != null) {
+                            paymentGatewayRepo.adminSaveSupportWhatsapp(workerBase, rawTarget)
+                                .onSuccess { res -> syncedWorker = res.configured }
+                        }
+                        val current = adminSettings.value
+                        walletAdminRepo.saveSupportSettings(
+                            supportEnabled = current.supportEnabled,
+                            supportAiAutoReplyEnabled = current.supportAiAutoReplyEnabled,
+                            supportWelcomeMessage = current.supportWelcomeMessage,
+                            whatsappHandoffEnabled = current.whatsappHandoffEnabled,
+                            whatsappMaskLabel = maskedLabel,
+                            whatsappProtectedRouteToken = if (syncedWorker) "" else obfuscatedToken,
+                            whatsappWorkerConfigured = syncedWorker
+                        )
+                        _toastMessage.value = appContext?.getString(R.string.admin_whatsapp_saved_toast)
+                            ?: "تم حفظ مسار واتساب المحمي بأمان ✓"
+                        onDone()
+                    }
+                    .onFailure { err ->
+                        _toastMessage.value = err.localizedMessage ?: "تعذر حفظ بيانات واتساب"
+                    }
+            } finally {
+                _isSupportBusy.value = false
+            }
+        }
+    }
+
+    fun openSmartWhatsappSupport(context: Context, ticket: SupportTicket?) {
+        val settings = adminSettings.value
+        val username = currentUserProfile.value?.username.orEmpty().ifBlank { "user_${currentUserId.take(6)}" }
+        val url = WhatsappPrivacyHelper.buildProtectedHandoffUrl(
+            settings = settings,
+            ticketId = ticket?.id.orEmpty(),
+            username = username,
+            topic = ticket?.subject.orEmpty().ifBlank { ticket?.lastMessage.orEmpty() }
+        )
+        if (url.isNullOrBlank()) {
+            _toastMessage.value = appContext?.getString(R.string.support_whatsapp_not_configured)
+                ?: "لم تقم الإدارة بتفعيل مسار واتساب للدعم بعد."
+            return
+        }
+        EarnLogic.openExternalUrl(context, url)
     }
 
     fun moderatorJoinAndReplySupport(ticketId: String, replyText: String) {
@@ -2811,16 +3278,18 @@ class VyoraAppViewModel(
     fun adminSaveSupportSettings(
         supportEnabled: Boolean,
         aiAutoReplyEnabled: Boolean,
-        welcomeMessage: String
+        welcomeMessage: String,
+        whatsappHandoffEnabled: Boolean = adminSettings.value.whatsappHandoffEnabled
     ) {
         viewModelScope.launch {
             walletAdminRepo.saveSupportSettings(
                 supportEnabled = supportEnabled,
                 supportAiAutoReplyEnabled = aiAutoReplyEnabled,
-                supportWelcomeMessage = welcomeMessage
+                supportWelcomeMessage = welcomeMessage,
+                whatsappHandoffEnabled = whatsappHandoffEnabled
             ).onSuccess {
                 _toastMessage.value = appContext?.getString(R.string.support_settings_saved_toast)
-                    ?: "تم حفظ إعدادات الدعم الفني والذكاء الاصطناعي"
+                    ?: "تم حفظ إعدادات الدعم الفني ومكتبة الردود"
             }.onFailure { err ->
                 _toastMessage.value = err.localizedMessage
             }
@@ -3414,6 +3883,274 @@ class VyoraAppViewModel(
 
     fun dismissInterstitialAd() {
         _activeInterstitialAd.value = null
+    }
+
+    // --- Agencies System Actions ---
+
+    fun clearLookedUpAgency() {
+        _lookedUpAgency.value = null
+    }
+
+    fun lookupAgencyByCode(rawCode: String) {
+        val repo = agencyRepo ?: return
+        viewModelScope.launch {
+            _isAgencyBusy.value = true
+            repo.lookupAgencyByCode(rawCode)
+                .onSuccess { agency ->
+                    _lookedUpAgency.value = agency
+                    if (agency == null) {
+                        _toastMessage.value = "لم يتم العثور على وكالة بهذا الكود"
+                    }
+                }
+                .onFailure { err ->
+                    _lookedUpAgency.value = null
+                    _toastMessage.value = if (err.message == "INVALID_CODE") {
+                        "أدخل كود وكالة صحيح (4 أحرف على الأقل)"
+                    } else {
+                        err.localizedMessage ?: "تعذر التحقق من الكود"
+                    }
+                }
+            _isAgencyBusy.value = false
+        }
+    }
+
+    fun submitAgencyJoinRequest(rawCode: String, note: String, onSubmitted: () -> Unit = {}) {
+        val repo = agencyRepo ?: return
+        val profile = currentUserProfile.value ?: run {
+            _toastMessage.value = "جاري تحميل الملف الشخصي..."
+            return
+        }
+        viewModelScope.launch {
+            _isAgencyBusy.value = true
+            repo.submitJoinRequest(profile, rawCode, note)
+                .onSuccess { req ->
+                    _toastMessage.value = "تم إرسال طلب الانضمام إلى ${req.agencyName} وبانتظار موافقة الإدارة"
+                    _lookedUpAgency.value = null
+                    onSubmitted()
+                }
+                .onFailure { err ->
+                    _toastMessage.value = when (err.message) {
+                        "INVALID_CODE" -> "كود الوكالة غير صالح"
+                        "AGENCY_NOT_FOUND" -> "كود الوكالة غير موجود"
+                        "AGENCY_PAUSED" -> "هذه الوكالة موقوفة حالياً"
+                        "ALREADY_IN_AGENCY" -> "حسابك مرتبط بالفعل بوكالة حالية"
+                        "REQUEST_ALREADY_PENDING" -> "لديك طلب قيد المراجعة لهذه الوكالة بالفعل"
+                        "MANAGER_CANNOT_JOIN_AS_HOST" -> "لا يمكن لمدير الوكالة إرسال طلب كمذيع لنفس وكالته"
+                        else -> err.localizedMessage ?: "تعذر إرسال طلب الانضمام"
+                    }
+                }
+            _isAgencyBusy.value = false
+        }
+    }
+
+    fun submitAgencyPayoutRequest(
+        agency: Agency,
+        pointsRequested: Long,
+        method: String,
+        accountDetails: String,
+        onSubmitted: () -> Unit = {}
+    ) {
+        val repo = agencyRepo ?: return
+        val pointValueUsd = adminSettings.value.pointValueUsd
+        viewModelScope.launch {
+            _isAgencyBusy.value = true
+            repo.submitPayoutRequest(
+                agency = agency,
+                pointsRequested = pointsRequested,
+                method = method,
+                accountDetails = accountDetails,
+                pointValueUsd = pointValueUsd
+            ).onSuccess {
+                _toastMessage.value = "تم إرسال طلب صرف $pointsRequested نقطة للمراجعة من الإدارة"
+                onSubmitted()
+            }.onFailure { err ->
+                _toastMessage.value = when (err.message) {
+                    "AGENCY_PAUSED" -> "الوكالة موقوفة حالياً من الإدارة"
+                    "INSUFFICIENT_AGENCY_BALANCE" -> "الرصيد المتاح في الوكالة غير كافٍ"
+                    "INVALID_AMOUNT" -> "أدخل عدد نقاط صحيحاً"
+                    else -> err.localizedMessage ?: "تعذر إرسال طلب الصرف"
+                }
+            }
+            _isAgencyBusy.value = false
+        }
+    }
+
+    fun adminSaveAgencyBonusSettings(
+        bonusEnabled: Boolean,
+        minMonthlyHours: Long,
+        minActiveHosts: Long,
+        minMonthlyGiftPoints: Long,
+        defaultBonusPercent: Long,
+        defaultFlatBonusPoints: Long
+    ) {
+        viewModelScope.launch {
+            _isAgencyBusy.value = true
+            walletAdminRepo.saveAgencyBonusSettings(
+                bonusEnabled = bonusEnabled,
+                minMonthlyHours = minMonthlyHours,
+                minActiveHosts = minActiveHosts,
+                minMonthlyGiftPoints = minMonthlyGiftPoints,
+                defaultBonusPercent = defaultBonusPercent,
+                defaultFlatBonusPoints = defaultFlatBonusPoints
+            ).onSuccess {
+                _toastMessage.value = "تم حفظ إعدادات المكافآت والأهداف الشهرية للوكالات ✓"
+            }.onFailure {
+                _toastMessage.value = it.localizedMessage ?: "تعذر حفظ إعدادات المكافآت"
+            }
+            _isAgencyBusy.value = false
+        }
+    }
+
+    fun adminCreateOrUpdateAgency(
+        existingAgencyId: String?,
+        name: String,
+        description: String,
+        manager: UserProfile,
+        commissionPercent: Long,
+        useCustomBonusRules: Boolean,
+        bonusPercent: Long,
+        flatBonusPoints: Long,
+        minMonthlyHours: Long,
+        minActiveHosts: Long,
+        minMonthlyGiftPoints: Long,
+        customInviteCode: String? = null,
+        onSaved: (Agency) -> Unit = {}
+    ) {
+        val repo = agencyRepo ?: return
+        viewModelScope.launch {
+            _isAgencyBusy.value = true
+            repo.createOrUpdateAgency(
+                existingAgencyId = existingAgencyId,
+                name = name,
+                description = description,
+                manager = manager,
+                commissionPercent = commissionPercent,
+                useCustomBonusRules = useCustomBonusRules,
+                bonusPercent = bonusPercent,
+                flatBonusPoints = flatBonusPoints,
+                minMonthlyHours = minMonthlyHours,
+                minActiveHosts = minActiveHosts,
+                minMonthlyGiftPoints = minMonthlyGiftPoints,
+                customInviteCode = customInviteCode
+            ).onSuccess { saved ->
+                _toastMessage.value = if (existingAgencyId.isNullOrBlank()) {
+                    "تم إنشاء وكالة ${saved.name} بكود دعوة: ${saved.inviteCode}"
+                } else {
+                    "تم تحديث بيانات وكالة ${saved.name} ✓"
+                }
+                onSaved(saved)
+            }.onFailure { err ->
+                _toastMessage.value = if (err.message == "INVITE_CODE_TAKEN") {
+                    "كود الدعوة مستخدم لوكالة أخرى — اختر كوداً مختلفاً"
+                } else {
+                    err.localizedMessage ?: "تعذر حفظ الوكالة"
+                }
+            }
+            _isAgencyBusy.value = false
+        }
+    }
+
+    fun adminToggleAgencyStatus(agency: Agency) {
+        val repo = agencyRepo ?: return
+        viewModelScope.launch {
+            repo.toggleAgencyStatus(agency)
+                .onSuccess { next ->
+                    _toastMessage.value = if (next == Agency.STATUS_ACTIVE) {
+                        "تم تفعيل وكالة ${agency.name}"
+                    } else {
+                        "تم إيقاف وكالة ${agency.name}"
+                    }
+                }
+                .onFailure { _toastMessage.value = it.localizedMessage }
+        }
+    }
+
+    fun adminRegenerateAgencyCode(agency: Agency) {
+        val repo = agencyRepo ?: return
+        viewModelScope.launch {
+            repo.regenerateInviteCode(agency)
+                .onSuccess { newCode ->
+                    _toastMessage.value = "تم تحديث كود دعوة الوكالة إلى: $newCode"
+                }
+                .onFailure { _toastMessage.value = it.localizedMessage }
+        }
+    }
+
+    fun adminReviewAgencyJoinRequest(request: AgencyJoinRequest, approve: Boolean, reviewNote: String = "") {
+        val repo = agencyRepo ?: return
+        viewModelScope.launch {
+            _isAgencyBusy.value = true
+            repo.reviewJoinRequest(request, approve, reviewNote)
+                .onSuccess {
+                    _toastMessage.value = if (approve) {
+                        "تمت الموافقة على انضمام @${request.hostUsername} إلى ${request.agencyName} ✓"
+                    } else {
+                        "تم رفض طلب انضمام @${request.hostUsername}"
+                    }
+                }
+                .onFailure { err ->
+                    _toastMessage.value = if (err.message == "HOST_ALREADY_IN_OTHER_AGENCY") {
+                        "المذيع مرتبط بالفعل بوكالة أخرى"
+                    } else {
+                        err.localizedMessage ?: "تعذر معالجة الطلب"
+                    }
+                }
+            _isAgencyBusy.value = false
+        }
+    }
+
+    fun adminRemoveAgencyMember(member: AgencyMember) {
+        val repo = agencyRepo ?: return
+        viewModelScope.launch {
+            repo.removeMemberFromAgency(member)
+                .onSuccess {
+                    _toastMessage.value = "تم فك ارتباط @${member.hostUsername} من الوكالة"
+                }
+                .onFailure { _toastMessage.value = it.localizedMessage }
+        }
+    }
+
+    fun adminAwardAgencyMonthlyBonus(
+        agency: Agency,
+        monthKey: String = AgencyCalculator.currentMonthKey()
+    ) {
+        val repo = agencyRepo ?: return
+        val members = adminAgencyMembers.value.filter { it.agencyId == agency.id }
+        val settings = adminSettings.value
+        viewModelScope.launch {
+            _isAgencyBusy.value = true
+            repo.awardMonthlyBonus(agency, members, settings, monthKey)
+                .onSuccess { claim ->
+                    _toastMessage.value = "تم صرف مكافأة الشهر (${claim.bonusPoints} نقطة) لوكالة ${agency.name} ✓"
+                }
+                .onFailure { err ->
+                    _toastMessage.value = when (err.message) {
+                        "BONUS_ALREADY_AWARDED" -> "تم صرف مكافأة هذا الشهر لهذه الوكالة بالفعل"
+                        "BONUS_TARGET_NOT_MET" -> "لم تكتمل شروط المكافأة الشهرية بعد"
+                        "AGENCY_NOT_ACTIVE" -> "الوكالة غير مفعّلة"
+                        else -> err.localizedMessage ?: "تعذر صرف المكافأة"
+                    }
+                }
+            _isAgencyBusy.value = false
+        }
+    }
+
+    fun adminReviewAgencyPayout(payout: AgencyPayoutRequest, approve: Boolean, reviewNote: String = "") {
+        val repo = agencyRepo ?: return
+        viewModelScope.launch {
+            _isAgencyBusy.value = true
+            repo.reviewPayoutRequest(payout, approve, reviewNote)
+                .onSuccess {
+                    _toastMessage.value = if (approve) {
+                        "تم اعتماد وصرف ${payout.pointsRequested} نقطة لوكالة ${payout.agencyName} ✓"
+                    } else {
+                        "تم رفض طلب الصرف وإعادة ${payout.pointsRequested} نقطة لرصيد الوكالة"
+                    }
+                    refreshAccountingSync()
+                }
+                .onFailure { _toastMessage.value = it.localizedMessage ?: "تعذر مراجعة طلب الصرف" }
+            _isAgencyBusy.value = false
+        }
     }
 
     private companion object {
