@@ -419,7 +419,9 @@ service cloud.firestore {
              data.get('agencyMinActiveHosts', 2) is int &&
              data.get('agencyMinMonthlyGiftPoints', 2000) is int &&
              data.get('agencyDefaultBonusPercent', 5) is int &&
-             data.get('agencyDefaultFlatBonusPoints', 500) is int;
+             data.get('agencyDefaultFlatBonusPoints', 500) is int &&
+             data.get('activeThemeId', 'vyora_default') is string &&
+             data.get('activeThemeId', 'vyora_default').matches('^[a-z0-9_]{1,40}$');
     }
 
     function isValidStoragePool(data) {
@@ -620,6 +622,20 @@ service cloud.firestore {
              isValidTimestamp(data.createdAt);
     }
 
+    function isValidUserStory(data) {
+      return data.userId is string && isValidId(data.userId) &&
+             data.username is string && data.username.size() >= 1 && data.username.size() <= 50 &&
+             (!('avatarUrl' in data) || data.avatarUrl == null || (data.avatarUrl is string && data.avatarUrl.size() <= 2000)) &&
+             data.mediaUrl is string && data.mediaUrl.size() >= 1 && data.mediaUrl.size() <= 4000 &&
+             (!('thumbnailUrl' in data) || data.thumbnailUrl == null || (data.thumbnailUrl is string && data.thumbnailUrl.size() <= 4000)) &&
+             data.mediaType is string && data.mediaType in ['video', 'image'] &&
+             (!('caption' in data) || data.caption == null || (data.caption is string && data.caption.size() <= 500)) &&
+             (!('sourceVideoId' in data) || data.sourceVideoId == null || (data.sourceVideoId is string && data.sourceVideoId.size() <= 128)) &&
+             (!('durationSec' in data) || (data.durationSec is int && data.durationSec >= 1 && data.durationSec <= 60)) &&
+             data.expiresAtMs is int && data.expiresAtMs > 0 &&
+             (!('viewerIds' in data) || (data.viewerIds is list && data.viewerIds.size() <= 500));
+    }
+
     function isValidAdCampaign(data) {
       return data.userId is string && isValidId(data.userId) &&
              data.username is string && data.username.size() >= 1 && data.username.size() <= 50 &&
@@ -629,7 +645,7 @@ service cloud.firestore {
              (!('mediaUrl' in data) || data.mediaUrl == null || (data.mediaUrl is string && data.mediaUrl.size() <= 2000)) &&
              (!('templateId' in data) || data.templateId == null || (data.templateId is string && data.templateId.size() <= 80)) &&
              data.adType is string && data.adType in ['interstitial', 'banner'] &&
-             (!('ctaUrl' in data) || data.ctaUrl == null || (data.ctaUrl is string && data.ctaUrl.size() <= 500 && (data.ctaUrl == '' || data.ctaUrl.matches('^https://.*')))) &&
+             (!('ctaUrl' in data) || data.ctaUrl == null || (data.ctaUrl is string && data.ctaUrl.size() <= 500 && (data.ctaUrl == '' || data.ctaUrl.matches('^https?://.*')))) &&
              (!('budgetMode' in data) || (data.budgetMode is string && data.budgetMode in ['fixed_duration', 'until_balance_depleted'])) &&
              (!('durationDays' in data) || (data.durationDays is int && data.durationDays >= 0 && data.durationDays <= 365)) &&
              (!('expiresAtMs' in data) || (data.expiresAtMs is int && data.expiresAtMs >= 0)) &&
@@ -1893,6 +1909,29 @@ service cloud.firestore {
                        isValidAgencyBonusClaim(incoming()) &&
                        claimId == incoming().agencyId + '_' + incoming().monthKey;
       allow update, delete: if false;
+    }
+
+    match /stories/{storyId} {
+      allow get, list: if isSignedIn();
+      allow create: if isOwner(incoming().userId) && isValidId(storyId) &&
+                       isValidUserStory(incoming()) &&
+                       isValidTimestamp(incoming().createdAt);
+      allow update: if isSignedIn() && isValidId(storyId) && (
+        (
+          existing().userId == request.auth.uid &&
+          isValidUserStory(incoming()) &&
+          incoming().userId == existing().userId &&
+          incoming().createdAt == existing().createdAt
+        ) || (
+          incoming().diff(existing()).affectedKeys().hasOnly(['viewerIds']) &&
+          incoming().viewerIds is list &&
+          incoming().viewerIds.size() <= 500 &&
+          incoming().viewerIds.hasAll(existing().get('viewerIds', [])) &&
+          incoming().viewerIds.size() <= existing().get('viewerIds', []).size() + 1 &&
+          request.auth.uid in incoming().viewerIds
+        )
+      );
+      allow delete: if isValidId(storyId) && (existing().userId == request.auth.uid || isAdmin());
     }
   }
 }

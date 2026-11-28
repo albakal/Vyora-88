@@ -67,9 +67,7 @@ import com.example.media.FaceFilterPreset
 import com.example.media.FaceFilterProcessor
 import com.example.media.NormalizedFaceLandmarks
 import com.example.media.ViewportScaleMode
-import com.example.ui.theme.ElectricViolet
-import com.example.ui.theme.NeonCyan
-import com.example.ui.theme.PulseMagenta
+import com.example.ui.theme.VyoraTheme
 import com.example.ui.theme.vString
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filter
@@ -217,8 +215,8 @@ fun FaceFilterBar(
                         onValueChange = { onBeautyIntensityChange?.invoke(it.coerceIn(0.1f, 1f)) },
                         valueRange = 0.1f..1f,
                         colors = SliderDefaults.colors(
-                            thumbColor = NeonCyan,
-                            activeTrackColor = NeonCyan,
+                            thumbColor = VyoraTheme.tokens.secondary,
+                            activeTrackColor = VyoraTheme.tokens.secondary,
                             inactiveTrackColor = Color.White.copy(alpha = 0.25f)
                         ),
                         modifier = Modifier
@@ -288,9 +286,10 @@ fun FaceFilterBar(
                         ),
                         label = "lensScale"
                     )
+                    val tokens = VyoraTheme.tokens
                     val ringBrush = when (preset.category) {
-                        FaceFilterCategory.BEAUTY -> Brush.linearGradient(listOf(NeonCyan, ElectricViolet))
-                        FaceFilterCategory.FUNNY -> Brush.linearGradient(listOf(PulseMagenta, Color(0xFFF59E0B)))
+                        FaceFilterCategory.BEAUTY -> Brush.linearGradient(listOf(tokens.secondary, tokens.primary))
+                        FaceFilterCategory.FUNNY -> Brush.linearGradient(listOf(tokens.tertiary, Color(0xFFF59E0B)))
                         FaceFilterCategory.NONE -> Brush.linearGradient(
                             listOf(Color.White.copy(alpha = 0.65f), Color.White.copy(alpha = 0.28f))
                         )
@@ -320,7 +319,7 @@ fun FaceFilterBar(
                                 .size(56.dp)
                                 .clip(CircleShape)
                                 .background(
-                                    if (isSelected) ElectricViolet.copy(alpha = 0.42f)
+                                    if (isSelected) tokens.primary.copy(alpha = 0.42f)
                                     else Color.Black.copy(alpha = 0.56f)
                                 )
                                 .border(
@@ -336,7 +335,7 @@ fun FaceFilterBar(
                         Text(
                             text = preset.localizedLabel(isArabic),
                             style = MaterialTheme.typography.labelSmall,
-                            color = if (isSelected) NeonCyan else Color.White,
+                            color = if (isSelected) tokens.secondary else Color.White,
                             fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
@@ -356,7 +355,7 @@ private fun FilterCategoryPill(
 ) {
     Surface(
         shape = RoundedCornerShape(16.dp),
-        color = if (selected) ElectricViolet else Color.Black.copy(alpha = 0.52f),
+        color = if (selected) VyoraTheme.tokens.primary else Color.Black.copy(alpha = 0.52f),
         modifier = Modifier
             .clip(RoundedCornerShape(16.dp))
             .clickable { onClick() }

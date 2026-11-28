@@ -570,6 +570,7 @@ data class AdminSettings(
     val agencyMinMonthlyGiftPoints: Long = 2000L,
     val agencyDefaultBonusPercent: Long = 5L,
     val agencyDefaultFlatBonusPoints: Long = 500L,
+    val activeThemeId: String = DEFAULT_THEME_ID,
     val updatedBy: String = "",
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
@@ -603,6 +604,7 @@ data class AdminSettings(
     }
 
     companion object {
+        const val DEFAULT_THEME_ID = "vyora_default"
         const val DEFAULT_APK_DOWNLOAD_URL =
             "https://github.com/albakal/Vyora-88/releases/download/Vyora_APK/VYORA.apk"
     }
@@ -759,6 +761,32 @@ data class AdCampaign(
             ?: if (mediaUrl.startsWith("template://")) {
                 AdTemplateCatalog.findById(mediaUrl.removePrefix("template://"))
             } else null
+
+    fun resolvedCtaUrl(): String = normalizeCtaUrl(ctaUrl)
+
+    companion object {
+        fun normalizeCtaUrl(raw: String): String {
+            val trimmed = raw.trim().take(500)
+            if (trimmed.isEmpty()) return ""
+            val lower = trimmed.lowercase()
+            if (lower.startsWith("https://") || lower.startsWith("http://")) {
+                return trimmed
+            }
+            if (trimmed.contains("://") ||
+                lower.startsWith("javascript:") ||
+                lower.startsWith("data:") ||
+                lower.startsWith("file:") ||
+                lower.startsWith("content:") ||
+                lower.startsWith("intent:")
+            ) {
+                return ""
+            }
+            if (trimmed.contains('.') && !trimmed.any { it.isWhitespace() }) {
+                return "https://$trimmed".take(500)
+            }
+            return ""
+        }
+    }
 }
 
 data class AdTemplateItem(
@@ -890,4 +918,29 @@ object AdFrequencyScheduler {
         return picked to nextShown
     }
 }
+
+@IgnoreExtraProperties
+data class UserStory(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val username: String = "",
+    val avatarUrl: String = "",
+    val mediaUrl: String = "",
+    val thumbnailUrl: String = "",
+    val mediaType: String = "video",
+    val caption: String = "",
+    val sourceVideoId: String = "",
+    val durationSec: Long = 15L,
+    val expiresAtMs: Long = 0L,
+    val viewerIds: List<String> = emptyList(),
+    @ServerTimestamp val createdAt: Timestamp? = null
+) {
+    fun isExpired(nowMs: Long = System.currentTimeMillis()): Boolean =
+        expiresAtMs > 0L && nowMs > expiresAtMs
+
+    companion object {
+        const val STORY_TTL_MS: Long = 24L * 60L * 60L * 1000L
+    }
+}
+
 

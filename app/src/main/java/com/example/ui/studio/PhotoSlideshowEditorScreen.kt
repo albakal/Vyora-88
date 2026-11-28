@@ -81,9 +81,7 @@ import com.example.R
 import com.example.data.model.SoundTrack
 import com.example.media.PhotoSlideshowMaker
 import com.example.media.SlideshowTransition
-import com.example.ui.theme.ElectricViolet
-import com.example.ui.theme.NeonCyan
-import com.example.ui.theme.PulseMagenta
+import com.example.ui.theme.VyoraTheme
 import com.example.ui.theme.vString
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -95,23 +93,24 @@ import kotlin.math.roundToInt
 fun PhotoSlideshowEditorScreen(
     photos: List<Uri>,
     selectedSound: SoundTrack?,
+    selectedTransition: SlideshowTransition,
+    secondsPerPhoto: Float,
+    musicVolume: Float,
+    isRendering: Boolean,
+    renderProgress: Int,
+    renderError: String?,
+    onSelectTransition: (SlideshowTransition) -> Unit,
+    onSelectSecondsPerPhoto: (Float) -> Unit,
+    onMusicVolumeChange: (Float) -> Unit,
     onUpdatePhotos: (List<Uri>) -> Unit,
     onAddMorePhotos: () -> Unit,
     onOpenSounds: () -> Unit,
-    onShowMessage: (String) -> Unit,
-    onVideoCreated: (Uri, Long) -> Unit,
+    onGenerateVideo: () -> Unit,
     onCancel: () -> Unit
 ) {
     val context = LocalContext.current
     val isArabic = LocalLayoutDirection.current == LayoutDirection.Rtl
-    val scope = rememberCoroutineScope()
-
-    var selectedTransition by remember { mutableStateOf(SlideshowTransition.CROSSFADE) }
-    var secondsPerPhoto by remember { mutableFloatStateOf(2.5f) }
-    var musicVolume by remember { mutableFloatStateOf(0.90f) }
-    var isRendering by remember { mutableStateOf(false) }
-    var renderProgress by remember { mutableIntStateOf(0) }
-    var renderError by remember { mutableStateOf<String?>(null) }
+    val tokens = VyoraTheme.tokens
 
     BackHandler(enabled = !isRendering) { onCancel() }
 
@@ -203,8 +202,8 @@ fun PhotoSlideshowEditorScreen(
                     .fillMaxWidth()
                     .height(290.dp)
                     .clip(RoundedCornerShape(20.dp))
-                    .background(Color(0xFF0C0C14))
-                    .border(1.dp, ElectricViolet.copy(alpha = 0.5f), RoundedCornerShape(20.dp))
+                    .background(tokens.background)
+                    .border(1.dp, tokens.primary.copy(alpha = 0.5f), RoundedCornerShape(20.dp))
                     .testTag("slideshow_live_preview_box")
             ) {
                 val widthPx = constraints.maxWidth.toFloat().coerceAtLeast(1f)
@@ -293,7 +292,7 @@ fun PhotoSlideshowEditorScreen(
                             (totalDurationMs / 1000L).toInt()
                         ),
                         style = MaterialTheme.typography.labelMedium,
-                        color = NeonCyan,
+                        color = tokens.secondary,
                         fontWeight = FontWeight.SemiBold,
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
                     )
@@ -301,7 +300,7 @@ fun PhotoSlideshowEditorScreen(
 
                 Surface(
                     shape = RoundedCornerShape(12.dp),
-                    color = ElectricViolet.copy(alpha = 0.85f),
+                    color = tokens.primary.copy(alpha = 0.85f),
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
                         .padding(10.dp)
@@ -309,7 +308,7 @@ fun PhotoSlideshowEditorScreen(
                     Text(
                         text = "${selectedTransition.emoji} ${selectedTransition.localizedLabel(isArabic)}",
                         style = MaterialTheme.typography.labelMedium,
-                        color = Color.White,
+                        color = tokens.onPrimary,
                         fontWeight = FontWeight.Bold,
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
                     )
@@ -358,7 +357,7 @@ fun PhotoSlideshowEditorScreen(
                                 .clip(RoundedCornerShape(12.dp))
                                 .border(
                                     width = if (slideState.currentIndex == idx) 2.dp else 1.dp,
-                                    color = if (slideState.currentIndex == idx) NeonCyan else Color.White.copy(alpha = 0.25f),
+                                    color = if (slideState.currentIndex == idx) tokens.secondary else Color.White.copy(alpha = 0.25f),
                                     shape = RoundedCornerShape(12.dp)
                                 )
                         ) {
@@ -427,7 +426,7 @@ fun PhotoSlideshowEditorScreen(
                     FilterChip(
                         selected = selectedTransition == transition,
                         enabled = !isRendering,
-                        onClick = { selectedTransition = transition },
+                        onClick = { onSelectTransition(transition) },
                         leadingIcon = { Text(transition.emoji) },
                         label = { Text(transition.localizedLabel(isArabic)) },
                         modifier = Modifier.testTag("slideshow_transition_${transition.id}")
@@ -446,7 +445,7 @@ fun PhotoSlideshowEditorScreen(
                     FilterChip(
                         selected = secondsPerPhoto == sec,
                         enabled = !isRendering,
-                        onClick = { secondsPerPhoto = sec },
+                        onClick = { onSelectSecondsPerPhoto(sec) },
                         label = { Text(label) },
                         modifier = Modifier.testTag("slideshow_sec_${sec}")
                     )
@@ -466,7 +465,7 @@ fun PhotoSlideshowEditorScreen(
                     .fillMaxWidth()
                     .testTag("slideshow_pick_music_btn")
             ) {
-                Icon(Icons.Filled.MusicNote, contentDescription = null, tint = NeonCyan)
+                Icon(Icons.Filled.MusicNote, contentDescription = null, tint = tokens.secondary)
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(
                     text = selectedSound?.title ?: vString(R.string.studio_select_sound),
@@ -480,12 +479,12 @@ fun PhotoSlideshowEditorScreen(
                     Text(
                         text = vString(R.string.slideshow_music_volume, (musicVolume * 100f).roundToInt()),
                         style = MaterialTheme.typography.bodyMedium,
-                        color = NeonCyan
+                        color = tokens.secondary
                     )
                     Slider(
                         value = musicVolume,
                         enabled = !isRendering,
-                        onValueChange = { musicVolume = it },
+                        onValueChange = onMusicVolumeChange,
                         valueRange = 0.05f..1f
                     )
                 }
@@ -494,7 +493,7 @@ fun PhotoSlideshowEditorScreen(
             if (isRendering) {
                 LinearProgressIndicator(
                     progress = { (renderProgress / 100f).coerceIn(0f, 1f) },
-                    color = NeonCyan,
+                    color = tokens.secondary,
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(8.dp)
@@ -503,7 +502,7 @@ fun PhotoSlideshowEditorScreen(
                 Text(
                     text = vString(R.string.slideshow_rendering_progress, renderProgress),
                     style = MaterialTheme.typography.labelLarge,
-                    color = NeonCyan
+                    color = tokens.secondary
                 )
             }
 
@@ -518,48 +517,23 @@ fun PhotoSlideshowEditorScreen(
             Button(
                 enabled = !isRendering && photos.size >= 2,
                 onClick = {
-                    if (photos.size < 2) {
-                        onShowMessage(context.getString(R.string.slideshow_pick_min_error))
-                        return@Button
-                    }
-                    isRendering = true
-                    renderProgress = 2
-                    renderError = null
                     audioPreviewPlayer.pause()
-                    scope.launch {
-                        val result = PhotoSlideshowMaker.generateSlideshowVideo(
-                            context = context,
-                            photoUris = photos,
-                            secondsPerPhoto = secondsPerPhoto,
-                            transition = selectedTransition,
-                            audioUrl = selectedSound?.audioUrl.orEmpty(),
-                            musicVolume = musicVolume,
-                            onProgress = { pct -> renderProgress = pct }
-                        )
-                        isRendering = false
-                        result.onSuccess { outputUri ->
-                            onShowMessage(context.getString(R.string.slideshow_render_success))
-                            val durSec = (totalDurationMs / 1000L).coerceIn(1L, 300L)
-                            onVideoCreated(outputUri, durSec)
-                        }.onFailure { err ->
-                            renderError = context.getString(
-                                R.string.slideshow_render_failed,
-                                err.localizedMessage ?: "error"
-                            )
-                        }
-                    }
+                    onGenerateVideo()
                 },
-                colors = ButtonDefaults.buttonColors(containerColor = PulseMagenta),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = tokens.tertiary,
+                    contentColor = tokens.onTertiary
+                ),
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(54.dp)
                     .testTag("slideshow_generate_video_btn")
             ) {
-                Icon(Icons.Filled.MovieCreation, contentDescription = null, tint = Color.White)
+                Icon(Icons.Filled.MovieCreation, contentDescription = null, tint = tokens.onTertiary)
                 Spacer(modifier = Modifier.width(8.dp))
-                Icon(Icons.Filled.AutoAwesome, contentDescription = null, tint = NeonCyan, modifier = Modifier.size(18.dp))
+                Icon(Icons.Filled.AutoAwesome, contentDescription = null, tint = tokens.secondary, modifier = Modifier.size(18.dp))
                 Spacer(modifier = Modifier.width(6.dp))
-                Text(vString(R.string.slideshow_create_video_btn), color = Color.White, style = MaterialTheme.typography.titleMedium)
+                Text(vString(R.string.slideshow_create_video_btn), color = tokens.onTertiary, style = MaterialTheme.typography.titleMedium)
             }
         }
     }

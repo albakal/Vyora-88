@@ -73,8 +73,7 @@ import com.example.data.remote.UploadStatus
 import com.example.ui.theme.AmberGold
 import com.example.ui.theme.CrimsonError
 import com.example.ui.theme.EmeraldLive
-import com.example.ui.theme.NeonCyan
-import com.example.ui.theme.PulseMagenta
+import com.example.ui.theme.VyoraTheme
 import com.example.ui.theme.vString
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -86,6 +85,7 @@ fun MyAdCampaignCard(
     onTopUpBudget: () -> Unit,
     onDelete: () -> Unit
 ) {
+    val tokens = VyoraTheme.tokens
     val nowMs = System.currentTimeMillis()
     val statusText = when {
         ad.status == "rejected" -> "REJECTED"
@@ -179,8 +179,19 @@ fun MyAdCampaignCard(
             Text(
                 text = vString(R.string.ad_stats_line, ad.impressionsCount.toInt(), ad.clicksCount.toInt()),
                 style = MaterialTheme.typography.labelMedium,
-                color = NeonCyan
+                color = tokens.secondary
             )
+
+            val resolvedCta = ad.resolvedCtaUrl()
+            if (resolvedCta.isNotBlank()) {
+                Text(
+                    text = vString(R.string.ad_cta_preview_label, resolvedCta),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = tokens.primary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
 
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -265,6 +276,7 @@ fun UserEditAdDialog(
     ) -> Unit
 ) {
     val isArabic = LocalLayoutDirection.current == LayoutDirection.Rtl
+    val tokens = VyoraTheme.tokens
     var title by remember(ad.id) { mutableStateOf(ad.title) }
     var details by remember(ad.id) { mutableStateOf(ad.details) }
     var ctaUrl by remember(ad.id) { mutableStateOf(ad.ctaUrl) }
@@ -330,6 +342,7 @@ fun UserEditAdDialog(
                     value = ctaUrl,
                     onValueChange = { ctaUrl = it },
                     label = { Text(vString(R.string.ad_cta_url_label)) },
+                    supportingText = { Text(vString(R.string.ad_cta_url_helper)) },
                     singleLine = true,
                     modifier = Modifier
                         .fillMaxWidth()
@@ -370,7 +383,7 @@ fun UserEditAdDialog(
                                         .clip(RoundedCornerShape(10.dp))
                                         .border(
                                             width = if (picked) 2.dp else 1.dp,
-                                            color = if (picked) NeonCyan else MaterialTheme.colorScheme.outline.copy(alpha = 0.4f),
+                                            color = if (picked) tokens.secondary else MaterialTheme.colorScheme.outline.copy(alpha = 0.4f),
                                             shape = RoundedCornerShape(10.dp)
                                         )
                                         .clickable { selectedTemplateId = tpl.id }
@@ -385,7 +398,7 @@ fun UserEditAdDialog(
                                         Icon(
                                             Icons.Filled.CheckCircle,
                                             contentDescription = null,
-                                            tint = NeonCyan,
+                                            tint = tokens.secondary,
                                             modifier = Modifier
                                                 .align(Alignment.TopEnd)
                                                 .padding(4.dp)
@@ -545,6 +558,7 @@ fun UserTopUpAdBudgetDialog(
     onConfirm: (Long) -> Unit,
     onGoChargeWallet: () -> Unit
 ) {
+    val tokens = VyoraTheme.tokens
     val defaultAmount = minOf(maxOf(walletPoints, 50L), 100L)
     var amountText by remember(ad.id) { mutableStateOf(defaultAmount.toString()) }
     val requested = (amountText.toLongOrNull() ?: 0L).coerceAtLeast(0L)
@@ -563,7 +577,7 @@ fun UserTopUpAdBudgetDialog(
                 Text(
                     text = vString(R.string.live_gift_balance, walletPoints.toInt()),
                     style = MaterialTheme.typography.bodySmall,
-                    color = NeonCyan
+                    color = tokens.secondary
                 )
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     listOf(50L, 100L, 250L).forEach { preset ->
@@ -601,8 +615,8 @@ fun UserTopUpAdBudgetDialog(
                     }
                 },
                 colors = ButtonDefaults.buttonColors(
-                    containerColor = if (hasEnough) PulseMagenta else AmberGold,
-                    contentColor = if (hasEnough) Color.White else Color.Black
+                    containerColor = if (hasEnough) tokens.tertiary else AmberGold,
+                    contentColor = if (hasEnough) tokens.onTertiary else Color.Black
                 ),
                 modifier = Modifier
                     .heightIn(min = 48.dp)

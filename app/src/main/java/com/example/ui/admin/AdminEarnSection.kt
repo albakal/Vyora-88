@@ -63,9 +63,8 @@ import com.example.ui.components.VyoraAvatar
 import com.example.ui.earn.EarnFriendProgressCard
 import com.example.ui.theme.AmberGold
 import com.example.ui.theme.CrimsonError
-import com.example.ui.theme.ElectricViolet
 import com.example.ui.theme.EmeraldLive
-import com.example.ui.theme.NeonCyan
+import com.example.ui.theme.VyoraTheme
 import com.example.ui.theme.vString
 
 @Composable
@@ -356,7 +355,7 @@ fun AdminEarnSection(
                             Text(
                                 text = "Videos: ${p.personalVideosCount}/${cfg.inviterVideosRequired} • Invited: ${p.invitedFriendsCount}/${cfg.requiredFriends} • Completed: ${p.completedFriendsCount}/${cfg.requiredFriends}",
                                 style = MaterialTheme.typography.bodySmall,
-                                color = NeonCyan
+                                color = VyoraTheme.tokens.secondary
                             )
                             Text(
                                 text = "Status: ${p.status.uppercase()} • Integrity: ${p.playIntegrityStatus}",

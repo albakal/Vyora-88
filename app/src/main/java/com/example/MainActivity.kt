@@ -113,6 +113,11 @@ import com.example.ui.discover.DiscoverSearchScreen
 import com.example.ui.discover.SoundDetailScreen
 import com.example.ui.earn.EarnWithUsScreen
 import com.example.ui.feed.HomeFeedScreen
+import com.example.ui.feed.PostDownloadShareSheet
+import com.example.ui.feed.openSavedVideoInGallery
+import com.example.ui.feed.shareMp4ToFacebookStory
+import com.example.ui.feed.shareMp4ViaSystemChooser
+import com.example.ui.feed.shareMp4ViaWhatsApp
 import com.example.ui.friends.FriendsScreen
 import com.example.ui.live.LiveLobbyScreen
 import com.example.ui.live.LiveRoomScreen
@@ -253,7 +258,11 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            VyoraTheme(themeMode = prefs.themeMode, language = prefs.language) {
+            VyoraTheme(
+                themeId = prefs.activeThemeId,
+                themeMode = prefs.themeMode,
+                language = prefs.language
+            ) {
                 val user = currentUser
                 LaunchedEffect(user?.uid) {
                     if (user == null && prefs.pendingAccountSignOutUid.isNotEmpty()) {
@@ -315,6 +324,9 @@ class MainActivity : ComponentActivity() {
                         VyoraAuthenticatedApp(
                             viewModel = vm,
                             prefs = prefs,
+                            onSyncGlobalThemeId = { globalThemeId ->
+                                scope.launch { prefsRepo.setActiveThemeId(globalThemeId) }
+                            },
                             onMarkNotificationPrompted = {
                                 scope.launch { prefsRepo.setNotificationPermissionPrompted() }
                             },
@@ -381,6 +393,7 @@ class MainActivity : ComponentActivity() {
 private fun VyoraAuthenticatedApp(
     viewModel: VyoraAppViewModel,
     prefs: AppPreferences,
+    onSyncGlobalThemeId: (String) -> Unit,
     onMarkNotificationPrompted: () -> Unit,
     pendingNotificationNav: PendingNotificationNav?,
     onConsumeNotificationNav: () -> Unit,
@@ -398,10 +411,20 @@ private fun VyoraAuthenticatedApp(
     val snackbarHostState = remember { SnackbarHostState() }
     val toastMessage by viewModel.toastMessage.collectAsStateWithLifecycle()
     val currentUserProfile by viewModel.currentUserProfile.collectAsStateWithLifecycle()
+    val adminSettings by viewModel.adminSettings.collectAsStateWithLifecycle()
     val activeInterstitialAd by viewModel.activeInterstitialAd.collectAsStateWithLifecycle()
     val pendingAdMobInterstitial by viewModel.pendingAdMobInterstitial.collectAsStateWithLifecycle()
     val isAdMobInterstitialActive by viewModel.isAdMobInterstitialActive.collectAsStateWithLifecycle()
+    val completedDownloadResult by viewModel.completedDownloadResult.collectAsStateWithLifecycle()
+    val isPublishingStory by viewModel.isPublishingStory.collectAsStateWithLifecycle()
     val isAnyInterstitialShowing = (activeInterstitialAd != null) || isAdMobInterstitialActive
+
+    LaunchedEffect(adminSettings.activeThemeId) {
+        val remoteId = adminSettings.activeThemeId.trim().lowercase()
+        if (remoteId.isNotBlank() && remoteId != prefs.activeThemeId) {
+            onSyncGlobalThemeId(remoteId)
+        }
+    }
 
     var showNotifPromptDialog by remember { mutableStateOf(false) }
     var promptCheckedOnLaunch by remember { mutableStateOf(false) }
@@ -518,7 +541,7 @@ private fun VyoraAuthenticatedApp(
                 Icon(
                     imageVector = Icons.Filled.NotificationsActive,
                     contentDescription = null,
-                    tint = NeonCyan,
+                    tint = com.example.ui.theme.VyoraTheme.tokens.secondary,
                     modifier = Modifier.size(34.dp)
                 )
             },
@@ -613,6 +636,41 @@ private fun VyoraAuthenticatedApp(
             onImpression = { viewModel.recordAdImpression(it) },
             onAdClick = { viewModel.recordAdClick(it.id) },
             onDismiss = { viewModel.dismissInterstitialAd() }
+        )
+    }
+
+    completedDownloadResult?.let { downloaded ->
+        PostDownloadShareSheet(
+            result = downloaded,
+            isPublishingStory = isPublishingStory,
+            onShareToVyoraStory = {
+                viewModel.publishStoryFromVideo(context, downloaded.sourceVideo) { ok ->
+                    if (ok) {
+                        viewModel.recordShare(downloaded.sourceVideo)
+                        viewModel.consumeCompletedDownload()
+                    }
+                }
+            },
+            onShareWhatsApp = {
+                viewModel.recordShare(downloaded.sourceVideo)
+                shareMp4ViaWhatsApp(context, downloaded) { msg ->
+                    viewModel.showToast(msg)
+                }
+            },
+            onShareFacebookStory = {
+                viewModel.recordShare(downloaded.sourceVideo)
+                shareMp4ToFacebookStory(context, downloaded) { msg ->
+                    viewModel.showToast(msg)
+                }
+            },
+            onShareMoreApps = {
+                viewModel.recordShare(downloaded.sourceVideo)
+                shareMp4ViaSystemChooser(context, downloaded)
+            },
+            onOpenSavedVideo = {
+                openSavedVideoInGallery(context, downloaded)
+            },
+            onDismiss = { viewModel.consumeCompletedDownload() }
         )
     }
 
@@ -933,9 +991,10 @@ private fun VyoraBottomNavBar(
     onSelectTab: (String) -> Unit,
     onCreateClick: () -> Unit
 ) {
-    val containerColor = if (isOverlayDark) Color(0xF007070C) else MaterialTheme.colorScheme.surface
-    val activeColor = if (isOverlayDark) Color.White else MaterialTheme.colorScheme.primary
-    val inactiveColor = if (isOverlayDark) Color.White.copy(alpha = 0.62f) else MaterialTheme.colorScheme.onSurfaceVariant
+    val tokens = com.example.ui.theme.VyoraTheme.tokens
+    val containerColor = if (isOverlayDark) tokens.overlayBarBg else MaterialTheme.colorScheme.surface
+    val activeColor = if (isOverlayDark) tokens.secondary else MaterialTheme.colorScheme.primary
+    val inactiveColor = if (isOverlayDark) Color.White.copy(alpha = 0.68f) else MaterialTheme.colorScheme.onSurfaceVariant
 
     Surface(
         color = containerColor,
@@ -978,9 +1037,7 @@ private fun VyoraBottomNavBar(
                     .size(width = 52.dp, height = 38.dp)
                     .clip(RoundedCornerShape(14.dp))
                     .background(
-                        Brush.horizontalGradient(
-                            listOf(ElectricViolet, PulseMagenta, NeonCyan)
-                        )
+                        Brush.horizontalGradient(tokens.accentGradient)
                     )
                     .clickable { onCreateClick() }
                     .testTag("nav_create_button"),

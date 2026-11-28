@@ -78,9 +78,8 @@ import com.example.ui.VyoraAppViewModel
 import com.example.ui.components.VyoraEmptyState
 import com.example.ui.theme.AmberGold
 import com.example.ui.theme.CrimsonError
-import com.example.ui.theme.ElectricViolet
 import com.example.ui.theme.EmeraldLive
-import com.example.ui.theme.NeonCyan
+import com.example.ui.theme.VyoraTheme
 import com.example.ui.theme.vString
 import java.util.Locale
 
@@ -199,7 +198,7 @@ fun SupportScreen(
                 item {
                     Surface(
                         shape = RoundedCornerShape(14.dp),
-                        color = ElectricViolet.copy(alpha = 0.16f),
+                        color = VyoraTheme.tokens.primary.copy(alpha = 0.16f),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Row(
@@ -207,7 +206,7 @@ fun SupportScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            Icon(Icons.Filled.MenuBook, contentDescription = null, tint = NeonCyan)
+                            Icon(Icons.Filled.MenuBook, contentDescription = null, tint = VyoraTheme.tokens.secondary)
                             Text(
                                 text = adminSettings.supportWelcomeMessage,
                                 style = MaterialTheme.typography.bodyMedium
@@ -231,7 +230,7 @@ fun SupportScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Icon(Icons.Filled.MenuBook, contentDescription = null, tint = NeonCyan)
+                            Icon(Icons.Filled.MenuBook, contentDescription = null, tint = VyoraTheme.tokens.secondary)
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
                                     text = vString(R.string.support_library_title),
@@ -338,7 +337,7 @@ fun SupportScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Icon(Icons.Filled.SupportAgent, contentDescription = null, tint = NeonCyan)
+                            Icon(Icons.Filled.SupportAgent, contentDescription = null, tint = VyoraTheme.tokens.secondary)
                             Text(
                                 text = vString(R.string.support_new_inquiry_title),
                                 style = MaterialTheme.typography.titleMedium,
@@ -387,7 +386,7 @@ fun SupportScreen(
                             Text(
                                 text = vString(R.string.support_ai_thinking),
                                 style = MaterialTheme.typography.labelMedium,
-                                color = NeonCyan
+                                color = VyoraTheme.tokens.secondary
                             )
                         }
 
@@ -407,8 +406,8 @@ fun SupportScreen(
                             },
                             enabled = message.isNotBlank() && !isSupportBusy,
                             colors = ButtonDefaults.buttonColors(
-                                containerColor = NeonCyan,
-                                contentColor = Color.Black
+                                containerColor = VyoraTheme.tokens.secondary,
+                                contentColor = VyoraTheme.tokens.onSecondary
                             ),
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -531,7 +530,7 @@ private fun SupportFaqExpandableItem(
                 Icon(
                     imageVector = if (expanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
                     contentDescription = null,
-                    tint = NeonCyan
+                    tint = VyoraTheme.tokens.secondary
                 )
             }
             AnimatedVisibility(visible = expanded) {
@@ -604,7 +603,7 @@ fun SupportTicketStatusBadge(ticket: SupportTicket) {
         ticket.whatsappHandoffSuggested || ticket.status == "whatsapp_handoff" -> {
             vString(R.string.support_whatsapp_badge) to AmberGold
         }
-        else -> vString(R.string.support_ai_badge) to NeonCyan
+        else -> vString(R.string.support_ai_badge) to VyoraTheme.tokens.secondary
     }
     Surface(
         shape = RoundedCornerShape(8.dp),
@@ -665,7 +664,7 @@ private fun SupportConversationScreen(
                             color = when {
                                 ticket.handledByHuman -> EmeraldLive
                                 ticket.whatsappHandoffSuggested || ticket.status == "whatsapp_handoff" -> AmberGold
-                                else -> NeonCyan
+                                else -> VyoraTheme.tokens.secondary
                             }
                         )
                     }
@@ -807,7 +806,7 @@ private fun SupportConversationScreen(
                             Text(
                                 text = vString(R.string.support_ai_thinking),
                                 style = MaterialTheme.typography.labelMedium,
-                                color = NeonCyan
+                                color = VyoraTheme.tokens.secondary
                             )
                         }
                     }
@@ -849,7 +848,7 @@ private fun SupportConversationScreen(
                             Icon(
                                 imageVector = Icons.AutoMirrored.Filled.Send,
                                 contentDescription = vString(R.string.support_send_btn),
-                                tint = NeonCyan
+                                tint = VyoraTheme.tokens.secondary
                             )
                         }
                     }
@@ -861,11 +860,12 @@ private fun SupportConversationScreen(
 
 @Composable
 fun SupportMessageBubble(message: SupportMessage) {
+    val tokens = VyoraTheme.tokens
     val isUser = message.senderRole == "user"
     val isLibrary = message.senderRole == "library" || message.senderRole == "ai"
     val bubbleColor = when {
-        isUser -> ElectricViolet.copy(alpha = 0.25f)
-        isLibrary -> NeonCyan.copy(alpha = 0.14f)
+        isUser -> tokens.primary.copy(alpha = 0.25f)
+        isLibrary -> tokens.secondary.copy(alpha = 0.14f)
         else -> AmberGold.copy(alpha = 0.18f)
     }
     val senderLabel = when {
@@ -874,8 +874,8 @@ fun SupportMessageBubble(message: SupportMessage) {
         else -> vString(R.string.support_mod_sender_prefix, message.senderName.ifBlank { "Moderator" })
     }
     val senderColor = when {
-        isUser -> NeonCyan
-        isLibrary -> NeonCyan
+        isUser -> tokens.secondary
+        isLibrary -> tokens.secondary
         else -> AmberGold
     }
 

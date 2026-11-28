@@ -93,11 +93,9 @@ import com.example.data.model.SoundTrack
 import com.example.data.model.TrendingSong
 import com.example.media.CloudSongCategory
 import com.example.ui.theme.AmberGold
-import com.example.ui.theme.ElectricViolet
 import com.example.ui.theme.EmeraldLive
-import com.example.ui.theme.NeonCyan
-import com.example.ui.theme.PulseMagenta
 import com.example.ui.theme.VerifiedBlue
+import com.example.ui.theme.VyoraTheme
 import com.example.ui.theme.vString
 import kotlinx.coroutines.delay
 
@@ -109,10 +107,11 @@ fun VyoraAvatar(
     isLive: Boolean = false,
     onClick: (() -> Unit)? = null
 ) {
+    val tokens = VyoraTheme.tokens
     val ringColors = if (isLive) {
-        listOf(PulseMagenta, ElectricViolet)
+        listOf(tokens.tertiary, tokens.primary)
     } else {
-        listOf(ElectricViolet, NeonCyan)
+        listOf(tokens.primary, tokens.secondary)
     }
     Box(
         modifier = Modifier
@@ -181,14 +180,14 @@ fun InterestsPickerBottomSheet(
             ) {
                 Surface(
                     shape = CircleShape,
-                    color = ElectricViolet.copy(alpha = 0.2f),
+                    color = VyoraTheme.tokens.primary.copy(alpha = 0.2f),
                     modifier = Modifier.size(42.dp)
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         Icon(
                             imageVector = Icons.Filled.Interests,
                             contentDescription = null,
-                            tint = NeonCyan,
+                            tint = VyoraTheme.tokens.secondary,
                             modifier = Modifier.size(22.dp)
                         )
                     }
@@ -207,12 +206,12 @@ fun InterestsPickerBottomSheet(
                 }
                 Surface(
                     shape = RoundedCornerShape(12.dp),
-                    color = NeonCyan.copy(alpha = 0.18f)
+                    color = VyoraTheme.tokens.secondary.copy(alpha = 0.18f)
                 ) {
                     Text(
                         text = vString(R.string.interests_selected_count, selectedIds.size),
                         style = MaterialTheme.typography.labelMedium,
-                        color = NeonCyan,
+                        color = VyoraTheme.tokens.secondary,
                         fontWeight = FontWeight.Bold,
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
                     )
@@ -623,7 +622,7 @@ fun SoundPickerBottomSheet(
                         when {
                             isLoadingCloud && mergedTrendingSounds.isEmpty() -> {
                                 CircularProgressIndicator(
-                                    color = NeonCyan,
+                                    color = VyoraTheme.tokens.secondary,
                                     modifier = Modifier.align(Alignment.Center)
                                 )
                             }
@@ -786,14 +785,14 @@ private fun SoundTrackRow(
             if (trendRank != null) {
                 Surface(
                     shape = RoundedCornerShape(8.dp),
-                    color = if (trendRank <= 3) AmberGold.copy(alpha = 0.22f) else ElectricViolet.copy(alpha = 0.18f),
+                    color = if (trendRank <= 3) AmberGold.copy(alpha = 0.22f) else VyoraTheme.tokens.primary.copy(alpha = 0.18f),
                     modifier = Modifier.padding(end = 6.dp)
                 ) {
                     Text(
                         text = "#$trendRank",
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.Bold,
-                        color = if (trendRank <= 3) AmberGold else NeonCyan,
+                        color = if (trendRank <= 3) AmberGold else VyoraTheme.tokens.secondary,
                         modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp)
                     )
                 }
@@ -810,15 +809,15 @@ private fun SoundTrackRow(
                         .size(38.dp)
                         .clip(CircleShape)
                         .background(
-                            if (isPlaying) PulseMagenta.copy(alpha = 0.25f)
-                            else ElectricViolet.copy(alpha = 0.22f)
+                            if (isPlaying) VyoraTheme.tokens.tertiary.copy(alpha = 0.25f)
+                            else VyoraTheme.tokens.primary.copy(alpha = 0.22f)
                         ),
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
                         imageVector = if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
                         contentDescription = null,
-                        tint = if (isPlaying) PulseMagenta else ElectricViolet
+                        tint = if (isPlaying) VyoraTheme.tokens.tertiary else VyoraTheme.tokens.primary
                     )
                 }
             }

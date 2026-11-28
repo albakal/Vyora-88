@@ -1,4 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <paths>
     <cache-path name="apk_exports" path="exports/" />
+    <cache-path name="vyora_shared_videos" path="vyora_shared_videos/" />
 </paths>

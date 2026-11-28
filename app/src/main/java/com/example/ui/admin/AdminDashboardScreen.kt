@@ -86,12 +86,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
@@ -112,12 +114,11 @@ import com.example.ui.components.VerifiedBlueBadge
 import com.example.ui.components.VyoraAvatar
 import com.example.ui.components.VyoraEmptyState
 import com.example.ui.theme.AmberGold
+import com.example.ui.theme.AppThemeCatalog
 import com.example.ui.theme.CrimsonError
-import com.example.ui.theme.ElectricViolet
 import com.example.ui.theme.EmeraldLive
-import com.example.ui.theme.NeonCyan
-import com.example.ui.theme.PulseMagenta
 import com.example.ui.theme.VerifiedBlue
+import com.example.ui.theme.VyoraTheme
 import com.example.ui.theme.vString
 import kotlinx.coroutines.launch
 import java.util.Locale
@@ -198,13 +199,15 @@ fun AdminDashboardScreen(
             val reportsLabel = vString(R.string.admin_reports)
             val financeLabel = vString(R.string.admin_withdrawals)
             val settingsLabel = vString(R.string.admin_settings_tab)
+            val themesLabel = vString(R.string.admin_themes_tab)
             val earnLabel = vString(R.string.admin_earn_tab)
             val trendsLabel = vString(R.string.admin_gifts_trends_tab)
             val supportLabel = vString(R.string.admin_support_tab)
             val adsLabel = vString(R.string.admin_ads_tab)
             val agenciesLabel = vString(R.string.admin_agencies_tab)
+            val isArabic = LocalLayoutDirection.current == LayoutDirection.Rtl
 
-            val tabItems = remember(adminAccess, overviewLabel, usersLabel, reportsLabel, financeLabel, settingsLabel, earnLabel, trendsLabel, supportLabel, adsLabel, agenciesLabel) {
+            val tabItems = remember(adminAccess, overviewLabel, usersLabel, reportsLabel, financeLabel, settingsLabel, themesLabel, earnLabel, trendsLabel, supportLabel, adsLabel, agenciesLabel) {
                 buildList {
                     add("overview" to overviewLabel)
                     if (adminAccess.canAccess(ModeratorSpecialty.USERS)) add("users" to usersLabel)
@@ -219,7 +222,10 @@ fun AdminDashboardScreen(
                     if (adminAccess.canAccess(ModeratorSpecialty.FINANCE) || adminAccess.canAccess(ModeratorSpecialty.SETTINGS) || adminAccess.isSuperAdmin) {
                         add("ads" to adsLabel)
                     }
-                    if (adminAccess.canAccess(ModeratorSpecialty.SETTINGS) || adminAccess.isSuperAdmin) add("settings" to settingsLabel)
+                    if (adminAccess.canAccess(ModeratorSpecialty.SETTINGS) || adminAccess.isSuperAdmin) {
+                        add("themes" to themesLabel)
+                        add("settings" to settingsLabel)
+                    }
                     if (adminAccess.canAccess(ModeratorSpecialty.EARN)) add("earn" to earnLabel)
                     if (adminAccess.canAccess(ModeratorSpecialty.TRENDS_GIFTS)) add("trends" to trendsLabel)
                 }
@@ -255,7 +261,7 @@ fun AdminDashboardScreen(
                         item {
                             Surface(
                                 shape = RoundedCornerShape(12.dp),
-                                color = ElectricViolet.copy(alpha = 0.14f),
+                                color = VyoraTheme.tokens.primary.copy(alpha = 0.14f),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 Column(
@@ -270,7 +276,7 @@ fun AdminDashboardScreen(
                                         },
                                         style = MaterialTheme.typography.titleSmall,
                                         fontWeight = FontWeight.Bold,
-                                        color = NeonCyan
+                                        color = VyoraTheme.tokens.secondary
                                     )
                                     if (!adminAccess.isSuperAdmin && adminAccess.permissions.isNotEmpty()) {
                                         LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -297,8 +303,8 @@ fun AdminDashboardScreen(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
-                                AdminStatCard("Users", users.size.toString(), ElectricViolet, Modifier.weight(1f))
-                                AdminStatCard("Active Videos", activeVideos.size.toString(), NeonCyan, Modifier.weight(1f))
+                                AdminStatCard("Users", users.size.toString(), VyoraTheme.tokens.primary, Modifier.weight(1f))
+                                AdminStatCard("Active Videos", activeVideos.size.toString(), VyoraTheme.tokens.secondary, Modifier.weight(1f))
                             }
                         }
                         item {
@@ -307,7 +313,7 @@ fun AdminDashboardScreen(
                                 horizontalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
                                 AdminStatCard("Total Views", formatCompactCount(totalViews), EmeraldLive, Modifier.weight(1f))
-                                AdminStatCard("Active LIVE", activeLives.size.toString(), PulseMagenta, Modifier.weight(1f))
+                                AdminStatCard("Active LIVE", activeLives.size.toString(), VyoraTheme.tokens.tertiary, Modifier.weight(1f))
                             }
                         }
                         item {
@@ -324,7 +330,7 @@ fun AdminDashboardScreen(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
-                                AdminStatCard("Pending Top-Ups", pendingTopUps.toString(), NeonCyan, Modifier.weight(1f))
+                                AdminStatCard("Pending Top-Ups", pendingTopUps.toString(), VyoraTheme.tokens.secondary, Modifier.weight(1f))
                                 AdminStatCard("App Revenue", "${appRevenuePts} pts", EmeraldLive, Modifier.weight(1f))
                             }
                         }
@@ -382,7 +388,7 @@ fun AdminDashboardScreen(
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
                                         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                                            Icon(Icons.Filled.CloudQueue, contentDescription = null, tint = NeonCyan)
+                                            Icon(Icons.Filled.CloudQueue, contentDescription = null, tint = VyoraTheme.tokens.secondary)
                                             Spacer(modifier = Modifier.width(8.dp))
                                             Text(
                                                 text = vString(R.string.r2_admin_monitor_title),
@@ -475,7 +481,7 @@ fun AdminDashboardScreen(
                                         modifier = Modifier.padding(12.dp),
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
-                                        Icon(Icons.Filled.LiveTv, contentDescription = null, tint = PulseMagenta)
+                                        Icon(Icons.Filled.LiveTv, contentDescription = null, tint = VyoraTheme.tokens.tertiary)
                                         Spacer(modifier = Modifier.width(10.dp))
                                         Column(modifier = Modifier.weight(1f)) {
                                             Text(stream.title, style = MaterialTheme.typography.titleSmall)
@@ -670,7 +676,7 @@ fun AdminDashboardScreen(
                                             horizontalArrangement = Arrangement.SpaceBetween
                                         ) {
                                             Text("${rep.targetType.uppercase()} • ${rep.reason}", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                                            Text(rep.status.uppercase(), style = MaterialTheme.typography.labelSmall, color = NeonCyan)
+                                            Text(rep.status.uppercase(), style = MaterialTheme.typography.labelSmall, color = VyoraTheme.tokens.secondary)
                                         }
                                         if (rep.details.isNotBlank()) {
                                             Text(rep.details, style = MaterialTheme.typography.bodyMedium)
@@ -690,12 +696,15 @@ fun AdminDashboardScreen(
                                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                                 Button(
                                                     onClick = { viewModel.openReportedVideoPreview(reportVideoId, rep.id) },
-                                                    colors = ButtonDefaults.buttonColors(containerColor = ElectricViolet),
+                                                    colors = ButtonDefaults.buttonColors(
+                                                        containerColor = VyoraTheme.tokens.primary,
+                                                        contentColor = VyoraTheme.tokens.onPrimary
+                                                    ),
                                                     modifier = Modifier.testTag("watch_reported_video_${rep.id}")
                                                 ) {
-                                                    Icon(Icons.Filled.PlayCircle, contentDescription = null, tint = NeonCyan, modifier = Modifier.size(18.dp))
+                                                    Icon(Icons.Filled.PlayCircle, contentDescription = null, tint = VyoraTheme.tokens.secondary, modifier = Modifier.size(18.dp))
                                                     Spacer(modifier = Modifier.width(6.dp))
-                                                    Text(vString(R.string.admin_watch_reported_video_btn), color = Color.White)
+                                                    Text(vString(R.string.admin_watch_reported_video_btn), color = VyoraTheme.tokens.onPrimary)
                                                 }
                                                 Button(
                                                     onClick = {
@@ -748,7 +757,7 @@ fun AdminDashboardScreen(
                                                                 Icon(
                                                                     Icons.Filled.OpenInFull,
                                                                     contentDescription = vString(R.string.admin_expand_video_player_btn),
-                                                                    tint = NeonCyan,
+                                                                    tint = VyoraTheme.tokens.secondary,
                                                                     modifier = Modifier.size(18.dp)
                                                                 )
                                                             }
@@ -831,7 +840,7 @@ fun AdminDashboardScreen(
                                         Text("@${vid.creatorUsername} • ${formatCompactCount(vid.viewsCount)} views", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                     }
                                     IconButton(onClick = { viewModel.openReportedVideoPreview(vid.id) }) {
-                                        Icon(Icons.Filled.PlayCircle, contentDescription = vString(R.string.admin_watch_reported_video_btn), tint = NeonCyan)
+                                        Icon(Icons.Filled.PlayCircle, contentDescription = vString(R.string.admin_watch_reported_video_btn), tint = VyoraTheme.tokens.secondary)
                                     }
                                     IconButton(onClick = { viewModel.adminRemoveVideo(vid.id) }) {
                                         Icon(Icons.Filled.Delete, contentDescription = vString(R.string.remove_content), tint = CrimsonError)
@@ -1370,12 +1379,12 @@ fun AdminDashboardScreen(
                                                 verticalArrangement = Arrangement.spacedBy(8.dp)
                                             ) {
                                                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                                    Icon(Icons.Filled.Lock, contentDescription = null, tint = NeonCyan, modifier = Modifier.size(18.dp))
+                                                    Icon(Icons.Filled.Lock, contentDescription = null, tint = VyoraTheme.tokens.secondary, modifier = Modifier.size(18.dp))
                                                     Text(
                                                         text = vString(R.string.admin_gateway_section_title),
                                                         style = MaterialTheme.typography.titleSmall,
                                                         fontWeight = FontWeight.Bold,
-                                                        color = NeonCyan
+                                                        color = VyoraTheme.tokens.secondary
                                                     )
                                                 }
                                                 Row(
@@ -1487,7 +1496,7 @@ fun AdminDashboardScreen(
                                                                 Text(
                                                                     text = webhookUrl,
                                                                     style = MaterialTheme.typography.bodySmall,
-                                                                    color = NeonCyan,
+                                                                    color = VyoraTheme.tokens.secondary,
                                                                     maxLines = 2
                                                                 )
                                                             }
@@ -1495,7 +1504,7 @@ fun AdminDashboardScreen(
                                                                 clipboard.setText(AnnotatedString(webhookUrl))
                                                                 viewModel.showToast(context.getString(R.string.wallet_topup_copied))
                                                             }) {
-                                                                Icon(Icons.Filled.ContentCopy, contentDescription = vString(R.string.wallet_topup_copy), tint = NeonCyan)
+                                                                Icon(Icons.Filled.ContentCopy, contentDescription = vString(R.string.wallet_topup_copy), tint = VyoraTheme.tokens.secondary)
                                                             }
                                                         }
                                                     }
@@ -1722,7 +1731,10 @@ fun AdminDashboardScreen(
                                                     dailyCapCycles = watchWheelDailyCap.toLongOrNull() ?: 60L
                                                 )
                                             },
-                                            colors = ButtonDefaults.buttonColors(containerColor = ElectricViolet),
+                                            colors = ButtonDefaults.buttonColors(
+                                                containerColor = VyoraTheme.tokens.primary,
+                                                contentColor = VyoraTheme.tokens.onPrimary
+                                            ),
                                             modifier = Modifier
                                                 .fillMaxWidth()
                                                 .testTag("admin_save_watch_wheel_button")
@@ -1809,7 +1821,10 @@ fun AdminDashboardScreen(
                                             )
                                             Button(
                                                 onClick = { viewModel.adminUpdateR2SignerBaseUrl(r2SignerUrl) },
-                                                colors = ButtonDefaults.buttonColors(containerColor = NeonCyan, contentColor = Color.Black),
+                                                colors = ButtonDefaults.buttonColors(
+                                                    containerColor = VyoraTheme.tokens.secondary,
+                                                    contentColor = VyoraTheme.tokens.onSecondary
+                                                ),
                                                 modifier = Modifier
                                                     .fillMaxWidth()
                                                     .testTag("admin_save_r2_url_button")
@@ -1852,7 +1867,7 @@ fun AdminDashboardScreen(
                                             text = vString(R.string.storage_pools_section_title, storagePools.size),
                                             style = MaterialTheme.typography.titleSmall,
                                             fontWeight = FontWeight.Bold,
-                                            color = NeonCyan
+                                            color = VyoraTheme.tokens.secondary
                                         )
 
                                         if (storagePools.isEmpty()) {
@@ -1915,7 +1930,7 @@ fun AdminDashboardScreen(
                                                         }
                                                         LinearProgressIndicator(
                                                             progress = { pool.usageFraction() },
-                                                            color = if (pool.status == "full") AmberGold else NeonCyan,
+                                                            color = if (pool.status == "full") AmberGold else VyoraTheme.tokens.secondary,
                                                             modifier = Modifier
                                                                 .fillMaxWidth()
                                                                 .height(6.dp)
@@ -1963,7 +1978,7 @@ fun AdminDashboardScreen(
                                                 .height(48.dp)
                                                 .testTag("admin_add_storage_pool_btn")
                                         ) {
-                                            Icon(Icons.Filled.CloudQueue, contentDescription = null, tint = NeonCyan)
+                                            Icon(Icons.Filled.CloudQueue, contentDescription = null, tint = VyoraTheme.tokens.secondary)
                                             Spacer(modifier = Modifier.width(8.dp))
                                             Text(vString(R.string.storage_pool_add_btn))
                                         }
@@ -1999,7 +2014,7 @@ fun AdminDashboardScreen(
                                 ) {
                                     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                         Row(verticalAlignment = Alignment.CenterVertically) {
-                                            Icon(Icons.Filled.Download, contentDescription = null, tint = NeonCyan)
+                                            Icon(Icons.Filled.Download, contentDescription = null, tint = VyoraTheme.tokens.secondary)
                                             Spacer(modifier = Modifier.width(8.dp))
                                             Text(
                                                 text = vString(R.string.admin_apk_url_title),
@@ -2038,7 +2053,10 @@ fun AdminDashboardScreen(
                                                     viewModel.adminUpdateApkDownloadUrl(candidate)
                                                 }
                                             },
-                                            colors = ButtonDefaults.buttonColors(containerColor = NeonCyan, contentColor = Color.Black),
+                                            colors = ButtonDefaults.buttonColors(
+                                                containerColor = VyoraTheme.tokens.secondary,
+                                                contentColor = VyoraTheme.tokens.onSecondary
+                                            ),
                                             modifier = Modifier
                                                 .fillMaxWidth()
                                                 .testTag("admin_save_apk_url_button")
@@ -2111,7 +2129,7 @@ fun AdminDashboardScreen(
                             ) {
                                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                     Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Icon(Icons.Filled.Security, contentDescription = null, tint = ElectricViolet)
+                                        Icon(Icons.Filled.Security, contentDescription = null, tint = VyoraTheme.tokens.primary)
                                         Spacer(modifier = Modifier.width(8.dp))
                                         Text(
                                             text = vString(R.string.admin_moderators_section),
@@ -2210,7 +2228,7 @@ fun AdminDashboardScreen(
                                                 text = vString(R.string.admin_select_specialties),
                                                 style = MaterialTheme.typography.labelLarge,
                                                 fontWeight = FontWeight.SemiBold,
-                                                color = NeonCyan
+                                                color = VyoraTheme.tokens.secondary
                                             )
                                             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                                 ModeratorSpecialty.entries.chunked(2).forEach { rowSpecs ->
@@ -2279,7 +2297,10 @@ fun AdminDashboardScreen(
                                                     newAdminDisplayName = ""
                                                 }
                                             },
-                                            colors = ButtonDefaults.buttonColors(containerColor = ElectricViolet),
+                                            colors = ButtonDefaults.buttonColors(
+                                                containerColor = VyoraTheme.tokens.primary,
+                                                contentColor = VyoraTheme.tokens.onPrimary
+                                            ),
                                             modifier = Modifier
                                                 .fillMaxWidth()
                                                 .testTag("admin_save_moderator_btn")
@@ -2335,7 +2356,7 @@ fun AdminDashboardScreen(
                                                 },
                                                 modifier = Modifier.testTag("admin_edit_role_${role.userId}")
                                             ) {
-                                                Icon(Icons.Filled.Edit, contentDescription = vString(R.string.admin_edit_specialties), tint = NeonCyan)
+                                                Icon(Icons.Filled.Edit, contentDescription = vString(R.string.admin_edit_specialties), tint = VyoraTheme.tokens.secondary)
                                             }
                                             if (role.userId != viewModel.currentUserId) {
                                                 IconButton(
@@ -2352,12 +2373,12 @@ fun AdminDashboardScreen(
                                             items(roleSpecs.toList(), key = { "${role.userId}_${it.key}" }) { spec ->
                                                 Surface(
                                                     shape = RoundedCornerShape(8.dp),
-                                                    color = ElectricViolet.copy(alpha = 0.16f)
+                                                    color = VyoraTheme.tokens.primary.copy(alpha = 0.16f)
                                                 ) {
                                                     Text(
                                                         text = vString(spec.labelResId),
                                                         style = MaterialTheme.typography.labelSmall,
-                                                        color = NeonCyan,
+                                                        color = VyoraTheme.tokens.secondary,
                                                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                                                     )
                                                 }
@@ -2385,6 +2406,19 @@ fun AdminDashboardScreen(
 
                 "ads" -> {
                     AdminAdsSection(viewModel = viewModel, settings = settings)
+                }
+
+                "themes" -> {
+                    AdminThemesSection(
+                        activeThemeId = settings.activeThemeId,
+                        onSelectTheme = { preset ->
+                            viewModel.updateAdminTheme(preset.id, preset.localizedName(isArabic))
+                        },
+                        onResetDefault = {
+                            val defaultPreset = AppThemeCatalog.presets.first()
+                            viewModel.updateAdminTheme(defaultPreset.id, defaultPreset.localizedName(isArabic))
+                        }
+                    )
                 }
 
                 "earn" -> {
@@ -2545,7 +2579,7 @@ private fun AdminGiftsTrendsAndRevenueSection(
                         Text(
                             text = String.format(Locale.US, "$%.3f", entry.amountUsd),
                             style = MaterialTheme.typography.labelLarge,
-                            color = NeonCyan
+                            color = VyoraTheme.tokens.secondary
                         )
                     }
                 }
@@ -2559,7 +2593,7 @@ private fun AdminGiftsTrendsAndRevenueSection(
             ) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Filled.CardGiftcard, contentDescription = null, tint = PulseMagenta)
+                        Icon(Icons.Filled.CardGiftcard, contentDescription = null, tint = VyoraTheme.tokens.tertiary)
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(vString(R.string.admin_gifts_section), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                     }
@@ -2686,7 +2720,7 @@ private fun AdminGiftsTrendsAndRevenueSection(
             ) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Filled.MusicNote, contentDescription = null, tint = NeonCyan)
+                        Icon(Icons.Filled.MusicNote, contentDescription = null, tint = VyoraTheme.tokens.secondary)
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(vString(R.string.admin_trends_section), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                     }
@@ -2769,7 +2803,10 @@ private fun AdminGiftsTrendsAndRevenueSection(
                                 viewModel.showToast("أدخل اسم الأغنية ورابط صوت يبدأ بـ https://")
                             }
                         },
-                        colors = ButtonDefaults.buttonColors(containerColor = NeonCyan, contentColor = Color.Black),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = VyoraTheme.tokens.secondary,
+                            contentColor = VyoraTheme.tokens.onSecondary
+                        ),
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag("admin_publish_trending_song_button")

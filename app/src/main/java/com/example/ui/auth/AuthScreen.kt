@@ -57,11 +57,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.credentials.CredentialManager
 import com.example.R
-import com.example.ui.theme.ElectricViolet
 import com.example.ui.theme.EmeraldLive
 import com.example.ui.theme.LocalVyoraResources
-import com.example.ui.theme.NeonCyan
-import com.example.ui.theme.PulseMagenta
+import com.example.ui.theme.VyoraTheme
 import com.example.ui.theme.vString
 
 @Composable
@@ -76,6 +74,7 @@ fun AuthScreen(
 ) {
     val context = LocalContext.current
     val appResources = LocalVyoraResources.current
+    val tokens = VyoraTheme.tokens
     val scope = rememberCoroutineScope()
     val credentialManager = remember(context) { CredentialManager.create(context) }
 
@@ -90,9 +89,9 @@ fun AuthScreen(
             .background(
                 Brush.radialGradient(
                     colors = listOf(
-                        ElectricViolet.copy(alpha = 0.25f),
+                        tokens.primary.copy(alpha = 0.25f),
                         MaterialTheme.colorScheme.background,
-                        NeonCyan.copy(alpha = 0.14f)
+                        tokens.secondary.copy(alpha = 0.14f)
                     )
                 )
             )
@@ -133,7 +132,7 @@ fun AuthScreen(
                     .clip(RoundedCornerShape(26.dp))
                     .border(
                         width = 2.dp,
-                        brush = Brush.linearGradient(listOf(ElectricViolet, NeonCyan, PulseMagenta)),
+                        brush = Brush.linearGradient(tokens.accentGradient),
                         shape = RoundedCornerShape(26.dp)
                     )
             ) {
@@ -187,8 +186,8 @@ fun AuthScreen(
                         width = 1.dp,
                         brush = Brush.linearGradient(
                             listOf(
-                                ElectricViolet.copy(alpha = 0.45f),
-                                NeonCyan.copy(alpha = 0.35f)
+                                tokens.primary.copy(alpha = 0.45f),
+                                tokens.secondary.copy(alpha = 0.35f)
                             )
                         ),
                         shape = RoundedCornerShape(22.dp)
@@ -295,7 +294,7 @@ fun AuthScreen(
                                 Icon(
                                     imageVector = Icons.Filled.MailOutline,
                                     contentDescription = null,
-                                    tint = PulseMagenta,
+                                    tint = tokens.tertiary,
                                     modifier = Modifier.size(18.dp)
                                 )
                             }
@@ -304,7 +303,7 @@ fun AuthScreen(
                                 text = vString(R.string.sign_in_google),
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold,
-                                color = Color.White
+                                color = tokens.onPrimary
                             )
                         }
                     }

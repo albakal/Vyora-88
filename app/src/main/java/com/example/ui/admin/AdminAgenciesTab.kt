@@ -64,9 +64,8 @@ import com.example.ui.VyoraAppViewModel
 import com.example.ui.components.VyoraAvatar
 import com.example.ui.theme.AmberGold
 import com.example.ui.theme.CrimsonError
-import com.example.ui.theme.ElectricViolet
 import com.example.ui.theme.EmeraldLive
-import com.example.ui.theme.NeonCyan
+import com.example.ui.theme.VyoraTheme
 import com.example.ui.theme.vString
 import java.util.Locale
 
@@ -284,7 +283,7 @@ fun AdminAgenciesTab(
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Icon(Icons.Filled.Business, contentDescription = null, tint = ElectricViolet)
+                            Icon(Icons.Filled.Business, contentDescription = null, tint = VyoraTheme.tokens.primary)
                             Text(
                                 text = vString(R.string.agency_admin_create_title),
                                 style = MaterialTheme.typography.titleSmall,
@@ -734,7 +733,7 @@ private fun AdminJoinReviewCard(
                     Text(
                         text = "يطلب الانضمام إلى: ${request.agencyName} (${request.inviteCode})",
                         style = MaterialTheme.typography.bodySmall,
-                        color = NeonCyan
+                        color = VyoraTheme.tokens.secondary
                     )
                 }
             }

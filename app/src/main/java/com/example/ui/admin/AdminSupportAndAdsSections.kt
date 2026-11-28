@@ -83,9 +83,8 @@ import com.example.ui.profile.SupportMessageBubble
 import com.example.ui.profile.SupportTicketStatusBadge
 import com.example.ui.theme.AmberGold
 import com.example.ui.theme.CrimsonError
-import com.example.ui.theme.ElectricViolet
 import com.example.ui.theme.EmeraldLive
-import com.example.ui.theme.NeonCyan
+import com.example.ui.theme.VyoraTheme
 import com.example.ui.theme.vString
 
 @Composable
@@ -157,7 +156,7 @@ fun ReportedVideoPreviewDialog(
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 verticalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
-                                CircularProgressIndicator(color = NeonCyan)
+                                CircularProgressIndicator(color = VyoraTheme.tokens.secondary)
                                 Text(
                                     text = vString(R.string.report_video_loading),
                                     style = MaterialTheme.typography.bodyMedium,
@@ -357,7 +356,7 @@ fun AdminSupportSection(
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Icon(Icons.Filled.SupportAgent, contentDescription = null, tint = NeonCyan)
+                        Icon(Icons.Filled.SupportAgent, contentDescription = null, tint = VyoraTheme.tokens.secondary)
                         Text(
                             text = vString(R.string.admin_support_controls_title),
                             style = MaterialTheme.typography.titleMedium,
@@ -454,7 +453,10 @@ fun AdminSupportSection(
                                 whatsappHandoffEnabled = whatsappHandoffEnabled
                             )
                         },
-                        colors = ButtonDefaults.buttonColors(containerColor = NeonCyan, contentColor = Color.Black),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = VyoraTheme.tokens.secondary,
+                            contentColor = VyoraTheme.tokens.onSecondary
+                        ),
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(48.dp)
@@ -500,7 +502,7 @@ fun AdminSupportSection(
                             Text(
                                 text = vString(R.string.admin_whatsapp_saved_mask, activeRouteMask),
                                 style = MaterialTheme.typography.labelMedium,
-                                color = NeonCyan,
+                                color = VyoraTheme.tokens.secondary,
                                 fontWeight = FontWeight.SemiBold
                             )
                             OutlinedTextField(
@@ -620,7 +622,7 @@ fun AdminSupportSection(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             modifier = Modifier.weight(1f)
                         ) {
-                            Icon(Icons.Filled.MenuBook, contentDescription = null, tint = NeonCyan)
+                            Icon(Icons.Filled.MenuBook, contentDescription = null, tint = VyoraTheme.tokens.secondary)
                             Text(
                                 text = vString(R.string.admin_faq_manager_title, adminFaqs.size),
                                 style = MaterialTheme.typography.titleMedium,
@@ -635,7 +637,10 @@ fun AdminSupportSection(
                     ) {
                         Button(
                             onClick = { showCreateFaqDialog = true },
-                            colors = ButtonDefaults.buttonColors(containerColor = ElectricViolet),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = VyoraTheme.tokens.primary,
+                                contentColor = VyoraTheme.tokens.onPrimary
+                            ),
                             modifier = Modifier
                                 .weight(1f)
                                 .height(48.dp)
@@ -682,7 +687,7 @@ fun AdminSupportSection(
                                         Text(
                                             text = "${faq.category} • #${faq.sortOrder} • ${faq.keywords.take(4).joinToString(", ")}",
                                             style = MaterialTheme.typography.labelSmall,
-                                            color = NeonCyan
+                                            color = VyoraTheme.tokens.secondary
                                         )
                                     }
                                     Switch(
@@ -775,7 +780,7 @@ fun AdminSupportSection(
                                 Text(
                                     text = "@${ticket.username.ifBlank { ticket.userId.take(8) }}",
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = NeonCyan
+                                    color = VyoraTheme.tokens.secondary
                                 )
                             }
                             SupportTicketStatusBadge(ticket = ticket)
@@ -790,7 +795,10 @@ fun AdminSupportSection(
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Button(
                                 onClick = { activeTicketId = ticket.id },
-                                colors = ButtonDefaults.buttonColors(containerColor = ElectricViolet),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = VyoraTheme.tokens.primary,
+                                    contentColor = VyoraTheme.tokens.onPrimary
+                                ),
                                 modifier = Modifier.testTag("admin_open_support_ticket_${ticket.id}")
                             ) {
                                 Text(
@@ -1001,7 +1009,7 @@ private fun AdminSupportReplyDialog(
                 Text(
                     text = "@${ticket.username.ifBlank { ticket.userId.take(8) }}",
                     style = MaterialTheme.typography.labelSmall,
-                    color = NeonCyan
+                    color = VyoraTheme.tokens.secondary
                 )
             }
         },
@@ -1295,7 +1303,10 @@ fun AdminAdsSection(
                 )
                 Button(
                     onClick = { showCreateDialog = true },
-                    colors = ButtonDefaults.buttonColors(containerColor = NeonCyan, contentColor = Color.Black),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = VyoraTheme.tokens.secondary,
+                        contentColor = VyoraTheme.tokens.onSecondary
+                    ),
                     modifier = Modifier
                         .heightIn(min = 48.dp)
                         .testTag("admin_create_ad_btn")
@@ -1360,7 +1371,7 @@ fun AdminAdsSection(
                             Text(
                                 text = "@${ad.username} • ${ad.adType.uppercase()} • ${ad.mediaType.uppercase()}",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = NeonCyan
+                                color = VyoraTheme.tokens.secondary
                             )
                         }
                         Text(
@@ -1386,6 +1397,14 @@ fun AdminAdsSection(
                         )
                     }
                     Text(ad.details, style = MaterialTheme.typography.bodyMedium)
+                    val resolvedCta = ad.resolvedCtaUrl()
+                    if (resolvedCta.isNotBlank()) {
+                        Text(
+                            text = "🔗 ${vString(R.string.ad_download_now_btn)}: $resolvedCta",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = VyoraTheme.tokens.primary
+                        )
+                    }
                     val modeSummary = if (ad.budgetMode == "until_balance_depleted") {
                         vString(R.string.ad_remaining_balance_line, ad.pointsRemaining.toInt(), ad.pointsCost.toInt()) +
                             " • ${ad.costPerImpression} pts/view"

@@ -7,62 +7,16 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Shapes
-import androidx.compose.material3.darkColorScheme
-import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.remember
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import java.util.Locale
-
-private val VyoraDarkColorScheme = darkColorScheme(
-    primary = ElectricViolet,
-    onPrimary = Color.White,
-    primaryContainer = Color(0xFF2E1E5C),
-    onPrimaryContainer = ElectricVioletLight,
-    secondary = NeonCyan,
-    onSecondary = Color(0xFF04262E),
-    secondaryContainer = Color(0xFF0A3240),
-    onSecondaryContainer = NeonCyanLight,
-    tertiary = PulseMagenta,
-    onTertiary = Color.White,
-    background = VyoraObsidian,
-    onBackground = PureMist,
-    surface = VyoraMidnight,
-    onSurface = PureMist,
-    surfaceVariant = VyoraElevated,
-    onSurfaceVariant = MutedLavender,
-    outline = VyoraBorderDark,
-    error = CrimsonError,
-    onError = Color.White
-)
-
-private val VyoraLightColorScheme = lightColorScheme(
-    primary = RoyalViolet,
-    onPrimary = Color.White,
-    primaryContainer = Color(0xFFEDE9FE),
-    onPrimaryContainer = Color(0xFF3B0764),
-    secondary = DeepCyan,
-    onSecondary = Color.White,
-    secondaryContainer = Color(0xFFCFFAFE),
-    onSecondaryContainer = Color(0xFF164E63),
-    tertiary = PulseMagenta,
-    onTertiary = Color.White,
-    background = AlabasterBg,
-    onBackground = CharcoalInk,
-    surface = PureWhiteSurface,
-    onSurface = CharcoalInk,
-    surfaceVariant = SoftSlateSurface,
-    onSurfaceVariant = SlateSecondary,
-    outline = Color(0xFFCBD5E1),
-    error = CrimsonError,
-    onError = Color.White
-)
 
 val VyoraShapes = Shapes(
     small = RoundedCornerShape(10.dp),
@@ -72,6 +26,13 @@ val VyoraShapes = Shapes(
 
 val LocalVyoraResources = compositionLocalOf<Resources> {
     error("LocalVyoraResources not provided")
+}
+
+object VyoraTheme {
+    val tokens: VyoraThemeTokens
+        @Composable
+        @ReadOnlyComposable
+        get() = LocalVyoraThemeTokens.current
 }
 
 @Composable
@@ -86,6 +47,7 @@ fun vString(@StringRes id: Int, vararg args: Any): String {
 
 @Composable
 fun VyoraTheme(
+    themeId: String = AppThemeCatalog.DEFAULT_THEME_ID,
     themeMode: String = "dark",
     language: String = "ar",
     content: @Composable () -> Unit
@@ -95,7 +57,10 @@ fun VyoraTheme(
         "system" -> isSystemInDarkTheme()
         else -> true
     }
-    val colorScheme = if (isDark) VyoraDarkColorScheme else VyoraLightColorScheme
+    val preset = remember(themeId) { AppThemeCatalog.findById(themeId) }
+    val colorScheme = if (isDark) preset.darkColorScheme else preset.lightColorScheme
+    val themeTokens = if (isDark) preset.darkTokens else preset.lightTokens
+
     val baseContext = LocalContext.current
     val localizedResources = remember(language, baseContext) {
         val locale = Locale.forLanguageTag(language)
@@ -109,7 +74,8 @@ fun VyoraTheme(
 
     CompositionLocalProvider(
         LocalLayoutDirection provides layoutDirection,
-        LocalVyoraResources provides localizedResources
+        LocalVyoraResources provides localizedResources,
+        LocalVyoraThemeTokens provides themeTokens
     ) {
         MaterialTheme(
             colorScheme = colorScheme,

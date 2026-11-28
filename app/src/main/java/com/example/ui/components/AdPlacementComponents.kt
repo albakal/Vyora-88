@@ -27,6 +27,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.Campaign
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.filled.Refresh
@@ -79,9 +80,7 @@ import com.example.data.model.AdCampaign
 import com.example.earn.EarnLogic
 import com.example.ui.theme.AmberGold
 import com.example.ui.theme.CrimsonError
-import com.example.ui.theme.ElectricViolet
-import com.example.ui.theme.NeonCyan
-import com.example.ui.theme.PulseMagenta
+import com.example.ui.theme.VyoraTheme
 import com.example.ui.theme.vString
 
 @OptIn(UnstableApi::class)
@@ -93,6 +92,7 @@ fun StandaloneVideoPlayer(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val tokens = VyoraTheme.tokens
     val cleanUrl = videoUrl.trim()
     var reloadNonce by remember { mutableIntStateOf(0) }
     var isBuffering by remember(cleanUrl, reloadNonce) { mutableStateOf(cleanUrl.isNotBlank()) }
@@ -188,7 +188,7 @@ fun StandaloneVideoPlayer(
         }
 
         if (isBuffering && playbackError == null && cleanUrl.isNotBlank()) {
-            CircularProgressIndicator(color = NeonCyan)
+            CircularProgressIndicator(color = tokens.secondary)
         }
 
         if (playbackError != null) {
@@ -212,7 +212,7 @@ fun StandaloneVideoPlayer(
                 )
                 Button(
                     onClick = { reloadNonce += 1 },
-                    colors = ButtonDefaults.buttonColors(containerColor = NeonCyan, contentColor = Color.Black)
+                    colors = ButtonDefaults.buttonColors(containerColor = tokens.secondary, contentColor = tokens.onSecondary)
                 ) {
                     Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(6.dp))
@@ -231,10 +231,23 @@ fun AdBannerCard(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val tokens = VyoraTheme.tokens
     val template = ad.resolvedTemplate()
+    val resolvedUrl = ad.resolvedCtaUrl()
+    val urlHost = remember(resolvedUrl) {
+        if (resolvedUrl.isBlank()) ""
+        else runCatching { Uri.parse(resolvedUrl).host.orEmpty() }.getOrDefault("").ifBlank { resolvedUrl }
+    }
 
     LaunchedEffect(ad.id) {
         onImpression(ad.id)
+    }
+
+    val openAdDestination: () -> Unit = {
+        onClick(ad)
+        if (resolvedUrl.isNotBlank()) {
+            EarnLogic.openExternalUrl(context, resolvedUrl)
+        }
     }
 
     Card(
@@ -243,139 +256,170 @@ fun AdBannerCard(
         elevation = CardDefaults.cardElevation(defaultElevation = 3.dp),
         modifier = modifier
             .fillMaxWidth()
-            .clickable {
-                onClick(ad)
-                if (ad.ctaUrl.startsWith("https://")) {
-                    EarnLogic.openExternalUrl(context, ad.ctaUrl)
-                }
-            }
+            .clickable { openAdDestination() }
             .testTag("fixed_banner_ad_${ad.id}")
     ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(104.dp)
-        ) {
-            if (ad.mediaType == "image" && (ad.mediaUrl.startsWith("https://") || (ad.id == "preview" && ad.mediaUrl.isNotBlank()))) {
-                AsyncImage(
-                    model = ad.mediaUrl,
-                    contentDescription = ad.title,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize()
-                )
-            } else if (template != null) {
-                Image(
-                    painter = painterResource(id = template.drawableResId),
-                    contentDescription = ad.title,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize()
-                )
-            } else {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(104.dp)
+            ) {
+                if (ad.mediaType == "image" && (ad.mediaUrl.startsWith("https://") || (ad.id == "preview" && ad.mediaUrl.isNotBlank()))) {
+                    AsyncImage(
+                        model = ad.mediaUrl,
+                        contentDescription = ad.title,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                } else if (template != null) {
+                    Image(
+                        painter = painterResource(id = template.drawableResId),
+                        contentDescription = ad.title,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(Brush.linearGradient(listOf(tokens.primary, tokens.tertiary)))
+                    )
+                }
+
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .background(Brush.linearGradient(listOf(ElectricViolet, PulseMagenta)))
-                )
-            }
-
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(
-                        Brush.horizontalGradient(
-                            listOf(
-                                Color(0xD90A0A14),
-                                Color(0x990A0A14),
-                                Color(0x440A0A14)
+                        .background(
+                            Brush.horizontalGradient(
+                                listOf(
+                                    Color(0xD90A0A14),
+                                    Color(0x990A0A14),
+                                    Color(0x440A0A14)
+                                )
                             )
                         )
-                    )
-            )
+                )
 
-            Row(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(horizontal = 14.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                Column(
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                Row(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        Surface(
-                            shape = RoundedCornerShape(6.dp),
-                            color = AmberGold
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            Text(
-                                text = vString(R.string.sponsored_badge),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = Color.Black,
-                                fontWeight = FontWeight.Bold,
-                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                            )
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                color = AmberGold
+                            ) {
+                                Text(
+                                    text = vString(R.string.sponsored_badge),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = Color.Black,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                )
+                            }
+                            if (ad.username.isNotBlank()) {
+                                Text(
+                                    text = "@${ad.username}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = Color.White.copy(alpha = 0.8f),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                         }
-                        if (ad.username.isNotBlank()) {
+
+                        Text(
+                            text = ad.title,
+                            style = MaterialTheme.typography.titleMedium,
+                            color = Color.White,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = ad.details,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Color.White.copy(alpha = 0.9f),
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+
+                    if (ad.mediaType == "video") {
+                        Icon(
+                            imageVector = Icons.Filled.PlayCircle,
+                            contentDescription = vString(R.string.ad_source_video),
+                            tint = tokens.secondary,
+                            modifier = Modifier.size(34.dp)
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.Filled.Campaign,
+                            contentDescription = null,
+                            tint = tokens.secondary,
+                            modifier = Modifier.size(28.dp)
+                        )
+                    }
+                }
+            }
+
+            if (resolvedUrl.isNotBlank()) {
+                Surface(
+                    color = tokens.surfaceElevated,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Button(
+                        onClick = { openAdDestination() },
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = tokens.primary,
+                            contentColor = tokens.onPrimary
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 8.dp)
+                            .height(48.dp)
+                            .testTag("banner_ad_download_btn_${ad.id}")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Download,
+                            contentDescription = vString(R.string.ad_download_now_btn),
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = vString(R.string.ad_download_now_btn),
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold
+                        )
+                        if (urlHost.isNotBlank()) {
+                            Spacer(modifier = Modifier.width(8.dp))
                             Text(
-                                text = "@${ad.username}",
+                                text = "• $urlHost",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = Color.White.copy(alpha = 0.8f),
+                                color = tokens.onPrimary.copy(alpha = 0.85f),
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
+                        Spacer(modifier = Modifier.weight(1f))
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.OpenInNew,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
                     }
-
-                    Text(
-                        text = ad.title,
-                        style = MaterialTheme.typography.titleMedium,
-                        color = Color.White,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        text = ad.details,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = Color.White.copy(alpha = 0.9f),
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-
-                if (ad.mediaType == "video") {
-                    Icon(
-                        imageVector = Icons.Filled.PlayCircle,
-                        contentDescription = vString(R.string.ad_source_video),
-                        tint = NeonCyan,
-                        modifier = Modifier.size(34.dp)
-                    )
-                } else if (ad.ctaUrl.startsWith("https://")) {
-                    Surface(
-                        shape = CircleShape,
-                        color = NeonCyan,
-                        modifier = Modifier.size(36.dp)
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Filled.OpenInNew,
-                                contentDescription = vString(R.string.ad_learn_more_btn),
-                                tint = Color.Black,
-                                modifier = Modifier.size(18.dp)
-                            )
-                        }
-                    }
-                } else {
-                    Icon(
-                        imageVector = Icons.Filled.Campaign,
-                        contentDescription = null,
-                        tint = NeonCyan,
-                        modifier = Modifier.size(28.dp)
-                    )
                 }
             }
         }
@@ -390,7 +434,13 @@ fun InterstitialAdDialog(
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
+    val tokens = VyoraTheme.tokens
     val template = ad.resolvedTemplate()
+    val resolvedUrl = ad.resolvedCtaUrl()
+    val urlHost = remember(resolvedUrl) {
+        if (resolvedUrl.isBlank()) ""
+        else runCatching { Uri.parse(resolvedUrl).host.orEmpty() }.getOrDefault("").ifBlank { resolvedUrl }
+    }
 
     LaunchedEffect(ad.id) {
         onImpression(ad.id)
@@ -407,7 +457,7 @@ fun InterstitialAdDialog(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Color(0xFF07070D))
+                .background(tokens.background)
                 .statusBarsPadding()
                 .navigationBarsPadding()
         ) {
@@ -436,7 +486,7 @@ fun InterstitialAdDialog(
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .background(Brush.verticalGradient(listOf(ElectricViolet, Color(0xFF10101D), PulseMagenta)))
+                        .background(Brush.verticalGradient(listOf(tokens.primary, tokens.background, tokens.tertiary)))
                 )
             }
 
@@ -502,7 +552,7 @@ fun InterstitialAdDialog(
                     Text(
                         text = "@${ad.username}",
                         style = MaterialTheme.typography.labelLarge,
-                        color = NeonCyan,
+                        color = tokens.secondary,
                         fontWeight = FontWeight.SemiBold
                     )
                 }
@@ -518,39 +568,57 @@ fun InterstitialAdDialog(
                     color = Color.White.copy(alpha = 0.92f)
                 )
                 Spacer(modifier = Modifier.height(4.dp))
-                Row(
+                Column(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    if (ad.ctaUrl.startsWith("https://")) {
+                    if (resolvedUrl.isNotBlank()) {
                         Button(
                             onClick = {
                                 onAdClick(ad)
-                                EarnLogic.openExternalUrl(context, ad.ctaUrl)
+                                EarnLogic.openExternalUrl(context, resolvedUrl)
                                 onDismiss()
                             },
+                            shape = RoundedCornerShape(14.dp),
                             colors = ButtonDefaults.buttonColors(
-                                containerColor = NeonCyan,
-                                contentColor = Color.Black
+                                containerColor = tokens.secondary,
+                                contentColor = tokens.onSecondary
                             ),
                             modifier = Modifier
-                                .weight(1f)
-                                .height(48.dp)
+                                .fillMaxWidth()
+                                .height(52.dp)
                                 .testTag("interstitial_ad_cta_btn")
                         ) {
-                            Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null)
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(vString(R.string.ad_learn_more_btn), fontWeight = FontWeight.Bold)
+                            Icon(Icons.Filled.Download, contentDescription = null)
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = vString(R.string.ad_download_now_btn),
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold
+                            )
+                            if (urlHost.isNotBlank()) {
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = "• $urlHost",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = tokens.onSecondary.copy(alpha = 0.85f),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Spacer(modifier = Modifier.weight(1f))
+                            Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(18.dp))
                         }
                     }
                     Button(
                         onClick = onDismiss,
+                        shape = RoundedCornerShape(14.dp),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = Color.White.copy(alpha = 0.2f),
                             contentColor = Color.White
                         ),
                         modifier = Modifier
-                            .weight(1f)
+                            .fillMaxWidth()
                             .height(48.dp)
                             .testTag("interstitial_ad_dismiss_btn")
                     ) {

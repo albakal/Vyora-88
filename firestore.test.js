@@ -2017,3 +2017,157 @@ test("Community replies library, private WhatsApp config, and gateway top-up web
   }));
 });
 
+test("User stories creation, viewer tracking, and deletion security rules", async () => {
+  const alice = dbFor(testEnv.authenticatedContext(ALICE_UID, { email: "alice@example.com", email_verified: true }));
+  const bob = dbFor(testEnv.authenticatedContext(BOB_UID, { email: "bob@example.com", email_verified: true }));
+  const expires = Date.now() + 24 * 60 * 60 * 1000;
+
+  // Alice creates a valid story
+  await assertSucceeds(alice.collection("stories").doc("st_1").set({
+    userId: ALICE_UID,
+    username: "alice",
+    avatarUrl: "",
+    mediaUrl: "https://example.com/story1.mp4",
+    thumbnailUrl: "https://example.com/story1.jpg",
+    mediaType: "video",
+    caption: "Share to VYORA story",
+    sourceVideoId: "vid_1",
+    durationSec: 15,
+    expiresAtMs: expires,
+    viewerIds: [],
+    createdAt: pastTimestamp(),
+  }));
+
+  // Bob cannot spoof a story owned by Alice
+  await assertFails(bob.collection("stories").doc("st_spoof").set({
+    userId: ALICE_UID,
+    username: "alice",
+    mediaUrl: "https://example.com/spoof.mp4",
+    mediaType: "video",
+    expiresAtMs: expires,
+    viewerIds: [],
+    createdAt: pastTimestamp(),
+  }));
+
+  // Bob can read Alice's story and mark only himself as viewer
+  await assertSucceeds(bob.collection("stories").doc("st_1").get());
+  await assertSucceeds(bob.collection("stories").doc("st_1").update({
+    viewerIds: [BOB_UID],
+  }));
+
+  // Bob cannot alter Alice's story caption or delete her story
+  await assertFails(bob.collection("stories").doc("st_1").update({ caption: "hacked" }));
+  await assertFails(bob.collection("stories").doc("st_1").delete());
+
+  // Alice can delete her own story
+  await assertSucceeds(alice.collection("stories").doc("st_1").delete());
+});
+
+test("Global admin theme updates and ad http/https CTA URLs enforce admin-only theme writes", async () => {
+  const superAdmin = dbFor(testEnv.authenticatedContext("admin_1", { email: ADMIN_EMAIL, email_verified: true }));
+  const alice = dbFor(testEnv.authenticatedContext(ALICE_UID, { email: "alice@example.com", email_verified: true }));
+
+  await assertSucceeds(
+    superAdmin.collection("admin_settings").doc("global").set({
+      pointValueUsd: 0.01,
+      minWithdrawalUsd: 10.0,
+      rewardsEnabled: true,
+      maxVideoDurationSec: 180,
+      watchWheelEnabled: true,
+      watchWheelCycleSec: 30,
+      watchWheelPointsPerCycle: 5,
+      watchWheelDailyCapCycles: 60,
+      activeThemeId: "vyora_default",
+      updatedBy: "admin_1",
+      updatedAt: pastTimestamp(),
+    })
+  );
+
+  // Admin can activate seasonal themes (e.g., ramadan) and future custom theme IDs
+  await assertSucceeds(
+    superAdmin.collection("admin_settings").doc("global").update({
+      activeThemeId: "ramadan",
+      updatedBy: "admin_1",
+      updatedAt: pastTimestamp(),
+    })
+  );
+
+  // Any signed-in user can read global theme setting
+  const aliceSnap = await assertSucceeds(alice.collection("admin_settings").doc("global").get());
+  if (aliceSnap.data().activeThemeId !== "ramadan") {
+    throw new Error("Expected activeThemeId to be ramadan");
+  }
+
+  // Non-admin cannot change global app theme; invalid theme ID format rejected
+  await assertFails(
+    alice.collection("admin_settings").doc("global").update({
+      activeThemeId: "halloween",
+      updatedBy: ALICE_UID,
+      updatedAt: pastTimestamp(),
+    })
+  );
+  await assertFails(
+    superAdmin.collection("admin_settings").doc("global").update({
+      activeThemeId: "INVALID THEME!",
+      updatedBy: "admin_1",
+      updatedAt: pastTimestamp(),
+    })
+  );
+
+  // Ad campaign accepts both https:// and http:// CTA URLs, rejects javascript:
+  await assertSucceeds(
+    superAdmin.collection("ad_campaigns").doc("ad_http_1").set({
+      userId: "admin_1",
+      username: "vyora_admin",
+      title: "App Promo",
+      details: "Download our app now",
+      mediaType: "template_image",
+      mediaUrl: "",
+      templateId: "neon_sale",
+      adType: "banner",
+      ctaUrl: "http://example.com/download",
+      budgetMode: "fixed_duration",
+      durationDays: 3,
+      expiresAtMs: Date.now() + 86400000,
+      pointsRemaining: 0,
+      pointsSpentTotal: 0,
+      costPerImpression: 1,
+      pointsCost: 50,
+      amountUsd: 0.5,
+      status: "active",
+      impressionsCount: 0,
+      clicksCount: 0,
+      createdAt: pastTimestamp(),
+      updatedAt: pastTimestamp(),
+    })
+  );
+  await assertFails(
+    superAdmin.collection("ad_campaigns").doc("ad_xss_1").set({
+      userId: "admin_1",
+      username: "vyora_admin",
+      title: "Bad Link",
+      details: "XSS",
+      mediaType: "template_image",
+      mediaUrl: "",
+      templateId: "neon_sale",
+      adType: "banner",
+      ctaUrl: "javascript:alert(1)",
+      budgetMode: "fixed_duration",
+      durationDays: 1,
+      expiresAtMs: Date.now() + 86400000,
+      pointsRemaining: 0,
+      pointsSpentTotal: 0,
+      costPerImpression: 1,
+      pointsCost: 50,
+      amountUsd: 0.5,
+      status: "active",
+      impressionsCount: 0,
+      clicksCount: 0,
+      createdAt: pastTimestamp(),
+      updatedAt: pastTimestamp(),
+    })
+  );
+});
+
+
+

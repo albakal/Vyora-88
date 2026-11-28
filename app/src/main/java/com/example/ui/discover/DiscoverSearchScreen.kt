@@ -113,9 +113,7 @@ import com.example.ui.components.VyoraEmptyState
 import com.example.ui.feed.CommentsBottomSheet
 import com.example.ui.feed.ShareAndDownloadBottomSheet
 import com.example.ui.feed.VideoFeedItem
-import com.example.ui.theme.ElectricViolet
-import com.example.ui.theme.NeonCyan
-import com.example.ui.theme.PulseMagenta
+import com.example.ui.theme.VyoraTheme
 import com.example.ui.theme.vString
 import kotlin.math.absoluteValue
 
@@ -210,7 +208,7 @@ fun DiscoverSearchScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Icon(Icons.Filled.Explore, contentDescription = null, tint = NeonCyan)
+                        Icon(Icons.Filled.Explore, contentDescription = null, tint = VyoraTheme.tokens.secondary)
                         Text(vString(R.string.explore_tab_label), fontWeight = FontWeight.Bold)
                     }
                 },
@@ -346,7 +344,7 @@ fun DiscoverSearchScreen(
                         items(combinedTrends.take(15).withIndex().toList(), key = { it.value.id }) { (idx, song) ->
                             Surface(
                                 shape = MaterialTheme.shapes.medium,
-                                color = ElectricViolet.copy(alpha = 0.22f),
+                                color = VyoraTheme.tokens.primary.copy(alpha = 0.22f),
                                 modifier = Modifier
                                     .width(190.dp)
                                     .clickable { onOpenSoundDetail(song.id, song.title, "") }
@@ -359,7 +357,7 @@ fun DiscoverSearchScreen(
                                     Text(
                                         text = "#${idx + 1}",
                                         style = MaterialTheme.typography.titleSmall,
-                                        color = NeonCyan,
+                                        color = VyoraTheme.tokens.secondary,
                                         fontWeight = FontWeight.Bold
                                     )
                                     Spacer(modifier = Modifier.width(8.dp))
@@ -434,7 +432,7 @@ fun DiscoverSearchScreen(
                                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Icon(Icons.Filled.MusicNote, contentDescription = null, tint = NeonCyan)
+                                    Icon(Icons.Filled.MusicNote, contentDescription = null, tint = VyoraTheme.tokens.secondary)
                                     Spacer(modifier = Modifier.width(8.dp))
                                     Column {
                                         Text(sound.title, style = MaterialTheme.typography.labelLarge, maxLines = 1)
@@ -591,10 +589,10 @@ private fun ExploreMotionSpotlight(
                         alpha = cardAlpha
                     }
                     .clip(RoundedCornerShape(20.dp))
-                    .background(Brush.linearGradient(listOf(ElectricViolet.copy(alpha = 0.45f), Color(0xFF0E0E18))))
+                    .background(Brush.linearGradient(listOf(VyoraTheme.tokens.primary.copy(alpha = 0.45f), VyoraTheme.tokens.background)))
                     .border(
                         width = if (isSettledCard) 1.5.dp else 1.dp,
-                        color = if (isSettledCard) NeonCyan else Color.White.copy(alpha = 0.14f),
+                        color = if (isSettledCard) VyoraTheme.tokens.secondary else Color.White.copy(alpha = 0.14f),
                         shape = RoundedCornerShape(20.dp)
                     )
                     .clickable { onOpenReelAt(pageIdx) }
@@ -642,7 +640,7 @@ private fun ExploreMotionSpotlight(
                 )
                 Surface(
                     shape = RoundedCornerShape(10.dp),
-                    color = PulseMagenta.copy(alpha = 0.9f),
+                    color = VyoraTheme.tokens.tertiary.copy(alpha = 0.9f),
                     modifier = Modifier
                         .align(Alignment.TopStart)
                         .padding(12.dp)
@@ -650,7 +648,7 @@ private fun ExploreMotionSpotlight(
                     Text(
                         text = vString(R.string.explore_trending_badge),
                         style = MaterialTheme.typography.labelSmall,
-                        color = Color.White,
+                        color = VyoraTheme.tokens.onTertiary,
                         fontWeight = FontWeight.Bold,
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                     )
@@ -664,7 +662,7 @@ private fun ExploreMotionSpotlight(
                     Text(
                         text = "@${video.creatorUsername.ifBlank { "creator" }}",
                         style = MaterialTheme.typography.labelLarge,
-                        color = NeonCyan,
+                        color = VyoraTheme.tokens.secondary,
                         fontWeight = FontWeight.Bold
                     )
                     Text(
@@ -701,6 +699,8 @@ private fun ExploreReelOverlay(
     val bookmarkedIds by viewModel.bookmarkedIds.collectAsStateWithLifecycle()
     val likedVideoIds by viewModel.likedVideoIds.collectAsStateWithLifecycle()
     val downloadProgress by viewModel.downloadProgress.collectAsStateWithLifecycle()
+    val activeDownloadVideoId by viewModel.activeDownloadVideoId.collectAsStateWithLifecycle()
+    val isPublishingStory by viewModel.isPublishingStory.collectAsStateWithLifecycle()
     val soundExtractionProgress by viewModel.soundExtractionProgress.collectAsStateWithLifecycle()
     val activeUsers by viewModel.activeUsers.collectAsStateWithLifecycle()
     val verifiedUserIds by viewModel.verifiedUserIds.collectAsStateWithLifecycle()
@@ -772,11 +772,14 @@ private fun ExploreReelOverlay(
                 isBookmarked = video.id in bookmarkedIds,
                 isLiked = video.id in likedVideoIds,
                 isCreatorVerified = video.userId in verifiedUserIds,
+                isDownloading = activeDownloadVideoId == video.id,
+                downloadProgress = if (activeDownloadVideoId == video.id) downloadProgress else null,
                 onFocusedPlaybackChanged = {},
                 onToggleLike = { likeOnly -> viewModel.toggleLike(video, likeOnly = likeOnly) },
                 onToggleBookmark = { viewModel.toggleBookmark(video.id) },
                 onOpenComments = { commentTargetVideo = video },
                 onShare = { shareTargetVideo = video },
+                onDownload = { viewModel.downloadWatermarkedVideo(context, video) },
                 onFollowCreator = {
                     viewModel.followOrUnfollowCreator(
                         userId = video.userId,
@@ -822,7 +825,7 @@ private fun ExploreReelOverlay(
                 Text(
                     text = "${vString(R.string.explore_tab_label)} • ${pagerState.currentPage + 1}/${videos.size}",
                     style = MaterialTheme.typography.labelLarge,
-                    color = NeonCyan,
+                    color = VyoraTheme.tokens.secondary,
                     fontWeight = FontWeight.Bold,
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
                 )
@@ -843,8 +846,13 @@ private fun ExploreReelOverlay(
         val target = shareTargetVideo!!
         ShareAndDownloadBottomSheet(
             video = target,
-            downloadProgress = downloadProgress,
             soundExtractionProgress = soundExtractionProgress,
+            isPublishingStory = isPublishingStory,
+            onShareToStory = {
+                viewModel.publishStoryFromVideo(context, target) { ok ->
+                    if (ok) shareTargetVideo = null
+                }
+            },
             onShareLink = {
                 viewModel.recordShare(target)
                 val sendIntent = Intent(Intent.ACTION_SEND).apply {
@@ -853,9 +861,6 @@ private fun ExploreReelOverlay(
                 }
                 context.startActivity(Intent.createChooser(sendIntent, "Share via VYORA"))
                 shareTargetVideo = null
-            },
-            onDownloadWithWatermark = {
-                viewModel.downloadWatermarkedVideo(context, target)
             },
             onExtractSoundAndStartTrend = { customTitle ->
                 viewModel.extractAndUseVideoSound(
@@ -906,7 +911,7 @@ fun DiscoverVideoTile(video: VideoPost, onClick: () -> Unit, modifier: Modifier 
             .aspectRatio(0.68f)
             .clip(MaterialTheme.shapes.medium)
             .background(
-                Brush.linearGradient(listOf(ElectricViolet.copy(alpha = 0.3f), Color(0xFF141422)))
+                Brush.linearGradient(listOf(VyoraTheme.tokens.primary.copy(alpha = 0.3f), VyoraTheme.tokens.surface))
             )
             .clickable { onClick() }
     ) {
@@ -926,7 +931,7 @@ fun DiscoverVideoTile(video: VideoPost, onClick: () -> Unit, modifier: Modifier 
         if (video.isLiveReplay) {
             Surface(
                 shape = RoundedCornerShape(8.dp),
-                color = PulseMagenta.copy(alpha = 0.9f),
+                color = VyoraTheme.tokens.tertiary.copy(alpha = 0.9f),
                 modifier = Modifier
                     .align(Alignment.TopStart)
                     .padding(8.dp)
@@ -934,7 +939,7 @@ fun DiscoverVideoTile(video: VideoPost, onClick: () -> Unit, modifier: Modifier 
                 Text(
                     text = vString(R.string.live_replay_badge),
                     style = MaterialTheme.typography.labelSmall,
-                    color = Color.White,
+                    color = VyoraTheme.tokens.onTertiary,
                     fontWeight = FontWeight.Bold,
                     modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                 )
@@ -954,7 +959,7 @@ fun DiscoverVideoTile(video: VideoPost, onClick: () -> Unit, modifier: Modifier 
             )
             Spacer(modifier = Modifier.height(4.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Filled.PlayArrow, contentDescription = null, tint = NeonCyan, modifier = Modifier.size(14.dp))
+                Icon(Icons.Filled.PlayArrow, contentDescription = null, tint = VyoraTheme.tokens.secondary, modifier = Modifier.size(14.dp))
                 Spacer(modifier = Modifier.width(3.dp))
                 Text(formatCompactCount(video.viewsCount), style = MaterialTheme.typography.labelSmall, color = Color.White)
             }
@@ -1095,10 +1100,10 @@ fun SoundDetailScreen(
                                 modifier = Modifier
                                     .size(64.dp)
                                     .clip(RoundedCornerShape(16.dp))
-                                    .background(Brush.linearGradient(listOf(ElectricViolet, NeonCyan))),
+                                    .background(Brush.linearGradient(listOf(VyoraTheme.tokens.primary, VyoraTheme.tokens.secondary))),
                                 contentAlignment = Alignment.Center
                             ) {
-                                Icon(Icons.Filled.MusicNote, contentDescription = null, tint = Color.White, modifier = Modifier.size(32.dp))
+                                Icon(Icons.Filled.MusicNote, contentDescription = null, tint = VyoraTheme.tokens.onPrimary, modifier = Modifier.size(32.dp))
                             }
                             Spacer(modifier = Modifier.width(14.dp))
                             Column(modifier = Modifier.weight(1f)) {
@@ -1108,7 +1113,7 @@ fun SoundDetailScreen(
                                 Text(
                                     text = vString(R.string.sound_trend_badge, trendCount),
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = NeonCyan,
+                                    color = VyoraTheme.tokens.secondary,
                                     fontWeight = FontWeight.Bold
                                 )
                             }
@@ -1166,20 +1171,23 @@ fun SoundDetailScreen(
                                         onUseSound()
                                     }
                                 },
-                                colors = ButtonDefaults.buttonColors(containerColor = ElectricViolet),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = VyoraTheme.tokens.primary,
+                                    contentColor = VyoraTheme.tokens.onPrimary
+                                ),
                                 modifier = Modifier
                                     .weight(1.2f)
                                     .height(48.dp)
                                     .testTag("sound_join_trend_btn")
                             ) {
                                 if (soundExtractionProgress != null) {
-                                    CircularProgressIndicator(modifier = Modifier.size(18.dp), color = Color.White, strokeWidth = 2.dp)
+                                    CircularProgressIndicator(modifier = Modifier.size(18.dp), color = VyoraTheme.tokens.onPrimary, strokeWidth = 2.dp)
                                     Spacer(modifier = Modifier.width(8.dp))
-                                    Text(vString(R.string.extracting_sound_progress, soundExtractionProgress!!), color = Color.White)
+                                    Text(vString(R.string.extracting_sound_progress, soundExtractionProgress!!), color = VyoraTheme.tokens.onPrimary)
                                 } else {
                                     Text(
                                         text = vString(R.string.sound_join_trend_btn),
-                                        color = Color.White,
+                                        color = VyoraTheme.tokens.onPrimary,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )

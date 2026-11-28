@@ -67,10 +67,8 @@ import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.media.NormalizedFaceLandmarks
 import com.example.ui.theme.AmberGold
-import com.example.ui.theme.ElectricViolet
 import com.example.ui.theme.EmeraldLive
-import com.example.ui.theme.NeonCyan
-import com.example.ui.theme.PulseMagenta
+import com.example.ui.theme.VyoraTheme
 import com.example.ui.theme.vString
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -147,12 +145,13 @@ fun InteractiveGameSelectorBar(
     modifier: Modifier = Modifier
 ) {
     val isArabic = LocalLayoutDirection.current == LayoutDirection.Rtl
+    val tokens = VyoraTheme.tokens
     Surface(
         shape = RoundedCornerShape(18.dp),
         color = Color.Black.copy(alpha = 0.72f),
         modifier = modifier
             .fillMaxWidth()
-            .border(1.dp, NeonCyan.copy(alpha = 0.35f), RoundedCornerShape(18.dp))
+            .border(1.dp, tokens.secondary.copy(alpha = 0.35f), RoundedCornerShape(18.dp))
     ) {
         Column(modifier = Modifier.padding(vertical = 8.dp)) {
             Row(
@@ -164,7 +163,7 @@ fun InteractiveGameSelectorBar(
             ) {
                 Text(
                     text = vString(R.string.games_bar_title),
-                    color = NeonCyan,
+                    color = tokens.secondary,
                     style = MaterialTheme.typography.labelMedium,
                     fontWeight = FontWeight.Bold
                 )
@@ -185,13 +184,13 @@ fun InteractiveGameSelectorBar(
                     val isSelected = selectedGame == game
                     Surface(
                         shape = RoundedCornerShape(14.dp),
-                        color = if (isSelected) ElectricViolet.copy(alpha = 0.9f) else Color.White.copy(alpha = 0.12f),
+                        color = if (isSelected) tokens.primary.copy(alpha = 0.9f) else Color.White.copy(alpha = 0.12f),
                         modifier = Modifier
                             .height(48.dp)
                             .clip(RoundedCornerShape(14.dp))
                             .border(
                                 width = if (isSelected) 1.5.dp else 1.dp,
-                                color = if (isSelected) NeonCyan else Color.White.copy(alpha = 0.18f),
+                                color = if (isSelected) tokens.secondary else Color.White.copy(alpha = 0.18f),
                                 shape = RoundedCornerShape(14.dp)
                             )
                             .clickable { onSelectGame(game) }
@@ -367,7 +366,7 @@ private fun StarCatcherGameLayer(
             Surface(
                 shape = RoundedCornerShape(14.dp),
                 color = Color.Black.copy(alpha = 0.68f),
-                modifier = Modifier.border(1.dp, NeonCyan.copy(alpha = 0.5f), RoundedCornerShape(14.dp))
+                modifier = Modifier.border(1.dp, VyoraTheme.tokens.secondary.copy(alpha = 0.5f), RoundedCornerShape(14.dp))
             ) {
                 Row(
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
@@ -376,7 +375,7 @@ private fun StarCatcherGameLayer(
                 ) {
                     Text("🌟 $score", color = AmberGold, fontWeight = FontWeight.Bold)
                     if (combo >= 2) {
-                        Text("x$combo", color = PulseMagenta, fontWeight = FontWeight.Bold)
+                        Text("x$combo", color = VyoraTheme.tokens.tertiary, fontWeight = FontWeight.Bold)
                     }
                     Text("⏱ ${timeLeftSec}s", color = Color.White, style = MaterialTheme.typography.labelMedium)
                 }
@@ -384,7 +383,7 @@ private fun StarCatcherGameLayer(
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                 Surface(
                     shape = RoundedCornerShape(12.dp),
-                    color = ElectricViolet.copy(alpha = 0.72f)
+                    color = VyoraTheme.tokens.primary.copy(alpha = 0.72f)
                 ) {
                     Text(
                         text = if (faces.isNotEmpty()) {
@@ -434,14 +433,14 @@ private fun StarCatcherGameLayer(
             // Catcher basket
             Surface(
                 shape = RoundedCornerShape(18.dp),
-                color = ElectricViolet.copy(alpha = 0.86f),
+                color = VyoraTheme.tokens.primary.copy(alpha = 0.86f),
                 modifier = Modifier
                     .padding(
                         start = (w * catcherX - 44.dp).coerceIn(4.dp, (w - 92.dp).coerceAtLeast(4.dp)),
                         top = (h * 0.82f)
                     )
                     .size(width = 88.dp, height = 38.dp)
-                    .border(2.dp, NeonCyan, RoundedCornerShape(18.dp))
+                    .border(2.dp, VyoraTheme.tokens.secondary, RoundedCornerShape(18.dp))
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     Text(text = "🧺 ✨", fontSize = 18.sp)
@@ -452,11 +451,11 @@ private fun StarCatcherGameLayer(
         if (timeLeftSec <= 0) {
             Surface(
                 shape = RoundedCornerShape(22.dp),
-                color = Color(0xEE120D24),
+                color = VyoraTheme.tokens.overlayBarBg,
                 modifier = Modifier
                     .align(Alignment.Center)
                     .padding(24.dp)
-                    .border(1.5.dp, NeonCyan, RoundedCornerShape(22.dp))
+                    .border(1.5.dp, VyoraTheme.tokens.secondary, RoundedCornerShape(22.dp))
             ) {
                 Column(
                     modifier = Modifier.padding(horizontal = 24.dp, vertical = 18.dp),
@@ -477,7 +476,10 @@ private fun StarCatcherGameLayer(
                     )
                     Button(
                         onClick = { roundId += 1 },
-                        colors = ButtonDefaults.buttonColors(containerColor = PulseMagenta),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = VyoraTheme.tokens.tertiary,
+                            contentColor = VyoraTheme.tokens.onTertiary
+                        ),
                         modifier = Modifier.testTag("game_star_restart_btn")
                     ) {
                         Icon(Icons.Filled.Refresh, contentDescription = null)
@@ -504,16 +506,17 @@ private fun ChallengeWheelGameLayer(
     var isSpinning by remember { mutableStateOf(false) }
     var pickedChallenge by remember { mutableStateOf<String?>(null) }
 
-    val sliceColors = remember {
+    val tokens = VyoraTheme.tokens
+    val sliceColors = remember(tokens) {
         listOf(
-            ElectricViolet,
-            PulseMagenta,
+            tokens.primary,
+            tokens.tertiary,
             Color(0xFF0EA5E9),
             Color(0xFFF59E0B),
             EmeraldLive,
             Color(0xFFEC4899),
             Color(0xFF6366F1),
-            NeonCyan
+            tokens.secondary
         )
     }
 
@@ -599,15 +602,15 @@ private fun ChallengeWheelGameLayer(
                     },
                     enabled = !isSpinning,
                     shape = CircleShape,
-                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF140D26)),
+                    colors = ButtonDefaults.buttonColors(containerColor = tokens.surface),
                     modifier = Modifier
                         .size(72.dp)
-                        .border(2.dp, NeonCyan, CircleShape)
+                        .border(2.dp, tokens.secondary, CircleShape)
                         .testTag("game_spin_wheel_btn")
                 ) {
                     Text(
                         text = if (isSpinning) "..." else "SPIN",
-                        color = NeonCyan,
+                        color = tokens.secondary,
                         style = MaterialTheme.typography.labelLarge,
                         fontWeight = FontWeight.Bold
                     )
@@ -617,7 +620,7 @@ private fun ChallengeWheelGameLayer(
             if (pickedChallenge != null) {
                 Surface(
                     shape = RoundedCornerShape(18.dp),
-                    color = Color(0xEA160E2B),
+                    color = tokens.overlayBarBg,
                     modifier = Modifier
                         .fillMaxWidth()
                         .border(1.5.dp, AmberGold, RoundedCornerShape(18.dp))
@@ -709,14 +712,14 @@ private fun NeonPopGameLayer(
             Surface(
                 shape = RoundedCornerShape(14.dp),
                 color = Color.Black.copy(alpha = 0.68f),
-                modifier = Modifier.border(1.dp, PulseMagenta.copy(alpha = 0.6f), RoundedCornerShape(14.dp))
+                modifier = Modifier.border(1.dp, VyoraTheme.tokens.tertiary.copy(alpha = 0.6f), RoundedCornerShape(14.dp))
             ) {
                 Row(
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("⚡ $score", color = NeonCyan, fontWeight = FontWeight.Bold)
+                    Text("⚡ $score", color = VyoraTheme.tokens.secondary, fontWeight = FontWeight.Bold)
                     if (combo >= 2) {
                         Text("x$combo", color = AmberGold, fontWeight = FontWeight.Bold)
                     }
@@ -740,7 +743,7 @@ private fun NeonPopGameLayer(
                 val w = maxWidth
                 val h = maxHeight
                 orbs.forEach { orb ->
-                    val orbColor = if (orb.isBonus) AmberGold else NeonCyan
+                    val orbColor = if (orb.isBonus) AmberGold else VyoraTheme.tokens.secondary
                     Box(
                         modifier = Modifier
                             .padding(
@@ -751,7 +754,7 @@ private fun NeonPopGameLayer(
                             .clip(CircleShape)
                             .background(
                                 Brush.radialGradient(
-                                    listOf(orbColor.copy(alpha = 0.95f), ElectricViolet.copy(alpha = 0.72f))
+                                    listOf(orbColor.copy(alpha = 0.95f), VyoraTheme.tokens.primary.copy(alpha = 0.72f))
                                 )
                             )
                             .border(2.dp, Color.White, CircleShape)
@@ -786,11 +789,11 @@ private fun NeonPopGameLayer(
         } else {
             Surface(
                 shape = RoundedCornerShape(22.dp),
-                color = Color(0xEE120D24),
+                color = VyoraTheme.tokens.overlayBarBg,
                 modifier = Modifier
                     .align(Alignment.Center)
                     .padding(24.dp)
-                    .border(1.5.dp, PulseMagenta, RoundedCornerShape(22.dp))
+                    .border(1.5.dp, VyoraTheme.tokens.tertiary, RoundedCornerShape(22.dp))
             ) {
                 Column(
                     modifier = Modifier.padding(horizontal = 24.dp, vertical = 18.dp),
@@ -805,13 +808,16 @@ private fun NeonPopGameLayer(
                     )
                     Text(
                         text = vString(R.string.game_final_score, score),
-                        color = NeonCyan,
+                        color = VyoraTheme.tokens.secondary,
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold
                     )
                     Button(
                         onClick = { roundId += 1 },
-                        colors = ButtonDefaults.buttonColors(containerColor = ElectricViolet),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = VyoraTheme.tokens.primary,
+                            contentColor = VyoraTheme.tokens.onPrimary
+                        ),
                         modifier = Modifier.testTag("game_neon_restart_btn")
                     ) {
                         Icon(Icons.Filled.Refresh, contentDescription = null)

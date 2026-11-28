@@ -82,10 +82,8 @@ import com.example.ui.VyoraAppViewModel
 import com.example.ui.components.AdBannerCard
 import com.example.ui.components.VyoraEmptyState
 import com.example.ui.theme.AmberGold
-import com.example.ui.theme.ElectricViolet
 import com.example.ui.theme.EmeraldLive
-import com.example.ui.theme.NeonCyan
-import com.example.ui.theme.PulseMagenta
+import com.example.ui.theme.VyoraTheme
 import com.example.ui.theme.vString
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
@@ -96,6 +94,7 @@ fun CreateAdScreen(
     onNavigateToWalletTopUp: () -> Unit
 ) {
     val context = LocalContext.current
+    val tokens = VyoraTheme.tokens
     val isArabic = LocalLayoutDirection.current == LayoutDirection.Rtl
     val wallet by viewModel.wallet.collectAsStateWithLifecycle()
     val adminSettings by viewModel.adminSettings.collectAsStateWithLifecycle()
@@ -193,7 +192,7 @@ fun CreateAdScreen(
             item {
                 Surface(
                     shape = RoundedCornerShape(16.dp),
-                    color = ElectricViolet.copy(alpha = 0.16f),
+                    color = tokens.primary.copy(alpha = 0.16f),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Row(
@@ -201,7 +200,7 @@ fun CreateAdScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Icon(Icons.Filled.AccountBalanceWallet, contentDescription = null, tint = NeonCyan)
+                        Icon(Icons.Filled.AccountBalanceWallet, contentDescription = null, tint = tokens.secondary)
                         Text(
                             text = vString(R.string.ad_wallet_balance_label, currentPoints.toInt(), currentUsd),
                             style = MaterialTheme.typography.titleSmall,
@@ -265,7 +264,7 @@ fun CreateAdScreen(
                                                 .clip(RoundedCornerShape(12.dp))
                                                 .border(
                                                     width = if (isSelected) 2.5.dp else 1.dp,
-                                                    color = if (isSelected) NeonCyan else MaterialTheme.colorScheme.outline.copy(alpha = 0.35f),
+                                                    color = if (isSelected) tokens.secondary else MaterialTheme.colorScheme.outline.copy(alpha = 0.35f),
                                                     shape = RoundedCornerShape(12.dp)
                                                 )
                                                 .clickable { selectedTemplateId = tpl.id }
@@ -286,7 +285,7 @@ fun CreateAdScreen(
                                                     Icon(
                                                         imageVector = Icons.Filled.CheckCircle,
                                                         contentDescription = null,
-                                                        tint = NeonCyan,
+                                                        tint = tokens.secondary,
                                                         modifier = Modifier
                                                             .align(Alignment.TopEnd)
                                                             .padding(6.dp)
@@ -394,6 +393,7 @@ fun CreateAdScreen(
                             value = ctaUrl,
                             onValueChange = { ctaUrl = it },
                             label = { Text(vString(R.string.ad_cta_url_label)) },
+                            supportingText = { Text(vString(R.string.ad_cta_url_helper)) },
                             singleLine = true,
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -514,7 +514,7 @@ fun CreateAdScreen(
                             Text(
                                 text = vString(R.string.ad_per_view_cost_info, cpi.toInt(), estViews.toInt()),
                                 style = MaterialTheme.typography.labelMedium,
-                                color = NeonCyan
+                                color = tokens.secondary
                             )
                         }
 
@@ -530,7 +530,7 @@ fun CreateAdScreen(
                             Text(
                                 text = "${vString(R.string.ad_uploading_label)} $pct%",
                                 style = MaterialTheme.typography.labelMedium,
-                                color = NeonCyan
+                                color = tokens.secondary
                             )
                             LinearProgressIndicator(
                                 progress = { (pct / 100f).coerceIn(0f, 1f) },
@@ -578,8 +578,8 @@ fun CreateAdScreen(
                             },
                             enabled = !isPublishing && (!hasEnoughBalance || canSubmitFields),
                             colors = ButtonDefaults.buttonColors(
-                                containerColor = if (hasEnoughBalance) PulseMagenta else AmberGold,
-                                contentColor = if (hasEnoughBalance) Color.White else Color.Black
+                                containerColor = if (hasEnoughBalance) tokens.tertiary else AmberGold,
+                                contentColor = if (hasEnoughBalance) tokens.onTertiary else Color.Black
                             ),
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -599,7 +599,7 @@ fun CreateAdScreen(
                 }
             }
 
-            if (title.isNotBlank() || details.isNotBlank() || selectedImageUri != null) {
+            if (title.isNotBlank() || details.isNotBlank() || selectedImageUri != null || ctaUrl.isNotBlank()) {
                 item {
                     AdBannerCard(
                         ad = AdCampaign(
@@ -611,7 +611,7 @@ fun CreateAdScreen(
                             mediaUrl = if (mediaType == "image") selectedImageUri?.toString().orEmpty() else "",
                             templateId = if (mediaType == "template_image") selectedTemplateId else "",
                             adType = adType,
-                            ctaUrl = ctaUrl.trim()
+                            ctaUrl = AdCampaign.normalizeCtaUrl(ctaUrl)
                         ),
                         onImpression = {},
                         onClick = {}

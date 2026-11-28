@@ -67,10 +67,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.ui.theme.AmberGold
-import com.example.ui.theme.ElectricViolet
 import com.example.ui.theme.EmeraldLive
-import com.example.ui.theme.NeonCyan
-import com.example.ui.theme.PulseMagenta
+import com.example.ui.theme.VyoraTheme
 import com.example.ui.theme.vString
 
 import androidx.compose.material.icons.filled.Check
@@ -173,6 +171,7 @@ fun WatchEarningsWheelBadge(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val tokens = VyoraTheme.tokens
     val animatedProgress by animateFloatAsState(
         targetValue = state.progressFraction,
         animationSpec = tween(durationMillis = 280, easing = LinearEasing),
@@ -233,7 +232,7 @@ fun WatchEarningsWheelBadge(
                 .size(62.dp)
                 .minimumInteractiveComponentSize()
                 .clip(CircleShape)
-                .background(Color(0xB80E101C), CircleShape)
+                .background(tokens.overlayBarBg, CircleShape)
                 .border(1.dp, Color.White.copy(alpha = 0.16f), CircleShape)
                 .clickable(onClick = onClick)
                 .testTag("watch_earnings_wheel")
@@ -260,7 +259,7 @@ fun WatchEarningsWheelBadge(
                 if (sweep > 0f) {
                     drawArc(
                         brush = Brush.sweepGradient(
-                            colors = listOf(AmberGold, NeonCyan, PulseMagenta, AmberGold)
+                            colors = listOf(AmberGold, tokens.secondary, tokens.tertiary, AmberGold)
                         ),
                         startAngle = -90f,
                         sweepAngle = sweep,
@@ -310,7 +309,7 @@ fun WatchEarningsWheelBadge(
         // Compact badge below the wheel showing cycles or reward per cycle
         Surface(
             shape = RoundedCornerShape(10.dp),
-            color = Color(0xCC111322),
+            color = tokens.overlayBarBg,
             modifier = Modifier.clickable(onClick = onClick)
         ) {
             Text(
@@ -332,6 +331,7 @@ fun WatchEarningsWheelDialog(
     onDismiss: () -> Unit,
     onOpenWallet: () -> Unit
 ) {
+    val tokens = VyoraTheme.tokens
     AlertDialog(
         onDismissRequest = onDismiss,
         icon = {
@@ -390,7 +390,7 @@ fun WatchEarningsWheelDialog(
                                 text = "${state.todayCycles} / ${state.dailyCapCycles}",
                                 style = MaterialTheme.typography.labelLarge,
                                 fontWeight = FontWeight.Bold,
-                                color = NeonCyan
+                                color = tokens.secondary
                             )
                         }
                         LinearProgressIndicator(
@@ -432,7 +432,7 @@ fun WatchEarningsWheelDialog(
                     Text(
                         text = notice,
                         style = MaterialTheme.typography.labelMedium,
-                        color = if (state.dailyCapReached || state.isCurrentVideoCompleted) EmeraldLive else PulseMagenta
+                        color = if (state.dailyCapReached || state.isCurrentVideoCompleted) EmeraldLive else tokens.tertiary
                     )
                 }
             }
@@ -443,7 +443,7 @@ fun WatchEarningsWheelDialog(
                     onDismiss()
                     onOpenWallet()
                 },
-                colors = ButtonDefaults.buttonColors(containerColor = ElectricViolet)
+                colors = ButtonDefaults.buttonColors(containerColor = tokens.primary, contentColor = tokens.onPrimary)
             ) {
                 Icon(Icons.Filled.AccountBalanceWallet, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(modifier = Modifier.width(6.dp))

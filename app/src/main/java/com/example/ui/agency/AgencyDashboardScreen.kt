@@ -86,9 +86,8 @@ import com.example.ui.components.VyoraAvatar
 import com.example.ui.components.VyoraEmptyState
 import com.example.ui.theme.AmberGold
 import com.example.ui.theme.CrimsonError
-import com.example.ui.theme.ElectricViolet
 import com.example.ui.theme.EmeraldLive
-import com.example.ui.theme.NeonCyan
+import com.example.ui.theme.VyoraTheme
 import com.example.ui.theme.vString
 import java.util.Locale
 
@@ -202,6 +201,7 @@ private fun AgencyManagerSection(
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
     val isArabic = LocalLayoutDirection.current == LayoutDirection.Rtl
+    val tokens = VyoraTheme.tokens
     var subTab by remember { mutableIntStateOf(0) }
     val monthKey = AgencyCalculator.currentMonthKey()
     val bonusEval = remember(agency, members, settings, monthKey) {
@@ -236,7 +236,7 @@ private fun AgencyManagerSection(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             modifier = Modifier.weight(1f)
                         ) {
-                            Icon(Icons.Filled.Business, contentDescription = null, tint = ElectricViolet)
+                            Icon(Icons.Filled.Business, contentDescription = null, tint = tokens.primary)
                             Text(
                                 text = agency.name,
                                 style = MaterialTheme.typography.titleMedium,
@@ -270,11 +270,11 @@ private fun AgencyManagerSection(
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Surface(
                             shape = RoundedCornerShape(8.dp),
-                            color = NeonCyan.copy(alpha = 0.14f)
+                            color = tokens.secondary.copy(alpha = 0.14f)
                         ) {
                             Text(
                                 text = vString(R.string.agency_commission_rate, agency.commissionPercent.toInt()),
-                                color = NeonCyan,
+                                color = tokens.secondary,
                                 style = MaterialTheme.typography.labelMedium,
                                 fontWeight = FontWeight.SemiBold,
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
@@ -282,11 +282,11 @@ private fun AgencyManagerSection(
                         }
                         Surface(
                             shape = RoundedCornerShape(8.dp),
-                            color = ElectricViolet.copy(alpha = 0.14f)
+                            color = tokens.primary.copy(alpha = 0.14f)
                         ) {
                             Text(
                                 text = "${members.size} مذيع",
-                                color = ElectricViolet,
+                                color = tokens.primary,
                                 style = MaterialTheme.typography.labelMedium,
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                             )
@@ -358,7 +358,7 @@ private fun AgencyManagerSection(
                                     },
                                     modifier = Modifier.testTag("agency_share_code_btn")
                                 ) {
-                                    Icon(Icons.Filled.Share, contentDescription = vString(R.string.agency_share_code_btn), tint = NeonCyan)
+                                    Icon(Icons.Filled.Share, contentDescription = vString(R.string.agency_share_code_btn), tint = tokens.secondary)
                                 }
                             }
                         }
@@ -391,14 +391,14 @@ private fun AgencyManagerSection(
                         title = vString(R.string.agency_paid_out_total),
                         points = agency.totalPaidOutPoints,
                         pointValueUsd = settings.pointValueUsd,
-                        accent = NeonCyan,
+                        accent = tokens.secondary,
                         modifier = Modifier.weight(1f)
                     )
                     AgencyStatBox(
                         title = vString(R.string.agency_total_earned),
                         points = agency.totalEarnedPoints,
                         pointValueUsd = settings.pointValueUsd,
-                        accent = ElectricViolet,
+                        accent = tokens.primary,
                         modifier = Modifier.weight(1f)
                     )
                 }
@@ -434,7 +434,7 @@ private fun AgencyManagerSection(
                         }
                         val statusBadge = when {
                             bonusEval.alreadyClaimed -> vString(R.string.agency_bonus_awarded_badge) to EmeraldLive
-                            bonusEval.isEligible -> vString(R.string.agency_bonus_eligible_badge) to NeonCyan
+                            bonusEval.isEligible -> vString(R.string.agency_bonus_eligible_badge) to tokens.secondary
                             else -> vString(R.string.agency_bonus_in_progress) to AmberGold
                         }
                         Surface(
@@ -642,7 +642,7 @@ private fun HostAgencyPortalSection(
                             text = myMembership.agencyName,
                             style = MaterialTheme.typography.titleLarge,
                             fontWeight = FontWeight.ExtraBold,
-                            color = NeonCyan
+                            color = VyoraTheme.tokens.secondary
                         )
                         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
                         Text(
@@ -714,7 +714,7 @@ private fun HostAgencyPortalSection(
                         if (lookedUpAgency != null) {
                             Surface(
                                 shape = RoundedCornerShape(12.dp),
-                                color = ElectricViolet.copy(alpha = 0.14f),
+                                color = VyoraTheme.tokens.primary.copy(alpha = 0.14f),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 Column(
@@ -844,7 +844,7 @@ private fun TargetProgressRow(
         }
         LinearProgressIndicator(
             progress = { progress },
-            color = if (met) EmeraldLive else NeonCyan,
+            color = if (met) EmeraldLive else VyoraTheme.tokens.secondary,
             modifier = Modifier
                 .fillMaxWidth()
                 .height(6.dp)
@@ -887,7 +887,7 @@ private fun AgencyMemberCard(member: AgencyMember) {
                 Text(
                     text = "هدايا: ${member.totalGiftsCount} (${member.totalGiftPoints} ن) • عمولة الوكالة: ${member.agencyCommissionPoints} ن",
                     style = MaterialTheme.typography.labelMedium,
-                    color = NeonCyan
+                    color = VyoraTheme.tokens.secondary
                 )
             }
         }

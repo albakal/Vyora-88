@@ -46,6 +46,7 @@ import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.automirrored.filled.Reply
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AutoStories
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.filled.Close
@@ -129,9 +130,7 @@ import com.example.ui.components.ReportDialog
 import com.example.ui.components.VerifiedBlueBadge
 import com.example.ui.components.VyoraAvatar
 import com.example.ui.components.VyoraEmptyState
-import com.example.ui.theme.ElectricViolet
-import com.example.ui.theme.NeonCyan
-import com.example.ui.theme.PulseMagenta
+import com.example.ui.theme.VyoraTheme
 import com.example.ui.theme.vString
 import kotlinx.coroutines.delay
 
@@ -149,12 +148,16 @@ fun HomeFeedScreen(
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
+    val tokens = VyoraTheme.tokens
     val feedState by viewModel.feedVideos.collectAsStateWithLifecycle()
     val followingIds by viewModel.followingIds.collectAsStateWithLifecycle()
     val blockedIds by viewModel.blockedIds.collectAsStateWithLifecycle()
     val bookmarkedIds by viewModel.bookmarkedIds.collectAsStateWithLifecycle()
     val likedVideoIds by viewModel.likedVideoIds.collectAsStateWithLifecycle()
     val downloadProgress by viewModel.downloadProgress.collectAsStateWithLifecycle()
+    val activeDownloadVideoId by viewModel.activeDownloadVideoId.collectAsStateWithLifecycle()
+    val activeStories by viewModel.activeStories.collectAsStateWithLifecycle()
+    val isPublishingStory by viewModel.isPublishingStory.collectAsStateWithLifecycle()
     val soundExtractionProgress by viewModel.soundExtractionProgress.collectAsStateWithLifecycle()
     val notifications by viewModel.notifications.collectAsStateWithLifecycle()
     val activeUsers by viewModel.activeUsers.collectAsStateWithLifecycle()
@@ -172,6 +175,7 @@ fun HomeFeedScreen(
     var shareTargetVideo by remember { mutableStateOf<VideoPost?>(null) }
     var reportTargetVideo by remember { mutableStateOf<VideoPost?>(null) }
     var showWatchWheelDialog by remember { mutableStateOf(false) }
+    var selectedStoryIndex by remember { mutableStateOf<Int?>(null) }
     var currentFocusedVideoId by remember { mutableStateOf("") }
     var lastSwipedTrackedId by remember { mutableStateOf("") }
     var isCurrentVideoActivelyPlaying by remember { mutableStateOf(false) }
@@ -237,7 +241,7 @@ fun HomeFeedScreen(
         when (val state = feedState) {
             is UiState.Loading -> {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator(color = ElectricViolet)
+                    CircularProgressIndicator(color = tokens.primary)
                 }
             }
             is UiState.Error -> {
@@ -325,6 +329,8 @@ fun HomeFeedScreen(
                             isBookmarked = isBookmarked,
                             isLiked = isLiked,
                             isCreatorVerified = video.userId in verifiedUserIds,
+                            isDownloading = activeDownloadVideoId == video.id,
+                            downloadProgress = if (activeDownloadVideoId == video.id) downloadProgress else null,
                             onFocusedPlaybackChanged = { active ->
                                 if (isPageFocused) {
                                     isCurrentVideoActivelyPlaying = active
@@ -334,6 +340,7 @@ fun HomeFeedScreen(
                             onToggleBookmark = { viewModel.toggleBookmark(video.id) },
                             onOpenComments = { commentTargetVideo = video },
                             onShare = { shareTargetVideo = video },
+                            onDownload = { viewModel.downloadWatermarkedVideo(context, video) },
                             onFollowCreator = {
                                 viewModel.followOrUnfollowCreator(
                                     userId = video.userId,
@@ -350,73 +357,88 @@ fun HomeFeedScreen(
             }
         }
 
-        // Top Floating Bar (LIVE | Following | For You + Notifications + Search)
-        Row(
+        // Top Floating Bar + Optional Active Stories Strip
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .statusBarsPadding()
-                .padding(horizontal = 12.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            IconButton(
-                onClick = onOpenLiveLobby,
-                modifier = Modifier
-                    .minimumInteractiveComponentSize()
-                    .testTag("top_live_button")
-            ) {
-                Icon(Icons.Filled.LiveTv, contentDescription = vString(R.string.tab_live), tint = PulseMagenta)
-            }
-
             Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(16.dp)
+                horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                FeedTopTab(
-                    label = vString(R.string.tab_following),
-                    selected = selectedTab == 1,
-                    onClick = { selectedTab = 1 },
-                    tag = "tab_following"
-                )
-                FeedTopTab(
-                    label = vString(R.string.tab_for_you),
-                    selected = selectedTab == 0,
-                    onClick = { selectedTab = 0 },
-                    tag = "tab_for_you"
-                )
-            }
-
-            Row(verticalAlignment = Alignment.CenterVertically) {
                 IconButton(
-                    onClick = onOpenNotifications,
+                    onClick = onOpenLiveLobby,
                     modifier = Modifier
                         .minimumInteractiveComponentSize()
-                        .testTag("top_notifications_button")
+                        .testTag("top_live_button")
                 ) {
-                    BadgedBox(badge = {
-                        if (unreadCount > 0) {
-                            Badge(containerColor = PulseMagenta) { Text("$unreadCount", color = Color.White) }
+                    Icon(Icons.Filled.LiveTv, contentDescription = vString(R.string.tab_live), tint = tokens.tertiary)
+                }
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(16.dp)
+                ) {
+                    FeedTopTab(
+                        label = vString(R.string.tab_following),
+                        selected = selectedTab == 1,
+                        onClick = { selectedTab = 1 },
+                        tag = "tab_following"
+                    )
+                    FeedTopTab(
+                        label = vString(R.string.tab_for_you),
+                        selected = selectedTab == 0,
+                        onClick = { selectedTab = 0 },
+                        tag = "tab_for_you"
+                    )
+                }
+
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(
+                        onClick = onOpenNotifications,
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("top_notifications_button")
+                    ) {
+                        BadgedBox(badge = {
+                            if (unreadCount > 0) {
+                                Badge(containerColor = tokens.tertiary) { Text("$unreadCount", color = tokens.onTertiary) }
+                            }
+                        }) {
+                            Icon(Icons.Filled.Notifications, contentDescription = vString(R.string.notifications_title), tint = Color.White)
                         }
-                    }) {
-                        Icon(Icons.Filled.Notifications, contentDescription = vString(R.string.notifications_title), tint = Color.White)
+                    }
+                    IconButton(
+                        onClick = onOpenSearch,
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("top_explore_button")
+                    ) {
+                        Icon(Icons.Filled.Explore, contentDescription = vString(R.string.explore_tab_label), tint = tokens.secondary)
+                    }
+                    IconButton(
+                        onClick = onOpenSearch,
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("top_search_button")
+                    ) {
+                        Icon(Icons.Filled.Search, contentDescription = vString(R.string.search_hint), tint = Color.White)
                     }
                 }
-                IconButton(
-                    onClick = onOpenSearch,
-                    modifier = Modifier
-                        .minimumInteractiveComponentSize()
-                        .testTag("top_explore_button")
-                ) {
-                    Icon(Icons.Filled.Explore, contentDescription = vString(R.string.explore_tab_label), tint = NeonCyan)
-                }
-                IconButton(
-                    onClick = onOpenSearch,
-                    modifier = Modifier
-                        .minimumInteractiveComponentSize()
-                        .testTag("top_search_button")
-                ) {
-                    Icon(Icons.Filled.Search, contentDescription = vString(R.string.search_hint), tint = Color.White)
-                }
+            }
+
+            if (activeStories.isNotEmpty()) {
+                StoriesStrip(
+                    stories = activeStories,
+                    currentUserId = viewModel.currentUserId,
+                    verifiedUserIds = verifiedUserIds,
+                    onStoryClick = { idx -> selectedStoryIndex = idx },
+                    modifier = Modifier.padding(bottom = 4.dp)
+                )
             }
         }
         // Floating Watch Earnings Wheel (controlled by Admin ON/OFF toggle)
@@ -427,7 +449,7 @@ fun HomeFeedScreen(
             modifier = Modifier
                 .align(Alignment.TopStart)
                 .statusBarsPadding()
-                .padding(top = 66.dp, start = 14.dp)
+                .padding(top = if (activeStories.isNotEmpty()) 154.dp else 66.dp, start = 14.dp)
         ) {
             WatchEarningsWheelBadge(
                 state = watchWheelState,
@@ -457,8 +479,13 @@ fun HomeFeedScreen(
         val target = shareTargetVideo!!
         ShareAndDownloadBottomSheet(
             video = target,
-            downloadProgress = downloadProgress,
             soundExtractionProgress = soundExtractionProgress,
+            isPublishingStory = isPublishingStory,
+            onShareToStory = {
+                viewModel.publishStoryFromVideo(context, target) { ok ->
+                    if (ok) shareTargetVideo = null
+                }
+            },
             onShareLink = {
                 viewModel.recordShare(target)
                 val sendIntent = Intent(Intent.ACTION_SEND).apply {
@@ -467,9 +494,6 @@ fun HomeFeedScreen(
                 }
                 context.startActivity(Intent.createChooser(sendIntent, "Share via VYORA"))
                 shareTargetVideo = null
-            },
-            onDownloadWithWatermark = {
-                viewModel.downloadWatermarkedVideo(context, target)
             },
             onExtractSoundAndStartTrend = { customTitle ->
                 viewModel.extractAndUseVideoSound(
@@ -495,6 +519,16 @@ fun HomeFeedScreen(
             }
         )
     }
+
+    if (selectedStoryIndex != null && activeStories.isNotEmpty()) {
+        StoryViewerDialog(
+            stories = activeStories,
+            initialIndex = selectedStoryIndex!!,
+            verifiedUserIds = verifiedUserIds,
+            onMarkViewed = { storyId -> viewModel.markStoryViewed(storyId) },
+            onDismiss = { selectedStoryIndex = null }
+        )
+    }
 }
 
 @Composable
@@ -518,7 +552,7 @@ private fun FeedTopTab(label: String, selected: Boolean, onClick: () -> Unit, ta
                 .width(24.dp)
                 .height(3.dp)
                 .clip(RoundedCornerShape(2.dp))
-                .background(if (selected) NeonCyan else Color.Transparent)
+                .background(if (selected) VyoraTheme.tokens.secondary else Color.Transparent)
         )
     }
 }
@@ -534,16 +568,20 @@ internal fun VideoFeedItem(
     isBookmarked: Boolean,
     isLiked: Boolean,
     isCreatorVerified: Boolean = false,
+    isDownloading: Boolean = false,
+    downloadProgress: Int? = null,
     onFocusedPlaybackChanged: (Boolean) -> Unit,
     onToggleLike: (likeOnly: Boolean) -> Unit,
     onToggleBookmark: () -> Unit,
     onOpenComments: () -> Unit,
     onShare: () -> Unit,
+    onDownload: (() -> Unit)? = null,
     onFollowCreator: () -> Unit,
     onOpenProfile: () -> Unit,
     onOpenSound: () -> Unit,
     onReport: () -> Unit
 ) {
+    val tokens = VyoraTheme.tokens
     var player by remember(video.id, video.videoUrl) {
         mutableStateOf(playerPool.getOrPreparePlayer(video.id, video.videoUrl))
     }
@@ -713,7 +751,7 @@ internal fun VideoFeedItem(
         // Smooth buffering spinner while loading/rebuffering focused stream
         if (isFocused && isBuffering && !hasPlaybackError && !isManuallyPaused) {
             CircularProgressIndicator(
-                color = NeonCyan,
+                color = tokens.secondary,
                 strokeWidth = 3.dp,
                 modifier = Modifier
                     .align(Alignment.Center)
@@ -745,7 +783,7 @@ internal fun VideoFeedItem(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Icon(Icons.Filled.Refresh, contentDescription = null, tint = NeonCyan, modifier = Modifier.size(20.dp))
+                    Icon(Icons.Filled.Refresh, contentDescription = null, tint = tokens.secondary, modifier = Modifier.size(20.dp))
                     Text(
                         text = vString(R.string.video_playback_error_retry),
                         style = MaterialTheme.typography.labelLarge,
@@ -788,7 +826,7 @@ internal fun VideoFeedItem(
             Icon(
                 imageVector = Icons.Filled.Favorite,
                 contentDescription = null,
-                tint = PulseMagenta,
+                tint = tokens.tertiary,
                 modifier = Modifier.size(104.dp)
             )
         }
@@ -811,13 +849,13 @@ internal fun VideoFeedItem(
                 if (!isOwnVideo && !isFollowing) {
                     Surface(
                         shape = CircleShape,
-                        color = PulseMagenta,
+                        color = tokens.tertiary,
                         modifier = Modifier
                             .size(22.dp)
                             .clickable { onFollowCreator() }
                     ) {
                         Box(contentAlignment = Alignment.Center) {
-                            Icon(Icons.Filled.Add, contentDescription = vString(R.string.follow), tint = Color.White, modifier = Modifier.size(14.dp))
+                            Icon(Icons.Filled.Add, contentDescription = vString(R.string.follow), tint = tokens.onTertiary, modifier = Modifier.size(14.dp))
                         }
                     }
                 }
@@ -825,7 +863,7 @@ internal fun VideoFeedItem(
 
             ActionRailItem(
                 icon = if (isLiked) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
-                tint = if (isLiked) PulseMagenta else Color.White,
+                tint = if (isLiked) tokens.tertiary else Color.White,
                 count = formatCompactCount(video.likesCount),
                 onClick = { onToggleLike(false) },
                 tag = "like_button_${video.id}"
@@ -841,7 +879,7 @@ internal fun VideoFeedItem(
 
             ActionRailItem(
                 icon = if (isBookmarked) Icons.Filled.Bookmark else Icons.Filled.BookmarkBorder,
-                tint = if (isBookmarked) NeonCyan else Color.White,
+                tint = if (isBookmarked) tokens.secondary else Color.White,
                 count = formatCompactCount(video.bookmarksCount),
                 onClick = onToggleBookmark,
                 tag = "bookmark_button_${video.id}"
@@ -855,6 +893,15 @@ internal fun VideoFeedItem(
                 tag = "share_button_${video.id}"
             )
 
+            if (onDownload != null) {
+                DownloadRailItem(
+                    isDownloading = isDownloading,
+                    progressPercent = downloadProgress,
+                    onClick = onDownload,
+                    tag = "download_button_${video.id}"
+                )
+            }
+
             IconButton(
                 onClick = onReport,
                 modifier = Modifier.minimumInteractiveComponentSize()
@@ -865,14 +912,14 @@ internal fun VideoFeedItem(
             // Rotating Music Disc
             Surface(
                 shape = CircleShape,
-                color = Color(0xFF1E1E2E),
+                color = tokens.surface,
                 modifier = Modifier
                     .size(44.dp)
                     .rotate(if (isFocused && !isManuallyPaused) discRotation else 0f)
                     .clickable { onOpenSound() }
             ) {
                 Box(contentAlignment = Alignment.Center) {
-                    Icon(Icons.Filled.MusicNote, contentDescription = video.soundTitle, tint = NeonCyan, modifier = Modifier.size(22.dp))
+                    Icon(Icons.Filled.MusicNote, contentDescription = video.soundTitle, tint = tokens.secondary, modifier = Modifier.size(22.dp))
                 }
             }
         }
@@ -916,12 +963,12 @@ internal fun VideoFeedItem(
                 if (video.isLiveReplay) {
                     Surface(
                         shape = RoundedCornerShape(10.dp),
-                        color = PulseMagenta.copy(alpha = 0.85f)
+                        color = tokens.tertiary.copy(alpha = 0.85f)
                     ) {
                         Text(
                             text = vString(R.string.live_replay_badge),
                             style = MaterialTheme.typography.labelSmall,
-                            color = Color.White,
+                            color = tokens.onTertiary,
                             fontWeight = FontWeight.Bold,
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
                         )
@@ -943,7 +990,7 @@ internal fun VideoFeedItem(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier.clickable { onOpenSound() }
             ) {
-                Icon(Icons.Filled.MusicNote, contentDescription = null, tint = NeonCyan, modifier = Modifier.size(16.dp))
+                Icon(Icons.Filled.MusicNote, contentDescription = null, tint = tokens.secondary, modifier = Modifier.size(16.dp))
                 Spacer(modifier = Modifier.width(6.dp))
                 Text(
                     text = video.soundTitle,
@@ -978,6 +1025,55 @@ private fun ActionRailItem(
     }
 }
 
+@Composable
+private fun DownloadRailItem(
+    isDownloading: Boolean,
+    progressPercent: Int?,
+    onClick: () -> Unit,
+    tag: String
+) {
+    val tokens = VyoraTheme.tokens
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        modifier = Modifier
+            .minimumInteractiveComponentSize()
+            .clickable(enabled = !isDownloading) { onClick() }
+            .testTag(tag)
+    ) {
+        if (isDownloading) {
+            Box(
+                modifier = Modifier.size(32.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                CircularProgressIndicator(
+                    color = tokens.secondary,
+                    strokeWidth = 2.5.dp,
+                    modifier = Modifier.size(26.dp)
+                )
+            }
+            Spacer(modifier = Modifier.height(2.dp))
+            Text(
+                text = vString(R.string.download_progress_short, progressPercent ?: 0),
+                style = MaterialTheme.typography.labelSmall,
+                color = tokens.secondary
+            )
+        } else {
+            Icon(
+                imageVector = Icons.Filled.Download,
+                contentDescription = vString(R.string.download_action_short),
+                tint = Color.White,
+                modifier = Modifier.size(32.dp)
+            )
+            Spacer(modifier = Modifier.height(2.dp))
+            Text(
+                text = vString(R.string.download_action_short),
+                style = MaterialTheme.typography.labelSmall,
+                color = Color.White
+            )
+        }
+    }
+}
+
 @kotlin.OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun CommentsBottomSheet(
@@ -985,6 +1081,7 @@ internal fun CommentsBottomSheet(
     viewModel: VyoraAppViewModel,
     onDismiss: () -> Unit
 ) {
+    val tokens = VyoraTheme.tokens
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val comments by viewModel.observeComments(video.id)
         .collectAsStateWithLifecycle(initialValue = emptyList())
@@ -1080,7 +1177,7 @@ internal fun CommentsBottomSheet(
             if (replyTarget != null) {
                 Surface(
                     shape = RoundedCornerShape(10.dp),
-                    color = ElectricViolet.copy(alpha = 0.16f),
+                    color = tokens.primary.copy(alpha = 0.16f),
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(bottom = 6.dp)
@@ -1093,7 +1190,7 @@ internal fun CommentsBottomSheet(
                         Text(
                             text = vString(R.string.comment_replying_to, replyTarget!!.username),
                             style = MaterialTheme.typography.labelMedium,
-                            color = NeonCyan
+                            color = tokens.secondary
                         )
                         IconButton(
                             onClick = { replyTarget = null },
@@ -1150,7 +1247,7 @@ internal fun CommentsBottomSheet(
                         .background(MaterialTheme.colorScheme.primary)
                         .testTag("send_comment_button")
                 ) {
-                    Icon(Icons.AutoMirrored.Filled.Send, contentDescription = vString(R.string.send), tint = Color.White)
+                    Icon(Icons.AutoMirrored.Filled.Send, contentDescription = vString(R.string.send), tint = MaterialTheme.colorScheme.onPrimary)
                 }
             }
         }
@@ -1203,7 +1300,7 @@ private fun CommentItemRow(
                     Text(
                         text = "-> @${item.replyToUsername}",
                         style = MaterialTheme.typography.labelSmall,
-                        color = NeonCyan
+                        color = VyoraTheme.tokens.secondary
                     )
                 }
             }
@@ -1217,13 +1314,13 @@ private fun CommentItemRow(
                     imageVector = Icons.AutoMirrored.Filled.Reply,
                     contentDescription = null,
                     modifier = Modifier.size(14.dp),
-                    tint = NeonCyan
+                    tint = VyoraTheme.tokens.secondary
                 )
                 Spacer(modifier = Modifier.width(4.dp))
                 Text(
                     text = vString(R.string.comment_reply),
                     style = MaterialTheme.typography.labelMedium,
-                    color = NeonCyan
+                    color = VyoraTheme.tokens.secondary
                 )
             }
         }
@@ -1237,13 +1334,14 @@ private fun CommentItemRow(
 @Composable
 internal fun ShareAndDownloadBottomSheet(
     video: VideoPost,
-    downloadProgress: Int?,
     soundExtractionProgress: Int? = null,
+    isPublishingStory: Boolean = false,
+    onShareToStory: (() -> Unit)? = null,
     onShareLink: () -> Unit,
-    onDownloadWithWatermark: () -> Unit,
     onExtractSoundAndStartTrend: ((String) -> Unit)? = null,
     onDismiss: () -> Unit
 ) {
+    val tokens = VyoraTheme.tokens
     var showExtractTitleDialog by remember { mutableStateOf(false) }
 
     ModalBottomSheet(onDismissRequest = onDismiss) {
@@ -1255,10 +1353,39 @@ internal fun ShareAndDownloadBottomSheet(
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Text(
-                text = vString(R.string.share_or_download_title),
+                text = vString(R.string.share_video),
                 style = MaterialTheme.typography.titleLarge,
                 fontWeight = FontWeight.Bold
             )
+
+            if (onShareToStory != null) {
+                Button(
+                    onClick = onShareToStory,
+                    enabled = !isPublishingStory,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = tokens.tertiary,
+                        contentColor = tokens.onTertiary
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(50.dp)
+                        .testTag("share_story_option_button")
+                ) {
+                    if (isPublishingStory) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            color = tokens.onTertiary,
+                            strokeWidth = 2.dp
+                        )
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Text(vString(R.string.share_story_loading), color = tokens.onTertiary)
+                    } else {
+                        Icon(Icons.Filled.AutoStories, contentDescription = null, tint = tokens.onTertiary)
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Text(vString(R.string.share_to_vyora_story), color = tokens.onTertiary)
+                    }
+                }
+            }
 
             OutlinedButton(
                 onClick = onShareLink,
@@ -1270,41 +1397,6 @@ internal fun ShareAndDownloadBottomSheet(
                 Icon(Icons.Filled.Share, contentDescription = null)
                 Spacer(modifier = Modifier.width(10.dp))
                 Text(vString(R.string.share_video))
-            }
-
-            Button(
-                onClick = onDownloadWithWatermark,
-                enabled = downloadProgress == null,
-                colors = ButtonDefaults.buttonColors(containerColor = ElectricViolet),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(50.dp)
-                    .testTag("download_watermark_option_button")
-            ) {
-                if (downloadProgress != null) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(18.dp),
-                        color = Color.White,
-                        strokeWidth = 2.dp
-                    )
-                    Spacer(modifier = Modifier.width(10.dp))
-                    Text(vString(R.string.downloading_watermark_progress, downloadProgress), color = Color.White)
-                } else {
-                    Icon(Icons.Filled.Download, contentDescription = null, tint = Color.White)
-                    Spacer(modifier = Modifier.width(10.dp))
-                    Text(vString(R.string.download_video_watermark), color = Color.White)
-                }
-            }
-
-            if (downloadProgress != null) {
-                LinearProgressIndicator(
-                    progress = { (downloadProgress / 100f).coerceIn(0f, 1f) },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(6.dp)
-                        .clip(RoundedCornerShape(4.dp)),
-                    color = NeonCyan
-                )
             }
 
             if (onExtractSoundAndStartTrend != null) {
@@ -1319,13 +1411,13 @@ internal fun ShareAndDownloadBottomSheet(
                     if (soundExtractionProgress != null) {
                         CircularProgressIndicator(
                             modifier = Modifier.size(18.dp),
-                            color = NeonCyan,
+                            color = tokens.secondary,
                             strokeWidth = 2.dp
                         )
                         Spacer(modifier = Modifier.width(10.dp))
-                        Text(vString(R.string.extracting_sound_progress, soundExtractionProgress), color = NeonCyan)
+                        Text(vString(R.string.extracting_sound_progress, soundExtractionProgress), color = tokens.secondary)
                     } else {
-                        Icon(Icons.Filled.MusicNote, contentDescription = null, tint = NeonCyan)
+                        Icon(Icons.Filled.MusicNote, contentDescription = null, tint = tokens.secondary)
                         Spacer(modifier = Modifier.width(10.dp))
                         Text(vString(R.string.extract_sound_btn))
                     }
@@ -1338,7 +1430,7 @@ internal fun ShareAndDownloadBottomSheet(
                             .fillMaxWidth()
                             .height(6.dp)
                             .clip(RoundedCornerShape(4.dp)),
-                        color = NeonCyan
+                        color = tokens.secondary
                     )
                 }
             }

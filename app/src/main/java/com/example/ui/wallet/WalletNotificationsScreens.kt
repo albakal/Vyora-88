@@ -95,11 +95,9 @@ import com.example.ui.components.VyoraAvatar
 import com.example.ui.components.VyoraEmptyState
 import com.example.ui.theme.AmberGold
 import com.example.ui.theme.CrimsonError
-import com.example.ui.theme.ElectricViolet
 import com.example.ui.theme.EmeraldLive
-import com.example.ui.theme.NeonCyan
-import com.example.ui.theme.PulseMagenta
 import com.example.ui.theme.VerifiedBlue
+import com.example.ui.theme.VyoraTheme
 import com.example.ui.theme.vString
 import kotlinx.coroutines.launch
 import java.util.Locale
@@ -115,6 +113,7 @@ fun WalletScreen(
     onOpenEarnWithUs: () -> Unit = {}
 ) {
     val context = LocalContext.current
+    val tokens = VyoraTheme.tokens
     val clipboard = LocalClipboardManager.current
     val scope = rememberCoroutineScope()
     val wallet by viewModel.wallet.collectAsStateWithLifecycle()
@@ -189,11 +188,8 @@ fun WalletScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(22.dp))
-                        .background(
-                            Brush.linearGradient(
-                                listOf(ElectricViolet, Color(0xFF4C1D95), NeonCyan.copy(alpha = 0.75f))
-                            )
-                        )
+                        .background(Brush.linearGradient(tokens.accentGradient))
+                        .background(Color.Black.copy(alpha = if (tokens.isDark) 0.28f else 0.18f))
                         .padding(20.dp)
                 ) {
                     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -521,7 +517,7 @@ fun WalletScreen(
                                                     text = vfcNum.ifBlank { vString(R.string.wallet_topup_no_config) },
                                                     style = MaterialTheme.typography.titleMedium,
                                                     fontWeight = FontWeight.Bold,
-                                                    color = if (vfcNum.isNotBlank()) NeonCyan else MaterialTheme.colorScheme.onSurfaceVariant
+                                                    color = if (vfcNum.isNotBlank()) tokens.secondary else MaterialTheme.colorScheme.onSurfaceVariant
                                                 )
                                             }
                                             if (vfcNum.isNotBlank()) {
@@ -553,7 +549,7 @@ fun WalletScreen(
                                                         text = ipa.ifBlank { vString(R.string.wallet_topup_no_config) },
                                                         style = MaterialTheme.typography.titleMedium,
                                                         fontWeight = FontWeight.Bold,
-                                                        color = if (ipa.isNotBlank()) NeonCyan else MaterialTheme.colorScheme.onSurfaceVariant
+                                                        color = if (ipa.isNotBlank()) tokens.secondary else MaterialTheme.colorScheme.onSurfaceVariant
                                                     )
                                                 }
                                                 if (ipa.isNotBlank()) {
@@ -815,7 +811,7 @@ fun WalletScreen(
             item {
                 Card(
                     shape = MaterialTheme.shapes.large,
-                    colors = CardDefaults.cardColors(containerColor = PulseMagenta.copy(alpha = 0.14f)),
+                    colors = CardDefaults.cardColors(containerColor = tokens.tertiary.copy(alpha = 0.14f)),
                     modifier = Modifier
                         .fillMaxWidth()
                         .clickable { onOpenEarnWithUs() }
@@ -825,7 +821,7 @@ fun WalletScreen(
                         modifier = Modifier.padding(14.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(Icons.Filled.CardGiftcard, contentDescription = null, tint = PulseMagenta)
+                        Icon(Icons.Filled.CardGiftcard, contentDescription = null, tint = tokens.tertiary)
                         Spacer(modifier = Modifier.width(10.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
@@ -849,7 +845,7 @@ fun WalletScreen(
             item {
                 val (badgeColor, badgeIcon, subtitleText) = when (val st = ledgerSyncState) {
                     is LedgerSyncState.Checking -> Triple(
-                        NeonCyan,
+                        tokens.secondary,
                         Icons.Filled.CloudSync,
                         vString(R.string.firebase_ledger_checking)
                     )
@@ -1125,6 +1121,7 @@ fun NotificationsScreen(
     onOpenChat: (String, String) -> Unit = { _, _ -> }
 ) {
     val context = LocalContext.current
+    val tokens = VyoraTheme.tokens
     val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
     val notifications by viewModel.notifications.collectAsStateWithLifecycle()
     var notifEnabled by remember { mutableStateOf(LocalNotificationHelper.areNotificationsEnabled(context)) }
@@ -1183,7 +1180,7 @@ fun NotificationsScreen(
             if (!notifEnabled) {
                 Surface(
                     shape = MaterialTheme.shapes.medium,
-                    color = ElectricViolet.copy(alpha = 0.14f),
+                    color = tokens.primary.copy(alpha = 0.14f),
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp, vertical = 10.dp)
@@ -1195,7 +1192,7 @@ fun NotificationsScreen(
                         Icon(
                             imageVector = Icons.Filled.NotificationsActive,
                             contentDescription = null,
-                            tint = NeonCyan,
+                            tint = tokens.secondary,
                             modifier = Modifier.size(26.dp)
                         )
                         Spacer(modifier = Modifier.width(10.dp))
@@ -1253,13 +1250,13 @@ fun NotificationsScreen(
                 ) {
                     items(notifications, key = { it.id }) { notif ->
                         val typeIcon = when (notif.type) {
-                            "like" -> Icons.Filled.Favorite to PulseMagenta
-                            "comment" -> Icons.AutoMirrored.Filled.Chat to NeonCyan
-                            "message" -> Icons.AutoMirrored.Filled.Chat to NeonCyan
-                            "follow", "follow_request" -> Icons.Filled.PersonAdd to ElectricViolet
+                            "like" -> Icons.Filled.Favorite to tokens.tertiary
+                            "comment" -> Icons.AutoMirrored.Filled.Chat to tokens.secondary
+                            "message" -> Icons.AutoMirrored.Filled.Chat to tokens.secondary
+                            "follow", "follow_request" -> Icons.Filled.PersonAdd to tokens.primary
                             "share" -> Icons.Filled.Share to AmberGold
-                            "live" -> Icons.Filled.LiveTv to PulseMagenta
-                            "video" -> Icons.Filled.Videocam to NeonCyan
+                            "live" -> Icons.Filled.LiveTv to tokens.tertiary
+                            "video" -> Icons.Filled.Videocam to tokens.secondary
                             else -> Icons.Filled.CheckCircle to EmeraldLive
                         }
                         Surface(
@@ -1326,7 +1323,7 @@ fun NotificationsScreen(
                                         modifier = Modifier
                                             .size(8.dp)
                                             .clip(CircleShape)
-                                            .background(NeonCyan)
+                                            .background(tokens.secondary)
                                     )
                                 }
                             }

@@ -3,6 +3,7 @@ package com.example
 import android.content.Context
 import android.content.res.Configuration
 import androidx.test.core.app.ApplicationProvider
+import com.example.data.model.AdCampaign
 import com.example.data.model.AdminSettings
 import com.example.data.model.UserProfile
 import com.example.data.model.VideoPost
@@ -10,8 +11,10 @@ import com.example.data.model.Wallet
 import com.example.earn.EarnLogic
 import com.example.media.ApkExportHelper
 import com.example.media.formatCompactCount
+import com.example.ui.theme.AppThemeCatalog
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -87,6 +90,7 @@ class ExampleRobolectricTest {
         val settings = AdminSettings(id = "global")
         assertTrue(settings.watchWheelEnabled)
         assertEquals(30L, settings.watchWheelCycleSec)
+        assertEquals(AdminSettings.DEFAULT_THEME_ID, settings.activeThemeId)
     }
 
     @Test
@@ -159,5 +163,134 @@ class ExampleRobolectricTest {
         assertTrue(bitmap.width > 100)
         assertTrue(bitmap.height > 40)
         bitmap.recycle()
+    }
+
+    @Test
+    fun `user story ttl live split matrix studio rotation state and localized strings work`() {
+        val now = 1_700_000_000_000L
+        val activeStory = com.example.data.model.UserStory(
+            id = "st-1",
+            userId = "u1",
+            username = "creator",
+            expiresAtMs = now + com.example.data.model.UserStory.STORY_TTL_MS
+        )
+        assertFalse(activeStory.isExpired(now))
+        assertTrue(activeStory.isExpired(now + com.example.data.model.UserStory.STORY_TTL_MS + 1L))
+
+        val studioState = com.example.ui.StudioEditorUiState()
+        assertEquals(0.72f, studioState.beautyIntensity, 0.001f)
+        assertEquals(2.5f, studioState.secondsPerPhoto, 0.001f)
+        assertFalse(studioState.isRenderingSlideshow)
+
+        val portrait4 = com.example.ui.live.LiveSpeakerSplitLayout.computeRows(listOf("h", "c1", "c2", "c3"), isLandscapeOrWide = false)
+        assertEquals(listOf(listOf("h", "c1"), listOf("c2", "c3")), portrait4)
+        val portrait3 = com.example.ui.live.LiveSpeakerSplitLayout.computeRows(listOf("h", "c1", "c2"), isLandscapeOrWide = false)
+        assertEquals(listOf(listOf("h"), listOf("c1", "c2")), portrait3)
+
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val tempBad = java.io.File(ctx.cacheDir, "tiny_bad.mp4").apply { writeBytes(ByteArray(32)) }
+        assertFalse(com.example.media.VideoWatermarkDownloader.isValidExportedVideoFile(tempBad))
+        tempBad.delete()
+
+        assertFalse(ctx.getString(R.string.post_download_share_title).isBlank())
+        assertFalse(ctx.getString(R.string.share_to_vyora_story).isBlank())
+        assertFalse(ctx.getString(R.string.share_via_whatsapp).isBlank())
+        assertFalse(ctx.getString(R.string.share_to_facebook_story).isBlank())
+
+        val arLocale = Locale.forLanguageTag("ar")
+        val arConfig = Configuration(ctx.resources.configuration).apply {
+            setLocale(arLocale)
+            setLayoutDirection(arLocale)
+        }
+        val arRes = ctx.createConfigurationContext(arConfig).resources
+        assertTrue(arRes.getString(R.string.live_join_request_popup_title).contains("طلب"))
+        assertTrue(arRes.getString(R.string.upload_in_progress_notice).contains("رفع"))
+        assertTrue(arRes.getString(R.string.post_download_share_subtitle).contains("VIORA"))
+    }
+
+    @Test
+    fun `theme catalog includes all 8 themes with distinct tokens and fallback`() {
+        val expectedIds = listOf(
+            "vyora_default",
+            "ramadan",
+            "eid_fitr",
+            "eid_adha",
+            "mawlid",
+            "halloween",
+            "christmas",
+            "october_6"
+        )
+        assertEquals(expectedIds, AppThemeCatalog.presets.map { it.id })
+
+        AppThemeCatalog.presets.forEach { preset ->
+            assertFalse(preset.localizedName(isArabic = true).isBlank())
+            assertFalse(preset.localizedName(isArabic = false).isBlank())
+            assertFalse(preset.localizedDescription(isArabic = true).isBlank())
+            assertFalse(preset.localizedDescription(isArabic = false).isBlank())
+            assertFalse(preset.badgeEmoji.isBlank())
+            assertEquals(preset.id, preset.darkTokens.themeId)
+            assertEquals(preset.id, preset.lightTokens.themeId)
+            assertTrue(preset.darkTokens.isDark)
+            assertFalse(preset.lightTokens.isDark)
+        }
+
+        val defaultTokens = AppThemeCatalog.findById("vyora_default").darkTokens
+        val ramadanTokens = AppThemeCatalog.findById("  RAMADAN ").darkTokens
+        assertEquals("ramadan", ramadanTokens.themeId)
+        assertNotEquals(defaultTokens.primary, ramadanTokens.primary)
+        assertNotEquals(defaultTokens.background, ramadanTokens.background)
+
+        assertEquals("vyora_default", AppThemeCatalog.findById("unknown_theme").id)
+        assertEquals("vyora_default", AppThemeCatalog.findById(null).id)
+    }
+
+    @Test
+    fun `ad campaign cta url normalization and localized strings work`() {
+        assertEquals("https://vyora.app/dl", AdCampaign.normalizeCtaUrl("https://vyora.app/dl"))
+        assertEquals("http://vyora.app/dl", AdCampaign.normalizeCtaUrl("http://vyora.app/dl"))
+        assertEquals("https://vyora.app/dl", AdCampaign.normalizeCtaUrl("  vyora.app/dl  "))
+        assertEquals("", AdCampaign.normalizeCtaUrl("javascript:alert(1)"))
+        assertEquals("", AdCampaign.normalizeCtaUrl("file:///etc/passwd"))
+        assertEquals("", AdCampaign.normalizeCtaUrl("intent://scan"))
+        assertEquals("", AdCampaign.normalizeCtaUrl("   "))
+
+        val ad = AdCampaign(id = "ad-1", ctaUrl = "play.google.com/store/apps/details?id=com.example")
+        assertEquals("https://play.google.com/store/apps/details?id=com.example", ad.resolvedCtaUrl())
+
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        assertEquals("Download Now", ctx.getString(R.string.ad_download_now_btn))
+        assertEquals("Themes", ctx.getString(R.string.admin_themes_tab))
+
+        val arLocale = Locale.forLanguageTag("ar")
+        val arConfig = Configuration(ctx.resources.configuration).apply {
+            setLocale(arLocale)
+            setLayoutDirection(arLocale)
+        }
+        val arRes = ctx.createConfigurationContext(arConfig).resources
+        assertEquals("تنزيل الآن", arRes.getString(R.string.ad_download_now_btn))
+        assertEquals("السمات", arRes.getString(R.string.admin_themes_tab))
+    }
+
+    @Test
+    fun `merged manifest opts out of deprecated adservices permissions while keeping admob app id`() {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val pm = ctx.packageManager
+        val pkgInfo = pm.getPackageInfo(
+            ctx.packageName,
+            android.content.pm.PackageManager.GET_PERMISSIONS
+        )
+        val perms = pkgInfo.requestedPermissions?.toSet().orEmpty()
+        assertFalse(perms.contains("android.permission.ACCESS_ADSERVICES_ATTRIBUTION"))
+        assertFalse(perms.contains("android.permission.ACCESS_ADSERVICES_AD_ID"))
+        assertFalse(perms.contains("android.permission.ACCESS_ADSERVICES_TOPICS"))
+
+        val appInfo = pm.getApplicationInfo(
+            ctx.packageName,
+            android.content.pm.PackageManager.GET_META_DATA
+        )
+        assertEquals(
+            com.example.ads.AdMobManager.ADMOB_APP_ID,
+            appInfo.metaData?.getString("com.google.android.gms.ads.APPLICATION_ID")
+        )
     }
 }

@@ -169,6 +169,8 @@ dependencies {
 tasks.withType<Test> {
   failFast = true
   timeout.set(Duration.ofMinutes(2))
+  System.getProperty("robolectric.offline")?.let { systemProperty("robolectric.offline", it) }
+  System.getProperty("robolectric.dependency.dir")?.let { systemProperty("robolectric.dependency.dir", it) }
   testLogging {
     events("passed", "failed", "skipped")
   }

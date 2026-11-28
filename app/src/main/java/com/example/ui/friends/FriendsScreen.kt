@@ -78,10 +78,10 @@ import com.example.ui.components.VyoraAvatar
 import com.example.ui.components.VyoraEmptyState
 import com.example.ui.feed.CommentsBottomSheet
 import com.example.ui.feed.ShareAndDownloadBottomSheet
+import com.example.ui.feed.StoriesStrip
+import com.example.ui.feed.StoryViewerDialog
 import com.example.ui.feed.VideoFeedItem
-import com.example.ui.theme.ElectricViolet
-import com.example.ui.theme.NeonCyan
-import com.example.ui.theme.PulseMagenta
+import com.example.ui.theme.VyoraTheme
 import com.example.ui.theme.vString
 import kotlinx.coroutines.launch
 
@@ -97,6 +97,7 @@ fun FriendsScreen(
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
+    val tokens = VyoraTheme.tokens
 
     val users by viewModel.activeUsers.collectAsStateWithLifecycle()
     val verifiedUserIds by viewModel.verifiedUserIds.collectAsStateWithLifecycle()
@@ -107,6 +108,9 @@ fun FriendsScreen(
     val bookmarkedIds by viewModel.bookmarkedIds.collectAsStateWithLifecycle()
     val likedVideoIds by viewModel.likedVideoIds.collectAsStateWithLifecycle()
     val downloadProgress by viewModel.downloadProgress.collectAsStateWithLifecycle()
+    val activeDownloadVideoId by viewModel.activeDownloadVideoId.collectAsStateWithLifecycle()
+    val activeStories by viewModel.activeStories.collectAsStateWithLifecycle()
+    val isPublishingStory by viewModel.isPublishingStory.collectAsStateWithLifecycle()
 
     var searchQuery by remember { mutableStateOf("") }
     var showRequestsDrawer by remember { mutableStateOf(false) }
@@ -115,6 +119,7 @@ fun FriendsScreen(
     var commentTargetVideo by remember { mutableStateOf<VideoPost?>(null) }
     var shareTargetVideo by remember { mutableStateOf<VideoPost?>(null) }
     var reportTargetVideo by remember { mutableStateOf<VideoPost?>(null) }
+    var selectedStoryIndex by remember { mutableStateOf<Int?>(null) }
 
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
@@ -167,7 +172,7 @@ fun FriendsScreen(
         when (feedState) {
             is UiState.Loading -> {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator(color = NeonCyan)
+                    CircularProgressIndicator(color = tokens.secondary)
                 }
             }
             else -> {
@@ -234,11 +239,14 @@ fun FriendsScreen(
                             isBookmarked = isBookmarked,
                             isLiked = isLiked,
                             isCreatorVerified = video.userId in verifiedUserIds,
+                            isDownloading = activeDownloadVideoId == video.id,
+                            downloadProgress = if (activeDownloadVideoId == video.id) downloadProgress else null,
                             onFocusedPlaybackChanged = {},
                             onToggleLike = { likeOnly -> viewModel.toggleLike(video, likeOnly = likeOnly) },
                             onToggleBookmark = { viewModel.toggleBookmark(video.id) },
                             onOpenComments = { commentTargetVideo = video },
                             onShare = { shareTargetVideo = video },
+                            onDownload = { viewModel.downloadWatermarkedVideo(context, video) },
                             onFollowCreator = {
                                 viewModel.followOrUnfollowCreator(
                                     userId = video.userId,
@@ -303,11 +311,11 @@ fun FriendsScreen(
                     colors = OutlinedTextFieldDefaults.colors(
                         focusedTextColor = Color.White,
                         unfocusedTextColor = Color.White,
-                        focusedContainerColor = Color(0x9912121D),
-                        unfocusedContainerColor = Color(0x8812121D),
-                        focusedBorderColor = NeonCyan,
+                        focusedContainerColor = tokens.overlayBarBg,
+                        unfocusedContainerColor = tokens.surface.copy(alpha = 0.65f),
+                        focusedBorderColor = tokens.secondary,
                         unfocusedBorderColor = Color.White.copy(alpha = 0.28f),
-                        cursorColor = NeonCyan
+                        cursorColor = tokens.secondary
                     ),
                     modifier = Modifier
                         .weight(1f)
@@ -317,22 +325,22 @@ fun FriendsScreen(
                 if (followRequests.isNotEmpty()) {
                     Surface(
                         shape = RoundedCornerShape(14.dp),
-                        color = Color(0xCC1B1730),
+                        color = tokens.overlayBarBg,
                         modifier = Modifier
-                            .border(1.dp, NeonCyan.copy(alpha = 0.6f), RoundedCornerShape(14.dp))
+                            .border(1.dp, tokens.secondary.copy(alpha = 0.6f), RoundedCornerShape(14.dp))
                             .clickable { showRequestsDrawer = !showRequestsDrawer }
                             .testTag("friends_follow_requests_toggle")
                     ) {
                         Box(modifier = Modifier.padding(12.dp), contentAlignment = Alignment.Center) {
                             BadgedBox(badge = {
-                                Badge(containerColor = PulseMagenta) {
-                                    Text("${followRequests.size}", color = Color.White)
+                                Badge(containerColor = tokens.tertiary) {
+                                    Text("${followRequests.size}", color = tokens.onTertiary)
                                 }
                             }) {
                                 Icon(
                                     imageVector = Icons.Filled.Notifications,
                                     contentDescription = vString(R.string.follow_requests_title),
-                                    tint = NeonCyan
+                                    tint = tokens.secondary
                                 )
                             }
                         }
@@ -343,7 +351,7 @@ fun FriendsScreen(
             if (showRequestsDrawer && followRequests.isNotEmpty()) {
                 Surface(
                     shape = RoundedCornerShape(14.dp),
-                    color = Color(0xE813131F),
+                    color = tokens.overlayBarBg,
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 12.dp)
@@ -355,7 +363,7 @@ fun FriendsScreen(
                         Text(
                             text = vString(R.string.follow_requests_title),
                             style = MaterialTheme.typography.titleSmall,
-                            color = NeonCyan,
+                            color = tokens.secondary,
                             fontWeight = FontWeight.Bold
                         )
                         followRequests.take(4).forEach { req ->
@@ -372,7 +380,7 @@ fun FriendsScreen(
                                     modifier = Modifier.weight(1f)
                                 )
                                 IconButton(onClick = { viewModel.respondToFollowRequest(req, true) }) {
-                                    Icon(Icons.Filled.Check, contentDescription = vString(R.string.accept), tint = NeonCyan)
+                                    Icon(Icons.Filled.Check, contentDescription = vString(R.string.accept), tint = tokens.secondary)
                                 }
                                 IconButton(onClick = { viewModel.respondToFollowRequest(req, false) }) {
                                     Icon(Icons.Filled.Close, contentDescription = vString(R.string.reject), tint = MaterialTheme.colorScheme.error)
@@ -386,7 +394,7 @@ fun FriendsScreen(
             if (searchQuery.isNotBlank()) {
                 Surface(
                     shape = RoundedCornerShape(16.dp),
-                    color = Color(0xEA12121D),
+                    color = tokens.overlayBarBg,
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 12.dp)
@@ -447,13 +455,13 @@ fun FriendsScreen(
                                             if (convId != null) onOpenChat(convId, uid)
                                         }
                                     }) {
-                                        Icon(Icons.AutoMirrored.Filled.Chat, contentDescription = vString(R.string.nav_messages), tint = ElectricViolet)
+                                        Icon(Icons.AutoMirrored.Filled.Chat, contentDescription = vString(R.string.nav_messages), tint = tokens.primary)
                                     }
                                     Button(
                                         onClick = { viewModel.followOrUnfollow(user) },
                                         colors = ButtonDefaults.buttonColors(
-                                            containerColor = if (isFollowing) Color(0xFF2D2D3F) else ElectricViolet,
-                                            contentColor = Color.White
+                                            containerColor = if (isFollowing) tokens.surfaceElevated else tokens.primary,
+                                            contentColor = if (isFollowing) tokens.onBackground else tokens.onPrimary
                                         ),
                                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
                                         modifier = Modifier.heightIn(min = 38.dp)
@@ -468,15 +476,31 @@ fun FriendsScreen(
                         }
                     }
                 }
-            } else if (suggestedUsers.isNotEmpty()) {
-                // Horizontal Follow Suggestions Row right beneath the search bar
-                Text(
-                    text = vString(R.string.suggestions_title),
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.Bold,
-                    color = Color.White.copy(alpha = 0.92f),
-                    modifier = Modifier.padding(horizontal = 14.dp)
-                )
+            } else {
+                if (activeStories.isNotEmpty()) {
+                    Text(
+                        text = vString(R.string.stories_section_title),
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = tokens.secondary,
+                        modifier = Modifier.padding(horizontal = 14.dp)
+                    )
+                    StoriesStrip(
+                        stories = activeStories,
+                        currentUserId = viewModel.currentUserId,
+                        verifiedUserIds = verifiedUserIds,
+                        onStoryClick = { idx -> selectedStoryIndex = idx }
+                    )
+                }
+                if (suggestedUsers.isNotEmpty()) {
+                    // Horizontal Follow Suggestions Row right beneath the search bar / stories
+                    Text(
+                        text = vString(R.string.suggestions_title),
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = Color.White.copy(alpha = 0.92f),
+                        modifier = Modifier.padding(horizontal = 14.dp)
+                    )
                 LazyRow(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -501,6 +525,7 @@ fun FriendsScreen(
                         )
                     }
                 }
+                }
             }
         }
     }
@@ -518,8 +543,13 @@ fun FriendsScreen(
         val soundExtractionProgress by viewModel.soundExtractionProgress.collectAsStateWithLifecycle()
         ShareAndDownloadBottomSheet(
             video = target,
-            downloadProgress = downloadProgress,
             soundExtractionProgress = soundExtractionProgress,
+            isPublishingStory = isPublishingStory,
+            onShareToStory = {
+                viewModel.publishStoryFromVideo(context, target) { ok ->
+                    if (ok) shareTargetVideo = null
+                }
+            },
             onShareLink = {
                 viewModel.recordShare(target)
                 val sendIntent = Intent(Intent.ACTION_SEND).apply {
@@ -528,9 +558,6 @@ fun FriendsScreen(
                 }
                 context.startActivity(Intent.createChooser(sendIntent, "Share via VYORA"))
                 shareTargetVideo = null
-            },
-            onDownloadWithWatermark = {
-                viewModel.downloadWatermarkedVideo(context, target)
             },
             onExtractSoundAndStartTrend = { customTitle ->
                 viewModel.extractAndUseVideoSound(
@@ -556,6 +583,16 @@ fun FriendsScreen(
             }
         )
     }
+
+    if (selectedStoryIndex != null && activeStories.isNotEmpty()) {
+        StoryViewerDialog(
+            stories = activeStories,
+            initialIndex = selectedStoryIndex!!,
+            verifiedUserIds = verifiedUserIds,
+            onMarkViewed = { storyId -> viewModel.markStoryViewed(storyId) },
+            onDismiss = { selectedStoryIndex = null }
+        )
+    }
 }
 
 @Composable
@@ -566,9 +603,10 @@ private fun FriendsOverlaySuggestionCard(
     onToggleFollow: () -> Unit,
     onOpenChat: () -> Unit
 ) {
+    val tokens = VyoraTheme.tokens
     Surface(
         shape = RoundedCornerShape(14.dp),
-        color = Color(0xCC141422),
+        color = tokens.overlayBarBg,
         modifier = Modifier
             .width(154.dp)
             .border(1.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(14.dp))
@@ -636,7 +674,7 @@ private fun FriendsOverlaySuggestionCard(
                 } else {
                     Button(
                         onClick = onToggleFollow,
-                        colors = ButtonDefaults.buttonColors(containerColor = ElectricViolet, contentColor = Color.White),
+                        colors = ButtonDefaults.buttonColors(containerColor = tokens.primary, contentColor = tokens.onPrimary),
                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
                         modifier = Modifier
                             .weight(1f)
@@ -658,7 +696,7 @@ private fun FriendsOverlaySuggestionCard(
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.Chat,
                             contentDescription = vString(R.string.nav_messages),
-                            tint = NeonCyan,
+                            tint = tokens.secondary,
                             modifier = Modifier.size(16.dp)
                         )
                     }

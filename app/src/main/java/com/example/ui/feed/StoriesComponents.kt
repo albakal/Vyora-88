@@ -1,0 +1,711 @@
+package com.example.ui.feed
+
+import android.content.ClipData
+import android.content.Context
+import android.content.Intent
+import android.view.LayoutInflater
+import android.view.ViewGroup
+import android.widget.FrameLayout
+import androidx.annotation.OptIn
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Chat
+import androidx.compose.material.icons.filled.AutoStories
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.DownloadDone
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Public
+import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.media3.common.MediaItem
+import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.ui.AspectRatioFrameLayout
+import androidx.media3.ui.PlayerView
+import coil.compose.AsyncImage
+import com.example.R
+import com.example.data.model.UserStory
+import com.example.media.DownloadedVideoResult
+import com.example.ui.components.VerifiedBlueBadge
+import com.example.ui.components.VyoraAvatar
+import com.example.ui.theme.EmeraldLive
+import com.example.ui.theme.VyoraTheme
+import com.example.ui.theme.vString
+import kotlinx.coroutines.delay
+
+@Composable
+fun StoriesStrip(
+    stories: List<UserStory>,
+    currentUserId: String,
+    verifiedUserIds: Set<String>,
+    onStoryClick: (Int) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    if (stories.isEmpty()) return
+
+    LazyRow(
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("stories_strip"),
+        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        itemsIndexed(stories, key = { _, story -> story.id }) { index, story ->
+            val isViewed = currentUserId in story.viewerIds
+            val ringBrush = if (isViewed) {
+                Brush.linearGradient(listOf(Color.White.copy(alpha = 0.32f), Color.White.copy(alpha = 0.22f)))
+            } else {
+                Brush.linearGradient(listOf(VyoraTheme.tokens.secondary, VyoraTheme.tokens.primary, VyoraTheme.tokens.tertiary))
+            }
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                modifier = Modifier
+                    .width(68.dp)
+                    .clickable { onStoryClick(index) }
+                    .testTag("story_avatar_${story.id}")
+            ) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(58.dp)
+                        .clip(CircleShape)
+                        .border(2.5.dp, ringBrush, CircleShape)
+                        .padding(4.dp)
+                ) {
+                    VyoraAvatar(
+                        avatarUrl = story.avatarUrl,
+                        name = story.username,
+                        size = 48.dp
+                    )
+                }
+                Spacer(modifier = Modifier.height(3.dp))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Text(
+                        text = "@${story.username}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color.White.copy(alpha = if (isViewed) 0.65f else 0.96f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    if (story.userId in verifiedUserIds) {
+                        VerifiedBlueBadge(size = 11.dp)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(UnstableApi::class)
+@Composable
+fun StoryViewerDialog(
+    stories: List<UserStory>,
+    initialIndex: Int,
+    verifiedUserIds: Set<String>,
+    onMarkViewed: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    if (stories.isEmpty()) return
+    val context = LocalContext.current
+    var currentIndex by remember(stories) { mutableIntStateOf(initialIndex.coerceIn(0, stories.lastIndex)) }
+    val currentStory = stories.getOrNull(currentIndex) ?: return
+
+    var isFirstFrameRendered by remember(currentStory.id) { mutableStateOf(false) }
+    var elapsedProgress by remember(currentStory.id) { mutableStateOf(0f) }
+
+    val exoPlayer = remember(context) {
+        ExoPlayer.Builder(context).build().apply {
+            repeatMode = Player.REPEAT_MODE_OFF
+        }
+    }
+
+    DisposableEffect(exoPlayer) {
+        onDispose {
+            exoPlayer.release()
+        }
+    }
+
+    LaunchedEffect(currentStory.id) {
+        onMarkViewed(currentStory.id)
+        isFirstFrameRendered = false
+        elapsedProgress = 0f
+        if (currentStory.mediaUrl.isNotBlank()) {
+            exoPlayer.setMediaItem(MediaItem.fromUri(currentStory.mediaUrl))
+            exoPlayer.prepare()
+            exoPlayer.playWhenReady = true
+        } else {
+            exoPlayer.stop()
+        }
+    }
+
+    DisposableEffect(exoPlayer, currentStory.id) {
+        val listener = object : Player.Listener {
+            override fun onRenderedFirstFrame() {
+                isFirstFrameRendered = true
+            }
+
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                if (playbackState == Player.STATE_ENDED) {
+                    if (currentIndex < stories.lastIndex) {
+                        currentIndex += 1
+                    } else {
+                        onDismiss()
+                    }
+                }
+            }
+        }
+        exoPlayer.addListener(listener)
+        onDispose { exoPlayer.removeListener(listener) }
+    }
+
+    LaunchedEffect(currentStory.id) {
+        val totalMs = (currentStory.durationSec.coerceIn(5L, 45L)) * 1000L
+        val stepMs = 80L
+        var acc = 0L
+        while (acc < totalMs) {
+            delay(stepMs)
+            val dur = exoPlayer.duration
+            val pos = exoPlayer.currentPosition
+            elapsedProgress = if (dur > 0L) {
+                (pos.toFloat() / dur.toFloat()).coerceIn(0f, 1f)
+            } else {
+                acc += stepMs
+                (acc.toFloat() / totalMs.toFloat()).coerceIn(0f, 1f)
+            }
+            if (currentStory.mediaUrl.isBlank()) {
+                acc += stepMs
+                if (acc >= totalMs) break
+            }
+        }
+        if (currentStory.mediaUrl.isBlank()) {
+            if (currentIndex < stories.lastIndex) currentIndex += 1 else onDismiss()
+        }
+    }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black)
+                .testTag("story_viewer_dialog")
+                .pointerInput(currentIndex, stories.size) {
+                    detectTapGestures { offset ->
+                        if (offset.x < size.width * 0.35f) {
+                            if (currentIndex > 0) currentIndex -= 1
+                        } else {
+                            if (currentIndex < stories.lastIndex) currentIndex += 1 else onDismiss()
+                        }
+                    }
+                }
+        ) {
+            if (currentStory.mediaUrl.isNotBlank()) {
+                AndroidView(
+                    factory = { ctx ->
+                        (LayoutInflater.from(ctx).inflate(R.layout.view_texture_player, null, false) as PlayerView).apply {
+                            useController = false
+                            resizeMode = AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                            layoutParams = FrameLayout.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                ViewGroup.LayoutParams.MATCH_PARENT
+                            )
+                            player = exoPlayer
+                        }
+                    },
+                    update = { view ->
+                        if (view.player !== exoPlayer) {
+                            view.player = exoPlayer
+                        }
+                    },
+                    onRelease = { view -> view.player = null },
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+
+            if (!isFirstFrameRendered && currentStory.thumbnailUrl.isNotBlank()) {
+                AsyncImage(
+                    model = currentStory.thumbnailUrl,
+                    contentDescription = currentStory.caption,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+
+            // Top gradient + segmented progress + user row
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(Color.Black.copy(alpha = 0.72f), Color.Transparent)
+                        )
+                    )
+                    .statusBarsPadding()
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    stories.forEachIndexed { idx, _ ->
+                        val segProgress = when {
+                            idx < currentIndex -> 1f
+                            idx == currentIndex -> elapsedProgress
+                            else -> 0f
+                        }
+                        LinearProgressIndicator(
+                            progress = { segProgress },
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(3.dp)
+                                .clip(RoundedCornerShape(2.dp)),
+                            color = VyoraTheme.tokens.secondary,
+                            trackColor = Color.White.copy(alpha = 0.28f)
+                        )
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    VyoraAvatar(
+                        avatarUrl = currentStory.avatarUrl,
+                        name = currentStory.username,
+                        size = 38.dp
+                    )
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(
+                                text = "@${currentStory.username}",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = Color.White,
+                                fontWeight = FontWeight.Bold
+                            )
+                            if (currentStory.userId in verifiedUserIds) {
+                                VerifiedBlueBadge(size = 14.dp)
+                            }
+                        }
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Visibility,
+                                contentDescription = null,
+                                tint = VyoraTheme.tokens.secondary,
+                                modifier = Modifier.size(13.dp)
+                            )
+                            Text(
+                                text = vString(R.string.story_views_count, currentStory.viewerIds.size),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color.White.copy(alpha = 0.8f)
+                            )
+                        }
+                    }
+                    IconButton(
+                        onClick = onDismiss,
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("close_story_viewer_btn")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Close,
+                            contentDescription = vString(R.string.dismiss),
+                            tint = Color.White
+                        )
+                    }
+                }
+            }
+
+            if (currentStory.caption.isNotBlank()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .align(Alignment.BottomCenter)
+                        .background(
+                            Brush.verticalGradient(
+                                listOf(Color.Transparent, Color.Black.copy(alpha = 0.82f))
+                            )
+                        )
+                        .navigationBarsPadding()
+                        .padding(horizontal = 18.dp, vertical = 22.dp)
+                ) {
+                    Text(
+                        text = currentStory.caption,
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = Color.White,
+                        maxLines = 4,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+    }
+}
+
+@kotlin.OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun PostDownloadShareSheet(
+    result: DownloadedVideoResult,
+    isPublishingStory: Boolean,
+    onShareToVyoraStory: () -> Unit,
+    onShareWhatsApp: () -> Unit,
+    onShareFacebookStory: () -> Unit,
+    onShareMoreApps: () -> Unit,
+    onOpenSavedVideo: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 20.dp, vertical = 10.dp)
+                .testTag("post_download_share_sheet"),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Surface(
+                    shape = CircleShape,
+                    color = EmeraldLive.copy(alpha = 0.16f),
+                    modifier = Modifier.size(40.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Filled.CheckCircle,
+                            contentDescription = null,
+                            tint = EmeraldLive,
+                            modifier = Modifier.size(24.dp)
+                        )
+                    }
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = vString(R.string.post_download_share_title),
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = vString(R.string.post_download_share_subtitle),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                IconButton(onClick = onDismiss) {
+                    Icon(Icons.Filled.Close, contentDescription = vString(R.string.dismiss))
+                }
+            }
+
+            PostDownloadOptionRow(
+                icon = Icons.Filled.AutoStories,
+                accentColor = VyoraTheme.tokens.tertiary,
+                title = vString(R.string.share_to_vyora_story),
+                subtitle = vString(R.string.share_to_vyora_story_desc),
+                isLoading = isPublishingStory,
+                enabled = !isPublishingStory,
+                testTag = "post_dl_share_story_btn",
+                onClick = onShareToVyoraStory
+            )
+
+            PostDownloadOptionRow(
+                icon = Icons.AutoMirrored.Filled.Chat,
+                accentColor = Color(0xFF25D366),
+                title = vString(R.string.share_via_whatsapp),
+                subtitle = vString(R.string.share_via_whatsapp_desc),
+                testTag = "post_dl_share_whatsapp_btn",
+                onClick = onShareWhatsApp
+            )
+
+            PostDownloadOptionRow(
+                icon = Icons.Filled.Public,
+                accentColor = Color(0xFF1877F2),
+                title = vString(R.string.share_to_facebook_story),
+                subtitle = vString(R.string.share_to_facebook_story_desc),
+                testTag = "post_dl_share_fb_story_btn",
+                onClick = onShareFacebookStory
+            )
+
+            PostDownloadOptionRow(
+                icon = Icons.Filled.Share,
+                accentColor = VyoraTheme.tokens.secondary,
+                title = vString(R.string.share_system_and_downloads),
+                subtitle = vString(R.string.share_system_and_downloads_desc),
+                testTag = "post_dl_share_more_btn",
+                onClick = onShareMoreApps
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                TextButton(
+                    onClick = onOpenSavedVideo,
+                    modifier = Modifier.testTag("post_dl_open_saved_btn")
+                ) {
+                    Icon(Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(vString(R.string.open_saved_video))
+                }
+                TextButton(onClick = onDismiss) {
+                    Text(vString(R.string.dismiss))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PostDownloadOptionRow(
+    icon: ImageVector,
+    accentColor: Color,
+    title: String,
+    subtitle: String,
+    isLoading: Boolean = false,
+    enabled: Boolean = true,
+    testTag: String,
+    onClick: () -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        modifier = Modifier
+            .fillMaxWidth()
+            .minimumInteractiveComponentSize()
+            .clip(RoundedCornerShape(14.dp))
+            .clickable(enabled = enabled) { onClick() }
+            .testTag(testTag)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Surface(
+                shape = CircleShape,
+                color = accentColor.copy(alpha = 0.16f),
+                modifier = Modifier.size(42.dp)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    if (isLoading) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(20.dp),
+                            strokeWidth = 2.dp,
+                            color = accentColor
+                        )
+                    } else {
+                        Icon(
+                            imageVector = icon,
+                            contentDescription = null,
+                            tint = accentColor,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+                }
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Icon(
+                imageVector = Icons.Filled.DownloadDone,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f),
+                modifier = Modifier.size(18.dp)
+            )
+        }
+    }
+}
+
+fun shareMp4ViaWhatsApp(
+    context: Context,
+    result: DownloadedVideoResult,
+    onMissingApp: (String) -> Unit
+) {
+    val captionText = buildString {
+        if (result.sourceVideo.caption.isNotBlank()) {
+            append(result.sourceVideo.caption.trim()).append("\n")
+        }
+        append("VIORA – فيورا")
+    }
+    val packages = listOf("com.whatsapp", "com.whatsapp.w4b")
+    for (pkg in packages) {
+        val intent = Intent(Intent.ACTION_SEND).apply {
+            type = "video/mp4"
+            `package` = pkg
+            putExtra(Intent.EXTRA_STREAM, result.shareContentUri)
+            putExtra(Intent.EXTRA_TEXT, captionText)
+            clipData = ClipData.newRawUri("VYORA Video", result.shareContentUri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        if (intent.resolveActivity(context.packageManager) != null) {
+            context.startActivity(intent)
+            return
+        }
+    }
+    onMissingApp(context.getString(R.string.story_whatsapp_not_installed))
+}
+
+fun shareMp4ToFacebookStory(
+    context: Context,
+    result: DownloadedVideoResult,
+    onMissingApp: (String) -> Unit
+) {
+    val storyIntent = Intent("com.facebook.stories.ADD_TO_STORY").apply {
+        setDataAndType(result.shareContentUri, "video/mp4")
+        putExtra("com.facebook.platform.extra.APPLICATION_ID", context.packageName)
+        clipData = ClipData.newRawUri("VYORA Story", result.shareContentUri)
+        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    }
+    val resolvedStory = storyIntent.resolveActivity(context.packageManager)
+    if (resolvedStory != null) {
+        context.grantUriPermission(
+            resolvedStory.packageName,
+            result.shareContentUri,
+            Intent.FLAG_GRANT_READ_URI_PERMISSION
+        )
+        context.startActivity(storyIntent)
+        return
+    }
+    val fbPackages = listOf("com.facebook.katana", "com.facebook.lite")
+    for (pkg in fbPackages) {
+        val fallbackSend = Intent(Intent.ACTION_SEND).apply {
+            type = "video/mp4"
+            `package` = pkg
+            putExtra(Intent.EXTRA_STREAM, result.shareContentUri)
+            clipData = ClipData.newRawUri("VYORA Video", result.shareContentUri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        if (fallbackSend.resolveActivity(context.packageManager) != null) {
+            context.startActivity(fallbackSend)
+            return
+        }
+    }
+    onMissingApp(context.getString(R.string.story_facebook_not_installed))
+}
+
+fun shareMp4ViaSystemChooser(
+    context: Context,
+    result: DownloadedVideoResult
+) {
+    val shareIntent = Intent(Intent.ACTION_SEND).apply {
+        type = "video/mp4"
+        putExtra(Intent.EXTRA_STREAM, result.shareContentUri)
+        putExtra(
+            Intent.EXTRA_TEXT,
+            result.sourceVideo.caption.ifBlank { "VIORA – فيورا" }
+        )
+        clipData = ClipData.newRawUri("VYORA Video", result.shareContentUri)
+        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    }
+    context.startActivity(
+        Intent.createChooser(shareIntent, context.getString(R.string.share_system_and_downloads))
+    )
+}
+
+fun openSavedVideoInGallery(
+    context: Context,
+    result: DownloadedVideoResult
+) {
+    val viewIntent = Intent(Intent.ACTION_VIEW).apply {
+        setDataAndType(result.galleryUri, "video/mp4")
+        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    }
+    runCatching {
+        context.startActivity(viewIntent)
+    }.onFailure {
+        val fallback = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(result.shareContentUri, "video/mp4")
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        runCatching { context.startActivity(fallback) }
+    }
+}

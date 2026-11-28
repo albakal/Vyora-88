@@ -128,10 +128,9 @@ import com.example.ui.feed.ShareAndDownloadBottomSheet
 import com.example.ui.feed.VideoFeedItem
 import com.example.ui.theme.AmberGold
 import com.example.ui.theme.CrimsonError
-import com.example.ui.theme.ElectricViolet
 import com.example.ui.theme.EmeraldLive
-import com.example.ui.theme.NeonCyan
 import com.example.ui.theme.VerifiedBlue
+import com.example.ui.theme.VyoraTheme
 import com.example.ui.theme.vString
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
@@ -160,6 +159,7 @@ fun ProfileScreen(
     onBack: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
+    val tokens = VyoraTheme.tokens
     val scope = rememberCoroutineScope()
     val credentialManager = remember(context) { CredentialManager.create(context) }
 
@@ -323,14 +323,14 @@ fun ProfileScreen(
                                         if (isUpdatingAvatar) {
                                             CircularProgressIndicator(
                                                 modifier = Modifier.size(16.dp),
-                                                color = Color.White,
+                                                color = tokens.onPrimary,
                                                 strokeWidth = 2.dp
                                             )
                                         } else {
                                             Icon(
                                                 imageVector = Icons.Filled.PhotoCamera,
                                                 contentDescription = vString(R.string.change_profile_photo),
-                                                tint = Color.White,
+                                                tint = tokens.onPrimary,
                                                 modifier = Modifier.size(16.dp)
                                             )
                                         }
@@ -488,7 +488,10 @@ fun ProfileScreen(
                         Spacer(modifier = Modifier.height(8.dp))
                         Button(
                             onClick = onOpenEarnWithUs,
-                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFEC4899)),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = tokens.tertiary,
+                                contentColor = tokens.onTertiary
+                            ),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .testTag("open_earn_with_us_button")
@@ -501,7 +504,10 @@ fun ProfileScreen(
                             Spacer(modifier = Modifier.height(8.dp))
                             Button(
                                 onClick = onOpenAdmin,
-                                colors = ButtonDefaults.buttonColors(containerColor = ElectricViolet),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = tokens.primary,
+                                    contentColor = tokens.onPrimary
+                                ),
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .testTag("open_admin_dashboard_btn")
@@ -582,7 +588,7 @@ fun ProfileScreen(
                                         .weight(1f)
                                         .aspectRatio(0.72f)
                                         .clip(RoundedCornerShape(14.dp))
-                                        .background(Color(0xFF140D26))
+                                        .background(tokens.surface)
                                         .clickable {
                                             viewModel.openDraftInStudio(draft)
                                             onOpenCreate()
@@ -602,14 +608,14 @@ fun ProfileScreen(
                                     )
                                     Surface(
                                         shape = RoundedCornerShape(8.dp),
-                                        color = ElectricViolet.copy(alpha = 0.88f),
+                                        color = tokens.primary.copy(alpha = 0.88f),
                                         modifier = Modifier
                                             .align(Alignment.TopStart)
                                             .padding(8.dp)
                                     ) {
                                         Text(
                                             text = vString(R.string.drafts_badge),
-                                            color = Color.White,
+                                            color = tokens.onPrimary,
                                             style = MaterialTheme.typography.labelSmall,
                                             fontWeight = FontWeight.Bold,
                                             modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
@@ -655,7 +661,7 @@ fun ProfileScreen(
                                         )
                                         Text(
                                             text = "${draft.durationSec}s · ${vString(R.string.drafts_edit_publish_btn)}",
-                                            color = NeonCyan,
+                                            color = tokens.secondary,
                                             style = MaterialTheme.typography.labelSmall,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
@@ -843,7 +849,7 @@ fun ProfileScreen(
                         .fillMaxWidth()
                         .testTag("profile_export_current_apk_button")
                 ) {
-                    Icon(Icons.Filled.Download, contentDescription = null, tint = NeonCyan)
+                    Icon(Icons.Filled.Download, contentDescription = null, tint = tokens.secondary)
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(vString(R.string.export_current_apk_btn))
                 }
@@ -899,7 +905,7 @@ fun ProfileScreen(
                     Icon(
                         Icons.Filled.Notifications,
                         contentDescription = null,
-                        tint = if (phoneNotificationsEnabled) NeonCyan else MaterialTheme.colorScheme.onSurfaceVariant
+                        tint = if (phoneNotificationsEnabled) tokens.secondary else MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
@@ -954,7 +960,7 @@ fun ProfileScreen(
                             .fillMaxWidth()
                             .testTag("settings_support_button")
                     ) {
-                        Icon(Icons.Filled.SupportAgent, contentDescription = null, tint = NeonCyan)
+                        Icon(Icons.Filled.SupportAgent, contentDescription = null, tint = tokens.secondary)
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(vString(R.string.settings_support_btn))
                     }
@@ -975,7 +981,7 @@ fun ProfileScreen(
                             .fillMaxWidth()
                             .testTag("settings_create_ad_button")
                     ) {
-                        Icon(Icons.Filled.Campaign, contentDescription = null, tint = ElectricViolet)
+                        Icon(Icons.Filled.Campaign, contentDescription = null, tint = tokens.primary)
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(vString(R.string.settings_create_ad_btn))
                     }
@@ -1318,7 +1324,7 @@ fun ProfileScreen(
 @Composable
 private fun ProfileStat(value: String, label: String) {
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
-        Text(value, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = NeonCyan)
+        Text(value, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = VyoraTheme.tokens.secondary)
         Text(label, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
@@ -1454,6 +1460,8 @@ private fun ProfileVideosPlayerOverlay(
     val bookmarkedIds by viewModel.bookmarkedIds.collectAsStateWithLifecycle()
     val likedVideoIds by viewModel.likedVideoIds.collectAsStateWithLifecycle()
     val downloadProgress by viewModel.downloadProgress.collectAsStateWithLifecycle()
+    val activeDownloadVideoId by viewModel.activeDownloadVideoId.collectAsStateWithLifecycle()
+    val isPublishingStory by viewModel.isPublishingStory.collectAsStateWithLifecycle()
     val soundExtractionProgress by viewModel.soundExtractionProgress.collectAsStateWithLifecycle()
     val activeUsers by viewModel.activeUsers.collectAsStateWithLifecycle()
     val verifiedUserIds by viewModel.verifiedUserIds.collectAsStateWithLifecycle()
@@ -1516,11 +1524,14 @@ private fun ProfileVideosPlayerOverlay(
                 isBookmarked = video.id in bookmarkedIds,
                 isLiked = video.id in likedVideoIds,
                 isCreatorVerified = (video.userId in verifiedUserIds) || isCreatorProfileVerified,
+                isDownloading = activeDownloadVideoId == video.id,
+                downloadProgress = if (activeDownloadVideoId == video.id) downloadProgress else null,
                 onFocusedPlaybackChanged = {},
                 onToggleLike = { likeOnly -> viewModel.toggleLike(video, likeOnly = likeOnly) },
                 onToggleBookmark = { viewModel.toggleBookmark(video.id) },
                 onOpenComments = { commentTargetVideo = video },
                 onShare = { shareTargetVideo = video },
+                onDownload = { viewModel.downloadWatermarkedVideo(context, video) },
                 onFollowCreator = {
                     viewModel.followOrUnfollowCreator(
                         userId = video.userId,
@@ -1590,8 +1601,13 @@ private fun ProfileVideosPlayerOverlay(
         val target = shareTargetVideo!!
         ShareAndDownloadBottomSheet(
             video = target,
-            downloadProgress = downloadProgress,
             soundExtractionProgress = soundExtractionProgress,
+            isPublishingStory = isPublishingStory,
+            onShareToStory = {
+                viewModel.publishStoryFromVideo(context, target) { ok ->
+                    if (ok) shareTargetVideo = null
+                }
+            },
             onShareLink = {
                 viewModel.recordShare(target)
                 val sendIntent = Intent(Intent.ACTION_SEND).apply {
@@ -1600,9 +1616,6 @@ private fun ProfileVideosPlayerOverlay(
                 }
                 context.startActivity(Intent.createChooser(sendIntent, "Share via VYORA"))
                 shareTargetVideo = null
-            },
-            onDownloadWithWatermark = {
-                viewModel.downloadWatermarkedVideo(context, target)
             },
             onExtractSoundAndStartTrend = { customTitle ->
                 viewModel.extractAndUseVideoSound(

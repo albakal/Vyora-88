@@ -40,6 +40,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Cameraswitch
 import androidx.compose.material.icons.filled.CardGiftcard
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.FaceRetouchingNatural
 import androidx.compose.material.icons.filled.Favorite
@@ -110,10 +111,8 @@ import com.example.ui.components.InteractiveGameType
 import com.example.ui.components.VerifiedBlueBadge
 import com.example.ui.components.VyoraAvatar
 import com.example.ui.components.VyoraEmptyState
-import com.example.ui.theme.ElectricViolet
 import com.example.ui.theme.EmeraldLive
-import com.example.ui.theme.NeonCyan
-import com.example.ui.theme.PulseMagenta
+import com.example.ui.theme.VyoraTheme
 import com.example.ui.theme.vString
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -129,6 +128,7 @@ fun LiveLobbyScreen(
     onEnterStream: (streamId: String, isHost: Boolean) -> Unit
 ) {
     val context = LocalContext.current
+    val tokens = VyoraTheme.tokens
     val scope = rememberCoroutineScope()
     val streams by viewModel.activeLiveStreams.collectAsStateWithLifecycle()
     val verifiedUserIds by viewModel.verifiedUserIds.collectAsStateWithLifecycle()
@@ -165,7 +165,7 @@ fun LiveLobbyScreen(
                         onClick = onOpenAgencies,
                         modifier = Modifier.testTag("live_lobby_agencies_btn")
                     ) {
-                        Text(vString(R.string.live_agencies_chip), color = NeonCyan)
+                        Text(vString(R.string.live_agencies_chip), color = tokens.secondary)
                     }
                     Button(
                         onClick = {
@@ -175,12 +175,15 @@ fun LiveLobbyScreen(
                                 permLauncher.launch(arrayOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO))
                             }
                         },
-                        colors = ButtonDefaults.buttonColors(containerColor = PulseMagenta),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = tokens.tertiary,
+                            contentColor = tokens.onTertiary
+                        ),
                         modifier = Modifier
                             .padding(end = 12.dp)
                             .testTag("open_go_live_dialog_btn")
                     ) {
-                        Text(vString(R.string.studio_go_live), color = Color.White)
+                        Text(vString(R.string.studio_go_live), color = tokens.onTertiary)
                     }
                 }
             )
@@ -249,7 +252,7 @@ fun LiveLobbyScreen(
                             }
                             Surface(
                                 shape = RoundedCornerShape(10.dp),
-                                color = PulseMagenta
+                                color = tokens.tertiary
                             ) {
                                 Text(
                                     text = buildString {
@@ -261,7 +264,7 @@ fun LiveLobbyScreen(
                                         }
                                     },
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = Color.White,
+                                    color = tokens.onTertiary,
                                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                                 )
                             }
@@ -337,6 +340,7 @@ fun LiveRoomScreen(
     onNavigateToWalletTopUp: () -> Unit = {}
 ) {
     val context = LocalContext.current
+    val tokens = VyoraTheme.tokens
     val scope = rememberCoroutineScope()
     val stream by viewModel.observeLiveStream(streamId).collectAsStateWithLifecycle(initialValue = null)
     val comments by viewModel.observeLiveComments(streamId).collectAsStateWithLifecycle(initialValue = emptyList())
@@ -428,6 +432,8 @@ fun LiveRoomScreen(
         }
     }
 
+    val hasExited = remember(streamId) { AtomicBoolean(false) }
+
     // Free multi-host WebRTC P2P manager supporting 1 host + up to 3 co-hosts (4 split-screen speakers)
     val webRtcManager = remember(streamId, isHost) {
         WebRtcLiveManager(
@@ -441,17 +447,29 @@ fun LiveRoomScreen(
             },
             onLocalIceCandidate = { peerDocId, fromBroadcaster, candidate ->
                 scope.launch { viewModel.appendLiveIceCandidate(streamId, peerDocId, fromBroadcaster, candidate) }
+            },
+            onPeerConnectionFailed = { failedPeerId, isOutbound ->
+                scope.launch {
+                    if (!isOutbound && !hasExited.get()) {
+                        viewModel.removeLivePeerSlot(streamId, failedPeerId)
+                        delay(450L)
+                        val spkId = failedPeerId.substringBefore("__")
+                        if (spkId.isNotBlank() && spkId != myUid) {
+                            viewModel.ensureLiveSpeakerReceiverSlot(streamId, spkId)
+                        }
+                    }
+                }
             }
         )
     }
 
     val connState by webRtcManager.connectionState.collectAsStateWithLifecycle()
+    val hasLocalVideo by webRtcManager.hasLocalVideo.collectAsStateWithLifecycle()
     val remoteVideoSpeakerIds by webRtcManager.remoteVideoSpeakerIds.collectAsStateWithLifecycle()
     val activeFilter by webRtcManager.filterPreset.collectAsStateWithLifecycle()
     val beautyIntensity by webRtcManager.beautyIntensityState.collectAsStateWithLifecycle()
     val detectedFaces by webRtcManager.detectedFaces.collectAsStateWithLifecycle()
     val isRecordingReplay by webRtcManager.isRecordingReplay.collectAsStateWithLifecycle()
-    val hasExited = remember(streamId) { AtomicBoolean(false) }
 
     var prevCoHostState by remember(streamId) { mutableStateOf(false) }
     LaunchedEffect(isCoHost) {
@@ -567,10 +585,11 @@ fun LiveRoomScreen(
     }
 
     // Inbound receiver signaling (All viewers & co-hosts receive video/audio from all remote speakers)
+    val latestActiveSpeakers by androidx.compose.runtime.rememberUpdatedState(activeSpeakerIds)
     LaunchedEffect(streamId, myUid, stream?.hostId) {
         val defaultHost = stream?.hostId.orEmpty()
         viewModel.observeInboundLivePeers(streamId, myUid).collect { inboundPeers ->
-            val currentSpeakers = stream?.activeSpeakerIds(LiveStream.MAX_LIVE_SPEAKERS).orEmpty()
+            val currentSpeakers = latestActiveSpeakers
             inboundPeers.forEach { peer ->
                 val spkId = peer.resolvedBroadcasterId(defaultHost)
                 val peerDocId = peer.id.ifBlank { LivePeerSignaling.peerDocId(spkId, myUid) }
@@ -590,9 +609,11 @@ fun LiveRoomScreen(
                 }
             }
             if (currentSpeakers.isNotEmpty()) {
-                remoteVideoSpeakerIds.filter { it !in currentSpeakers }.forEach { departedId ->
-                    webRtcManager.removeSpeakerInboundConnections(departedId)
-                }
+                webRtcManager.remoteVideoSpeakerIds.value
+                    .filter { it !in currentSpeakers }
+                    .forEach { departedId ->
+                        webRtcManager.removeSpeakerInboundConnections(departedId)
+                    }
             }
         }
     }
@@ -600,8 +621,9 @@ fun LiveRoomScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
+            .background(Color.Black)
             .background(
-                Brush.verticalGradient(listOf(Color(0xFF140D26), Color.Black))
+                Brush.verticalGradient(listOf(tokens.primary.copy(alpha = 0.28f), Color.Black))
             )
             .statusBarsPadding()
             .navigationBarsPadding()
@@ -614,6 +636,7 @@ fun LiveRoomScreen(
             isPrimaryHost = isHost,
             isLocalSpeakerActive = isSpeaker,
             hasLocalPermissions = hasSpeakerPermissions,
+            hasLocalVideo = hasLocalVideo,
             remoteVideoSpeakerIds = remoteVideoSpeakerIds,
             verifiedUserIds = verifiedUserIds,
             webRtcManager = webRtcManager,
@@ -684,7 +707,7 @@ fun LiveRoomScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            Icon(Icons.Filled.Visibility, contentDescription = null, tint = NeonCyan, modifier = Modifier.size(14.dp))
+                            Icon(Icons.Filled.Visibility, contentDescription = null, tint = tokens.secondary, modifier = Modifier.size(14.dp))
                             Text(
                                 text = vString(R.string.live_viewers, (stream?.viewerCount ?: 1L).toInt()),
                                 color = Color.White.copy(alpha = 0.85f),
@@ -692,7 +715,7 @@ fun LiveRoomScreen(
                             )
                             Surface(
                                 shape = RoundedCornerShape(8.dp),
-                                color = if (connState == WebRtcConnectionState.CONNECTED || isHost) EmeraldLive.copy(alpha = 0.25f) else ElectricViolet.copy(alpha = 0.35f)
+                                color = if (connState == WebRtcConnectionState.CONNECTED || isHost) EmeraldLive.copy(alpha = 0.25f) else tokens.primary.copy(alpha = 0.35f)
                             ) {
                                 Text(
                                     text = if (isHost) vString(R.string.live_host_broadcasting)
@@ -727,9 +750,10 @@ fun LiveRoomScreen(
                     }
                     if (isHost) {
                         val reqCount = activeStream?.speakerRequestIds?.count { it !in activeSpeakerIds } ?: 0
+                        val badgeFg = if (reqCount > 0) tokens.onTertiary else tokens.onPrimary
                         Surface(
                             shape = RoundedCornerShape(14.dp),
-                            color = if (reqCount > 0) PulseMagenta else ElectricViolet.copy(alpha = 0.85f),
+                            color = if (reqCount > 0) tokens.tertiary else tokens.primary.copy(alpha = 0.88f),
                             modifier = Modifier
                                 .clickable { showSpeakersSheet = true }
                                 .testTag("live_manage_speakers_btn")
@@ -739,14 +763,14 @@ fun LiveRoomScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
-                                Icon(Icons.Filled.Group, contentDescription = null, tint = Color.White, modifier = Modifier.size(15.dp))
+                                Icon(Icons.Filled.Group, contentDescription = null, tint = badgeFg, modifier = Modifier.size(15.dp))
                                 Text(
                                     text = if (reqCount > 0) {
                                         "${vString(R.string.live_manage_speakers_btn, activeSpeakerIds.size)} • +$reqCount"
                                     } else {
                                         vString(R.string.live_manage_speakers_btn, activeSpeakerIds.size)
                                     },
-                                    color = Color.White,
+                                    color = badgeFg,
                                     style = MaterialTheme.typography.labelSmall,
                                     fontWeight = FontWeight.Bold
                                 )
@@ -760,7 +784,7 @@ fun LiveRoomScreen(
                                 .height(34.dp)
                                 .testTag("live_leave_stage_btn")
                         ) {
-                            Text(vString(R.string.live_leave_stage_btn), color = NeonCyan, style = MaterialTheme.typography.labelSmall)
+                            Text(vString(R.string.live_leave_stage_btn), color = tokens.secondary, style = MaterialTheme.typography.labelSmall)
                         }
                     } else if (activeStream != null) {
                         val stageHasRoom = activeSpeakerIds.size < LiveStream.MAX_LIVE_SPEAKERS
@@ -772,7 +796,7 @@ fun LiveRoomScreen(
                                     .height(34.dp)
                                     .testTag("live_cancel_join_req_btn")
                             ) {
-                                Text(vString(R.string.live_request_pending_btn), color = NeonCyan, style = MaterialTheme.typography.labelSmall)
+                                Text(vString(R.string.live_request_pending_btn), color = tokens.secondary, style = MaterialTheme.typography.labelSmall)
                             }
                         } else if (stageHasRoom) {
                             Button(
@@ -782,15 +806,18 @@ fun LiveRoomScreen(
                                     }
                                     viewModel.requestJoinLiveAsSpeaker(streamId)
                                 },
-                                colors = ButtonDefaults.buttonColors(containerColor = ElectricViolet),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = tokens.primary,
+                                    contentColor = tokens.onPrimary
+                                ),
                                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                                 modifier = Modifier
                                     .height(34.dp)
                                     .testTag("live_request_join_btn")
                             ) {
-                                Icon(Icons.Filled.PersonAdd, contentDescription = null, tint = Color.White, modifier = Modifier.size(14.dp))
+                                Icon(Icons.Filled.PersonAdd, contentDescription = null, tint = tokens.onPrimary, modifier = Modifier.size(14.dp))
                                 Spacer(modifier = Modifier.width(4.dp))
-                                Text(vString(R.string.live_request_join_btn), color = Color.White, style = MaterialTheme.typography.labelSmall)
+                                Text(vString(R.string.live_request_join_btn), color = tokens.onPrimary, style = MaterialTheme.typography.labelSmall)
                             }
                         }
                     }
@@ -804,9 +831,12 @@ fun LiveRoomScreen(
                                     avatarUrl = currentStream.hostAvatarUrl
                                 )
                             },
-                            colors = ButtonDefaults.buttonColors(containerColor = PulseMagenta)
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = tokens.tertiary,
+                                contentColor = tokens.onTertiary
+                            )
                         ) {
-                            Text(vString(R.string.follow), color = Color.White)
+                            Text(vString(R.string.follow), color = tokens.onTertiary)
                         }
                     }
                     IconButton(
@@ -848,7 +878,7 @@ fun LiveRoomScreen(
                 bannerGift?.let { g ->
                     Surface(
                         shape = RoundedCornerShape(18.dp),
-                        color = ElectricViolet.copy(alpha = 0.9f),
+                        color = tokens.primary.copy(alpha = 0.92f),
                         modifier = Modifier
                             .border(1.5.dp, Color(0xFFFACC15), RoundedCornerShape(18.dp))
                     ) {
@@ -866,7 +896,7 @@ fun LiveRoomScreen(
                                     g.giftEmoji,
                                     g.pointsCost.toInt()
                                 ),
-                                color = Color.White,
+                                color = tokens.onPrimary,
                                 fontWeight = FontWeight.Bold,
                                 style = MaterialTheme.typography.bodyMedium
                             )
@@ -876,7 +906,12 @@ fun LiveRoomScreen(
             }
         }
 
-        // Bottom Live Comments, Host Filters + Controls
+        // Bottom Live Join Request Popup, Comments, Host Filters + Controls
+        val pendingRequests = remember(activeStream?.speakerRequestIds, activeSpeakerIds) {
+            activeStream?.speakerRequestIds?.filter { it !in activeSpeakerIds }.orEmpty()
+        }
+        val canApproveMoreSpeakers = (activeStream?.coHostIds?.size ?: 0) < LiveStream.MAX_CO_HOSTS
+
         Column(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
@@ -884,6 +919,105 @@ fun LiveRoomScreen(
                 .padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
+            AnimatedVisibility(
+                visible = isHost && pendingRequests.isNotEmpty(),
+                enter = slideInVertically { it } + fadeIn(),
+                exit = slideOutVertically { it } + fadeOut()
+            ) {
+                val firstReqUid = pendingRequests.firstOrNull()
+                if (firstReqUid != null) {
+                    val reqUser = activeUsers.firstOrNull { it.resolvedUserId() == firstReqUid }
+                    val reqName = activeStream?.speakerRequestNames?.get(firstReqUid)
+                        ?.ifBlank { reqUser?.username }
+                        ?.ifBlank { "user_${firstReqUid.take(5)}" }
+                        ?: reqUser?.username?.ifBlank { "Guest" }
+                        ?: "Guest"
+                    val reqAvatar = reqUser?.avatarUrl.orEmpty()
+                    val extraCount = (pendingRequests.size - 1).coerceAtLeast(0)
+
+                    Surface(
+                        shape = RoundedCornerShape(18.dp),
+                        color = tokens.overlayBarBg,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(1.5.dp, tokens.secondary.copy(alpha = 0.85f), RoundedCornerShape(18.dp))
+                            .testTag("live_join_request_popup")
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            VyoraAvatar(
+                                avatarUrl = reqAvatar,
+                                name = reqName,
+                                size = 40.dp
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = vString(R.string.live_join_request_popup_title),
+                                    color = tokens.secondary,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = if (extraCount > 0) "@$reqName (+$extraCount)" else "@$reqName",
+                                    color = Color.White,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            if (extraCount > 0) {
+                                TextButton(
+                                    onClick = { showSpeakersSheet = true },
+                                    modifier = Modifier.testTag("live_join_request_view_all_btn")
+                                ) {
+                                    Text(
+                                        text = "+$extraCount",
+                                        color = tokens.secondary,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
+                            IconButton(
+                                onClick = { viewModel.declineLiveSpeakerRequest(streamId, firstReqUid) },
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .testTag("live_join_popup_decline_btn")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Close,
+                                    contentDescription = vString(R.string.dismiss),
+                                    tint = tokens.tertiary
+                                )
+                            }
+                            Button(
+                                enabled = canApproveMoreSpeakers,
+                                onClick = {
+                                    viewModel.approveLiveCoHost(streamId, firstReqUid, reqName)
+                                },
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = EmeraldLive,
+                                    contentColor = Color.Black
+                                ),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                modifier = Modifier
+                                    .height(40.dp)
+                                    .testTag("live_join_popup_accept_btn")
+                            ) {
+                                Icon(Icons.Filled.Check, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(vString(R.string.live_approve_speaker_btn), fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                }
+            }
+
             LazyColumn(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -924,7 +1058,7 @@ fun LiveRoomScreen(
                                     Icon(
                                         imageVector = Icons.Filled.PersonRemove,
                                         contentDescription = vString(R.string.live_kick_viewer_cd),
-                                        tint = PulseMagenta,
+                                        tint = tokens.tertiary,
                                         modifier = Modifier.size(18.dp)
                                     )
                                 }
@@ -985,9 +1119,9 @@ fun LiveRoomScreen(
                     modifier = Modifier
                         .size(48.dp)
                         .clip(CircleShape)
-                        .background(ElectricViolet)
+                        .background(tokens.primary)
                 ) {
-                    Icon(Icons.AutoMirrored.Filled.Send, contentDescription = vString(R.string.send), tint = Color.White)
+                    Icon(Icons.AutoMirrored.Filled.Send, contentDescription = vString(R.string.send), tint = tokens.onPrimary)
                 }
                 Spacer(modifier = Modifier.width(4.dp))
                 IconButton(
@@ -1000,7 +1134,7 @@ fun LiveRoomScreen(
                     Icon(
                         imageVector = Icons.Filled.SportsEsports,
                         contentDescription = vString(R.string.games_bar_title),
-                        tint = if (activeGame != InteractiveGameType.NONE || showGameBar) NeonCyan else Color.White
+                        tint = if (activeGame != InteractiveGameType.NONE || showGameBar) tokens.secondary else Color.White
                     )
                 }
                 if (isSpeaker) {
@@ -1014,7 +1148,7 @@ fun LiveRoomScreen(
                         Icon(
                             imageVector = Icons.Filled.FaceRetouchingNatural,
                             contentDescription = vString(R.string.filters_title),
-                            tint = if (activeFilter != FaceFilterPreset.NONE || showFilters) NeonCyan else Color.White
+                            tint = if (activeFilter != FaceFilterPreset.NONE || showFilters) tokens.secondary else Color.White
                         )
                     }
                     IconButton(onClick = {
@@ -1050,9 +1184,9 @@ fun LiveRoomScreen(
                         modifier = Modifier
                             .size(48.dp)
                             .clip(CircleShape)
-                            .background(PulseMagenta)
+                            .background(tokens.tertiary)
                     ) {
-                        Icon(Icons.Filled.Favorite, contentDescription = "Like", tint = Color.White)
+                        Icon(Icons.Filled.Favorite, contentDescription = "Like", tint = tokens.onTertiary)
                     }
                 }
             }
@@ -1087,7 +1221,10 @@ fun LiveRoomScreen(
                         viewModel.kickLiveViewer(streamId, target.userId, target.username)
                         kickCandidateComment = null
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = PulseMagenta),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = tokens.tertiary,
+                        contentColor = tokens.onTertiary
+                    ),
                     modifier = Modifier.testTag("live_kick_confirm_btn")
                 ) {
                     Text(vString(R.string.live_kick_confirm_action))
@@ -1171,6 +1308,7 @@ private fun LiveGiftBottomSheet(
     onSendGift: (LiveGiftItem) -> Unit,
     onDismiss: () -> Unit
 ) {
+    val tokens = VyoraTheme.tokens
     val isArabic = LocalLayoutDirection.current == LayoutDirection.Rtl
     val appSharePercent = (100L - hostSharePercent).coerceIn(0L, 100L)
     val catalogItems = items.ifEmpty { LiveGiftCatalog.items }
@@ -1195,13 +1333,13 @@ private fun LiveGiftBottomSheet(
                 )
                 Surface(
                     shape = RoundedCornerShape(12.dp),
-                    color = ElectricViolet.copy(alpha = 0.2f),
+                    color = tokens.primary.copy(alpha = 0.2f),
                     modifier = Modifier.clickable(enabled = sendingGiftId == null) { onOpenTopUp() }
                 ) {
                     Text(
                         text = vString(R.string.live_gift_balance, walletPoints.coerceAtLeast(0L).toInt()),
                         style = MaterialTheme.typography.labelLarge,
-                        color = NeonCyan,
+                        color = tokens.secondary,
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
                     )
                 }
@@ -1224,7 +1362,7 @@ private fun LiveGiftBottomSheet(
                     enabled = sendingGiftId == null,
                     modifier = Modifier.testTag("live_gift_topup_btn")
                 ) {
-                    Text(vString(R.string.live_gift_topup_cta), color = NeonCyan, fontWeight = FontWeight.Bold)
+                    Text(vString(R.string.live_gift_topup_cta), color = tokens.secondary, fontWeight = FontWeight.Bold)
                 }
             }
 

@@ -84,9 +84,7 @@ import com.example.ui.VyoraAppViewModel
 import com.example.ui.components.VerifiedBlueBadge
 import com.example.ui.components.VyoraAvatar
 import com.example.ui.components.VyoraEmptyState
-import com.example.ui.theme.ElectricViolet
-import com.example.ui.theme.NeonCyan
-import com.example.ui.theme.PulseMagenta
+import com.example.ui.theme.VyoraTheme
 import com.example.ui.theme.vString
 import kotlinx.coroutines.launch
 import java.io.File
@@ -122,7 +120,7 @@ fun ConversationsListScreen(
                 containerColor = MaterialTheme.colorScheme.primary,
                 modifier = Modifier.testTag("new_chat_fab")
             ) {
-                Icon(Icons.Filled.AddComment, contentDescription = vString(R.string.new_chat), tint = Color.White)
+                Icon(Icons.Filled.AddComment, contentDescription = vString(R.string.new_chat), tint = MaterialTheme.colorScheme.onPrimary)
             }
         }
     ) { padding ->
@@ -260,6 +258,7 @@ fun ChatRoomScreen(
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
+    val tokens = VyoraTheme.tokens
     val users by viewModel.activeUsers.collectAsStateWithLifecycle()
     val blockedIds by viewModel.blockedIds.collectAsStateWithLifecycle()
     val messages by viewModel.observeMessages(conversationId)
@@ -375,13 +374,13 @@ fun ChatRoomScreen(
             }
 
             if (isRecordingAudio) {
-                Surface(color = PulseMagenta.copy(alpha = 0.2f), modifier = Modifier.fillMaxWidth()) {
+                Surface(color = tokens.tertiary.copy(alpha = 0.2f), modifier = Modifier.fillMaxWidth()) {
                     Row(
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Text(vString(R.string.recording_voice), color = PulseMagenta, style = MaterialTheme.typography.labelLarge)
+                        Text(vString(R.string.recording_voice), color = tokens.tertiary, style = MaterialTheme.typography.labelLarge)
                         IconButton(onClick = {
                             try {
                                 mediaRecorder?.stop()
@@ -402,7 +401,7 @@ fun ChatRoomScreen(
                                 )
                             }
                         }) {
-                            Icon(Icons.Filled.Stop, contentDescription = "Send Voice", tint = PulseMagenta)
+                            Icon(Icons.Filled.Stop, contentDescription = "Send Voice", tint = tokens.tertiary)
                         }
                     }
                 }
@@ -417,12 +416,12 @@ fun ChatRoomScreen(
                 IconButton(onClick = {
                     imagePicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
                 }) {
-                    Icon(Icons.Filled.Image, contentDescription = "Photo", tint = NeonCyan)
+                    Icon(Icons.Filled.Image, contentDescription = "Photo", tint = tokens.secondary)
                 }
                 IconButton(onClick = {
                     videoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly))
                 }) {
-                    Icon(Icons.Filled.Videocam, contentDescription = "Video", tint = ElectricViolet)
+                    Icon(Icons.Filled.Videocam, contentDescription = "Video", tint = tokens.primary)
                 }
                 OutlinedTextField(
                     value = messageText,
@@ -468,9 +467,9 @@ fun ChatRoomScreen(
                         modifier = Modifier
                             .size(48.dp)
                             .clip(CircleShape)
-                            .background(PulseMagenta)
+                            .background(tokens.tertiary)
                     ) {
-                        Icon(Icons.Filled.Mic, contentDescription = vString(R.string.voice_note_hold), tint = Color.White)
+                        Icon(Icons.Filled.Mic, contentDescription = vString(R.string.voice_note_hold), tint = tokens.onTertiary)
                     }
                 } else {
                     IconButton(
@@ -484,7 +483,7 @@ fun ChatRoomScreen(
                             .background(MaterialTheme.colorScheme.primary)
                             .testTag("send_message_button")
                     ) {
-                        Icon(Icons.AutoMirrored.Filled.Send, contentDescription = vString(R.string.send), tint = Color.White)
+                        Icon(Icons.AutoMirrored.Filled.Send, contentDescription = vString(R.string.send), tint = MaterialTheme.colorScheme.onPrimary)
                     }
                 }
             }
@@ -499,6 +498,7 @@ private fun ChatBubble(
     isRead: Boolean
 ) {
     val context = LocalContext.current
+    val tokens = VyoraTheme.tokens
     var isPlayingVoice by remember { mutableStateOf(false) }
 
     Column(
@@ -526,9 +526,9 @@ private fun ChatBubble(
                     }
                     "video" -> {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Filled.Videocam, contentDescription = null, tint = if (isMine) Color.White else NeonCyan)
+                            Icon(Icons.Filled.Videocam, contentDescription = null, tint = if (isMine) MaterialTheme.colorScheme.onPrimary else tokens.secondary)
                             Spacer(modifier = Modifier.width(8.dp))
-                            Text("Video attachment", color = if (isMine) Color.White else MaterialTheme.colorScheme.onSurface)
+                            Text("Video attachment", color = if (isMine) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface)
                         }
                     }
                     "audio" -> {
@@ -556,12 +556,12 @@ private fun ChatBubble(
                             Icon(
                                 imageVector = if (isPlayingVoice) Icons.Filled.Stop else Icons.Filled.PlayArrow,
                                 contentDescription = "Voice note",
-                                tint = if (isMine) Color.White else NeonCyan
+                                tint = if (isMine) MaterialTheme.colorScheme.onPrimary else tokens.secondary
                             )
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(
                                 text = "Voice ${(message.audioDurationMs / 1000L).coerceAtLeast(1)}s",
-                                color = if (isMine) Color.White else MaterialTheme.colorScheme.onSurface
+                                color = if (isMine) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface
                             )
                         }
                     }
@@ -569,7 +569,7 @@ private fun ChatBubble(
                         Text(
                             text = message.text,
                             style = MaterialTheme.typography.bodyLarge,
-                            color = if (isMine) Color.White else MaterialTheme.colorScheme.onSurface
+                            color = if (isMine) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface
                         )
                     }
                 }
@@ -579,7 +579,7 @@ private fun ChatBubble(
                         Icon(
                             imageVector = if (isRead) Icons.Filled.DoneAll else Icons.Filled.Done,
                             contentDescription = if (isRead) "Read" else "Sent",
-                            tint = if (isRead) NeonCyan else Color.White.copy(alpha = 0.7f),
+                            tint = if (isRead) tokens.secondary else MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.7f),
                             modifier = Modifier.size(14.dp)
                         )
                     }

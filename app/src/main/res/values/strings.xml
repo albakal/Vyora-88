@@ -873,4 +873,42 @@
     <string name="wallet_gateway_webhook_badge">Webhook Verified ✓</string>
     <string name="wallet_gateway_pending_notice">Complete checkout in your browser. Once the gateway sends the Webhook, your balance credits automatically.</string>
     <string name="wallet_gateway_verified_toast">Payment verified via Webhook &amp; points credited automatically ✓</string>
+
+    <!-- Live Join Request Popup, Rotation-Safe Upload, Download Rail & Post-Download Stories/Sharing -->
+    <string name="live_join_request_popup_title">New Live Join Request</string>
+    <string name="upload_in_progress_notice">Video upload is still in progress. Please wait until it finishes.</string>
+    <string name="download_action_short">Save</string>
+    <string name="download_progress_short">%1$d%%</string>
+    <string name="post_download_share_title">Video Downloaded</string>
+    <string name="post_download_share_subtitle">Saved with VIORA – فيورا mark. Share it right away:</string>
+    <string name="share_to_vyora_story">Share to VYORA Story</string>
+    <string name="share_to_vyora_story_desc">Publish directly to your 24h in-app Story</string>
+    <string name="share_story_loading">Publishing Story...</string>
+    <string name="share_via_whatsapp">Share via WhatsApp</string>
+    <string name="share_via_whatsapp_desc">Send the video file directly to chats or status</string>
+    <string name="share_to_facebook_story">Share to Facebook Story</string>
+    <string name="share_to_facebook_story_desc">Post the saved video to your Facebook Story</string>
+    <string name="share_system_and_downloads">Share to Other Apps / Downloads</string>
+    <string name="share_system_and_downloads_desc">Telegram, Instagram, Files, or any installed app</string>
+    <string name="open_saved_video">Open in Gallery</string>
+    <string name="story_published_toast">Shared to your VYORA Story ✓</string>
+    <string name="story_whatsapp_not_installed">WhatsApp is not installed on this device.</string>
+    <string name="story_facebook_not_installed">Facebook is not installed on this device.</string>
+    <string name="stories_section_title">Stories</string>
+    <string name="story_views_count">%1$d views</string>
+
+    <!-- Ad Download Now CTA & Admin Global Themes -->
+    <string name="ad_download_now_btn">Download Now</string>
+    <string name="ad_cta_url_helper">Optional link opened by the "Download Now" button at the bottom of the ad</string>
+    <string name="ad_cta_preview_label">CTA Link: %1$s</string>
+    <string name="admin_themes_tab">Themes</string>
+    <string name="admin_themes_title">App Themes Manager</string>
+    <string name="admin_themes_subtitle">Choose the global look for all VYORA screens, buttons, icons, and backgrounds. Changes apply live for every user without an app update.</string>
+    <string name="admin_themes_active_label">Active Theme Now</string>
+    <string name="admin_themes_active_badge">Active ✓</string>
+    <string name="admin_themes_activate_btn">Activate Theme</string>
+    <string name="admin_themes_reset_default_btn">Reset to VYORA Default</string>
+    <string name="admin_themes_preview_btn_sample">Sample Button</string>
+    <string name="admin_theme_updated_toast">App theme changed to: %1$s ✓</string>
+    <string name="admin_theme_updated_generic_toast">Global app theme updated ✓</string>
 </resources>

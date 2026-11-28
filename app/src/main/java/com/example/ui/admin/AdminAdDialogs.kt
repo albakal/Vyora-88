@@ -67,7 +67,7 @@ import com.example.data.model.AdTemplateCatalog
 import com.example.data.model.AdminSettings
 import com.example.data.remote.UploadStatus
 import com.example.ui.theme.EmeraldLive
-import com.example.ui.theme.NeonCyan
+import com.example.ui.theme.VyoraTheme
 import com.example.ui.theme.vString
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -96,6 +96,7 @@ fun AdminCreateOrEditAdDialog(
     ) -> Unit
 ) {
     val isArabic = LocalLayoutDirection.current == LayoutDirection.Rtl
+    val tokens = VyoraTheme.tokens
     val isEditing = initialAd != null
 
     var title by remember(initialAd?.id) { mutableStateOf(initialAd?.title.orEmpty()) }
@@ -170,6 +171,7 @@ fun AdminCreateOrEditAdDialog(
                     value = ctaUrl,
                     onValueChange = { ctaUrl = it },
                     label = { Text(vString(R.string.ad_cta_url_label)) },
+                    supportingText = { Text(vString(R.string.ad_cta_url_helper)) },
                     singleLine = true,
                     modifier = Modifier
                         .fillMaxWidth()
@@ -210,7 +212,7 @@ fun AdminCreateOrEditAdDialog(
                                         .clip(RoundedCornerShape(10.dp))
                                         .border(
                                             width = if (picked) 2.dp else 1.dp,
-                                            color = if (picked) NeonCyan else MaterialTheme.colorScheme.outline.copy(alpha = 0.4f),
+                                            color = if (picked) tokens.secondary else MaterialTheme.colorScheme.outline.copy(alpha = 0.4f),
                                             shape = RoundedCornerShape(10.dp)
                                         )
                                         .clickable { selectedTemplateId = tpl.id }
@@ -225,7 +227,7 @@ fun AdminCreateOrEditAdDialog(
                                         Icon(
                                             Icons.Filled.CheckCircle,
                                             contentDescription = null,
-                                            tint = NeonCyan,
+                                            tint = tokens.secondary,
                                             modifier = Modifier
                                                 .align(Alignment.TopEnd)
                                                 .padding(4.dp)
@@ -381,7 +383,7 @@ fun AdminCreateOrEditAdDialog(
                     )
                 },
                 enabled = !isPublishing && title.isNotBlank() && details.isNotBlank() && hasValidMedia,
-                colors = ButtonDefaults.buttonColors(containerColor = NeonCyan, contentColor = Color.Black),
+                colors = ButtonDefaults.buttonColors(containerColor = tokens.secondary, contentColor = tokens.onSecondary),
                 modifier = Modifier
                     .heightIn(min = 48.dp)
                     .testTag("admin_save_ad_dialog_btn")

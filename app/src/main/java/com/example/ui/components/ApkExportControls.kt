@@ -30,7 +30,7 @@ import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.media.ApkExportHelper
 import com.example.ui.theme.LocalVyoraResources
-import com.example.ui.theme.NeonCyan
+import com.example.ui.theme.VyoraTheme
 import com.example.ui.theme.vString
 import kotlinx.coroutines.launch
 import java.util.Locale
@@ -86,7 +86,7 @@ fun ApkExportControls(
                     imageVector = Icons.Filled.Android,
                     contentDescription = vString(R.string.save_apk_button),
                     modifier = Modifier.size(18.dp),
-                    tint = NeonCyan
+                    tint = VyoraTheme.tokens.secondary
                 )
             }
             Spacer(modifier = Modifier.width(6.dp))

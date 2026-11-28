@@ -27,7 +27,8 @@ data class AppPreferences(
     val notificationPermissionPrompted: Boolean = false,
     val notifiedNotificationIds: Set<String> = emptySet(),
     val lastNotifiedEpochMs: Long = 0L,
-    val pendingAccountSignOutUid: String = ""
+    val pendingAccountSignOutUid: String = "",
+    val activeThemeId: String = "vyora_default"
 )
 
 class AppPreferencesRepository(private val context: Context) {
@@ -45,6 +46,7 @@ class AppPreferencesRepository(private val context: Context) {
     private val keyNotifiedNotificationIds = stringSetPreferencesKey("notified_notification_ids")
     private val keyLastNotifiedEpochMs = longPreferencesKey("last_notified_epoch_ms")
     private val keyPendingAccountSignOutUid = stringPreferencesKey("pending_account_sign_out_uid")
+    private val keyActiveThemeId = stringPreferencesKey("active_theme_id")
 
     val preferencesFlow: Flow<AppPreferences> = context.dataStore.data.map { prefs ->
         AppPreferences(
@@ -61,7 +63,8 @@ class AppPreferencesRepository(private val context: Context) {
             notificationPermissionPrompted = prefs[keyNotificationPermissionPrompted] ?: false,
             notifiedNotificationIds = prefs[keyNotifiedNotificationIds] ?: emptySet(),
             lastNotifiedEpochMs = prefs[keyLastNotifiedEpochMs] ?: 0L,
-            pendingAccountSignOutUid = prefs[keyPendingAccountSignOutUid].orEmpty()
+            pendingAccountSignOutUid = prefs[keyPendingAccountSignOutUid].orEmpty(),
+            activeThemeId = prefs[keyActiveThemeId].orEmpty().ifBlank { "vyora_default" }
         )
     }
 
@@ -149,5 +152,10 @@ class AppPreferencesRepository(private val context: Context) {
 
     suspend fun clearPendingAccountSignOutUid() {
         context.dataStore.edit { it.remove(keyPendingAccountSignOutUid) }
+    }
+
+    suspend fun setActiveThemeId(themeId: String) {
+        val clean = themeId.trim().lowercase().ifBlank { "vyora_default" }.take(40)
+        context.dataStore.edit { it[keyActiveThemeId] = clean }
     }
 }

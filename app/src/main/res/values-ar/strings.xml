@@ -866,4 +866,42 @@
     <string name="wallet_gateway_webhook_badge">تحقق تلقائي Webhook ✓</string>
     <string name="wallet_gateway_pending_notice">أتمم الدفع في الصفحة المفتوحة؛ وفور وصول إخطار Webhook من البوابة سيتم إيداع النقاط تلقائياً.</string>
     <string name="wallet_gateway_verified_toast">تم التحقق التلقائي من الدفع عبر Webhook وإضافة الرصيد لمحفظتك ✓</string>
+
+    <!-- إشعار طلب الانضمام للبث، أمان الرفع عند التدوير، زر التنزيل، المشاركة والقصص -->
+    <string name="live_join_request_popup_title">طلب انضمام جديد للبث</string>
+    <string name="upload_in_progress_notice">جاري رفع الفيديو حالياً، يرجى الانتظار حتى يكتمل الرفع.</string>
+    <string name="download_action_short">تنزيل</string>
+    <string name="download_progress_short">%1$d%%</string>
+    <string name="post_download_share_title">تم تنزيل الفيديو بنجاح</string>
+    <string name="post_download_share_subtitle">تم الحفظ مع علامة VIORA – فيورا، شاركه الآن عبر:</string>
+    <string name="share_to_vyora_story">مشاركة في قصة التطبيق (Story)</string>
+    <string name="share_to_vyora_story_desc">نشر الفيديو مباشرة في قصتك لمدة 24 ساعة</string>
+    <string name="share_story_loading">جاري النشر في القصة...</string>
+    <string name="share_via_whatsapp">مشاركة عبر واتساب</string>
+    <string name="share_via_whatsapp_desc">إرسال الفيديو مباشرة إلى المحادثات أو الحالة</string>
+    <string name="share_to_facebook_story">مشاركة في قصة فيسبوك (Facebook Story)</string>
+    <string name="share_to_facebook_story_desc">إضافة الفيديو المحفوظ مباشرة إلى قصتك على فيسبوك</string>
+    <string name="share_system_and_downloads">مشاركة لتطبيقات أخرى / التنزيلات</string>
+    <string name="share_system_and_downloads_desc">تليجرام، إنستغرام، مدير الملفات أو باقي التطبيقات</string>
+    <string name="open_saved_video">فتح الفيديو المحفوظ</string>
+    <string name="story_published_toast">تمت المشاركة في قصتك على فيورا ✓</string>
+    <string name="story_whatsapp_not_installed">تطبيق واتساب غير مثبت على هذا الجهاز.</string>
+    <string name="story_facebook_not_installed">تطبيق فيسبوك غير مثبت على هذا الجهاز.</string>
+    <string name="stories_section_title">القصص</string>
+    <string name="story_views_count">%1$d مشاهدة</string>
+
+    <!-- زر تنزيل الآن للإعلانات وإدارة سمات التطبيق -->
+    <string name="ad_download_now_btn">تنزيل الآن</string>
+    <string name="ad_cta_url_helper">رابط اختياري يظهر أسفل الإعلان في زر «تنزيل الآن» لنقل المشاهد عند الضغط عليه</string>
+    <string name="ad_cta_preview_label">رابط الإعلان: %1$s</string>
+    <string name="admin_themes_tab">السمات</string>
+    <string name="admin_themes_title">إدارة سمات التطبيق</string>
+    <string name="admin_themes_subtitle">تحكم في المظهر العام لجميع صفحات التطبيق والأزرار والخلفيات والأيقونات والألوان. يظهر التغيير فوراً لجميع المستخدمين دون تحديث التطبيق.</string>
+    <string name="admin_themes_active_label">السمة النشطة حالياً</string>
+    <string name="admin_themes_active_badge">مفعّلة الآن ✓</string>
+    <string name="admin_themes_activate_btn">تفعيل السمة</string>
+    <string name="admin_themes_reset_default_btn">العودة إلى سمة فيورا الافتراضية</string>
+    <string name="admin_themes_preview_btn_sample">زر تجريبي</string>
+    <string name="admin_theme_updated_toast">تم تفعيل السمة لجميع المستخدمين: %1$s ✓</string>
+    <string name="admin_theme_updated_generic_toast">تم تحديث السمة النشطة للتطبيق ✓</string>
 </resources>

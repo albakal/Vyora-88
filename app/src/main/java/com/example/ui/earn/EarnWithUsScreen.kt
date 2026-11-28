@@ -80,10 +80,8 @@ import com.example.ui.components.VyoraAvatar
 import com.example.ui.components.VyoraEmptyState
 import com.example.ui.theme.AmberGold
 import com.example.ui.theme.CrimsonError
-import com.example.ui.theme.ElectricViolet
 import com.example.ui.theme.EmeraldLive
-import com.example.ui.theme.NeonCyan
-import com.example.ui.theme.PulseMagenta
+import com.example.ui.theme.VyoraTheme
 import com.example.ui.theme.vString
 import kotlin.math.roundToInt
 
@@ -116,14 +114,15 @@ fun EarnWithUsScreen(
     } else {
         ""
     }
+    val tokens = VyoraTheme.tokens
     var manualInviteInput by remember { mutableStateOf("") }
 
     val (statusLabel, statusColor) = when (dash.status) {
         "under_review" -> vString(R.string.earn_status_under_review) to AmberGold
-        "eligible" -> vString(R.string.earn_status_eligible) to NeonCyan
+        "eligible" -> vString(R.string.earn_status_eligible) to tokens.secondary
         "approved" -> vString(R.string.earn_status_approved) to EmeraldLive
         "rejected" -> vString(R.string.earn_status_rejected) to CrimsonError
-        else -> vString(R.string.earn_status_in_progress) to ElectricViolet
+        else -> vString(R.string.earn_status_in_progress) to tokens.primary
     }
 
     Scaffold(
@@ -198,9 +197,7 @@ fun EarnWithUsScreen(
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(24.dp))
                             .background(
-                                Brush.linearGradient(
-                                    listOf(ElectricViolet, Color(0xFF4C1D95), PulseMagenta.copy(alpha = 0.85f))
-                                )
+                                Brush.linearGradient(tokens.accentGradient)
                             )
                             .padding(20.dp)
                     ) {
@@ -244,7 +241,7 @@ fun EarnWithUsScreen(
                             val pctInt = dash.progressPercent.roundToInt().coerceIn(0, 100)
                             LinearProgressIndicator(
                                 progress = { (pctInt / 100f).coerceIn(0f, 1f) },
-                                color = NeonCyan,
+                                color = tokens.secondary,
                                 trackColor = Color.White.copy(alpha = 0.22f),
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -259,7 +256,7 @@ fun EarnWithUsScreen(
                                     text = "$pctInt%",
                                     style = MaterialTheme.typography.labelLarge,
                                     fontWeight = FontWeight.Bold,
-                                    color = NeonCyan
+                                    color = tokens.secondary
                                 )
                                 if (dash.cairoDate.isNotBlank()) {
                                     Text(
@@ -332,14 +329,14 @@ fun EarnWithUsScreen(
                             icon = Icons.Filled.VideoLibrary,
                             title = vString(R.string.earn_personal_videos),
                             value = "${dash.personalVideosCount} / ${cfg.inviterVideosRequired}",
-                            accent = ElectricViolet,
+                            accent = tokens.primary,
                             modifier = Modifier.weight(1f)
                         )
                         EarnMetricCard(
                             icon = Icons.Filled.GroupAdd,
                             title = vString(R.string.earn_invited_friends),
                             value = "${dash.invitedFriendsCount} / ${cfg.requiredFriends}",
-                            accent = NeonCyan,
+                            accent = tokens.secondary,
                             modifier = Modifier.weight(1f)
                         )
                         EarnMetricCard(
@@ -363,7 +360,7 @@ fun EarnWithUsScreen(
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                Icon(Icons.Filled.Timer, contentDescription = null, tint = NeonCyan)
+                                Icon(Icons.Filled.Timer, contentDescription = null, tint = tokens.secondary)
                                 Spacer(modifier = Modifier.width(8.dp))
                                 Text(
                                     text = vString(R.string.earn_my_daily_usage),
@@ -405,7 +402,7 @@ fun EarnWithUsScreen(
                             verticalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                Icon(Icons.Filled.Link, contentDescription = null, tint = NeonCyan)
+                                Icon(Icons.Filled.Link, contentDescription = null, tint = tokens.secondary)
                                 Spacer(modifier = Modifier.width(8.dp))
                                 Text(
                                     text = vString(R.string.earn_invite_link_title),
@@ -428,7 +425,7 @@ fun EarnWithUsScreen(
                                         text = resolvedCode.ifBlank { "…" },
                                         style = MaterialTheme.typography.titleMedium,
                                         fontWeight = FontWeight.Bold,
-                                        color = NeonCyan,
+                                        color = tokens.secondary,
                                         modifier = Modifier.testTag("earn_my_referral_code")
                                     )
                                 }
@@ -450,14 +447,14 @@ fun EarnWithUsScreen(
                             }
                             Surface(
                                 shape = RoundedCornerShape(14.dp),
-                                color = ElectricViolet.copy(alpha = 0.14f),
+                                color = tokens.primary.copy(alpha = 0.14f),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 Text(
                                     text = inviteLink.ifBlank { "…" },
                                     style = MaterialTheme.typography.bodyMedium,
                                     fontWeight = FontWeight.SemiBold,
-                                    color = NeonCyan,
+                                    color = tokens.secondary,
                                     modifier = Modifier
                                         .padding(14.dp)
                                         .testTag("earn_my_referral_link")
@@ -508,7 +505,7 @@ fun EarnWithUsScreen(
                                         }
                                     },
                                     enabled = inviteLink.isNotBlank(),
-                                    colors = ButtonDefaults.buttonColors(containerColor = ElectricViolet),
+                                    colors = ButtonDefaults.buttonColors(containerColor = tokens.primary, contentColor = tokens.onPrimary),
                                     modifier = Modifier
                                         .weight(1f)
                                         .testTag("earn_share_link_button")
@@ -548,7 +545,7 @@ fun EarnWithUsScreen(
                             verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                Icon(Icons.Filled.Security, contentDescription = null, tint = ElectricViolet)
+                                Icon(Icons.Filled.Security, contentDescription = null, tint = tokens.primary)
                                 Spacer(modifier = Modifier.width(8.dp))
                                 Text(
                                     text = vString(R.string.earn_auto_attribution_title),
@@ -678,7 +675,7 @@ fun EarnFriendProgressCard(friend: EarnFriendProgress) {
     val badgeColor = when {
         friend.isCompleted -> EmeraldLive
         friend.suspiciousFlag || !friend.isDeviceEligible -> AmberGold
-        else -> NeonCyan
+        else -> VyoraTheme.tokens.secondary
     }
     Card(
         shape = MaterialTheme.shapes.medium,

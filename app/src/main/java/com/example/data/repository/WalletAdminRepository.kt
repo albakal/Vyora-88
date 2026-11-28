@@ -390,6 +390,7 @@ class WalletAdminRepository(
         "agencyMinMonthlyGiftPoints" to settings.agencyMinMonthlyGiftPoints.coerceIn(1L, 100_000_000L),
         "agencyDefaultBonusPercent" to settings.agencyDefaultBonusPercent.coerceIn(0L, 50L),
         "agencyDefaultFlatBonusPoints" to settings.agencyDefaultFlatBonusPoints.coerceIn(0L, 10_000_000L),
+        "activeThemeId" to settings.activeThemeId.trim().lowercase().ifBlank { AdminSettings.DEFAULT_THEME_ID }.take(40),
         "updatedBy" to adminUid,
         "updatedAt" to FieldValue.serverTimestamp()
     )
@@ -607,6 +608,32 @@ class WalletAdminRepository(
                 agencyDefaultBonusPercent = cleanPct,
                 agencyDefaultFlatBonusPoints = cleanFlat
             )
+            settingsRef.set(buildSettingsMap(updated, adminUid)).await()
+        }
+        Unit
+    }.onFailure { err ->
+        if (err is CancellationException) throw err
+        FirestoreErrorHandler.handleFirestoreError(err as Exception, OperationType.WRITE, "admin_settings/global", auth)
+    }
+
+    suspend fun updateActiveTheme(themeId: String): Result<Unit> = runCatching {
+        val adminUid = requireUid()
+        val cleanThemeId = themeId.trim().lowercase()
+            .replace(Regex("[^a-z0-9_]"), "")
+            .take(40)
+            .ifBlank { AdminSettings.DEFAULT_THEME_ID }
+        val settingsRef = db.collection("admin_settings").document("global")
+        val snap = settingsRef.get().await()
+        if (snap.exists()) {
+            settingsRef.update(
+                mapOf(
+                    "activeThemeId" to cleanThemeId,
+                    "updatedBy" to adminUid,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+        } else {
+            val updated = AdminSettings(id = "global", activeThemeId = cleanThemeId)
             settingsRef.set(buildSettingsMap(updated, adminUid)).await()
         }
         Unit
@@ -1370,7 +1397,7 @@ class WalletAdminRepository(
         val uid = requireUid()
         val cleanTitle = title.trim().take(120)
         val cleanDetails = details.trim().take(500)
-        val cleanCta = ctaUrl.trim().take(500)
+        val cleanCta = AdCampaign.normalizeCtaUrl(ctaUrl)
         val safeMediaType = when (mediaType) {
             "video" -> "video"
             "image" -> "image"
@@ -1389,8 +1416,8 @@ class WalletAdminRepository(
         require(cleanTitle.isNotEmpty() && cleanDetails.isNotEmpty()) {
             "Ad title and details are required"
         }
-        require(cleanCta.isEmpty() || cleanCta.startsWith("https://")) {
-            "Destination link must start with https://"
+        require(ctaUrl.isBlank() || cleanCta.isNotEmpty()) {
+            "Destination link must be a valid http(s) URL"
         }
         if (safeMediaType == "video" || safeMediaType == "image") {
             require(mediaUrl.trim().startsWith("https://")) {
@@ -1502,7 +1529,7 @@ class WalletAdminRepository(
         val adminUid = requireUid()
         val cleanTitle = title.trim().take(120)
         val cleanDetails = details.trim().take(500)
-        val cleanCta = ctaUrl.trim().take(500)
+        val cleanCta = AdCampaign.normalizeCtaUrl(ctaUrl)
         val safeMediaType = when (mediaType) {
             "video" -> "video"
             "image" -> "image"
@@ -1522,8 +1549,8 @@ class WalletAdminRepository(
         require(cleanTitle.isNotEmpty() && cleanDetails.isNotEmpty()) {
             "Ad title and details are required"
         }
-        require(cleanCta.isEmpty() || cleanCta.startsWith("https://")) {
-            "Destination link must start with https://"
+        require(ctaUrl.isBlank() || cleanCta.isNotEmpty()) {
+            "Destination link must be a valid http(s) URL"
         }
         if (safeMediaType == "video" || safeMediaType == "image") {
             require(mediaUrl.trim().startsWith("https://")) {
@@ -1582,7 +1609,7 @@ class WalletAdminRepository(
         requireUid()
         val cleanTitle = title.trim().take(120)
         val cleanDetails = details.trim().take(500)
-        val cleanCta = ctaUrl.trim().take(500)
+        val cleanCta = AdCampaign.normalizeCtaUrl(ctaUrl)
         val safeMediaType = when (mediaType) {
             "video" -> "video"
             "image" -> "image"
@@ -1594,8 +1621,8 @@ class WalletAdminRepository(
         require(cleanTitle.isNotEmpty() && cleanDetails.isNotEmpty()) {
             "Ad title and details are required"
         }
-        require(cleanCta.isEmpty() || cleanCta.startsWith("https://")) {
-            "Destination link must start with https://"
+        require(ctaUrl.isBlank() || cleanCta.isNotEmpty()) {
+            "Destination link must be a valid http(s) URL"
         }
         if (safeMediaType == "video" || safeMediaType == "image") {
             require(mediaUrl.trim().startsWith("https://")) {
@@ -1725,7 +1752,7 @@ class WalletAdminRepository(
         requireUid()
         val cleanTitle = title.trim().take(120)
         val cleanDetails = details.trim().take(500)
-        val cleanCta = ctaUrl.trim().take(500)
+        val cleanCta = AdCampaign.normalizeCtaUrl(ctaUrl)
         val safeMediaType = when (mediaType) {
             "video" -> "video"
             "image" -> "image"
@@ -1740,8 +1767,8 @@ class WalletAdminRepository(
         require(cleanTitle.isNotEmpty() && cleanDetails.isNotEmpty()) {
             "Ad title and details are required"
         }
-        require(cleanCta.isEmpty() || cleanCta.startsWith("https://")) {
-            "Destination link must start with https://"
+        require(ctaUrl.isBlank() || cleanCta.isNotEmpty()) {
+            "Destination link must be a valid http(s) URL"
         }
 
         db.collection("ad_campaigns").document(adId).update(

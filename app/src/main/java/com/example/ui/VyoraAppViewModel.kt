@@ -44,6 +44,7 @@ import com.example.data.model.SupportTicket
 import com.example.data.model.TopUpRequest
 import com.example.data.model.TrendingSong
 import com.example.data.model.UserProfile
+import com.example.data.model.UserStory
 import com.example.data.model.VideoComment
 import com.example.data.model.VideoPost
 import com.example.data.model.Wallet
@@ -77,8 +78,11 @@ import com.example.earn.EarnLogic
 import com.example.live.IceCandidatePayload
 import com.example.media.CloudAudioRepository
 import com.example.media.CloudSongCategory
+import com.example.media.DownloadedVideoResult
 import com.example.media.FaceFilterPreset
 import com.example.media.LocalNotificationHelper
+import com.example.media.PhotoSlideshowMaker
+import com.example.media.SlideshowTransition
 import com.example.media.VideoAudioMixer
 import com.example.media.VideoCompressionReport
 import com.example.media.VideoWatermarkDownloader
@@ -122,6 +126,26 @@ sealed interface LedgerSyncState {
     data class Synced(val summary: FirebaseCloudSummary) : LedgerSyncState
     data class Error(val message: String) : LedgerSyncState
 }
+
+data class StudioEditorUiState(
+    val selectedVideoUri: Uri? = null,
+    val selectedCoverUri: Uri? = null,
+    val selectedSlideshowPhotos: List<Uri> = emptyList(),
+    val selectedSound: SoundTrack? = null,
+    val selectedFilter: FaceFilterPreset = FaceFilterPreset.NONE,
+    val beautyIntensity: Float = 0.72f,
+    val durationSec: Long = 5L,
+    val caption: String = "",
+    val originalVolume: Float = 1.0f,
+    val musicVolume: Float = 0.85f,
+    val editingDraftId: String? = null,
+    val slideshowTransition: SlideshowTransition = SlideshowTransition.CROSSFADE,
+    val secondsPerPhoto: Float = 2.5f,
+    val slideshowMusicVolume: Float = 0.90f,
+    val isRenderingSlideshow: Boolean = false,
+    val slideshowRenderProgress: Int = 0,
+    val slideshowRenderError: String? = null
+)
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class VyoraAppViewModel(
@@ -195,6 +219,18 @@ class VyoraAppViewModel(
 
     private val _downloadProgress = MutableStateFlow<Int?>(null)
     val downloadProgress: StateFlow<Int?> = _downloadProgress.asStateFlow()
+
+    private val _activeDownloadVideoId = MutableStateFlow<String?>(null)
+    val activeDownloadVideoId: StateFlow<String?> = _activeDownloadVideoId.asStateFlow()
+
+    private val _completedDownloadResult = MutableStateFlow<DownloadedVideoResult?>(null)
+    val completedDownloadResult: StateFlow<DownloadedVideoResult?> = _completedDownloadResult.asStateFlow()
+
+    private val _studioEditorState = MutableStateFlow(StudioEditorUiState())
+    val studioEditorState: StateFlow<StudioEditorUiState> = _studioEditorState.asStateFlow()
+
+    private val _isPublishingStory = MutableStateFlow(false)
+    val isPublishingStory: StateFlow<Boolean> = _isPublishingStory.asStateFlow()
 
     private val _videoPrepLabel = MutableStateFlow<String?>(null)
     val videoPrepLabel: StateFlow<String?> = _videoPrepLabel.asStateFlow()
@@ -368,6 +404,10 @@ class VyoraAppViewModel(
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     val activeLiveStreams: StateFlow<List<LiveStream>> = liveRepo.observeActiveStreams()
+        .catch { e -> if (e is CancellationException) throw e }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    val activeStories: StateFlow<List<UserStory>> = videoRepo.observeActiveStories()
         .catch { e -> if (e is CancellationException) throw e }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
 
@@ -1198,9 +1238,14 @@ class VyoraAppViewModel(
         }
     }
 
+    fun consumeCompletedDownload() {
+        _completedDownloadResult.value = null
+    }
+
     fun downloadWatermarkedVideo(context: Context, video: VideoPost) {
         if (_downloadProgress.value != null) return
         val appCtx = context.applicationContext
+        _activeDownloadVideoId.value = video.id
         _downloadProgress.value = 1
         viewModelScope.launch {
             try {
@@ -1208,9 +1253,10 @@ class VyoraAppViewModel(
                     context = appCtx,
                     video = video,
                     onProgress = { pct -> _downloadProgress.value = pct }
-                ).onSuccess {
+                ).onSuccess { result ->
                     val successMsg = appCtx.getString(R.string.watermark_saved_success)
                     _toastMessage.value = successMsg
+                    _completedDownloadResult.value = result
                     LocalNotificationHelper.showNotification(
                         context = appCtx,
                         id = ("wm_${video.id}").hashCode(),
@@ -1224,8 +1270,49 @@ class VyoraAppViewModel(
                     )
                 }
             } finally {
+                _activeDownloadVideoId.value = null
                 _downloadProgress.value = null
             }
+        }
+    }
+
+    fun publishStoryFromVideo(
+        context: Context,
+        video: VideoPost,
+        onComplete: (Boolean) -> Unit = {}
+    ) {
+        val actor = resolveCurrentProfile() ?: run {
+            _toastMessage.value = "Please sign in first."
+            onComplete(false)
+            return
+        }
+        val appCtx = context.applicationContext
+        viewModelScope.launch {
+            _isPublishingStory.value = true
+            val mediaUrl = video.videoUrl.trim()
+            val result = videoRepo.publishStory(
+                actor = actor,
+                mediaUrl = mediaUrl,
+                thumbnailUrl = video.thumbnailUrl,
+                caption = video.caption,
+                sourceVideoId = video.id,
+                durationSec = video.durationSec,
+                mediaType = "video"
+            )
+            _isPublishingStory.value = false
+            result.onSuccess {
+                _toastMessage.value = appCtx.getString(R.string.story_published_toast)
+                onComplete(true)
+            }.onFailure { err ->
+                _toastMessage.value = err.localizedMessage ?: "Failed to share story"
+                onComplete(false)
+            }
+        }
+    }
+
+    fun markStoryViewed(storyId: String) {
+        viewModelScope.launch {
+            videoRepo.markStoryViewed(storyId)
         }
     }
 
@@ -1435,6 +1522,147 @@ class VyoraAppViewModel(
         _pendingDraftToEdit.value = null
     }
 
+    fun setStudioVideoUri(uri: Uri?) {
+        _studioEditorState.update { it.copy(selectedVideoUri = uri) }
+    }
+
+    fun setStudioCoverUri(uri: Uri?) {
+        _studioEditorState.update { it.copy(selectedCoverUri = uri) }
+    }
+
+    fun setStudioSlideshowPhotos(uris: List<Uri>) {
+        _studioEditorState.update { it.copy(selectedSlideshowPhotos = uris) }
+    }
+
+    fun setStudioSound(sound: SoundTrack?) {
+        _studioEditorState.update { it.copy(selectedSound = sound) }
+    }
+
+    fun setStudioFilter(preset: FaceFilterPreset) {
+        _studioEditorState.update { it.copy(selectedFilter = preset) }
+    }
+
+    fun setStudioBeautyIntensity(intensity: Float) {
+        _studioEditorState.update { it.copy(beautyIntensity = intensity.coerceIn(0.1f, 1f)) }
+    }
+
+    fun setStudioDurationSec(durationSec: Long) {
+        _studioEditorState.update { it.copy(durationSec = durationSec.coerceIn(1L, 300L)) }
+    }
+
+    fun setStudioCaption(caption: String) {
+        _studioEditorState.update { it.copy(caption = caption) }
+    }
+
+    fun setStudioOriginalVolume(vol: Float) {
+        _studioEditorState.update { it.copy(originalVolume = vol.coerceIn(0f, 1f)) }
+    }
+
+    fun setStudioMusicVolume(vol: Float) {
+        _studioEditorState.update { it.copy(musicVolume = vol.coerceIn(0f, 1f)) }
+    }
+
+    fun setSlideshowTransition(transition: SlideshowTransition) {
+        _studioEditorState.update { it.copy(slideshowTransition = transition, slideshowRenderError = null) }
+    }
+
+    fun setSlideshowSecondsPerPhoto(seconds: Float) {
+        _studioEditorState.update { it.copy(secondsPerPhoto = seconds.coerceIn(1.0f, 8.0f), slideshowRenderError = null) }
+    }
+
+    fun setSlideshowMusicVolume(vol: Float) {
+        _studioEditorState.update { it.copy(slideshowMusicVolume = vol.coerceIn(0.05f, 1f)) }
+    }
+
+    fun loadDraftIntoStudio(draft: VideoDraft): Boolean {
+        val videoFile = File(draft.videoFilePath)
+        if (!videoFile.exists()) {
+            deleteVideoDraft(draft.id)
+            return false
+        }
+        val coverUri = draft.coverFilePath.takeIf { it.isNotBlank() && File(it).exists() }?.let { Uri.fromFile(File(it)) }
+        val sound = if (draft.soundTitle.isNotBlank() || draft.soundAudioUrl.isNotBlank()) {
+            SoundTrack(
+                id = draft.soundId,
+                title = draft.soundTitle,
+                artist = draft.soundArtist,
+                audioUrl = draft.soundAudioUrl,
+                durationSec = draft.durationSec
+            )
+        } else null
+
+        _studioEditorState.value = StudioEditorUiState(
+            selectedVideoUri = Uri.fromFile(videoFile),
+            selectedCoverUri = coverUri,
+            selectedSlideshowPhotos = emptyList(),
+            selectedSound = sound,
+            selectedFilter = draft.resolvedFilterPreset(),
+            beautyIntensity = draft.beautyIntensity,
+            durationSec = draft.durationSec.coerceIn(1L, 300L),
+            caption = draft.caption,
+            originalVolume = draft.originalVolume,
+            musicVolume = draft.musicVolume,
+            editingDraftId = draft.id
+        )
+        return true
+    }
+
+    fun resetStudioEditor() {
+        _uploadState.value = null
+        _videoPrepLabel.value = null
+        _studioEditorState.value = StudioEditorUiState()
+    }
+
+    fun generateSlideshowFromPhotos(context: Context) {
+        val snapshot = _studioEditorState.value
+        if (snapshot.isRenderingSlideshow) return
+        val appCtx = context.applicationContext
+        if (snapshot.selectedSlideshowPhotos.size < 2) {
+            _toastMessage.value = appCtx.getString(R.string.slideshow_pick_min_error)
+            return
+        }
+        val totalDurationMs = PhotoSlideshowMaker.computeTotalDurationMs(
+            snapshot.selectedSlideshowPhotos.size,
+            snapshot.secondsPerPhoto
+        ).coerceAtLeast(1000L)
+
+        _studioEditorState.update {
+            it.copy(isRenderingSlideshow = true, slideshowRenderProgress = 2, slideshowRenderError = null)
+        }
+        viewModelScope.launch {
+            val result = PhotoSlideshowMaker.generateSlideshowVideo(
+                context = appCtx,
+                photoUris = snapshot.selectedSlideshowPhotos,
+                secondsPerPhoto = snapshot.secondsPerPhoto,
+                transition = snapshot.slideshowTransition,
+                audioUrl = snapshot.selectedSound?.audioUrl.orEmpty(),
+                musicVolume = snapshot.slideshowMusicVolume,
+                onProgress = { pct ->
+                    _studioEditorState.update { it.copy(slideshowRenderProgress = pct) }
+                }
+            )
+            result.onSuccess { outputUri ->
+                _toastMessage.value = appCtx.getString(R.string.slideshow_render_success)
+                val durSec = (totalDurationMs / 1000L).coerceIn(1L, 300L)
+                _studioEditorState.update {
+                    it.copy(
+                        isRenderingSlideshow = false,
+                        slideshowRenderProgress = 100,
+                        slideshowRenderError = null,
+                        selectedSlideshowPhotos = emptyList(),
+                        durationSec = durSec,
+                        selectedVideoUri = outputUri
+                    )
+                }
+            }.onFailure { err ->
+                val msg = appCtx.getString(R.string.slideshow_render_failed, err.localizedMessage ?: "error")
+                _studioEditorState.update {
+                    it.copy(isRenderingSlideshow = false, slideshowRenderError = msg)
+                }
+            }
+        }
+    }
+
     fun saveVideoDraft(
         context: Context,
         existingDraftId: String?,
@@ -1471,6 +1699,7 @@ class VyoraAppViewModel(
             ).onSuccess { savedDraft ->
                 _drafts.value = store.loadDrafts(currentUserId)
                 _toastMessage.value = appCtx.getString(R.string.drafts_saved_toast)
+                resetStudioEditor()
                 onSaved(savedDraft)
             }.onFailure { err ->
                 _toastMessage.value = err.localizedMessage ?: "Unable to save draft"
@@ -1601,7 +1830,7 @@ class VyoraAppViewModel(
                                         _drafts.value = store.loadDrafts(currentUserId)
                                     }
                                     _toastMessage.value = appCtx.getString(R.string.video_published_toast)
-                                    _videoPrepLabel.value = null
+                                    resetStudioEditor()
                                     retryFeed()
                                     refreshEarnDashboard()
                                     onPublished()
@@ -2078,6 +2307,26 @@ class VyoraAppViewModel(
             walletAdminRepo.saveAdminSettings(pointValueUsd, minWithdrawalUsd, rewardsEnabled, maxVideoDurationSec)
                 .onSuccess { _toastMessage.value = "Settings saved" }
                 .onFailure { _toastMessage.value = it.localizedMessage }
+        }
+    }
+
+    fun updateAdminTheme(themeId: String, themeLabel: String = "") {
+        viewModelScope.launch {
+            walletAdminRepo.updateActiveTheme(themeId)
+                .onSuccess {
+                    prefsRepo?.setActiveThemeId(themeId)
+                    val msg = if (themeLabel.isNotBlank()) {
+                        appContext?.getString(R.string.admin_theme_updated_toast, themeLabel)
+                            ?: "Theme updated: $themeLabel"
+                    } else {
+                        appContext?.getString(R.string.admin_theme_updated_generic_toast)
+                            ?: "App theme updated"
+                    }
+                    _toastMessage.value = msg
+                }
+                .onFailure { err ->
+                    _toastMessage.value = err.localizedMessage
+                }
         }
     }
 

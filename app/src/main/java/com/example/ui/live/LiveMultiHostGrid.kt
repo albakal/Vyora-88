@@ -38,6 +38,8 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.key
+import androidx.compose.runtime.movableContentOf
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -52,10 +54,8 @@ import com.example.data.model.LiveStream
 import com.example.live.WebRtcLiveManager
 import com.example.ui.components.VerifiedBlueBadge
 import com.example.ui.components.VyoraAvatar
-import com.example.ui.theme.ElectricViolet
 import com.example.ui.theme.EmeraldLive
-import com.example.ui.theme.NeonCyan
-import com.example.ui.theme.PulseMagenta
+import com.example.ui.theme.VyoraTheme
 import com.example.ui.theme.vString
 import org.webrtc.RendererCommon
 import org.webrtc.SurfaceViewRenderer
@@ -84,6 +84,7 @@ fun LiveMultiSpeakerGrid(
     isPrimaryHost: Boolean,
     isLocalSpeakerActive: Boolean,
     hasLocalPermissions: Boolean,
+    hasLocalVideo: Boolean = true,
     remoteVideoSpeakerIds: Set<String>,
     verifiedUserIds: Set<String>,
     webRtcManager: WebRtcLiveManager,
@@ -91,9 +92,67 @@ fun LiveMultiSpeakerGrid(
     onRequestPermissions: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val tokens = VyoraTheme.tokens
     val activeSpeakers = stream?.activeSpeakerIds(LiveStream.MAX_LIVE_SPEAKERS)
         ?.ifEmpty { if (fallbackHostId.isNotBlank()) listOf(fallbackHostId) else emptyList() }
         ?: if (isPrimaryHost) listOf(currentUserId) else listOfNotNull(fallbackHostId.ifBlank { null })
+
+    // Keep each speaker's SurfaceViewRenderer alive across 1 -> 2 -> 3 -> 4 grid transitions
+    // so moving a tile between Row slots never disposes/recreates the EGL surface.
+    val speakerSurfaceSlots = activeSpeakers.associateWith { speakerId ->
+        remember(speakerId, isLocalSpeakerActive, hasLocalPermissions) {
+            movableContentOf {
+                val isSelfSlot = speakerId == currentUserId && isLocalSpeakerActive
+                if (isSelfSlot) {
+                    if (hasLocalPermissions) {
+                        AndroidView(
+                            factory = { ctx ->
+                                SurfaceViewRenderer(ctx).apply {
+                                    setScalingType(RendererCommon.ScalingType.SCALE_ASPECT_FILL)
+                                    webRtcManager.attachLocalRenderer(this)
+                                }
+                            },
+                            onRelease = { renderer ->
+                                webRtcManager.detachLocalRenderer(renderer)
+                            },
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    } else {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(16.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center
+                        ) {
+                            Text(
+                                text = vString(R.string.permission_camera_audio),
+                                color = Color.White,
+                                style = MaterialTheme.typography.bodyMedium
+                            )
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Button(onClick = onRequestPermissions) {
+                                Text(vString(R.string.grant_permissions))
+                            }
+                        }
+                    }
+                } else {
+                    AndroidView(
+                        factory = { ctx ->
+                            SurfaceViewRenderer(ctx).apply {
+                                setScalingType(RendererCommon.ScalingType.SCALE_ASPECT_FILL)
+                                webRtcManager.attachRemoteRenderer(speakerId, this)
+                            }
+                        },
+                        onRelease = { renderer ->
+                            webRtcManager.detachRemoteRenderer(speakerId, renderer)
+                        },
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
+            }
+        }
+    }
 
     BoxWithConstraints(modifier = modifier.fillMaxSize()) {
         val isWide = maxWidth > maxHeight
@@ -119,95 +178,50 @@ fun LiveMultiSpeakerGrid(
                             val isHostTile = speakerId == (stream?.hostId ?: currentUserId)
                             val speakerName = stream?.speakerUsername(speakerId) ?: if (isSelf) "You" else "Host"
                             val speakerAvatar = stream?.speakerAvatar(speakerId).orEmpty()
-                            val hasVideo = if (isSelf) hasLocalPermissions else (speakerId in remoteVideoSpeakerIds)
+                            val hasVideo = if (isSelf) (hasLocalPermissions && hasLocalVideo) else (speakerId in remoteVideoSpeakerIds)
 
                             Box(
                                 modifier = Modifier
                                     .weight(1f)
                                     .fillMaxHeight()
                                     .clip(if (isSplit) RoundedCornerShape(10.dp) else RoundedCornerShape(0.dp))
-                                    .background(Color(0xFF140D26))
+                                    .background(tokens.surface)
                                     .then(
                                         if (isSplit) {
                                             Modifier.border(
                                                 width = 1.dp,
-                                                color = if (isHostTile) ElectricViolet.copy(alpha = 0.65f) else NeonCyan.copy(alpha = 0.45f),
+                                                color = if (isHostTile) tokens.primary.copy(alpha = 0.65f) else tokens.secondary.copy(alpha = 0.45f),
                                                 shape = RoundedCornerShape(10.dp)
                                             )
                                         } else Modifier
                                     )
                                     .testTag("live_speaker_tile_$speakerId")
                             ) {
-                                if (isSelf) {
-                                    if (hasLocalPermissions) {
-                                        AndroidView(
-                                            factory = { ctx ->
-                                                SurfaceViewRenderer(ctx).apply {
-                                                    setScalingType(RendererCommon.ScalingType.SCALE_ASPECT_FILL)
-                                                    webRtcManager.attachLocalRenderer(this)
-                                                }
-                                            },
-                                            onRelease = { renderer ->
-                                                webRtcManager.detachLocalRenderer(renderer)
-                                            },
-                                            modifier = Modifier.fillMaxSize()
+                                speakerSurfaceSlots[speakerId]?.invoke()
+                                if (!hasVideo && (!isSelf || hasLocalPermissions)) {
+                                    Column(
+                                        modifier = Modifier
+                                            .align(Alignment.Center)
+                                            .padding(12.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        VyoraAvatar(
+                                            avatarUrl = speakerAvatar,
+                                            name = speakerName,
+                                            size = if (isSplit) 46.dp else 64.dp,
+                                            isLive = true
                                         )
-                                    } else {
-                                        Column(
-                                            modifier = Modifier
-                                                .align(Alignment.Center)
-                                                .padding(16.dp),
-                                            horizontalAlignment = Alignment.CenterHorizontally,
-                                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                                        ) {
-                                            Text(
-                                                text = vString(R.string.permission_camera_audio),
-                                                color = Color.White,
-                                                style = MaterialTheme.typography.bodyMedium
-                                            )
-                                            Button(onClick = onRequestPermissions) {
-                                                Text(vString(R.string.grant_permissions))
-                                            }
-                                        }
-                                    }
-                                } else {
-                                    AndroidView(
-                                        factory = { ctx ->
-                                            SurfaceViewRenderer(ctx).apply {
-                                                setScalingType(RendererCommon.ScalingType.SCALE_ASPECT_FILL)
-                                                webRtcManager.attachRemoteRenderer(speakerId, this)
-                                            }
-                                        },
-                                        onRelease = { renderer ->
-                                            webRtcManager.detachRemoteRenderer(speakerId, renderer)
-                                        },
-                                        modifier = Modifier.fillMaxSize()
-                                    )
-                                    if (!hasVideo) {
-                                        Column(
-                                            modifier = Modifier
-                                                .align(Alignment.Center)
-                                                .padding(12.dp),
-                                            horizontalAlignment = Alignment.CenterHorizontally,
-                                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                                        ) {
-                                            VyoraAvatar(
-                                                avatarUrl = speakerAvatar,
-                                                name = speakerName,
-                                                size = if (isSplit) 46.dp else 64.dp,
-                                                isLive = true
-                                            )
-                                            CircularProgressIndicator(
-                                                color = NeonCyan,
-                                                modifier = Modifier.size(if (isSplit) 22.dp else 30.dp),
-                                                strokeWidth = 2.5.dp
-                                            )
-                                            Text(
-                                                text = vString(R.string.live_connecting),
-                                                color = Color.White.copy(alpha = 0.85f),
-                                                style = MaterialTheme.typography.labelSmall
-                                            )
-                                        }
+                                        CircularProgressIndicator(
+                                            color = tokens.secondary,
+                                            modifier = Modifier.size(if (isSplit) 22.dp else 30.dp),
+                                            strokeWidth = 2.5.dp
+                                        )
+                                        Text(
+                                            text = vString(R.string.live_connecting),
+                                            color = Color.White.copy(alpha = 0.85f),
+                                            style = MaterialTheme.typography.labelSmall
+                                        )
                                     }
                                 }
 
@@ -226,11 +240,11 @@ fun LiveMultiSpeakerGrid(
                                         ) {
                                             Surface(
                                                 shape = RoundedCornerShape(6.dp),
-                                                color = if (isHostTile) PulseMagenta else NeonCyan
+                                                color = if (isHostTile) tokens.tertiary else tokens.secondary
                                             ) {
                                                 Text(
                                                     text = if (isHostTile) vString(R.string.live_host_badge) else vString(R.string.live_cohost_badge),
-                                                    color = if (isHostTile) Color.White else Color.Black,
+                                                    color = if (isHostTile) tokens.onTertiary else tokens.onSecondary,
                                                     style = MaterialTheme.typography.labelSmall,
                                                     fontWeight = FontWeight.Bold,
                                                     modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
@@ -268,7 +282,7 @@ fun LiveMultiSpeakerGrid(
                                                 Icon(
                                                     imageVector = Icons.Filled.PersonRemove,
                                                     contentDescription = vString(R.string.live_remove_speaker_btn),
-                                                    tint = PulseMagenta,
+                                                    tint = tokens.tertiary,
                                                     modifier = Modifier.size(16.dp)
                                                 )
                                             }
@@ -294,6 +308,7 @@ fun LiveSpeakersManagementSheet(
     onRemoveCoHost: (uid: String) -> Unit,
     onDismiss: () -> Unit
 ) {
+    val tokens = VyoraTheme.tokens
     val activeSpeakers = stream.activeSpeakerIds(LiveStream.MAX_LIVE_SPEAKERS)
     val canAddMore = stream.coHostIds.size < LiveStream.MAX_CO_HOSTS
     val requests = stream.speakerRequestIds.filter { it !in activeSpeakers }
@@ -310,7 +325,7 @@ fun LiveSpeakersManagementSheet(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Icon(Icons.Filled.Group, contentDescription = null, tint = NeonCyan)
+                Icon(Icons.Filled.Group, contentDescription = null, tint = tokens.secondary)
                 Text(
                     text = vString(R.string.live_speakers_sheet_title),
                     style = MaterialTheme.typography.titleLarge,
@@ -327,7 +342,7 @@ fun LiveSpeakersManagementSheet(
                 text = vString(R.string.live_active_speakers_section, activeSpeakers.size),
                 style = MaterialTheme.typography.titleSmall,
                 fontWeight = FontWeight.Bold,
-                color = NeonCyan
+                color = tokens.secondary
             )
             LazyColumn(
                 modifier = Modifier
@@ -367,7 +382,7 @@ fun LiveSpeakersManagementSheet(
                                 Text(
                                     text = if (isHostTile) vString(R.string.live_host_badge) else vString(R.string.live_cohost_badge),
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = if (isHostTile) PulseMagenta else EmeraldLive
+                                    color = if (isHostTile) tokens.tertiary else EmeraldLive
                                 )
                             }
                             if (!isHostTile) {
@@ -375,7 +390,7 @@ fun LiveSpeakersManagementSheet(
                                     onClick = { onRemoveCoHost(speakerId) },
                                     modifier = Modifier.testTag("sheet_remove_cohost_$speakerId")
                                 ) {
-                                    Text(vString(R.string.live_remove_speaker_btn), color = PulseMagenta)
+                                    Text(vString(R.string.live_remove_speaker_btn), color = tokens.tertiary)
                                 }
                             }
                         }
@@ -429,7 +444,7 @@ fun LiveSpeakersManagementSheet(
                                     onClick = { onDeclineSpeaker(reqUid) },
                                     modifier = Modifier.testTag("decline_speaker_req_$reqUid")
                                 ) {
-                                    Icon(Icons.Filled.Close, contentDescription = null, tint = PulseMagenta)
+                                    Icon(Icons.Filled.Close, contentDescription = null, tint = tokens.tertiary)
                                 }
                                 Button(
                                     enabled = canAddMore,

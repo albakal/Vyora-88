@@ -409,6 +409,7 @@
         "interstitialMinVideosGap": { "type": "integer" },
         "interstitialMaxVideosGap": { "type": "integer" },
         "autoFailoverEnabled": { "type": "boolean" },
+        "activeThemeId": { "type": "string" },
         "updatedBy": { "type": "string" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -725,6 +726,26 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["userId", "username", "title", "details", "mediaType", "adType", "pointsCost", "amountUsd", "status", "impressionsCount", "clicksCount", "createdAt"]
+    },
+    "UserStory": {
+      "title": "UserStory",
+      "description": "24-hour ephemeral user story video or photo shared inside VYORA.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "username": { "type": "string" },
+        "avatarUrl": { "type": "string" },
+        "mediaUrl": { "type": "string" },
+        "thumbnailUrl": { "type": "string" },
+        "mediaType": { "type": "string", "enum": ["video", "image"] },
+        "caption": { "type": "string" },
+        "sourceVideoId": { "type": "string" },
+        "durationSec": { "type": "integer" },
+        "expiresAtMs": { "type": "integer" },
+        "viewerIds": { "type": "array", "items": { "type": "string" } },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "username", "mediaUrl", "mediaType", "expiresAtMs", "createdAt"]
     }
   },
   "firestore": {
@@ -887,6 +908,10 @@
     "/storage_pools/{poolId}": {
       "schema": { "$ref": "#/entities/StoragePool" },
       "description": "Free cardless cloud storage pools for auto-failover."
+    },
+    "/stories/{storyId}": {
+      "schema": { "$ref": "#/entities/UserStory" },
+      "description": "24-hour ephemeral in-app user stories."
     }
   }
 }

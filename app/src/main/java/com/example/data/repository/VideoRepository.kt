@@ -6,6 +6,7 @@ import com.example.data.model.HashtagItem
 import com.example.data.model.SoundTrack
 import com.example.data.model.TrendingSong
 import com.example.data.model.UserProfile
+import com.example.data.model.UserStory
 import com.example.data.model.VideoComment
 import com.example.data.model.VideoPost
 import com.example.data.remote.FirestoreErrorHandler
@@ -747,4 +748,87 @@ class VideoRepository(
             ).await()
         }
     }
+
+    fun observeActiveStories(): Flow<List<UserStory>> =
+        db.collection("stories")
+            .snapshots()
+            .map { snap ->
+                val nowMs = System.currentTimeMillis()
+                snap.documents.mapNotNull { doc ->
+                    doc.toObject(UserStory::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                }
+                    .filter { it.mediaUrl.isNotBlank() && !it.isExpired(nowMs) }
+                    .sortedByDescending { it.createdAt ?: Timestamp(0, 0) }
+            }
+            .catch { err ->
+                if (err is CancellationException) throw err
+                FirestoreErrorHandler.handleFirestoreError(err as Exception, OperationType.LIST, "stories", auth)
+                emit(emptyList())
+            }
+
+    suspend fun publishStory(
+        actor: UserProfile,
+        mediaUrl: String,
+        thumbnailUrl: String = "",
+        caption: String = "",
+        sourceVideoId: String = "",
+        durationSec: Long = 15L,
+        mediaType: String = "video"
+    ): Result<UserStory> = runCatching {
+        val uid = requireUid()
+        val cleanUrl = mediaUrl.trim().take(4000)
+        require(cleanUrl.isNotBlank()) { "Story media URL is required" }
+        val storyId = UUID.randomUUID().toString().replace("-", "")
+        val nowMs = System.currentTimeMillis()
+        val expiresAtMs = nowMs + UserStory.STORY_TTL_MS
+        val cleanUsername = actor.username.ifBlank { actor.displayName.ifBlank { "creator_${uid.take(6)}" } }.take(50)
+        val cleanMediaType = if (mediaType == "image") "image" else "video"
+        val cleanDuration = durationSec.coerceIn(1L, 60L)
+
+        val payload = mapOf(
+            "userId" to uid,
+            "username" to cleanUsername,
+            "avatarUrl" to actor.avatarUrl.take(2000),
+            "mediaUrl" to cleanUrl,
+            "thumbnailUrl" to thumbnailUrl.trim().take(4000),
+            "mediaType" to cleanMediaType,
+            "caption" to caption.trim().take(500),
+            "sourceVideoId" to sourceVideoId.trim().take(128),
+            "durationSec" to cleanDuration,
+            "expiresAtMs" to expiresAtMs,
+            "viewerIds" to emptyList<String>(),
+            "createdAt" to FieldValue.serverTimestamp()
+        )
+        db.collection("stories").document(storyId).set(payload).await()
+        UserStory(
+            id = storyId,
+            userId = uid,
+            username = cleanUsername,
+            avatarUrl = actor.avatarUrl.take(2000),
+            mediaUrl = cleanUrl,
+            thumbnailUrl = thumbnailUrl.trim().take(4000),
+            mediaType = cleanMediaType,
+            caption = caption.trim().take(500),
+            sourceVideoId = sourceVideoId.trim().take(128),
+            durationSec = cleanDuration,
+            expiresAtMs = expiresAtMs,
+            viewerIds = emptyList()
+        )
+    }.onFailure { err ->
+        if (err is CancellationException) throw err
+        FirestoreErrorHandler.handleFirestoreError(err as Exception, OperationType.CREATE, "stories", auth)
+    }
+
+    suspend fun markStoryViewed(storyId: String): Result<Unit> = runCatching {
+        val uid = requireUid()
+        if (storyId.isBlank()) return@runCatching
+        db.collection("stories").document(storyId)
+            .update("viewerIds", FieldValue.arrayUnion(uid))
+            .await()
+        Unit
+    }.onFailure { err ->
+        if (err is CancellationException) throw err
+        FirestoreErrorHandler.handleFirestoreError(err as Exception, OperationType.UPDATE, "stories/$storyId", auth)
+    }
 }
+
