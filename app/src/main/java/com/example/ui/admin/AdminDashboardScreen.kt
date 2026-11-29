@@ -119,6 +119,8 @@ import com.example.ui.theme.CrimsonError
 import com.example.ui.theme.EmeraldLive
 import com.example.ui.theme.VerifiedBlue
 import com.example.ui.theme.VyoraTheme
+import com.example.ui.theme.VyoraThemeIcon
+import com.example.ui.theme.VyoraThemeIconKind
 import com.example.ui.theme.vString
 import kotlinx.coroutines.launch
 import java.util.Locale
@@ -162,7 +164,20 @@ fun AdminDashboardScreen(
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text(vString(R.string.admin_dashboard)) },
+                title = {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        VyoraThemeIcon(
+                            kind = VyoraThemeIconKind.ADMIN,
+                            contentDescription = null,
+                            size = 24.dp,
+                            isSelected = true
+                        )
+                        Text(vString(R.string.admin_dashboard))
+                    }
+                },
                 navigationIcon = {
                     IconButton(onClick = onBack, modifier = Modifier.testTag("admin_back_button")) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
@@ -180,7 +195,7 @@ fun AdminDashboardScreen(
                 contentAlignment = Alignment.Center
             ) {
                 VyoraEmptyState(
-                    icon = Icons.Filled.AdminPanelSettings,
+                    iconKind = VyoraThemeIconKind.ADMIN,
                     title = "Admin Access Restricted",
                     subtitle = "Only verified administrators or assigned moderators can access the VYORA console."
                 )
@@ -205,9 +220,10 @@ fun AdminDashboardScreen(
             val supportLabel = vString(R.string.admin_support_tab)
             val adsLabel = vString(R.string.admin_ads_tab)
             val agenciesLabel = vString(R.string.admin_agencies_tab)
+            val channelsLabel = vString(R.string.admin_channels_tab)
             val isArabic = LocalLayoutDirection.current == LayoutDirection.Rtl
 
-            val tabItems = remember(adminAccess, overviewLabel, usersLabel, reportsLabel, financeLabel, settingsLabel, themesLabel, earnLabel, trendsLabel, supportLabel, adsLabel, agenciesLabel) {
+            val tabItems = remember(adminAccess, overviewLabel, usersLabel, reportsLabel, financeLabel, settingsLabel, themesLabel, earnLabel, trendsLabel, supportLabel, adsLabel, agenciesLabel, channelsLabel) {
                 buildList {
                     add("overview" to overviewLabel)
                     if (adminAccess.canAccess(ModeratorSpecialty.USERS)) add("users" to usersLabel)
@@ -215,6 +231,9 @@ fun AdminDashboardScreen(
                     if (adminAccess.canAccess(ModeratorSpecialty.FINANCE)) add("finance" to financeLabel)
                     if (adminAccess.canAccess(ModeratorSpecialty.AGENCIES) || adminAccess.canAccess(ModeratorSpecialty.FINANCE) || adminAccess.isSuperAdmin) {
                         add("agencies" to agenciesLabel)
+                    }
+                    if (adminAccess.canAccess(ModeratorSpecialty.SETTINGS) || adminAccess.canAccess(ModeratorSpecialty.FINANCE) || adminAccess.canAccess(ModeratorSpecialty.AGENCIES) || adminAccess.isSuperAdmin) {
+                        add("channels" to channelsLabel)
                     }
                     if (adminAccess.canAccess(ModeratorSpecialty.REPORTS) || adminAccess.canAccess(ModeratorSpecialty.USERS) || adminAccess.isSuperAdmin) {
                         add("support" to supportLabel)
@@ -2419,6 +2438,10 @@ fun AdminDashboardScreen(
                             viewModel.updateAdminTheme(defaultPreset.id, defaultPreset.localizedName(isArabic))
                         }
                     )
+                }
+
+                "channels" -> {
+                    AdminChannelsSection(viewModel = viewModel, settings = settings)
                 }
 
                 "earn" -> {

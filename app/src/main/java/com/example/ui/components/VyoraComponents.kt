@@ -96,6 +96,8 @@ import com.example.ui.theme.AmberGold
 import com.example.ui.theme.EmeraldLive
 import com.example.ui.theme.VerifiedBlue
 import com.example.ui.theme.VyoraTheme
+import com.example.ui.theme.VyoraThemeIcon
+import com.example.ui.theme.VyoraThemeIconKind
 import com.example.ui.theme.vString
 import kotlinx.coroutines.delay
 
@@ -105,19 +107,24 @@ fun VyoraAvatar(
     name: String,
     size: Dp = 44.dp,
     isLive: Boolean = false,
+    hasActiveStory: Boolean = false,
     onClick: (() -> Unit)? = null
 ) {
     val tokens = VyoraTheme.tokens
-    val ringColors = if (isLive) {
-        listOf(tokens.tertiary, tokens.primary)
-    } else {
-        listOf(tokens.primary, tokens.secondary)
+    val ringColors = when {
+        isLive -> listOf(tokens.tertiary, tokens.primary)
+        hasActiveStory -> listOf(tokens.secondary, tokens.primary, tokens.tertiary)
+        else -> listOf(tokens.primary, tokens.secondary)
     }
     Box(
         modifier = Modifier
             .size(size)
             .clip(CircleShape)
-            .border(width = 2.dp, brush = Brush.linearGradient(ringColors), shape = CircleShape)
+            .border(
+                width = if (isLive || hasActiveStory) 2.5.dp else 2.dp,
+                brush = Brush.linearGradient(ringColors),
+                shape = CircleShape
+            )
             .background(MaterialTheme.colorScheme.surfaceVariant)
             .then(if (onClick != null) Modifier.clickable { onClick() } else Modifier),
         contentAlignment = Alignment.Center
@@ -329,6 +336,60 @@ fun VyoraEmptyState(
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.primary,
                     modifier = Modifier.size(34.dp)
+                )
+            }
+        }
+        Spacer(modifier = Modifier.height(16.dp))
+        Text(
+            text = title,
+            style = MaterialTheme.typography.titleLarge,
+            color = MaterialTheme.colorScheme.onBackground,
+            textAlign = TextAlign.Center
+        )
+        Spacer(modifier = Modifier.height(8.dp))
+        Text(
+            text = subtitle,
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Center
+        )
+        if (actionLabel != null && onAction != null) {
+            Spacer(modifier = Modifier.height(20.dp))
+            Button(onClick = onAction) {
+                Text(actionLabel)
+            }
+        }
+    }
+}
+
+@Composable
+fun VyoraEmptyState(
+    iconKind: VyoraThemeIconKind,
+    title: String,
+    subtitle: String,
+    actionLabel: String? = null,
+    onAction: (() -> Unit)? = null,
+    modifier: Modifier = Modifier
+) {
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(32.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
+    ) {
+        Surface(
+            shape = CircleShape,
+            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.4f),
+            modifier = Modifier.size(72.dp)
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                VyoraThemeIcon(
+                    kind = iconKind,
+                    contentDescription = null,
+                    size = 38.dp,
+                    isSelected = true,
+                    tintOverride = MaterialTheme.colorScheme.primary
                 )
             }
         }

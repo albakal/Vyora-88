@@ -43,11 +43,13 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.PersonAdd
+import androidx.compose.material.icons.filled.Radio
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Stars
 import androidx.compose.material.icons.filled.Verified
 import androidx.compose.material.icons.filled.Videocam
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -94,10 +96,13 @@ import com.example.ui.VyoraAppViewModel
 import com.example.ui.components.VyoraAvatar
 import com.example.ui.components.VyoraEmptyState
 import com.example.ui.theme.AmberGold
+import com.example.ui.theme.AppThemeCatalog
 import com.example.ui.theme.CrimsonError
 import com.example.ui.theme.EmeraldLive
 import com.example.ui.theme.VerifiedBlue
 import com.example.ui.theme.VyoraTheme
+import com.example.ui.theme.VyoraThemeIcon
+import com.example.ui.theme.VyoraThemeIconKind
 import com.example.ui.theme.vString
 import kotlinx.coroutines.launch
 import java.util.Locale
@@ -110,7 +115,8 @@ fun WalletScreen(
     openTopUpInitially: Boolean = false,
     openVerifyInitially: Boolean = false,
     onBack: () -> Unit,
-    onOpenEarnWithUs: () -> Unit = {}
+    onOpenEarnWithUs: () -> Unit = {},
+    onOpenChannelDetail: (String) -> Unit = {}
 ) {
     val context = LocalContext.current
     val tokens = VyoraTheme.tokens
@@ -126,6 +132,8 @@ fun WalletScreen(
     val isGatewayBusy by viewModel.isGatewayBusy.collectAsStateWithLifecycle()
     val activeGatewayOrder by viewModel.activeGatewayOrder.collectAsStateWithLifecycle()
     val ledgerSyncState by viewModel.ledgerSyncState.collectAsStateWithLifecycle()
+    val pendingChannelPurchase by viewModel.pendingChannelPurchase.collectAsStateWithLifecycle()
+    val isChannelBusy by viewModel.isChannelBusy.collectAsStateWithLifecycle()
     val listState = rememberLazyListState()
 
     val safePoints = (wallet?.points ?: 0L).coerceAtLeast(0L)
@@ -137,15 +145,19 @@ fun WalletScreen(
     val isVerifiedAccount = currentUserProfile?.isVerified == true
     val showVerifyCard = openVerifyInitially || !isVerifiedAccount
     val isProgrammaticGatewayReady = settings.paymentGatewayEnabled && settings.resolvedPaymentWorkerBaseUrl().isNotBlank()
+    val hasPendingChannelCard = pendingChannelPurchase != null
 
     LaunchedEffect(Unit) {
         viewModel.refreshAccountingSync()
     }
-    LaunchedEffect(openTopUpInitially, openVerifyInitially, showVerifyCard) {
-        if (openVerifyInitially) {
+    LaunchedEffect(openTopUpInitially, openVerifyInitially, showVerifyCard, hasPendingChannelCard) {
+        val pendingOffset = if (hasPendingChannelCard) 1 else 0
+        if (hasPendingChannelCard && !openVerifyInitially) {
             listState.animateScrollToItem(1)
+        } else if (openVerifyInitially) {
+            listState.animateScrollToItem(1 + pendingOffset)
         } else if (openTopUpInitially) {
-            listState.animateScrollToItem(if (showVerifyCard) 2 else 1)
+            listState.animateScrollToItem((if (showVerifyCard) 2 else 1) + pendingOffset)
         }
     }
 
@@ -161,6 +173,16 @@ fun WalletScreen(
     var gatewayChannel by remember { mutableStateOf("card") }
     var topUpAmountEgp by remember { mutableStateOf("100") }
     var topUpReference by remember { mutableStateOf("") }
+
+    LaunchedEffect(pendingChannelPurchase?.channelName, pendingChannelPurchase?.pricePoints, safePoints) {
+        val draft = pendingChannelPurchase ?: return@LaunchedEffect
+        val missingPts = (draft.pricePoints - safePoints).coerceAtLeast(0L)
+        if (missingPts > 0L) {
+            val missingEgp = ceil(settings.egpForPoints(missingPts)).toInt().coerceAtLeast(10)
+            topUpAmountEgp = missingEgp.toString()
+            showTopUpCard = true
+        }
+    }
 
     Scaffold(
         topBar = {
@@ -199,7 +221,13 @@ fun WalletScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                Icon(Icons.Filled.AccountBalanceWallet, contentDescription = null, tint = Color.White)
+                                VyoraThemeIcon(
+                                    kind = VyoraThemeIconKind.WALLET,
+                                    contentDescription = null,
+                                    size = 24.dp,
+                                    isSelected = true,
+                                    tintOverride = if (tokens.id == AppThemeCatalog.THEME_DEFAULT) Color.White else null
+                                )
                                 Spacer(modifier = Modifier.width(8.dp))
                                 Text(
                                     text = vString(R.string.wallet_earnings),
@@ -215,7 +243,13 @@ fun WalletScreen(
                                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Icon(Icons.Filled.Stars, contentDescription = null, tint = AmberGold, modifier = Modifier.size(16.dp))
+                                    VyoraThemeIcon(
+                                        kind = VyoraThemeIconKind.EARN,
+                                        contentDescription = null,
+                                        size = 18.dp,
+                                        isSelected = true,
+                                        tintOverride = if (tokens.id == AppThemeCatalog.THEME_DEFAULT) AmberGold else null
+                                    )
                                     Spacer(modifier = Modifier.width(4.dp))
                                     Text(
                                         text = "$safePoints ${vString(R.string.points_balance)}",
@@ -268,6 +302,144 @@ fun WalletScreen(
                             style = MaterialTheme.typography.labelSmall,
                             color = Color.White.copy(alpha = 0.85f)
                         )
+                    }
+                }
+            }
+
+            pendingChannelPurchase?.let { draft ->
+                item(key = "pending_channel_purchase_card") {
+                    val hasEnoughForChannel = safePoints >= draft.pricePoints
+                    val missingChannelPts = (draft.pricePoints - safePoints).coerceAtLeast(0L)
+                    val priceEgp = settings.egpForPoints(draft.pricePoints)
+                    Card(
+                        shape = MaterialTheme.shapes.large,
+                        colors = CardDefaults.cardColors(
+                            containerColor = tokens.secondary.copy(alpha = 0.14f)
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("wallet_pending_channel_card")
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Radio,
+                                        contentDescription = vString(R.string.channels_wallet_pending_title),
+                                        tint = tokens.secondary
+                                    )
+                                    Column {
+                                        Text(
+                                            text = vString(R.string.channels_wallet_pending_title),
+                                            style = MaterialTheme.typography.titleMedium,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                        Text(
+                                            text = draft.channelName,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = tokens.secondary,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                    }
+                                }
+                                TextButton(
+                                    onClick = { viewModel.clearPendingChannelPurchase() },
+                                    modifier = Modifier.heightIn(min = 48.dp)
+                                ) {
+                                    Text(vString(R.string.dismiss))
+                                }
+                            }
+
+                            Text(
+                                text = vString(
+                                    R.string.channels_wallet_pending_cost,
+                                    draft.pricePoints.toInt(),
+                                    priceEgp
+                                ),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+
+                            if (!hasEnoughForChannel) {
+                                val missingEgp = ceil(settings.egpForPoints(missingChannelPts)).toInt().coerceAtLeast(10)
+                                Text(
+                                    text = vString(R.string.channels_wallet_insufficient_msg, missingChannelPts.toInt()),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = CrimsonError,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Button(
+                                    onClick = {
+                                        topUpAmountEgp = missingEgp.toString()
+                                        showTopUpCard = true
+                                        scope.launch {
+                                            listState.animateScrollToItem(if (showVerifyCard) 3 else 2)
+                                        }
+                                    },
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = tokens.secondary,
+                                        contentColor = tokens.onSecondary
+                                    ),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 48.dp)
+                                        .testTag("wallet_pending_channel_topup_btn")
+                                ) {
+                                    Icon(Icons.Filled.AddCard, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(vString(R.string.wallet_topup_title), fontWeight = FontWeight.Bold)
+                                }
+                            } else {
+                                Button(
+                                    enabled = !isChannelBusy,
+                                    onClick = {
+                                        viewModel.completePendingChannelPurchase(
+                                            onSuccess = { createdChannelId ->
+                                                onOpenChannelDetail(createdChannelId)
+                                            },
+                                            onInsufficientBalance = { missing ->
+                                                val missingEgp = ceil(settings.egpForPoints(missing)).toInt().coerceAtLeast(10)
+                                                topUpAmountEgp = missingEgp.toString()
+                                                showTopUpCard = true
+                                            }
+                                        )
+                                    },
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = EmeraldLive,
+                                        contentColor = Color.Black
+                                    ),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 48.dp)
+                                        .testTag("wallet_confirm_channel_purchase_btn")
+                                ) {
+                                    if (isChannelBusy) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(20.dp),
+                                            color = Color.Black,
+                                            strokeWidth = 2.dp
+                                        )
+                                    } else {
+                                        Icon(Icons.Filled.CheckCircle, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Text(
+                                            text = vString(R.string.channels_wallet_confirm_btn),
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -1059,7 +1231,7 @@ fun WalletScreen(
             if (transactions.isEmpty()) {
                 item {
                     VyoraEmptyState(
-                        icon = Icons.Filled.AccountBalanceWallet,
+                        iconKind = VyoraThemeIconKind.WALLET,
                         title = vString(R.string.transactions_history),
                         subtitle = "Publish videos and receive views or creator rewards to grow your balance."
                     )
@@ -1189,11 +1361,12 @@ fun NotificationsScreen(
                         modifier = Modifier.padding(12.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(
-                            imageVector = Icons.Filled.NotificationsActive,
+                        VyoraThemeIcon(
+                            kind = VyoraThemeIconKind.NOTIFICATIONS,
                             contentDescription = null,
-                            tint = tokens.secondary,
-                            modifier = Modifier.size(26.dp)
+                            size = 26.dp,
+                            isSelected = true,
+                            tintOverride = if (tokens.id == AppThemeCatalog.THEME_DEFAULT) tokens.secondary else null
                         )
                         Spacer(modifier = Modifier.width(10.dp))
                         Column(modifier = Modifier.weight(1f)) {
@@ -1235,7 +1408,7 @@ fun NotificationsScreen(
                     contentAlignment = Alignment.Center
                 ) {
                     VyoraEmptyState(
-                        icon = Icons.Filled.Notifications,
+                        iconKind = VyoraThemeIconKind.NOTIFICATIONS,
                         title = vString(R.string.notifications_title),
                         subtitle = vString(R.string.notifications_empty_subtitle)
                     )
@@ -1311,11 +1484,21 @@ fun NotificationsScreen(
                                     )
                                 }
                                 Spacer(modifier = Modifier.width(8.dp))
-                                Icon(
-                                    imageVector = typeIcon.first,
+                                val typeKind = when (notif.type) {
+                                    "like" -> VyoraThemeIconKind.LIKE
+                                    "comment", "message" -> VyoraThemeIconKind.COMMENT
+                                    "follow", "follow_request" -> VyoraThemeIconKind.FRIENDS
+                                    "share" -> VyoraThemeIconKind.SHARE
+                                    "live" -> VyoraThemeIconKind.LIVE
+                                    "video" -> VyoraThemeIconKind.VIDEO_CLIP
+                                    else -> VyoraThemeIconKind.NOTIFICATIONS
+                                }
+                                VyoraThemeIcon(
+                                    kind = typeKind,
                                     contentDescription = notif.type,
-                                    tint = typeIcon.second,
-                                    modifier = Modifier.size(22.dp)
+                                    size = 24.dp,
+                                    isSelected = !notif.isRead,
+                                    tintOverride = if (tokens.id == AppThemeCatalog.THEME_DEFAULT) typeIcon.second else null
                                 )
                                 if (!notif.isRead) {
                                     Spacer(modifier = Modifier.width(8.dp))

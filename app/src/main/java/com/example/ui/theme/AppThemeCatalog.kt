@@ -28,7 +28,9 @@ data class VyoraThemeTokens(
     val overlayBarBg: Color,
     val cardBannerTint: Color,
     val badgeEmoji: String
-)
+) {
+    val id: String get() = themeId
+}
 
 @Immutable
 data class AppThemePreset(
@@ -192,6 +194,14 @@ private fun buildPreset(
  */
 object AppThemeCatalog {
     const val DEFAULT_THEME_ID = AdminSettings.DEFAULT_THEME_ID
+    const val THEME_DEFAULT = DEFAULT_THEME_ID
+    const val THEME_RAMADAN = "ramadan"
+    const val THEME_EID_FITR = "eid_fitr"
+    const val THEME_EID_ADHA = "eid_adha"
+    const val THEME_MAWLID = "mawlid"
+    const val THEME_HALLOWEEN = "halloween"
+    const val THEME_CHRISTMAS = "christmas"
+    const val THEME_OCTOBER_6 = "october_6"
 
     val presets: List<AppThemePreset> = listOf(
         // 1. سمة فيورا (Default Modern Blue)
@@ -463,6 +473,11 @@ object AppThemeCatalog {
     fun findById(themeId: String?): AppThemePreset {
         val clean = themeId?.trim()?.lowercase().orEmpty()
         return presets.firstOrNull { it.id == clean } ?: presets.first()
+    }
+
+    fun tokensFor(themeId: String?, isDark: Boolean = true): VyoraThemeTokens {
+        val preset = findById(themeId)
+        return if (isDark) preset.darkTokens else preset.lightTokens
     }
 }
 

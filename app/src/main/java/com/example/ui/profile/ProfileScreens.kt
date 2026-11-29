@@ -109,6 +109,8 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import com.example.R
+import com.example.data.model.UserProfile
+import com.example.data.model.UserStory
 import com.example.data.model.VideoPost
 import com.example.earn.EarnLogic
 import com.example.media.BackgroundNotificationScheduler
@@ -124,13 +126,20 @@ import com.example.ui.components.VyoraAvatar
 import com.example.ui.components.VyoraEmptyState
 import com.example.ui.discover.DiscoverVideoTile
 import com.example.ui.feed.CommentsBottomSheet
+import com.example.ui.feed.ProfilePhotoPreviewDialog
 import com.example.ui.feed.ShareAndDownloadBottomSheet
+import com.example.ui.feed.StoryViewerDialog
+import com.example.ui.feed.UserAvatarChoiceSheet
 import com.example.ui.feed.VideoFeedItem
+import com.example.ui.feed.storiesForUser
 import com.example.ui.theme.AmberGold
+import com.example.ui.theme.AppThemeCatalog
 import com.example.ui.theme.CrimsonError
 import com.example.ui.theme.EmeraldLive
 import com.example.ui.theme.VerifiedBlue
 import com.example.ui.theme.VyoraTheme
+import com.example.ui.theme.VyoraThemeIcon
+import com.example.ui.theme.VyoraThemeIconKind
 import com.example.ui.theme.vString
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
@@ -177,6 +186,8 @@ fun ProfileScreen(
     val adminSettings by viewModel.adminSettings.collectAsStateWithLifecycle()
     val isUpdatingAvatar by viewModel.isUpdatingAvatar.collectAsStateWithLifecycle()
     val isAccountActionBusy by viewModel.isAccountActionBusy.collectAsStateWithLifecycle()
+    val activeStories by viewModel.activeStories.collectAsStateWithLifecycle()
+    val verifiedUserIds by viewModel.verifiedUserIds.collectAsStateWithLifecycle()
 
     val quickAvatarPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri != null) {
@@ -202,6 +213,14 @@ fun ProfileScreen(
     var accountActionReason by remember { mutableStateOf("") }
     var editCaptionVideo by remember { mutableStateOf<VideoPost?>(null) }
     var selectedOverlayVideoId by remember { mutableStateOf<String?>(null) }
+    var showAvatarChoiceSheet by remember { mutableStateOf(false) }
+    var showProfilePhotoPreview by remember { mutableStateOf(false) }
+    var activeProfileStories by remember { mutableStateOf<List<UserStory>>(emptyList()) }
+
+    val resolvedTargetUid = profile?.resolvedUserId()?.ifBlank { targetUserId } ?: targetUserId
+    val profileUserStories = remember(activeStories, resolvedTargetUid) {
+        storiesForUser(activeStories, resolvedTargetUid)
+    }
 
     val displayedVideos = remember(profileVideos, allVideos, bookmarkedVideos, selectedTab, targetUserId, bookmarkedIds) {
         when (selectedTab) {
@@ -245,13 +264,23 @@ fun ProfileScreen(
                 actions = {
                     if (isOwnProfile) {
                         IconButton(onClick = onOpenNotifications) {
-                            Icon(Icons.Filled.Notifications, contentDescription = vString(R.string.notifications_title))
+                            VyoraThemeIcon(
+                                kind = VyoraThemeIconKind.NOTIFICATIONS,
+                                contentDescription = vString(R.string.notifications_title),
+                                size = 24.dp,
+                                tintOverride = if (tokens.id == AppThemeCatalog.THEME_DEFAULT) MaterialTheme.colorScheme.onSurface else null
+                            )
                         }
                         IconButton(
                             onClick = { showSettings = true },
                             modifier = Modifier.testTag("profile_settings_button")
                         ) {
-                            Icon(Icons.Filled.Settings, contentDescription = vString(R.string.settings_title))
+                            VyoraThemeIcon(
+                                kind = VyoraThemeIconKind.SETTINGS,
+                                contentDescription = vString(R.string.settings_title),
+                                size = 24.dp,
+                                tintOverride = if (tokens.id == AppThemeCatalog.THEME_DEFAULT) MaterialTheme.colorScheme.onSurface else null
+                            )
                         }
                     }
                 }
@@ -292,13 +321,18 @@ fun ProfileScreen(
                             avatarUrl = profile?.avatarUrl.orEmpty(),
                             name = profile?.displayName ?: "VYORA",
                             size = 92.dp,
-                            onClick = if (isOwnProfile && !isUpdatingAvatar) {
-                                {
+                            hasActiveStory = profileUserStories.isNotEmpty(),
+                            onClick = {
+                                if (!isOwnProfile) {
+                                    showAvatarChoiceSheet = true
+                                } else if (profileUserStories.isNotEmpty()) {
+                                    showAvatarChoiceSheet = true
+                                } else if (!isUpdatingAvatar) {
                                     quickAvatarPicker.launch(
                                         PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
                                     )
                                 }
-                            } else null
+                            }
                         )
                         if (isOwnProfile) {
                             IconButton(
@@ -379,7 +413,12 @@ fun ProfileScreen(
                                 .fillMaxWidth()
                                 .testTag("edit_profile_button")
                         ) {
-                            Icon(Icons.Filled.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
+                            VyoraThemeIcon(
+                                kind = VyoraThemeIconKind.EDIT,
+                                contentDescription = null,
+                                size = 18.dp,
+                                tintOverride = if (tokens.id == AppThemeCatalog.THEME_DEFAULT) MaterialTheme.colorScheme.primary else null
+                            )
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(vString(R.string.edit_profile))
                         }
@@ -496,7 +535,13 @@ fun ProfileScreen(
                                 .fillMaxWidth()
                                 .testTag("open_earn_with_us_button")
                         ) {
-                            Icon(Icons.Filled.CardGiftcard, contentDescription = null)
+                            VyoraThemeIcon(
+                                kind = VyoraThemeIconKind.EARN,
+                                contentDescription = null,
+                                size = 20.dp,
+                                isSelected = true,
+                                tintOverride = if (tokens.id == AppThemeCatalog.THEME_DEFAULT) tokens.onTertiary else null
+                            )
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(vString(R.string.earn_program_title))
                         }
@@ -512,7 +557,13 @@ fun ProfileScreen(
                                     .fillMaxWidth()
                                     .testTag("open_admin_dashboard_btn")
                             ) {
-                                Icon(Icons.Filled.AdminPanelSettings, contentDescription = null)
+                                VyoraThemeIcon(
+                                    kind = VyoraThemeIconKind.ADMIN,
+                                    contentDescription = null,
+                                    size = 20.dp,
+                                    isSelected = true,
+                                    tintOverride = if (tokens.id == AppThemeCatalog.THEME_DEFAULT) tokens.onPrimary else null
+                                )
                                 Spacer(modifier = Modifier.width(8.dp))
                                 Text(vString(R.string.admin_dashboard))
                             }
@@ -570,7 +621,7 @@ fun ProfileScreen(
                 if (drafts.isEmpty()) {
                     item {
                         VyoraEmptyState(
-                            icon = Icons.Filled.Bookmarks,
+                            iconKind = VyoraThemeIconKind.BOOKMARK,
                             title = vString(R.string.drafts_empty_title),
                             subtitle = vString(R.string.drafts_empty_subtitle)
                         )
@@ -676,7 +727,7 @@ fun ProfileScreen(
             } else if (displayedVideos.isEmpty()) {
                 item {
                     VyoraEmptyState(
-                        icon = Icons.Filled.VideoLibrary,
+                        iconKind = VyoraThemeIconKind.VIDEO_CLIP,
                         title = vString(R.string.empty_feed_title),
                         subtitle = vString(R.string.empty_feed_subtitle)
                     )
@@ -849,7 +900,11 @@ fun ProfileScreen(
                         .fillMaxWidth()
                         .testTag("profile_export_current_apk_button")
                 ) {
-                    Icon(Icons.Filled.Download, contentDescription = null, tint = tokens.secondary)
+                    Icon(
+                        imageVector = Icons.Filled.Download,
+                        contentDescription = null,
+                        tint = tokens.secondary
+                    )
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(vString(R.string.export_current_apk_btn))
                 }
@@ -902,10 +957,14 @@ fun ProfileScreen(
                         .fillMaxWidth()
                         .testTag("settings_notifications_button")
                 ) {
-                    Icon(
-                        Icons.Filled.Notifications,
+                    VyoraThemeIcon(
+                        kind = VyoraThemeIconKind.NOTIFICATIONS,
                         contentDescription = null,
-                        tint = if (phoneNotificationsEnabled) tokens.secondary else MaterialTheme.colorScheme.onSurfaceVariant
+                        size = 20.dp,
+                        isSelected = phoneNotificationsEnabled,
+                        tintOverride = if (tokens.id == AppThemeCatalog.THEME_DEFAULT) {
+                            if (phoneNotificationsEnabled) tokens.secondary else MaterialTheme.colorScheme.onSurfaceVariant
+                        } else null
                     )
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
@@ -926,7 +985,12 @@ fun ProfileScreen(
                         .fillMaxWidth()
                         .testTag("open_wallet_button")
                 ) {
-                    Icon(Icons.Filled.AccountBalanceWallet, contentDescription = null, tint = EmeraldLive)
+                    VyoraThemeIcon(
+                        kind = VyoraThemeIconKind.WALLET,
+                        contentDescription = null,
+                        size = 20.dp,
+                        tintOverride = if (tokens.id == AppThemeCatalog.THEME_DEFAULT) EmeraldLive else null
+                    )
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(vString(R.string.wallet_earnings))
                 }
@@ -940,7 +1004,12 @@ fun ProfileScreen(
                         .fillMaxWidth()
                         .testTag("settings_agencies_button")
                 ) {
-                    Icon(Icons.Filled.Business, contentDescription = null, tint = AmberGold)
+                    VyoraThemeIcon(
+                        kind = VyoraThemeIconKind.AGENCY,
+                        contentDescription = null,
+                        size = 20.dp,
+                        tintOverride = if (tokens.id == AppThemeCatalog.THEME_DEFAULT) AmberGold else null
+                    )
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(vString(R.string.settings_agencies_btn))
                 }
@@ -960,7 +1029,12 @@ fun ProfileScreen(
                             .fillMaxWidth()
                             .testTag("settings_support_button")
                     ) {
-                        Icon(Icons.Filled.SupportAgent, contentDescription = null, tint = tokens.secondary)
+                        VyoraThemeIcon(
+                            kind = VyoraThemeIconKind.SUPPORT,
+                            contentDescription = null,
+                            size = 20.dp,
+                            tintOverride = if (tokens.id == AppThemeCatalog.THEME_DEFAULT) tokens.secondary else null
+                        )
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(vString(R.string.settings_support_btn))
                     }
@@ -997,7 +1071,12 @@ fun ProfileScreen(
                         .fillMaxWidth()
                         .testTag("settings_account_button")
                 ) {
-                    Icon(Icons.Filled.AccountCircle, contentDescription = null, tint = VerifiedBlue)
+                    VyoraThemeIcon(
+                        kind = VyoraThemeIconKind.PROFILE,
+                        contentDescription = null,
+                        size = 20.dp,
+                        tintOverride = if (tokens.id == AppThemeCatalog.THEME_DEFAULT) VerifiedBlue else null
+                    )
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(vString(R.string.settings_account_btn))
                 }
@@ -1318,6 +1397,46 @@ fun ProfileScreen(
                 onClose = { selectedOverlayVideoId = null }
             )
         }
+    }
+
+    if (showAvatarChoiceSheet && profile != null) {
+        UserAvatarChoiceSheet(
+            displayName = profile.displayName.ifBlank { profile.username },
+            username = profile.username,
+            avatarUrl = profile.avatarUrl,
+            isVerified = profile.isVerified || resolvedTargetUid in verifiedUserIds,
+            userStories = profileUserStories,
+            showOpenProfileOption = false,
+            onViewPhoto = { showProfilePhotoPreview = true },
+            onViewStory = {
+                if (profileUserStories.isNotEmpty()) {
+                    activeProfileStories = profileUserStories
+                } else {
+                    viewModel.showToast(context.getString(R.string.avatar_choice_no_story))
+                }
+            },
+            onDismiss = { showAvatarChoiceSheet = false }
+        )
+    }
+
+    if (showProfilePhotoPreview && profile != null) {
+        ProfilePhotoPreviewDialog(
+            displayName = profile.displayName.ifBlank { profile.username },
+            username = profile.username,
+            avatarUrl = profile.avatarUrl,
+            isVerified = profile.isVerified || resolvedTargetUid in verifiedUserIds,
+            onDismiss = { showProfilePhotoPreview = false }
+        )
+    }
+
+    if (activeProfileStories.isNotEmpty()) {
+        StoryViewerDialog(
+            stories = activeProfileStories,
+            initialIndex = 0,
+            verifiedUserIds = verifiedUserIds,
+            onMarkViewed = { storyId -> viewModel.markStoryViewed(storyId) },
+            onDismiss = { activeProfileStories = emptyList() }
+        )
     }
 }
 

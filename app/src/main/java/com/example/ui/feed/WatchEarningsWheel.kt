@@ -67,8 +67,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.ui.theme.AmberGold
+import com.example.ui.theme.AppThemeCatalog
 import com.example.ui.theme.EmeraldLive
 import com.example.ui.theme.VyoraTheme
+import com.example.ui.theme.VyoraThemeIcon
+import com.example.ui.theme.VyoraThemeIconKind
 import com.example.ui.theme.vString
 
 import androidx.compose.material.icons.filled.Check
@@ -277,18 +280,32 @@ fun WatchEarningsWheelBadge(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center
             ) {
-                Icon(
-                    imageVector = when {
-                        state.isCurrentVideoCompleted -> Icons.Filled.Check
-                        !state.isActivelyPlaying && !state.dailyCapReached -> Icons.Filled.Pause
-                        else -> Icons.Filled.MonetizationOn
-                    },
-                    contentDescription = vString(R.string.watch_wheel_title),
-                    tint = if (stoppedOrDone) EmeraldLive else AmberGold,
-                    modifier = Modifier
-                        .size(22.dp)
-                        .rotate(if (state.isActivelyPlaying && !stoppedOrDone) coinGlowRotation else 0f)
-                )
+                if (state.isCurrentVideoCompleted) {
+                    Icon(
+                        imageVector = Icons.Filled.Check,
+                        contentDescription = vString(R.string.watch_wheel_title),
+                        tint = EmeraldLive,
+                        modifier = Modifier.size(22.dp)
+                    )
+                } else if (!state.isActivelyPlaying && !state.dailyCapReached) {
+                    Icon(
+                        imageVector = Icons.Filled.Pause,
+                        contentDescription = vString(R.string.watch_wheel_title),
+                        tint = AmberGold,
+                        modifier = Modifier.size(22.dp)
+                    )
+                } else {
+                    VyoraThemeIcon(
+                        kind = VyoraThemeIconKind.EARN,
+                        contentDescription = vString(R.string.watch_wheel_title),
+                        size = 24.dp,
+                        isSelected = true,
+                        tintOverride = if (tokens.id == AppThemeCatalog.THEME_DEFAULT) {
+                            if (stoppedOrDone) EmeraldLive else AmberGold
+                        } else null,
+                        modifier = Modifier.rotate(if (state.isActivelyPlaying && !stoppedOrDone) coinGlowRotation else 0f)
+                    )
+                }
                 Text(
                     text = when {
                         state.dailyCapReached -> vString(R.string.watch_wheel_max_short)

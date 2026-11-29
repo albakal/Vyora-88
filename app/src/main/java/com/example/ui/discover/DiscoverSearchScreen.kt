@@ -98,6 +98,8 @@ import androidx.media3.ui.PlayerView
 import coil.compose.AsyncImage
 import com.example.R
 import com.example.data.model.InterestCatalog
+import com.example.data.model.UserProfile
+import com.example.data.model.UserStory
 import com.example.data.model.VideoPost
 import com.example.media.VyoraPlayerPool
 import com.example.media.formatCompactCount
@@ -111,9 +113,17 @@ import com.example.ui.components.VerifiedBlueBadge
 import com.example.ui.components.VyoraAvatar
 import com.example.ui.components.VyoraEmptyState
 import com.example.ui.feed.CommentsBottomSheet
+import com.example.ui.feed.ProfilePhotoPreviewDialog
 import com.example.ui.feed.ShareAndDownloadBottomSheet
+import com.example.ui.feed.StoryViewerDialog
+import com.example.ui.feed.UserAvatarChoiceSheet
 import com.example.ui.feed.VideoFeedItem
+import com.example.ui.feed.storiesForUser
+import com.example.ui.feed.userHasActiveStories
+import com.example.ui.theme.AppThemeCatalog
 import com.example.ui.theme.VyoraTheme
+import com.example.ui.theme.VyoraThemeIcon
+import com.example.ui.theme.VyoraThemeIconKind
 import com.example.ui.theme.vString
 import kotlin.math.absoluteValue
 
@@ -136,6 +146,9 @@ fun DiscoverSearchScreen(
     val profile by viewModel.currentUserProfile.collectAsStateWithLifecycle()
     val activeAds by viewModel.activeAds.collectAsStateWithLifecycle()
     val adminSettings by viewModel.adminSettings.collectAsStateWithLifecycle()
+    val activeStories by viewModel.activeStories.collectAsStateWithLifecycle()
+    val verifiedUserIds by viewModel.verifiedUserIds.collectAsStateWithLifecycle()
+    val context = LocalContext.current
 
     var query by remember { mutableStateOf("") }
     // 0 = All, 1 = Trending, 2 = Newest, 3 = Trend Sounds, 4 = Interests, 5 = Live Replays
@@ -143,6 +156,9 @@ fun DiscoverSearchScreen(
     var showInterestsSheet by remember { mutableStateOf(false) }
     var exploreReelVideoIds by remember { mutableStateOf<List<String>>(emptyList()) }
     var exploreReelSelectedVideoId by remember { mutableStateOf<String?>(null) }
+    var avatarChoiceTargetUser by remember { mutableStateOf<UserProfile?>(null) }
+    var photoPreviewTargetUser by remember { mutableStateOf<UserProfile?>(null) }
+    var activeUserStories by remember { mutableStateOf<List<UserStory>>(emptyList()) }
 
     val bannerAd = remember(activeAds, adminSettings.adsEnabled) {
         if (!adminSettings.adsEnabled) null
@@ -208,7 +224,13 @@ fun DiscoverSearchScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Icon(Icons.Filled.Explore, contentDescription = null, tint = VyoraTheme.tokens.secondary)
+                        VyoraThemeIcon(
+                            kind = VyoraThemeIconKind.EXPLORE,
+                            contentDescription = null,
+                            size = 24.dp,
+                            isSelected = true,
+                            tintOverride = if (VyoraTheme.tokens.id == AppThemeCatalog.THEME_DEFAULT) VyoraTheme.tokens.secondary else null
+                        )
                         Text(vString(R.string.explore_tab_label), fontWeight = FontWeight.Bold)
                     }
                 },
@@ -249,7 +271,14 @@ fun DiscoverSearchScreen(
                 OutlinedTextField(
                     value = query,
                     onValueChange = { query = it },
-                    leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+                    leadingIcon = {
+                        VyoraThemeIcon(
+                            kind = VyoraThemeIconKind.SEARCH,
+                            contentDescription = null,
+                            size = 22.dp,
+                            tintOverride = if (VyoraTheme.tokens.id == AppThemeCatalog.THEME_DEFAULT) MaterialTheme.colorScheme.onSurfaceVariant else null
+                        )
+                    },
                     placeholder = { Text(vString(R.string.search_hint)) },
                     singleLine = true,
                     shape = RoundedCornerShape(16.dp),
@@ -390,7 +419,14 @@ fun DiscoverSearchScreen(
                                     modifier = Modifier.padding(12.dp),
                                     horizontalAlignment = Alignment.CenterHorizontally
                                 ) {
-                                    VyoraAvatar(avatarUrl = user.avatarUrl, name = user.displayName, size = 52.dp)
+                                    val uid = user.resolvedUserId()
+                                    VyoraAvatar(
+                                        avatarUrl = user.avatarUrl,
+                                        name = user.displayName,
+                                        size = 52.dp,
+                                        hasActiveStory = userHasActiveStories(activeStories, uid),
+                                        onClick = { avatarChoiceTargetUser = user }
+                                    )
                                     Spacer(modifier = Modifier.height(8.dp))
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
@@ -432,7 +468,12 @@ fun DiscoverSearchScreen(
                                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Icon(Icons.Filled.MusicNote, contentDescription = null, tint = VyoraTheme.tokens.secondary)
+                                    VyoraThemeIcon(
+                                        kind = VyoraThemeIconKind.MUSIC,
+                                        contentDescription = null,
+                                        size = 24.dp,
+                                        tintOverride = if (VyoraTheme.tokens.id == AppThemeCatalog.THEME_DEFAULT) VyoraTheme.tokens.secondary else null
+                                    )
                                     Spacer(modifier = Modifier.width(8.dp))
                                     Column {
                                         Text(sound.title, style = MaterialTheme.typography.labelLarge, maxLines = 1)
@@ -448,7 +489,7 @@ fun DiscoverSearchScreen(
             if (filteredVideos.isEmpty()) {
                 item {
                     VyoraEmptyState(
-                        icon = Icons.Filled.Search,
+                        iconKind = VyoraThemeIconKind.SEARCH,
                         title = vString(R.string.empty_feed_title),
                         subtitle = vString(R.string.search_hint)
                     )
@@ -514,6 +555,52 @@ fun DiscoverSearchScreen(
                 )
             }
         }
+    }
+
+    if (avatarChoiceTargetUser != null) {
+        val target = avatarChoiceTargetUser!!
+        val uid = target.resolvedUserId()
+        val userStories = storiesForUser(activeStories, uid)
+        UserAvatarChoiceSheet(
+            displayName = target.displayName.ifBlank { target.username },
+            username = target.username,
+            avatarUrl = target.avatarUrl,
+            isVerified = target.isVerified || uid in verifiedUserIds,
+            userStories = userStories,
+            showOpenProfileOption = true,
+            onViewPhoto = { photoPreviewTargetUser = target },
+            onViewStory = {
+                if (userStories.isNotEmpty()) {
+                    activeUserStories = userStories
+                } else {
+                    viewModel.showToast(context.getString(R.string.avatar_choice_no_story))
+                }
+            },
+            onOpenProfile = { onOpenUserProfile(uid) },
+            onDismiss = { avatarChoiceTargetUser = null }
+        )
+    }
+
+    if (photoPreviewTargetUser != null) {
+        val target = photoPreviewTargetUser!!
+        val uid = target.resolvedUserId()
+        ProfilePhotoPreviewDialog(
+            displayName = target.displayName.ifBlank { target.username },
+            username = target.username,
+            avatarUrl = target.avatarUrl,
+            isVerified = target.isVerified || uid in verifiedUserIds,
+            onDismiss = { photoPreviewTargetUser = null }
+        )
+    }
+
+    if (activeUserStories.isNotEmpty()) {
+        StoryViewerDialog(
+            stories = activeUserStories,
+            initialIndex = 0,
+            verifiedUserIds = verifiedUserIds,
+            onMarkViewed = { storyId -> viewModel.markStoryViewed(storyId) },
+            onDismiss = { activeUserStories = emptyList() }
+        )
     }
 }
 
@@ -704,6 +791,7 @@ private fun ExploreReelOverlay(
     val soundExtractionProgress by viewModel.soundExtractionProgress.collectAsStateWithLifecycle()
     val activeUsers by viewModel.activeUsers.collectAsStateWithLifecycle()
     val verifiedUserIds by viewModel.verifiedUserIds.collectAsStateWithLifecycle()
+    val activeStories by viewModel.activeStories.collectAsStateWithLifecycle()
 
     val playerPool = remember(context) { VyoraPlayerPool(context) }
     val pagerState = rememberPagerState(initialPage = startIndex, pageCount = { videos.size })
@@ -712,6 +800,9 @@ private fun ExploreReelOverlay(
     var commentTargetVideo by remember { mutableStateOf<VideoPost?>(null) }
     var shareTargetVideo by remember { mutableStateOf<VideoPost?>(null) }
     var reportTargetVideo by remember { mutableStateOf<VideoPost?>(null) }
+    var avatarChoiceTargetVideo by remember { mutableStateOf<VideoPost?>(null) }
+    var photoPreviewTargetVideo by remember { mutableStateOf<VideoPost?>(null) }
+    var activeUserStories by remember { mutableStateOf<List<UserStory>>(emptyList()) }
 
     BackHandler(onBack = onClose)
 
@@ -763,6 +854,7 @@ private fun ExploreReelOverlay(
             modifier = Modifier.fillMaxSize()
         ) { pageIndex ->
             val video = videos[pageIndex]
+            val creatorHasStory = userHasActiveStories(activeStories, video.userId)
             VideoFeedItem(
                 video = video,
                 playerPool = playerPool,
@@ -772,6 +864,7 @@ private fun ExploreReelOverlay(
                 isBookmarked = video.id in bookmarkedIds,
                 isLiked = video.id in likedVideoIds,
                 isCreatorVerified = video.userId in verifiedUserIds,
+                hasCreatorActiveStory = creatorHasStory,
                 isDownloading = activeDownloadVideoId == video.id,
                 downloadProgress = if (activeDownloadVideoId == video.id) downloadProgress else null,
                 onFocusedPlaybackChanged = {},
@@ -787,6 +880,7 @@ private fun ExploreReelOverlay(
                         avatarUrl = video.creatorAvatarUrl
                     )
                 },
+                onCreatorAvatarClick = { avatarChoiceTargetVideo = video },
                 onOpenProfile = {
                     onClose()
                     onOpenUserProfile(video.userId)
@@ -885,6 +979,61 @@ private fun ExploreReelOverlay(
                 viewModel.submitReport("video", target.id, reason, details)
                 reportTargetVideo = null
             }
+        )
+    }
+
+    if (avatarChoiceTargetVideo != null) {
+        val target = avatarChoiceTargetVideo!!
+        val userStories = storiesForUser(activeStories, target.userId)
+        val matchedUser = activeUsers.firstOrNull { it.resolvedUserId() == target.userId }
+        val display = matchedUser?.displayName?.ifBlank { matchedUser.username }
+            ?: target.creatorUsername.ifBlank { "creator" }
+        val avatarUrl = matchedUser?.avatarUrl?.ifBlank { target.creatorAvatarUrl } ?: target.creatorAvatarUrl
+        UserAvatarChoiceSheet(
+            displayName = display,
+            username = matchedUser?.username ?: target.creatorUsername,
+            avatarUrl = avatarUrl,
+            isVerified = target.userId in verifiedUserIds,
+            userStories = userStories,
+            showOpenProfileOption = true,
+            onViewPhoto = { photoPreviewTargetVideo = target },
+            onViewStory = {
+                if (userStories.isNotEmpty()) {
+                    activeUserStories = userStories
+                } else {
+                    viewModel.showToast(context.getString(R.string.avatar_choice_no_story))
+                }
+            },
+            onOpenProfile = {
+                onClose()
+                onOpenUserProfile(target.userId)
+            },
+            onDismiss = { avatarChoiceTargetVideo = null }
+        )
+    }
+
+    if (photoPreviewTargetVideo != null) {
+        val target = photoPreviewTargetVideo!!
+        val matchedUser = activeUsers.firstOrNull { it.resolvedUserId() == target.userId }
+        val display = matchedUser?.displayName?.ifBlank { matchedUser.username }
+            ?: target.creatorUsername.ifBlank { "creator" }
+        val avatarUrl = matchedUser?.avatarUrl?.ifBlank { target.creatorAvatarUrl } ?: target.creatorAvatarUrl
+        ProfilePhotoPreviewDialog(
+            displayName = display,
+            username = matchedUser?.username ?: target.creatorUsername,
+            avatarUrl = avatarUrl,
+            isVerified = target.userId in verifiedUserIds,
+            onDismiss = { photoPreviewTargetVideo = null }
+        )
+    }
+
+    if (activeUserStories.isNotEmpty()) {
+        StoryViewerDialog(
+            stories = activeUserStories,
+            initialIndex = 0,
+            verifiedUserIds = verifiedUserIds,
+            onMarkViewed = { storyId -> viewModel.markStoryViewed(storyId) },
+            onDismiss = { activeUserStories = emptyList() }
         )
     }
 }

@@ -35,6 +35,8 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Send
@@ -51,6 +53,7 @@ import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MicOff
 import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.PersonRemove
+import androidx.compose.material.icons.filled.Radio
 import androidx.compose.material.icons.filled.SportsEsports
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material3.AlertDialog
@@ -111,8 +114,12 @@ import com.example.ui.components.InteractiveGameType
 import com.example.ui.components.VerifiedBlueBadge
 import com.example.ui.components.VyoraAvatar
 import com.example.ui.components.VyoraEmptyState
+import com.example.ui.theme.AppThemeCatalog
 import com.example.ui.theme.EmeraldLive
+import com.example.ui.theme.VyoraLiveBadge
 import com.example.ui.theme.VyoraTheme
+import com.example.ui.theme.VyoraThemeIcon
+import com.example.ui.theme.VyoraThemeIconKind
 import com.example.ui.theme.vString
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -125,6 +132,7 @@ fun LiveLobbyScreen(
     viewModel: VyoraAppViewModel,
     onBack: () -> Unit,
     onOpenAgencies: () -> Unit = {},
+    onOpenChannels: () -> Unit = {},
     onEnterStream: (streamId: String, isHost: Boolean) -> Unit
 ) {
     val context = LocalContext.current
@@ -189,28 +197,63 @@ fun LiveLobbyScreen(
             )
         }
     ) { padding ->
-        if (streams.isEmpty()) {
-            VyoraEmptyState(
-                icon = Icons.Filled.LiveTv,
-                title = vString(R.string.no_live_streams),
-                subtitle = vString(R.string.studio_go_live),
-                actionLabel = vString(R.string.start_live_btn),
-                onAction = {
-                    if (hasPermissions) showStartDialog = true
-                    else permLauncher.launch(arrayOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO))
-                },
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding)
+        ) {
+            Row(
                 modifier = Modifier
-                    .fillMaxSize()
-                    .padding(padding)
-            )
-        } else {
-            LazyColumn(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(padding),
-                contentPadding = PaddingValues(16.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.Start,
+                verticalAlignment = Alignment.CenterVertically
             ) {
+                OutlinedButton(
+                    onClick = onOpenChannels,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("live_lobby_vyora_channels_btn")
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Radio,
+                        contentDescription = vString(R.string.vyora_channels_title),
+                        tint = tokens.secondary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = vString(R.string.vyora_channels_entry_btn),
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        color = tokens.secondary
+                    )
+                }
+            }
+
+            if (streams.isEmpty()) {
+                VyoraEmptyState(
+                    iconKind = VyoraThemeIconKind.LIVE,
+                    title = vString(R.string.no_live_streams),
+                    subtitle = vString(R.string.studio_go_live),
+                    actionLabel = vString(R.string.start_live_btn),
+                    onAction = {
+                        if (hasPermissions) showStartDialog = true
+                        else permLauncher.launch(arrayOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO))
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f)
+                )
+            } else {
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f),
+                    contentPadding = PaddingValues(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
                 items(streams, key = { it.id }) { stream ->
                     Surface(
                         shape = MaterialTheme.shapes.large,
@@ -269,6 +312,7 @@ fun LiveLobbyScreen(
                                 )
                             }
                         }
+                    }
                     }
                 }
             }
@@ -1176,7 +1220,13 @@ fun LiveRoomScreen(
                             .background(Color(0xFFF59E0B))
                             .testTag("open_live_gift_sheet_btn")
                     ) {
-                        Icon(Icons.Filled.CardGiftcard, contentDescription = vString(R.string.live_send_gift), tint = Color.Black)
+                        VyoraThemeIcon(
+                            kind = VyoraThemeIconKind.GIFT,
+                            contentDescription = vString(R.string.live_send_gift),
+                            size = 24.dp,
+                            isSelected = true,
+                            tintOverride = if (tokens.id == AppThemeCatalog.THEME_DEFAULT) Color.Black else null
+                        )
                     }
                     Spacer(modifier = Modifier.width(6.dp))
                     IconButton(
@@ -1186,7 +1236,13 @@ fun LiveRoomScreen(
                             .clip(CircleShape)
                             .background(tokens.tertiary)
                     ) {
-                        Icon(Icons.Filled.Favorite, contentDescription = "Like", tint = tokens.onTertiary)
+                        VyoraThemeIcon(
+                            kind = VyoraThemeIconKind.LIKE,
+                            contentDescription = "Like",
+                            size = 24.dp,
+                            isSelected = true,
+                            tintOverride = if (tokens.id == AppThemeCatalog.THEME_DEFAULT) tokens.onTertiary else null
+                        )
                     }
                 }
             }
@@ -1298,7 +1354,7 @@ fun LiveRoomScreen(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun LiveGiftBottomSheet(
+fun LiveGiftBottomSheet(
     walletPoints: Long,
     items: List<LiveGiftItem>,
     hostSharePercent: Long,

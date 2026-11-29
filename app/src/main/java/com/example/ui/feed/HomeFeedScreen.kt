@@ -120,6 +120,7 @@ import androidx.media3.ui.PlayerView
 import coil.compose.AsyncImage
 import com.example.R
 import com.example.data.model.InterestCatalog
+import com.example.data.model.UserStory
 import com.example.data.model.VideoComment
 import com.example.data.model.VideoPost
 import com.example.media.VyoraPlayerPool
@@ -130,7 +131,11 @@ import com.example.ui.components.ReportDialog
 import com.example.ui.components.VerifiedBlueBadge
 import com.example.ui.components.VyoraAvatar
 import com.example.ui.components.VyoraEmptyState
+import com.example.ui.theme.AppThemeCatalog
+import com.example.ui.theme.VyoraLiveBadge
 import com.example.ui.theme.VyoraTheme
+import com.example.ui.theme.VyoraThemeIcon
+import com.example.ui.theme.VyoraThemeIconKind
 import com.example.ui.theme.vString
 import kotlinx.coroutines.delay
 
@@ -175,7 +180,9 @@ fun HomeFeedScreen(
     var shareTargetVideo by remember { mutableStateOf<VideoPost?>(null) }
     var reportTargetVideo by remember { mutableStateOf<VideoPost?>(null) }
     var showWatchWheelDialog by remember { mutableStateOf(false) }
-    var selectedStoryIndex by remember { mutableStateOf<Int?>(null) }
+    var activeUserStories by remember { mutableStateOf<List<UserStory>>(emptyList()) }
+    var avatarChoiceTargetVideo by remember { mutableStateOf<VideoPost?>(null) }
+    var photoPreviewTargetVideo by remember { mutableStateOf<VideoPost?>(null) }
     var currentFocusedVideoId by remember { mutableStateOf("") }
     var lastSwipedTrackedId by remember { mutableStateOf("") }
     var isCurrentVideoActivelyPlaying by remember { mutableStateOf(false) }
@@ -272,7 +279,7 @@ fun HomeFeedScreen(
 
                 if (visibleVideos.isEmpty()) {
                     VyoraEmptyState(
-                        icon = Icons.Filled.Videocam,
+                        iconKind = VyoraThemeIconKind.VIDEO_CLIP,
                         title = vString(R.string.empty_feed_title),
                         subtitle = vString(R.string.empty_feed_subtitle),
                         actionLabel = vString(R.string.studio_record_video),
@@ -329,6 +336,7 @@ fun HomeFeedScreen(
                             isBookmarked = isBookmarked,
                             isLiked = isLiked,
                             isCreatorVerified = video.userId in verifiedUserIds,
+                            hasCreatorActiveStory = userHasActiveStories(activeStories, video.userId),
                             isDownloading = activeDownloadVideoId == video.id,
                             downloadProgress = if (activeDownloadVideoId == video.id) downloadProgress else null,
                             onFocusedPlaybackChanged = { active ->
@@ -348,6 +356,7 @@ fun HomeFeedScreen(
                                     avatarUrl = video.creatorAvatarUrl
                                 )
                             },
+                            onCreatorAvatarClick = { avatarChoiceTargetVideo = video },
                             onOpenProfile = { onOpenUserProfile(video.userId) },
                             onOpenSound = { onOpenSoundDetail(video.soundId, video.soundTitle, video.id) },
                             onReport = { reportTargetVideo = video }
@@ -357,7 +366,7 @@ fun HomeFeedScreen(
             }
         }
 
-        // Top Floating Bar + Optional Active Stories Strip
+        // Top Floating Bar (StoriesStrip intentionally removed from main feed to maximize video space)
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -376,7 +385,13 @@ fun HomeFeedScreen(
                         .minimumInteractiveComponentSize()
                         .testTag("top_live_button")
                 ) {
-                    Icon(Icons.Filled.LiveTv, contentDescription = vString(R.string.tab_live), tint = tokens.tertiary)
+                    VyoraThemeIcon(
+                        kind = VyoraThemeIconKind.LIVE,
+                        contentDescription = vString(R.string.tab_live),
+                        size = 25.dp,
+                        isSelected = true,
+                        tintOverride = if (tokens.id == AppThemeCatalog.THEME_DEFAULT) tokens.tertiary else null
+                    )
                 }
 
                 Row(
@@ -409,7 +424,12 @@ fun HomeFeedScreen(
                                 Badge(containerColor = tokens.tertiary) { Text("$unreadCount", color = tokens.onTertiary) }
                             }
                         }) {
-                            Icon(Icons.Filled.Notifications, contentDescription = vString(R.string.notifications_title), tint = Color.White)
+                            VyoraThemeIcon(
+                                kind = VyoraThemeIconKind.NOTIFICATIONS,
+                                contentDescription = vString(R.string.notifications_title),
+                                size = 24.dp,
+                                tintOverride = if (tokens.id == AppThemeCatalog.THEME_DEFAULT) Color.White else null
+                            )
                         }
                     }
                     IconButton(
@@ -418,7 +438,12 @@ fun HomeFeedScreen(
                             .minimumInteractiveComponentSize()
                             .testTag("top_explore_button")
                     ) {
-                        Icon(Icons.Filled.Explore, contentDescription = vString(R.string.explore_tab_label), tint = tokens.secondary)
+                        VyoraThemeIcon(
+                            kind = VyoraThemeIconKind.EXPLORE,
+                            contentDescription = vString(R.string.explore_tab_label),
+                            size = 24.dp,
+                            tintOverride = if (tokens.id == AppThemeCatalog.THEME_DEFAULT) tokens.secondary else null
+                        )
                     }
                     IconButton(
                         onClick = onOpenSearch,
@@ -426,19 +451,14 @@ fun HomeFeedScreen(
                             .minimumInteractiveComponentSize()
                             .testTag("top_search_button")
                     ) {
-                        Icon(Icons.Filled.Search, contentDescription = vString(R.string.search_hint), tint = Color.White)
+                        VyoraThemeIcon(
+                            kind = VyoraThemeIconKind.SEARCH,
+                            contentDescription = vString(R.string.search_hint),
+                            size = 24.dp,
+                            tintOverride = if (tokens.id == AppThemeCatalog.THEME_DEFAULT) Color.White else null
+                        )
                     }
                 }
-            }
-
-            if (activeStories.isNotEmpty()) {
-                StoriesStrip(
-                    stories = activeStories,
-                    currentUserId = viewModel.currentUserId,
-                    verifiedUserIds = verifiedUserIds,
-                    onStoryClick = { idx -> selectedStoryIndex = idx },
-                    modifier = Modifier.padding(bottom = 4.dp)
-                )
             }
         }
         // Floating Watch Earnings Wheel (controlled by Admin ON/OFF toggle)
@@ -449,7 +469,7 @@ fun HomeFeedScreen(
             modifier = Modifier
                 .align(Alignment.TopStart)
                 .statusBarsPadding()
-                .padding(top = if (activeStories.isNotEmpty()) 154.dp else 66.dp, start = 14.dp)
+                .padding(top = 66.dp, start = 14.dp)
         ) {
             WatchEarningsWheelBadge(
                 state = watchWheelState,
@@ -520,13 +540,47 @@ fun HomeFeedScreen(
         )
     }
 
-    if (selectedStoryIndex != null && activeStories.isNotEmpty()) {
+    if (avatarChoiceTargetVideo != null) {
+        val target = avatarChoiceTargetVideo!!
+        val userStories = storiesForUser(activeStories, target.userId)
+        UserAvatarChoiceSheet(
+            displayName = target.creatorUsername,
+            username = target.creatorUsername,
+            avatarUrl = target.creatorAvatarUrl,
+            isVerified = target.userId in verifiedUserIds,
+            userStories = userStories,
+            showOpenProfileOption = true,
+            onViewPhoto = { photoPreviewTargetVideo = target },
+            onViewStory = {
+                if (userStories.isNotEmpty()) {
+                    activeUserStories = userStories
+                } else {
+                    viewModel.showToast(context.getString(R.string.avatar_choice_no_story))
+                }
+            },
+            onOpenProfile = { onOpenUserProfile(target.userId) },
+            onDismiss = { avatarChoiceTargetVideo = null }
+        )
+    }
+
+    if (photoPreviewTargetVideo != null) {
+        val target = photoPreviewTargetVideo!!
+        ProfilePhotoPreviewDialog(
+            displayName = target.creatorUsername,
+            username = target.creatorUsername,
+            avatarUrl = target.creatorAvatarUrl,
+            isVerified = target.userId in verifiedUserIds,
+            onDismiss = { photoPreviewTargetVideo = null }
+        )
+    }
+
+    if (activeUserStories.isNotEmpty()) {
         StoryViewerDialog(
-            stories = activeStories,
-            initialIndex = selectedStoryIndex!!,
+            stories = activeUserStories,
+            initialIndex = 0,
             verifiedUserIds = verifiedUserIds,
             onMarkViewed = { storyId -> viewModel.markStoryViewed(storyId) },
-            onDismiss = { selectedStoryIndex = null }
+            onDismiss = { activeUserStories = emptyList() }
         )
     }
 }
@@ -568,6 +622,7 @@ internal fun VideoFeedItem(
     isBookmarked: Boolean,
     isLiked: Boolean,
     isCreatorVerified: Boolean = false,
+    hasCreatorActiveStory: Boolean = false,
     isDownloading: Boolean = false,
     downloadProgress: Int? = null,
     onFocusedPlaybackChanged: (Boolean) -> Unit,
@@ -577,6 +632,7 @@ internal fun VideoFeedItem(
     onShare: () -> Unit,
     onDownload: (() -> Unit)? = null,
     onFollowCreator: () -> Unit,
+    onCreatorAvatarClick: (() -> Unit)? = null,
     onOpenProfile: () -> Unit,
     onOpenSound: () -> Unit,
     onReport: () -> Unit
@@ -844,7 +900,8 @@ internal fun VideoFeedItem(
                     avatarUrl = video.creatorAvatarUrl,
                     name = video.creatorUsername,
                     size = 50.dp,
-                    onClick = onOpenProfile
+                    hasActiveStory = hasCreatorActiveStory,
+                    onClick = { (onCreatorAvatarClick ?: onOpenProfile).invoke() }
                 )
                 if (!isOwnVideo && !isFollowing) {
                     Surface(
@@ -862,32 +919,36 @@ internal fun VideoFeedItem(
             }
 
             ActionRailItem(
-                icon = if (isLiked) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
-                tint = if (isLiked) tokens.tertiary else Color.White,
+                iconKind = VyoraThemeIconKind.LIKE,
+                isSelected = isLiked,
+                defaultTint = if (isLiked) tokens.tertiary else Color.White,
                 count = formatCompactCount(video.likesCount),
                 onClick = { onToggleLike(false) },
                 tag = "like_button_${video.id}"
             )
 
             ActionRailItem(
-                icon = Icons.AutoMirrored.Filled.Chat,
-                tint = Color.White,
+                iconKind = VyoraThemeIconKind.COMMENT,
+                isSelected = false,
+                defaultTint = Color.White,
                 count = formatCompactCount(video.commentsCount),
                 onClick = onOpenComments,
                 tag = "comment_button_${video.id}"
             )
 
             ActionRailItem(
-                icon = if (isBookmarked) Icons.Filled.Bookmark else Icons.Filled.BookmarkBorder,
-                tint = if (isBookmarked) tokens.secondary else Color.White,
+                iconKind = VyoraThemeIconKind.BOOKMARK,
+                isSelected = isBookmarked,
+                defaultTint = if (isBookmarked) tokens.secondary else Color.White,
                 count = formatCompactCount(video.bookmarksCount),
                 onClick = onToggleBookmark,
                 tag = "bookmark_button_${video.id}"
             )
 
             ActionRailItem(
-                icon = Icons.Filled.Share,
-                tint = Color.White,
+                iconKind = VyoraThemeIconKind.SHARE,
+                isSelected = false,
+                defaultTint = Color.White,
                 count = formatCompactCount(video.sharesCount),
                 onClick = onShare,
                 tag = "share_button_${video.id}"
@@ -919,7 +980,13 @@ internal fun VideoFeedItem(
                     .clickable { onOpenSound() }
             ) {
                 Box(contentAlignment = Alignment.Center) {
-                    Icon(Icons.Filled.MusicNote, contentDescription = video.soundTitle, tint = tokens.secondary, modifier = Modifier.size(22.dp))
+                    VyoraThemeIcon(
+                        kind = VyoraThemeIconKind.MUSIC,
+                        contentDescription = video.soundTitle,
+                        size = 24.dp,
+                        isSelected = true,
+                        tintOverride = if (tokens.id == AppThemeCatalog.THEME_DEFAULT) tokens.secondary else null
+                    )
                 }
             }
         }
@@ -961,18 +1028,11 @@ internal fun VideoFeedItem(
                     }
                 }
                 if (video.isLiveReplay) {
-                    Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = tokens.tertiary.copy(alpha = 0.85f)
-                    ) {
-                        Text(
-                            text = vString(R.string.live_replay_badge),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = tokens.onTertiary,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
-                        )
-                    }
+                    VyoraLiveBadge(
+                        label = vString(R.string.live_replay_badge),
+                        containerColor = tokens.tertiary.copy(alpha = 0.85f),
+                        contentColor = tokens.onTertiary
+                    )
                 }
             }
 
@@ -990,7 +1050,12 @@ internal fun VideoFeedItem(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier.clickable { onOpenSound() }
             ) {
-                Icon(Icons.Filled.MusicNote, contentDescription = null, tint = tokens.secondary, modifier = Modifier.size(16.dp))
+                VyoraThemeIcon(
+                    kind = VyoraThemeIconKind.MUSIC,
+                    contentDescription = null,
+                    size = 16.dp,
+                    tintOverride = if (tokens.id == AppThemeCatalog.THEME_DEFAULT) tokens.secondary else null
+                )
                 Spacer(modifier = Modifier.width(6.dp))
                 Text(
                     text = video.soundTitle,
@@ -1006,12 +1071,14 @@ internal fun VideoFeedItem(
 
 @Composable
 private fun ActionRailItem(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    tint: Color,
+    iconKind: VyoraThemeIconKind,
+    isSelected: Boolean,
+    defaultTint: Color,
     count: String,
     onClick: () -> Unit,
     tag: String
 ) {
+    val tokens = VyoraTheme.tokens
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         modifier = Modifier
@@ -1019,7 +1086,13 @@ private fun ActionRailItem(
             .clickable { onClick() }
             .testTag(tag)
     ) {
-        Icon(imageVector = icon, contentDescription = null, tint = tint, modifier = Modifier.size(32.dp))
+        VyoraThemeIcon(
+            kind = iconKind,
+            contentDescription = null,
+            size = 32.dp,
+            isSelected = isSelected,
+            tintOverride = if (tokens.id == AppThemeCatalog.THEME_DEFAULT) defaultTint else null
+        )
         Spacer(modifier = Modifier.height(2.dp))
         Text(text = count, style = MaterialTheme.typography.labelSmall, color = Color.White)
     }
@@ -1058,11 +1131,11 @@ private fun DownloadRailItem(
                 color = tokens.secondary
             )
         } else {
-            Icon(
-                imageVector = Icons.Filled.Download,
+            VyoraThemeIcon(
+                kind = VyoraThemeIconKind.DOWNLOAD,
                 contentDescription = vString(R.string.download_action_short),
-                tint = Color.White,
-                modifier = Modifier.size(32.dp)
+                size = 32.dp,
+                tintOverride = if (tokens.id == AppThemeCatalog.THEME_DEFAULT) Color.White else null
             )
             Spacer(modifier = Modifier.height(2.dp))
             Text(

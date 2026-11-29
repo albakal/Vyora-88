@@ -98,6 +98,22 @@ service cloud.firestore {
       );
     }
 
+    function isChannelAdminDoc(adminDoc) {
+      return adminDoc.role == 'super_admin' ||
+             !('permissions' in adminDoc) ||
+             'settings' in adminDoc.permissions ||
+             'finance' in adminDoc.permissions ||
+             'agencies' in adminDoc.permissions;
+    }
+
+    function hasChannelAdminPermission() {
+      return isVerifiedAdminEmail() || (
+        isSignedIn() &&
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid)) &&
+        isChannelAdminDoc(get(/databases/$(database)/documents/admins/$(request.auth.uid)).data)
+      );
+    }
+
     function isValidUntilDepletedAdSpend(oldData, newData, cpi, rem, spent) {
       return rem >= cpi &&
              newData.impressionsCount == oldData.impressionsCount + 1 &&
@@ -339,6 +355,7 @@ service cloud.firestore {
              (data.balanceUsd is float || data.balanceUsd is int) && data.balanceUsd >= 0 &&
              (data.totalEarnedUsd is float || data.totalEarnedUsd is int) && data.totalEarnedUsd >= 0 &&
              (!('lastGiftStreamId' in data) || data.lastGiftStreamId == null || (data.lastGiftStreamId is string && data.lastGiftStreamId.size() <= 128)) &&
+             (!('lastGiftChannelId' in data) || data.lastGiftChannelId == null || (data.lastGiftChannelId is string && data.lastGiftChannelId.size() <= 128)) &&
              (!('lastGiftId' in data) || data.lastGiftId == null || (data.lastGiftId is string && data.lastGiftId.size() <= 128)) &&
              isValidTimestamp(data.updatedAt);
     }
@@ -350,6 +367,7 @@ service cloud.firestore {
              (data.amountDelta is float || data.amountDelta is int) &&
              (!('description' in data) || data.description == null || (data.description is string && data.description.size() <= 300)) &&
              (!('streamId' in data) || data.streamId == null || (data.streamId is string && data.streamId.size() <= 128)) &&
+             (!('channelId' in data) || data.channelId == null || (data.channelId is string && data.channelId.size() <= 128)) &&
              (!('giftId' in data) || data.giftId == null || (data.giftId is string && data.giftId.size() <= 128)) &&
              data.status is string && data.status.size() >= 1 && data.status.size() <= 40 &&
              isValidTimestamp(data.createdAt);
@@ -421,7 +439,21 @@ service cloud.firestore {
              data.get('agencyDefaultBonusPercent', 5) is int &&
              data.get('agencyDefaultFlatBonusPoints', 500) is int &&
              data.get('activeThemeId', 'vyora_default') is string &&
-             data.get('activeThemeId', 'vyora_default').matches('^[a-z0-9_]{1,40}$');
+             data.get('activeThemeId', 'vyora_default').matches('^[a-z0-9_]{1,40}$') &&
+             data.get('channelPurchaseEnabled', true) is bool &&
+             data.get('defaultChannelPricePoints', 1000) is int &&
+             data.get('defaultChannelPricePoints', 1000) >= 1 &&
+             data.get('defaultChannelPricePoints', 1000) <= 10000000 &&
+             data.get('defaultChannelFeatures', []) is list &&
+             data.get('defaultChannelFeatures', []).size() <= 30 &&
+             data.get('quranRadioEnabled', true) is bool &&
+             data.get('quranRadioTitle', '') is string &&
+             data.get('quranRadioTitle', '').size() <= 120 &&
+             data.get('quranRadioStreamUrl', '') is string &&
+             data.get('quranRadioStreamUrl', '').size() <= 1000 &&
+             (data.get('quranRadioStreamUrl', '') == '' || data.get('quranRadioStreamUrl', '').matches('^https://.*')) &&
+             data.get('channelPaymentNotes', '') is string &&
+             data.get('channelPaymentNotes', '').size() <= 1000;
     }
 
     function isValidStoragePool(data) {
@@ -571,7 +603,10 @@ service cloud.firestore {
 
     function isValidAppRevenueEntry(data) {
       return data.giftId is string && isValidId(data.giftId) &&
-             data.streamId is string && isValidId(data.streamId) &&
+             (
+               ('streamId' in data && data.streamId is string && isValidId(data.streamId)) ||
+               ('channelId' in data && data.channelId is string && isValidId(data.channelId))
+             ) &&
              data.senderId is string && isValidId(data.senderId) &&
              data.hostId is string && isValidId(data.hostId) &&
              data.grossPoints is int && data.grossPoints >= 1 && data.grossPoints <= 100000 &&
@@ -762,6 +797,71 @@ service cloud.firestore {
              giftData.pointsCost == newData.grossPoints &&
              newData.pointsAmount >= 0 &&
              newData.pointsAmount <= newData.grossPoints;
+    }
+
+    function isValidVyoraChannel(data) {
+      return data.name is string && data.name.size() >= 1 && data.name.size() <= 100 &&
+             (!('description' in data) || data.description == null || (data.description is string && data.description.size() <= 1000)) &&
+             data.category is string && data.category in ['personal', 'broadcaster', 'entertainment', 'religious', 'news_sport', 'quran_radio'] &&
+             data.get('ownerUserId', '') is string && data.get('ownerUserId', '').size() <= 128 &&
+             (!('ownerUsername' in data) || data.ownerUsername == null || (data.ownerUsername is string && data.ownerUsername.size() <= 60)) &&
+             (!('ownerDisplayName' in data) || data.ownerDisplayName == null || (data.ownerDisplayName is string && data.ownerDisplayName.size() <= 80)) &&
+             (!('avatarUrl' in data) || data.avatarUrl == null || (data.avatarUrl is string && data.avatarUrl.size() <= 2000)) &&
+             (!('coverUrl' in data) || data.coverUrl == null || (data.coverUrl is string && data.coverUrl.size() <= 2000)) &&
+             data.get('isQuranRadio', false) is bool &&
+             data.get('isFree', false) is bool &&
+             (!('streamUrl' in data) || data.streamUrl == null || (data.streamUrl is string && data.streamUrl.size() <= 1000 && (data.streamUrl == '' || data.streamUrl.matches('^https://.*')))) &&
+             data.isLive is bool &&
+             (!('activeLiveStreamId' in data) || data.activeLiveStreamId == null || (data.activeLiveStreamId is string && data.activeLiveStreamId.size() <= 128)) &&
+             data.viewerCount is int && data.viewerCount >= 0 && data.viewerCount <= 10000000 &&
+             (!('operatingHours' in data) || data.operatingHours == null || (data.operatingHours is string && data.operatingHours.size() <= 200)) &&
+             (!('upcomingBroadcastNote' in data) || data.upcomingBroadcastNote == null || (data.upcomingBroadcastNote is string && data.upcomingBroadcastNote.size() <= 400)) &&
+             (!('upcomingStartAtLabel' in data) || data.upcomingStartAtLabel == null || (data.upcomingStartAtLabel is string && data.upcomingStartAtLabel.size() <= 100)) &&
+             (!('programs' in data) || (data.programs is list && data.programs.size() <= 30)) &&
+             data.isActive is bool &&
+             data.isVisible is bool &&
+             (!('packageId' in data) || data.packageId == null || (data.packageId is string && data.packageId.size() <= 128)) &&
+             data.get('pricePointsPaid', 0) is int && data.get('pricePointsPaid', 0) >= 0 && data.get('pricePointsPaid', 0) <= 100000000 &&
+             data.get('giftsCount', 0) is int && data.get('giftsCount', 0) >= 0 &&
+             data.get('giftsPointsTotal', 0) is int && data.get('giftsPointsTotal', 0) >= 0 &&
+             (
+               data.get('isQuranRadio', false) == false ||
+               (data.get('isFree', false) == true && data.get('pricePointsPaid', 0) == 0 && data.get('ownerUserId', '') == '')
+             );
+    }
+
+    function isValidChannelPackage(data) {
+      return data.nameAr is string && data.nameAr.size() >= 1 && data.nameAr.size() <= 100 &&
+             (!('nameEn' in data) || data.nameEn == null || (data.nameEn is string && data.nameEn.size() <= 100)) &&
+             (!('descriptionAr' in data) || data.descriptionAr == null || (data.descriptionAr is string && data.descriptionAr.size() <= 600)) &&
+             (!('descriptionEn' in data) || data.descriptionEn == null || (data.descriptionEn is string && data.descriptionEn.size() <= 600)) &&
+             data.pricePoints is int && data.pricePoints >= 1 && data.pricePoints <= 100000000 &&
+             (!('features' in data) || (data.features is list && data.features.size() <= 30)) &&
+             (!('services' in data) || (data.services is list && data.services.size() <= 30)) &&
+             (!('benefits' in data) || (data.benefits is list && data.benefits.size() <= 30)) &&
+             data.isActive is bool &&
+             data.get('sortOrder', 0) is int && data.get('sortOrder', 0) >= 0 && data.get('sortOrder', 0) <= 10000;
+    }
+
+    function isValidChannelGift(data) {
+      return data.channelId is string && isValidId(data.channelId) &&
+             data.senderId is string && isValidId(data.senderId) &&
+             (!('senderUsername' in data) || data.senderUsername == null || (data.senderUsername is string && data.senderUsername.size() <= 50)) &&
+             (!('senderAvatarUrl' in data) || data.senderAvatarUrl == null || (data.senderAvatarUrl is string && data.senderAvatarUrl.size() <= 2000)) &&
+             data.hostId is string && isValidId(data.hostId) &&
+             data.giftId is string && data.giftId.size() >= 1 && data.giftId.size() <= 60 &&
+             data.giftName is string && data.giftName.size() >= 1 && data.giftName.size() <= 80 &&
+             data.giftEmoji is string && data.giftEmoji.size() >= 1 && data.giftEmoji.size() <= 20 &&
+             data.pointsCost is int && data.pointsCost >= 1 && data.pointsCost <= 100000 &&
+             (data.amountUsd is float || data.amountUsd is int) && data.amountUsd >= 0 &&
+             (!('grossAmountUsd' in data) || ((data.grossAmountUsd is float || data.grossAmountUsd is int) && data.grossAmountUsd >= 0)) &&
+             data.hostSharePercent is int && data.hostSharePercent >= 0 && data.hostSharePercent <= 100 &&
+             data.appSharePercent is int && data.appSharePercent == 100 - data.hostSharePercent &&
+             data.hostPointsEarned is int && data.hostPointsEarned >= 0 && data.hostPointsEarned <= data.pointsCost &&
+             data.appPointsEarned is int && data.appPointsEarned == data.pointsCost - data.hostPointsEarned &&
+             (data.hostAmountUsd is float || data.hostAmountUsd is int) && data.hostAmountUsd >= 0 &&
+             (data.appAmountUsd is float || data.appAmountUsd is int) && data.appAmountUsd >= 0 &&
+             isValidTimestamp(data.createdAt);
     }
 
     // --- Collection Rules ---
@@ -1264,6 +1364,19 @@ service cloud.firestore {
                            incoming().balanceUsd - existing().balanceUsd <= 10000.0 &&
                            incoming().totalEarnedUsd >= existing().totalEarnedUsd &&
                            incoming().totalEarnedUsd - existing().totalEarnedUsd <= 10000.0
+                         ) ||
+                         (
+                           'lastGiftChannelId' in incoming() && 'lastGiftId' in incoming() &&
+                           incoming().lastGiftChannelId is string && incoming().lastGiftId is string &&
+                           !exists(/databases/$(database)/documents/vyora_channels/$(incoming().lastGiftChannelId)/gifts/$(incoming().lastGiftId)) &&
+                           existsAfter(/databases/$(database)/documents/vyora_channels/$(incoming().lastGiftChannelId)/gifts/$(incoming().lastGiftId)) &&
+                           getAfter(/databases/$(database)/documents/vyora_channels/$(incoming().lastGiftChannelId)/gifts/$(incoming().lastGiftId)).data.senderId == request.auth.uid &&
+                           getAfter(/databases/$(database)/documents/vyora_channels/$(incoming().lastGiftChannelId)/gifts/$(incoming().lastGiftId)).data.hostId == userId &&
+                           incoming().points == existing().points + getAfter(/databases/$(database)/documents/vyora_channels/$(incoming().lastGiftChannelId)/gifts/$(incoming().lastGiftId)).data.hostPointsEarned &&
+                           incoming().balanceUsd >= existing().balanceUsd &&
+                           incoming().balanceUsd - existing().balanceUsd <= 10000.0 &&
+                           incoming().totalEarnedUsd >= existing().totalEarnedUsd &&
+                           incoming().totalEarnedUsd - existing().totalEarnedUsd <= 10000.0
                          )
                        );
 
@@ -1288,6 +1401,18 @@ service cloud.firestore {
                              getAfter(/databases/$(database)/documents/live_streams/$(incoming().streamId)/gifts/$(incoming().giftId)).data.senderId == request.auth.uid &&
                              getAfter(/databases/$(database)/documents/live_streams/$(incoming().streamId)/gifts/$(incoming().giftId)).data.hostId == userId &&
                              incoming().pointsDelta == getAfter(/databases/$(database)/documents/live_streams/$(incoming().streamId)/gifts/$(incoming().giftId)).data.hostPointsEarned
+                           ) ||
+                           (
+                             'channelId' in incoming() && 'giftId' in incoming() &&
+                             incoming().channelId is string && incoming().giftId is string &&
+                             incoming().type == 'channel_gift_received' &&
+                             incoming().pointsDelta >= 0 && incoming().pointsDelta <= 100000 &&
+                             incoming().amountDelta >= 0 && incoming().amountDelta <= 10000.0 &&
+                             !exists(/databases/$(database)/documents/vyora_channels/$(incoming().channelId)/gifts/$(incoming().giftId)) &&
+                             existsAfter(/databases/$(database)/documents/vyora_channels/$(incoming().channelId)/gifts/$(incoming().giftId)) &&
+                             getAfter(/databases/$(database)/documents/vyora_channels/$(incoming().channelId)/gifts/$(incoming().giftId)).data.senderId == request.auth.uid &&
+                             getAfter(/databases/$(database)/documents/vyora_channels/$(incoming().channelId)/gifts/$(incoming().giftId)).data.hostId == userId &&
+                             incoming().pointsDelta == getAfter(/databases/$(database)/documents/vyora_channels/$(incoming().channelId)/gifts/$(incoming().giftId)).data.hostPointsEarned
                            )
                          );
         allow update, delete: if false;
@@ -1326,6 +1451,15 @@ service cloud.firestore {
                 'agencyBonusEnabled', 'agencyMinMonthlyHours', 'agencyMinActiveHosts',
                 'agencyMinMonthlyGiftPoints', 'agencyDefaultBonusPercent',
                 'agencyDefaultFlatBonusPoints', 'updatedBy', 'updatedAt'
+              ])
+            ) ||
+            (
+              hasChannelAdminPermission() &&
+              resource != null &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'channelPurchaseEnabled', 'defaultChannelPricePoints', 'defaultChannelFeatures',
+                'quranRadioEnabled', 'quranRadioTitle', 'quranRadioStreamUrl',
+                'channelPaymentNotes', 'updatedBy', 'updatedAt'
               ])
             )
           ) &&
@@ -1480,13 +1614,26 @@ service cloud.firestore {
       allow create: if isSignedIn() && isValidId(entryId) &&
                        entryId == incoming().giftId &&
                        incoming().senderId == request.auth.uid &&
-                       isValidAppRevenueEntry(incoming()) &&
-                       !exists(/databases/$(database)/documents/live_streams/$(incoming().streamId)/gifts/$(incoming().giftId)) &&
-                       existsAfter(/databases/$(database)/documents/live_streams/$(incoming().streamId)/gifts/$(incoming().giftId)) &&
-                       getAfter(/databases/$(database)/documents/live_streams/$(incoming().streamId)/gifts/$(incoming().giftId)).data.senderId == request.auth.uid &&
-                       getAfter(/databases/$(database)/documents/live_streams/$(incoming().streamId)/gifts/$(incoming().giftId)).data.hostId == incoming().hostId &&
-                       getAfter(/databases/$(database)/documents/live_streams/$(incoming().streamId)/gifts/$(incoming().giftId)).data.pointsCost == incoming().grossPoints &&
-                       getAfter(/databases/$(database)/documents/live_streams/$(incoming().streamId)/gifts/$(incoming().giftId)).data.appPointsEarned == incoming().appPointsEarned;
+                       isValidAppRevenueEntry(incoming()) && (
+                         (
+                           'streamId' in incoming() && incoming().streamId is string && incoming().streamId != '' &&
+                           !exists(/databases/$(database)/documents/live_streams/$(incoming().streamId)/gifts/$(incoming().giftId)) &&
+                           existsAfter(/databases/$(database)/documents/live_streams/$(incoming().streamId)/gifts/$(incoming().giftId)) &&
+                           getAfter(/databases/$(database)/documents/live_streams/$(incoming().streamId)/gifts/$(incoming().giftId)).data.senderId == request.auth.uid &&
+                           getAfter(/databases/$(database)/documents/live_streams/$(incoming().streamId)/gifts/$(incoming().giftId)).data.hostId == incoming().hostId &&
+                           getAfter(/databases/$(database)/documents/live_streams/$(incoming().streamId)/gifts/$(incoming().giftId)).data.pointsCost == incoming().grossPoints &&
+                           getAfter(/databases/$(database)/documents/live_streams/$(incoming().streamId)/gifts/$(incoming().giftId)).data.appPointsEarned == incoming().appPointsEarned
+                         ) ||
+                         (
+                           'channelId' in incoming() && incoming().channelId is string && incoming().channelId != '' &&
+                           !exists(/databases/$(database)/documents/vyora_channels/$(incoming().channelId)/gifts/$(incoming().giftId)) &&
+                           existsAfter(/databases/$(database)/documents/vyora_channels/$(incoming().channelId)/gifts/$(incoming().giftId)) &&
+                           getAfter(/databases/$(database)/documents/vyora_channels/$(incoming().channelId)/gifts/$(incoming().giftId)).data.senderId == request.auth.uid &&
+                           getAfter(/databases/$(database)/documents/vyora_channels/$(incoming().channelId)/gifts/$(incoming().giftId)).data.hostId == incoming().hostId &&
+                           getAfter(/databases/$(database)/documents/vyora_channels/$(incoming().channelId)/gifts/$(incoming().giftId)).data.pointsCost == incoming().grossPoints &&
+                           getAfter(/databases/$(database)/documents/vyora_channels/$(incoming().channelId)/gifts/$(incoming().giftId)).data.appPointsEarned == incoming().appPointsEarned
+                         )
+                       );
       allow update, delete: if false;
     }
 
@@ -1932,6 +2079,90 @@ service cloud.firestore {
         )
       );
       allow delete: if isValidId(storyId) && (existing().userId == request.auth.uid || isAdmin());
+    }
+
+    match /vyora_channels/{channelId} {
+      allow get: if isSignedIn() && isValidId(channelId);
+      allow list: if isSignedIn() && (existing().isVisible == true || existing().ownerUserId == request.auth.uid || isAdmin());
+      allow create: if isSignedIn() && isValidId(channelId) &&
+                       isValidTimestamp(incoming().createdAt) &&
+                       isValidTimestamp(incoming().updatedAt) &&
+                       isValidVyoraChannel(incoming()) && (
+                         hasChannelAdminPermission() ||
+                         (
+                           channelId != 'quran_radio' &&
+                           incoming().get('isQuranRadio', false) == false &&
+                           incoming().get('isFree', false) == false &&
+                           incoming().ownerUserId == request.auth.uid &&
+                           incoming().pricePointsPaid >= 1 &&
+                           incoming().get('giftsCount', 0) == 0 &&
+                           incoming().get('giftsPointsTotal', 0) == 0 &&
+                           incoming().isLive == false &&
+                           incoming().isActive == true &&
+                           incoming().isVisible == true &&
+                           exists(/databases/$(database)/documents/wallets/$(request.auth.uid)) &&
+                           getAfter(/databases/$(database)/documents/wallets/$(request.auth.uid)).data.points ==
+                             get(/databases/$(database)/documents/wallets/$(request.auth.uid)).data.points - incoming().pricePointsPaid &&
+                           getAfter(/databases/$(database)/documents/wallets/$(request.auth.uid)).data.points >= 0
+                         )
+                       );
+      allow update: if isSignedIn() && isValidId(channelId) &&
+                       isValidVyoraChannel(incoming()) &&
+                       (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt) && (
+                         hasChannelAdminPermission() ||
+                         (
+                           existing().get('isQuranRadio', false) == false &&
+                           existing().ownerUserId == request.auth.uid &&
+                           incoming().ownerUserId == existing().ownerUserId &&
+                           incoming().get('isQuranRadio', false) == false &&
+                           incoming().get('isFree', false) == existing().get('isFree', false) &&
+                           incoming().get('pricePointsPaid', 0) == existing().get('pricePointsPaid', 0) &&
+                           incoming().get('giftsCount', 0) == existing().get('giftsCount', 0) &&
+                           incoming().get('giftsPointsTotal', 0) == existing().get('giftsPointsTotal', 0) &&
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'name', 'description', 'category', 'operatingHours',
+                             'upcomingBroadcastNote', 'upcomingStartAtLabel', 'programs',
+                             'isLive', 'activeLiveStreamId', 'viewerCount', 'updatedAt'
+                           ])
+                         ) ||
+                         (
+                           existing().isActive == true &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['viewerCount']) &&
+                           (incoming().viewerCount == existing().viewerCount + 1 || incoming().viewerCount == existing().viewerCount - 1)
+                         ) ||
+                         (
+                           existing().isActive == true &&
+                           existing().get('isQuranRadio', false) == false &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['giftsCount', 'giftsPointsTotal']) &&
+                           incoming().giftsCount == existing().get('giftsCount', 0) + 1 &&
+                           incoming().giftsPointsTotal > existing().get('giftsPointsTotal', 0) &&
+                           incoming().giftsPointsTotal - existing().get('giftsPointsTotal', 0) <= 100000
+                         )
+                       );
+      allow delete: if isSignedIn() && isValidId(channelId) && hasChannelAdminPermission();
+
+      match /gifts/{giftId} {
+        allow get, list: if isSignedIn();
+        allow create: if isSignedIn() && isValidId(channelId) && isValidId(giftId) &&
+                         incoming().senderId == request.auth.uid &&
+                         incoming().channelId == channelId &&
+                         incoming().senderId != incoming().hostId &&
+                         isValidChannelGift(incoming()) &&
+                         exists(/databases/$(database)/documents/vyora_channels/$(channelId)) &&
+                         get(/databases/$(database)/documents/vyora_channels/$(channelId)).data.get('isQuranRadio', false) == false &&
+                         get(/databases/$(database)/documents/vyora_channels/$(channelId)).data.isActive == true &&
+                         get(/databases/$(database)/documents/vyora_channels/$(channelId)).data.ownerUserId == incoming().hostId &&
+                         exists(/databases/$(database)/documents/wallets/$(request.auth.uid)) &&
+                         getAfter(/databases/$(database)/documents/wallets/$(request.auth.uid)).data.points ==
+                           get(/databases/$(database)/documents/wallets/$(request.auth.uid)).data.points - incoming().pointsCost;
+      }
+    }
+
+    match /channel_packages/{pkgId} {
+      allow get: if isSignedIn() && isValidId(pkgId);
+      allow list: if isSignedIn() && (existing().isActive == true || isAdmin());
+      allow create, update: if hasChannelAdminPermission() && isValidId(pkgId) && isValidChannelPackage(incoming());
+      allow delete: if hasChannelAdminPermission() && isValidId(pkgId);
     }
   }
 }

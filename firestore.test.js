@@ -2169,5 +2169,163 @@ test("Global admin theme updates and ad http/https CTA URLs enforce admin-only t
   );
 });
 
+test("VYORA Channels enforce atomic wallet purchase, owner program updates, free Quran Radio invariant, and channel gifts", async () => {
+  const firebaseCompat = require("/usr/local/lib/node_modules/@firebase/rules-unit-testing/node_modules/firebase/compat/app").default;
+  require("/usr/local/lib/node_modules/@firebase/rules-unit-testing/node_modules/firebase/compat/firestore");
+  const increment = (n) => firebaseCompat.firestore.FieldValue.increment(n);
+
+  const superAdmin = dbFor(testEnv.authenticatedContext("admin_1", { email: ADMIN_EMAIL, email_verified: true }));
+  const alice = dbFor(testEnv.authenticatedContext(ALICE_UID, { email: "alice@example.com", email_verified: true }));
+  const bob = dbFor(testEnv.authenticatedContext(BOB_UID, { email: "bob@example.com", email_verified: true }));
+
+  // Seed wallets for Alice and Bob
+  await assertSucceeds(superAdmin.collection("wallets").doc(ALICE_UID).set({
+    userId: ALICE_UID, points: 2000, balanceUsd: 20.0, totalEarnedUsd: 20.0, updatedAt: pastTimestamp(),
+  }));
+  await assertSucceeds(superAdmin.collection("wallets").doc(BOB_UID).set({
+    userId: BOB_UID, points: 500, balanceUsd: 5.0, totalEarnedUsd: 5.0, updatedAt: pastTimestamp(),
+  }));
+
+  // Admin creates standalone free Quran Radio channel + a channel package + channel settings
+  await assertSucceeds(superAdmin.collection("admin_settings").doc("global").set({
+    pointValueUsd: 0.01,
+    minWithdrawalUsd: 10.0,
+    rewardsEnabled: true,
+    maxVideoDurationSec: 180,
+    watchWheelEnabled: true,
+    watchWheelCycleSec: 30,
+    watchWheelPointsPerCycle: 5,
+    watchWheelDailyCapCycles: 60,
+    channelPurchaseEnabled: true,
+    defaultChannelPricePoints: 1000,
+    defaultChannelFeatures: ["اسم قناة خاص", "إدارة جدول البرامج"],
+    quranRadioEnabled: true,
+    quranRadioTitle: "إذاعة القرآن الكريم",
+    quranRadioStreamUrl: "https://n0a.radiojar.com/8s5u5tpdtwzuv",
+    channelPaymentNotes: "الدفع متاح عبر فودافون كاش أو إنستاباي أو البطاقة البنكية",
+    updatedBy: "admin_1",
+    updatedAt: pastTimestamp(),
+  }));
+
+  await assertSucceeds(superAdmin.collection("channel_packages").doc("pkg_standard").set({
+    nameAr: "الباقة الأساسية",
+    nameEn: "Standard Package",
+    descriptionAr: "قناة باسمك مع جدول برامج كامل",
+    pricePoints: 1000,
+    features: ["بث مباشر", "جدول برامج"],
+    services: ["ربط البث"],
+    benefits: ["انتشار أكبر"],
+    isActive: true,
+    sortOrder: 1,
+    updatedAt: pastTimestamp(),
+  }));
+
+  // Non-admin cannot create channel package
+  await assertFails(alice.collection("channel_packages").doc("pkg_hack").set({
+    nameAr: "باقة مجانية", pricePoints: 1, isActive: true, sortOrder: 1, updatedAt: pastTimestamp(),
+  }));
+
+  // Quran Radio invariant: non-admin cannot create, modify, or paywall quran_radio
+  await assertFails(alice.collection("vyora_channels").doc("quran_radio").set({
+    name: "Hijacked Quran", category: "quran_radio", ownerUserId: ALICE_UID,
+    isQuranRadio: true, isFree: true, streamUrl: "https://example.com/audio.mp3",
+    isLive: true, viewerCount: 0, isActive: true, isVisible: true, pricePointsPaid: 0,
+    createdAt: pastTimestamp(), updatedAt: pastTimestamp(),
+  }));
+  await assertSucceeds(superAdmin.collection("vyora_channels").doc("quran_radio").set({
+    name: "إذاعة القرآن الكريم", category: "quran_radio", ownerUserId: "",
+    isQuranRadio: true, isFree: true, streamUrl: "https://n0a.radiojar.com/8s5u5tpdtwzuv",
+    isLive: true, viewerCount: 0, operatingHours: "24/7",
+    isActive: true, isVisible: true, pricePointsPaid: 0, giftsCount: 0, giftsPointsTotal: 0,
+    createdAt: pastTimestamp(), updatedAt: pastTimestamp(),
+  }));
+  await assertFails(alice.collection("vyora_channels").doc("quran_radio").update({
+    isFree: false, pricePointsPaid: 500,
+  }));
+
+  // Free channel creation without wallet deduction fails
+  await assertFails(alice.collection("vyora_channels").doc("ch_free_fail").set({
+    name: "قناة بدون دفع", category: "broadcaster", ownerUserId: ALICE_UID, ownerUsername: "alice",
+    isQuranRadio: false, isFree: false, isLive: false, viewerCount: 0,
+    isActive: true, isVisible: true, pricePointsPaid: 1000, giftsCount: 0, giftsPointsTotal: 0,
+    createdAt: pastTimestamp(), updatedAt: pastTimestamp(),
+  }));
+
+  // Alice purchases a channel with atomic wallet deduction (2000 -> 1000)
+  const buyBatch = alice.batch();
+  buyBatch.update(alice.collection("wallets").doc(ALICE_UID), {
+    points: 1000, balanceUsd: 10.0, updatedAt: pastTimestamp(),
+  });
+  buyBatch.set(alice.collection("wallets").doc(ALICE_UID).collection("transactions").doc("tx_ch_buy_1"), {
+    userId: ALICE_UID, type: "channel_purchase", pointsDelta: -1000, amountDelta: -10.0,
+    description: "شراء قناة: قناة أليس", channelId: "ch_alice_1", status: "completed",
+    createdAt: pastTimestamp(),
+  });
+  buyBatch.set(alice.collection("vyora_channels").doc("ch_alice_1"), {
+    name: "قناة أليس", description: "برامج يومية ومنوعات", category: "broadcaster",
+    ownerUserId: ALICE_UID, ownerUsername: "alice", ownerDisplayName: "Alice",
+    isQuranRadio: false, isFree: false, streamUrl: "", isLive: false, activeLiveStreamId: "",
+    viewerCount: 0, operatingHours: "6م - 12ص", upcomingBroadcastNote: "انتظرونا الليلة",
+    upcomingStartAtLabel: "09:00 م", programs: [], isActive: true, isVisible: true,
+    packageId: "pkg_standard", pricePointsPaid: 1000, giftsCount: 0, giftsPointsTotal: 0,
+    createdAt: pastTimestamp(), updatedAt: pastTimestamp(),
+  });
+  await assertSucceeds(buyBatch.commit());
+
+  // Alice (owner) can update her channel programs, working hours, and upcoming broadcast note
+  await assertSucceeds(alice.collection("vyora_channels").doc("ch_alice_1").update({
+    operatingHours: "يومياً 5م - 1ص",
+    upcomingBroadcastNote: "حلقة خاصة اليوم",
+    programs: [{ id: "p1", title: "سهرة مع الجمهور", scheduleDays: "يومياً", startTime: "08:00 م", endTime: "10:00 م", description: "دردشة" }],
+    updatedAt: pastTimestamp(),
+  }));
+
+  // Bob (non-owner) cannot edit Alice's programs, toggle visibility, or delete the channel
+  await assertFails(bob.collection("vyora_channels").doc("ch_alice_1").update({
+    name: "قناة مسروقة", updatedAt: pastTimestamp(),
+  }));
+  await assertFails(bob.collection("vyora_channels").doc("ch_alice_1").delete());
+
+  // Bob (viewer) can join/leave channel viewer presence (+1 / -1)
+  await assertSucceeds(bob.collection("vyora_channels").doc("ch_alice_1").update({
+    viewerCount: 1,
+  }));
+
+  // Bob sends a direct 100-pt gift inside Alice's channel -> atomically updates Alice wallet, app_revenue, and channel stats
+  const giftId = "ch_gift_100";
+  const giftBatch = bob.batch();
+  const chRef = bob.collection("vyora_channels").doc("ch_alice_1");
+  giftBatch.set(chRef.collection("gifts").doc(giftId), {
+    channelId: "ch_alice_1", giftId: "diamond", giftName: "ماسة", giftEmoji: "💎",
+    pointsCost: 100, amountUsd: 1.0, grossAmountUsd: 1.0,
+    hostSharePercent: 75, hostPointsEarned: 75, hostAmountUsd: 0.75,
+    appSharePercent: 25, appPointsEarned: 25, appAmountUsd: 0.25,
+    senderId: BOB_UID, senderUsername: "bob", hostId: ALICE_UID, createdAt: pastTimestamp(),
+  });
+  giftBatch.update(bob.collection("wallets").doc(BOB_UID), {
+    points: 400, balanceUsd: 4.0, updatedAt: pastTimestamp(),
+  });
+  giftBatch.set(bob.collection("wallets").doc(BOB_UID).collection("transactions").doc("tx_ch_gift_b"), {
+    userId: BOB_UID, type: "channel_gift_sent", pointsDelta: -100, amountDelta: -1.0,
+    channelId: "ch_alice_1", giftId, status: "completed", createdAt: pastTimestamp(),
+  });
+  giftBatch.update(bob.collection("wallets").doc(ALICE_UID), {
+    points: increment(75), balanceUsd: increment(0.75), totalEarnedUsd: increment(0.75),
+    lastGiftChannelId: "ch_alice_1", lastGiftId: giftId, updatedAt: pastTimestamp(),
+  });
+  giftBatch.set(bob.collection("wallets").doc(ALICE_UID).collection("transactions").doc("tx_ch_gift_a"), {
+    userId: ALICE_UID, type: "channel_gift_received", pointsDelta: 75, amountDelta: 0.75,
+    channelId: "ch_alice_1", giftId, status: "completed", createdAt: pastTimestamp(),
+  });
+  giftBatch.set(bob.collection("app_revenue").doc(giftId), {
+    giftId, streamId: "", channelId: "ch_alice_1", senderId: BOB_UID, hostId: ALICE_UID,
+    grossPoints: 100, hostPoints: 75, appPointsEarned: 25, appSharePercent: 25, amountUsd: 0.25,
+    createdAt: pastTimestamp(),
+  });
+  giftBatch.update(chRef, { giftsCount: 1, giftsPointsTotal: 100 });
+  await assertSucceeds(giftBatch.commit());
+});
+
+
 
 

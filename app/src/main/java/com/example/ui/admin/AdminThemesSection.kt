@@ -48,6 +48,9 @@ import com.example.ui.theme.AppThemeCatalog
 import com.example.ui.theme.AppThemePreset
 import com.example.ui.theme.EmeraldLive
 import com.example.ui.theme.VyoraTheme
+import com.example.ui.theme.VyoraThemeIcon
+import com.example.ui.theme.VyoraThemeIconKind
+import com.example.ui.theme.themePreviewIconKinds
 import com.example.ui.theme.vString
 
 @Composable
@@ -97,14 +100,14 @@ fun AdminThemesSection(
                             shape = RoundedCornerShape(12.dp),
                             color = tokens.primary.copy(alpha = 0.2f)
                         ) {
-                            Icon(
-                                imageVector = Icons.Filled.Palette,
-                                contentDescription = null,
-                                tint = tokens.primary,
-                                modifier = Modifier
-                                    .padding(10.dp)
-                                    .size(24.dp)
-                            )
+                            Box(modifier = Modifier.padding(10.dp)) {
+                                VyoraThemeIcon(
+                                    kind = VyoraThemeIconKind.THEME_PALETTE,
+                                    contentDescription = null,
+                                    size = 26.dp,
+                                    isSelected = true
+                                )
+                            }
                         }
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
@@ -222,6 +225,43 @@ fun AdminThemesSection(
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
+                        }
+                    }
+
+                    // Seasonal graphic vector icon preview strip
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = previewTokens.surface.copy(alpha = 0.85f),
+                        border = BorderStroke(1.dp, previewTokens.primary.copy(alpha = 0.25f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = vString(R.string.admin_themes_icons_preview),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.testTag("admin_theme_icons_preview_${preset.id}")
+                            ) {
+                                themePreviewIconKinds(preset.id).forEach { kind ->
+                                    VyoraThemeIcon(
+                                        kind = kind,
+                                        contentDescription = null,
+                                        size = 24.dp,
+                                        isSelected = true,
+                                        themeIdOverride = preset.id
+                                    )
+                                }
+                            }
                         }
                     }
 

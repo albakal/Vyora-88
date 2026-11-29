@@ -122,6 +122,9 @@ import com.example.data.remote.UploadStatus
 import com.example.media.FaceFilterPreset
 import com.example.media.FaceFilterProcessor
 import com.example.media.NormalizedFaceLandmarks
+import com.example.media.VideoSegmentClip
+import com.example.media.VideoSegmentEditor
+import com.example.media.VideoSegmentMath
 import com.example.media.ViewportScaleMode
 import com.example.ui.VyoraAppViewModel
 import com.example.ui.components.FaceFilterBar
@@ -130,7 +133,10 @@ import com.example.ui.components.InteractiveGameOverlayCanvas
 import com.example.ui.components.InteractiveGameSelectorBar
 import com.example.ui.components.InteractiveGameType
 import com.example.ui.components.SoundPickerBottomSheet
+import com.example.ui.theme.AppThemeCatalog
 import com.example.ui.theme.VyoraTheme
+import com.example.ui.theme.VyoraThemeIcon
+import com.example.ui.theme.VyoraThemeIconKind
 import com.example.ui.theme.vString
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -296,19 +302,12 @@ fun CreateStudioScreen(
     LaunchedEffect(selectedVideoUri) {
         val uri = selectedVideoUri ?: return@LaunchedEffect
         recordingMusicPlayer.pause()
-        val probedSec = withContext(Dispatchers.IO) {
-            runCatching {
-                val retriever = MediaMetadataRetriever()
-                try {
-                    retriever.setDataSource(context, uri)
-                    val ms = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
-                    (ms / 1000L).coerceIn(1L, 300L)
-                } finally {
-                    retriever.release()
-                }
-            }.getOrDefault(0L)
+        val probedMs = VideoSegmentEditor.extractDurationMs(context, uri)
+        if (probedMs > 0L) {
+            viewModel.initStudioSegments(probedMs)
         }
-        val resolvedDur = if (probedSec > 0L) {
+        val probedSec = (probedMs / 1000L).coerceIn(1L, 300L)
+        val resolvedDur = if (probedMs > 0L) {
             probedSec
         } else if (editingDraftId != null) {
             selectedDurationSec.coerceIn(1L, 300L)
@@ -353,6 +352,10 @@ fun CreateStudioScreen(
             caption = studioState.caption,
             videoVolume = studioState.originalVolume,
             musicVolume = studioState.musicVolume,
+            videoDurationMs = studioState.videoDurationMs,
+            videoSegments = studioState.videoSegments,
+            isExportingSegments = studioState.isExportingSegments,
+            segmentExportProgress = studioState.segmentExportProgress,
             uploadState = uploadState,
             videoPrepLabel = videoPrepLabel,
             isEditingDraft = editingDraftId != null,
@@ -362,12 +365,15 @@ fun CreateStudioScreen(
             onMusicVolumeChange = { viewModel.setStudioMusicVolume(it) },
             onSelectFilter = { viewModel.setStudioFilter(it) },
             onBeautyIntensityChange = { viewModel.setStudioBeautyIntensity(it) },
+            onSegmentsChange = { viewModel.updateStudioSegments(it) },
+            onApplySegments = { viewModel.applyEditedSegmentsToStudio(context) },
+            onShowWarning = { msg -> viewModel.showToast(msg) },
             onPickCover = {
                 coverPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
             },
             onOpenSounds = { showSoundPicker = true },
             onDiscard = {
-                if (uploadState is UploadStatus.Progress) {
+                if (uploadState is UploadStatus.Progress || studioState.isExportingSegments) {
                     viewModel.showToast(context.getString(R.string.upload_in_progress_notice))
                     return@VideoPublishEditor
                 }
@@ -429,7 +435,13 @@ fun CreateStudioScreen(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(16.dp)
                 ) {
-                    Icon(Icons.Filled.Videocam, contentDescription = null, tint = tokens.primary, modifier = Modifier.size(64.dp))
+                    VyoraThemeIcon(
+                        kind = VyoraThemeIconKind.CAMERA,
+                        contentDescription = null,
+                        size = 64.dp,
+                        isSelected = true,
+                        tintOverride = if (tokens.id == AppThemeCatalog.THEME_DEFAULT) tokens.primary else null
+                    )
                     Text(
                         text = vString(R.string.permission_camera_audio),
                         style = MaterialTheme.typography.bodyLarge,
@@ -446,7 +458,12 @@ fun CreateStudioScreen(
                     OutlinedButton(onClick = {
                         galleryVideoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly))
                     }) {
-                        Icon(Icons.Filled.VideoLibrary, contentDescription = null)
+                        VyoraThemeIcon(
+                            kind = VyoraThemeIconKind.VIDEO_CLIP,
+                            contentDescription = null,
+                            size = 20.dp,
+                            tintOverride = if (tokens.id == AppThemeCatalog.THEME_DEFAULT) Color.White else null
+                        )
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(vString(R.string.studio_pick_gallery))
                     }
@@ -467,7 +484,12 @@ fun CreateStudioScreen(
                             onClick = { showDraftsSheet = true },
                             modifier = Modifier.testTag("studio_open_drafts_fallback_btn")
                         ) {
-                            Icon(Icons.Filled.Bookmarks, contentDescription = null, tint = tokens.secondary)
+                            VyoraThemeIcon(
+                                kind = VyoraThemeIconKind.BOOKMARK,
+                                contentDescription = null,
+                                size = 20.dp,
+                                tintOverride = if (tokens.id == AppThemeCatalog.THEME_DEFAULT) tokens.secondary else null
+                            )
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(vString(R.string.drafts_open_sheet_btn, drafts.size))
                         }
@@ -573,7 +595,12 @@ fun CreateStudioScreen(
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Icon(Icons.Filled.MusicNote, contentDescription = null, tint = tokens.secondary, modifier = Modifier.size(18.dp))
+                            VyoraThemeIcon(
+                                kind = VyoraThemeIconKind.MUSIC,
+                                contentDescription = null,
+                                size = 18.dp,
+                                tintOverride = if (tokens.id == AppThemeCatalog.THEME_DEFAULT) tokens.secondary else null
+                            )
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(
                                 text = if (selectedSound != null) {
@@ -753,7 +780,12 @@ fun CreateStudioScreen(
                                 }
                                 .testTag("pick_gallery_video_btn")
                         ) {
-                            Icon(Icons.Filled.VideoLibrary, contentDescription = null, tint = Color.White, modifier = Modifier.size(28.dp))
+                            VyoraThemeIcon(
+                                kind = VyoraThemeIconKind.VIDEO_CLIP,
+                                contentDescription = null,
+                                size = 28.dp,
+                                tintOverride = if (tokens.id == AppThemeCatalog.THEME_DEFAULT) Color.White else null
+                            )
                             Text(vString(R.string.studio_pick_gallery), style = MaterialTheme.typography.labelSmall, color = Color.White)
                         }
 
@@ -904,7 +936,13 @@ fun CreateStudioScreen(
                                 .clickable { onGoLive() }
                                 .testTag("studio_go_live_btn")
                         ) {
-                            Icon(Icons.Filled.LiveTv, contentDescription = null, tint = tokens.tertiary, modifier = Modifier.size(28.dp))
+                            VyoraThemeIcon(
+                                kind = VyoraThemeIconKind.LIVE,
+                                contentDescription = null,
+                                size = 28.dp,
+                                isSelected = true,
+                                tintOverride = if (tokens.id == AppThemeCatalog.THEME_DEFAULT) tokens.tertiary else null
+                            )
                             Text(vString(R.string.tab_live), style = MaterialTheme.typography.labelSmall, color = Color.White)
                         }
                     }
@@ -1048,6 +1086,10 @@ private fun VideoPublishEditor(
     caption: String,
     videoVolume: Float,
     musicVolume: Float,
+    videoDurationMs: Long,
+    videoSegments: List<VideoSegmentClip>,
+    isExportingSegments: Boolean,
+    segmentExportProgress: Int,
     uploadState: UploadStatus?,
     videoPrepLabel: String? = null,
     isEditingDraft: Boolean = false,
@@ -1057,6 +1099,9 @@ private fun VideoPublishEditor(
     onMusicVolumeChange: (Float) -> Unit,
     onSelectFilter: (FaceFilterPreset) -> Unit,
     onBeautyIntensityChange: (Float) -> Unit,
+    onSegmentsChange: (List<VideoSegmentClip>) -> Unit,
+    onApplySegments: () -> Unit,
+    onShowWarning: (String) -> Unit,
     onPickCover: () -> Unit,
     onOpenSounds: () -> Unit,
     onDiscard: () -> Unit,
@@ -1066,6 +1111,9 @@ private fun VideoPublishEditor(
     val context = LocalContext.current
     val tokens = VyoraTheme.tokens
     var editorDetectedFaces by remember { mutableStateOf<List<NormalizedFaceLandmarks>>(emptyList()) }
+    var isPreviewingSelected by remember(videoUri) { mutableStateOf(false) }
+    var wasPreviewingSelected by remember(videoUri) { mutableStateOf(false) }
+    var currentPlayheadMs by remember(videoUri) { mutableLongStateOf(0L) }
 
     val previewPlayer = remember(videoUri) {
         ExoPlayer.Builder(context).build().apply {
@@ -1079,6 +1127,44 @@ private fun VideoPublishEditor(
     val musicPlayer = remember(context) {
         ExoPlayer.Builder(context).build().apply {
             repeatMode = Player.REPEAT_MODE_ONE
+        }
+    }
+
+    LaunchedEffect(previewPlayer, videoUri) {
+        while (true) {
+            currentPlayheadMs = previewPlayer.currentPosition.coerceAtLeast(0L)
+            delay(120L)
+        }
+    }
+
+    LaunchedEffect(isPreviewingSelected, videoSegments, videoUri) {
+        if (isPreviewingSelected) {
+            wasPreviewingSelected = true
+            val clippedItems = VideoSegmentMath.selectedSegmentsInOrder(videoSegments).map { seg ->
+                MediaItem.Builder()
+                    .setUri(videoUri)
+                    .setClippingConfiguration(
+                        MediaItem.ClippingConfiguration.Builder()
+                            .setStartPositionMs(seg.startMs.coerceAtLeast(0L))
+                            .setEndPositionMs(
+                                seg.endMs.coerceAtLeast(seg.startMs + VideoSegmentMath.MIN_SEGMENT_DURATION_MS)
+                            )
+                            .build()
+                    )
+                    .build()
+            }
+            if (clippedItems.isNotEmpty()) {
+                previewPlayer.setMediaItems(clippedItems, true)
+                previewPlayer.repeatMode = Player.REPEAT_MODE_ALL
+                previewPlayer.prepare()
+                previewPlayer.playWhenReady = true
+            }
+        } else if (wasPreviewingSelected) {
+            wasPreviewingSelected = false
+            previewPlayer.setMediaItem(MediaItem.fromUri(videoUri))
+            previewPlayer.repeatMode = Player.REPEAT_MODE_ONE
+            previewPlayer.prepare()
+            previewPlayer.playWhenReady = true
         }
     }
 
@@ -1131,6 +1217,8 @@ private fun VideoPublishEditor(
             musicPlayer.release()
         }
     }
+
+    val isBusy = uploadState is UploadStatus.Progress || isSavingDraft || isExportingSegments
 
     Scaffold(
         topBar = {
@@ -1187,6 +1275,36 @@ private fun VideoPublishEditor(
                 )
             }
 
+            VideoSegmentEditorPanel(
+                videoUri = videoUri,
+                durationMs = videoDurationMs,
+                currentPositionMs = currentPlayheadMs,
+                segments = videoSegments,
+                isPreviewingSelected = isPreviewingSelected,
+                isExporting = isExportingSegments,
+                exportProgress = segmentExportProgress,
+                isBusy = uploadState is UploadStatus.Progress || isSavingDraft,
+                onSegmentsChange = { updated ->
+                    isPreviewingSelected = false
+                    onSegmentsChange(updated)
+                },
+                onSeekTo = { targetMs ->
+                    if (isPreviewingSelected) {
+                        isPreviewingSelected = false
+                    }
+                    previewPlayer.seekTo(targetMs)
+                    currentPlayheadMs = targetMs
+                },
+                onTogglePreviewSelected = {
+                    isPreviewingSelected = !isPreviewingSelected
+                },
+                onApplySegments = {
+                    isPreviewingSelected = false
+                    onApplySegments()
+                },
+                onShowWarning = onShowWarning
+            )
+
             // Allow switching or removing face filters on gallery or recorded video before upload
             FaceFilterBar(
                 selectedPreset = selectedFilter,
@@ -1220,7 +1338,12 @@ private fun VideoPublishEditor(
                         .weight(1f)
                         .testTag("editor_select_sound_btn")
                 ) {
-                    Icon(Icons.Filled.MusicNote, contentDescription = null, modifier = Modifier.size(18.dp))
+                    VyoraThemeIcon(
+                        kind = VyoraThemeIconKind.MUSIC,
+                        contentDescription = null,
+                        size = 18.dp,
+                        tintOverride = if (tokens.id == AppThemeCatalog.THEME_DEFAULT) MaterialTheme.colorScheme.primary else null
+                    )
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(selectedSound?.title ?: vString(R.string.studio_select_sound), maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
@@ -1296,7 +1419,7 @@ private fun VideoPublishEditor(
 
             OutlinedButton(
                 onClick = { onSaveDraft(caption, videoVolume, musicVolume) },
-                enabled = uploadState !is UploadStatus.Progress && !isSavingDraft,
+                enabled = !isBusy,
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(48.dp)
@@ -1312,7 +1435,7 @@ private fun VideoPublishEditor(
 
             Button(
                 onClick = { onPublish(caption, videoVolume, musicVolume) },
-                enabled = uploadState !is UploadStatus.Progress && !isSavingDraft,
+                enabled = !isBusy,
                 colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
                 modifier = Modifier
                     .fillMaxWidth()

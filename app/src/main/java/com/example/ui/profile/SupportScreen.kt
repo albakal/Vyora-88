@@ -77,9 +77,12 @@ import com.example.data.remote.WhatsappPrivacyHelper
 import com.example.ui.VyoraAppViewModel
 import com.example.ui.components.VyoraEmptyState
 import com.example.ui.theme.AmberGold
+import com.example.ui.theme.AppThemeCatalog
 import com.example.ui.theme.CrimsonError
 import com.example.ui.theme.EmeraldLive
 import com.example.ui.theme.VyoraTheme
+import com.example.ui.theme.VyoraThemeIcon
+import com.example.ui.theme.VyoraThemeIconKind
 import com.example.ui.theme.vString
 import java.util.Locale
 
@@ -177,7 +180,7 @@ fun SupportScreen(
                 contentAlignment = Alignment.Center
             ) {
                 VyoraEmptyState(
-                    icon = Icons.Filled.SupportAgent,
+                    iconKind = VyoraThemeIconKind.SUPPORT,
                     title = vString(R.string.support_screen_title),
                     subtitle = vString(R.string.settings_support_disabled)
                 )

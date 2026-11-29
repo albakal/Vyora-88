@@ -22,6 +22,9 @@ import com.example.data.model.AgencyMember
 import com.example.data.model.AgencyPayoutRequest
 import com.example.data.model.AppNotification
 import com.example.data.model.AppRevenueEntry
+import com.example.data.model.ChannelGift
+import com.example.data.model.ChannelPackage
+import com.example.data.model.ChannelProgram
 import com.example.data.model.ChatMessage
 import com.example.data.model.CloudStoragePool
 import com.example.data.model.Conversation
@@ -37,6 +40,8 @@ import com.example.data.model.LiveGiftCatalog
 import com.example.data.model.LiveGiftItem
 import com.example.data.model.LiveStream
 import com.example.data.model.ModerationReport
+import com.example.data.model.PendingChannelPurchaseDraft
+import com.example.data.model.QuranRadioDefaults
 import com.example.data.model.SoundTrack
 import com.example.data.model.SupportFaqEntry
 import com.example.data.model.SupportMessage
@@ -47,6 +52,7 @@ import com.example.data.model.UserProfile
 import com.example.data.model.UserStory
 import com.example.data.model.VideoComment
 import com.example.data.model.VideoPost
+import com.example.data.model.VyoraChannel
 import com.example.data.model.Wallet
 import com.example.data.model.WalletTransaction
 import com.example.data.model.WithdrawalRequest
@@ -66,6 +72,7 @@ import com.example.data.remote.UploadStatus
 import com.example.data.remote.WhatsappPrivacyHelper
 import com.example.data.repository.AccountPermanentlyDeletedException
 import com.example.data.repository.AgencyRepository
+import com.example.data.repository.ChannelRepository
 import com.example.data.repository.ChatRepository
 import com.example.data.repository.InsufficientWalletBalanceException
 import com.example.data.repository.LivePeerSignaling
@@ -85,6 +92,9 @@ import com.example.media.PhotoSlideshowMaker
 import com.example.media.SlideshowTransition
 import com.example.media.VideoAudioMixer
 import com.example.media.VideoCompressionReport
+import com.example.media.VideoSegmentClip
+import com.example.media.VideoSegmentEditor
+import com.example.media.VideoSegmentMath
 import com.example.media.VideoWatermarkDownloader
 import com.example.media.VyoraAudioExtractor
 import com.example.media.VyoraVideoCompressor
@@ -144,7 +154,11 @@ data class StudioEditorUiState(
     val slideshowMusicVolume: Float = 0.90f,
     val isRenderingSlideshow: Boolean = false,
     val slideshowRenderProgress: Int = 0,
-    val slideshowRenderError: String? = null
+    val slideshowRenderError: String? = null,
+    val videoDurationMs: Long = 0L,
+    val videoSegments: List<VideoSegmentClip> = emptyList(),
+    val isExportingSegments: Boolean = false,
+    val segmentExportProgress: Int = 0
 )
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -165,7 +179,8 @@ class VyoraAppViewModel(
     private val prefsRepo: AppPreferencesRepository? = null,
     private val appContext: Context? = null,
     private val agencyRepo: AgencyRepository? = null,
-    private val paymentGatewayRepo: PaymentGatewayRepository? = null
+    private val paymentGatewayRepo: PaymentGatewayRepository? = null,
+    private val channelRepo: ChannelRepository? = null
 ) : ViewModel() {
 
     private val _isAdmin = MutableStateFlow(false)
@@ -605,6 +620,80 @@ class VyoraAppViewModel(
 
     val adminAgencyPayouts: StateFlow<List<AgencyPayoutRequest>> = _isAdmin
         .flatMapLatest { admin -> if (admin && agencyRepo != null) agencyRepo.observeAllPayoutsAdmin() else flowOf(emptyList()) }
+        .catch { e -> if (e is CancellationException) throw e }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    // --- VYORA Channels & Quran Radio System Flows ---
+    private val _pendingChannelPurchase = MutableStateFlow<PendingChannelPurchaseDraft?>(null)
+    val pendingChannelPurchase: StateFlow<PendingChannelPurchaseDraft?> = _pendingChannelPurchase.asStateFlow()
+
+    private val _isChannelBusy = MutableStateFlow(false)
+    val isChannelBusy: StateFlow<Boolean> = _isChannelBusy.asStateFlow()
+
+    private val rawVisibleChannels: Flow<List<VyoraChannel>> =
+        channelRepo?.observeVisibleChannels() ?: flowOf(emptyList())
+
+    val channels: StateFlow<List<VyoraChannel>> = combine(
+        rawVisibleChannels,
+        adminSettings,
+        activeLiveStreams
+    ) { remote, settings, streams ->
+        QuranRadioDefaults.resolveEffectiveChannels(remote, settings, includeHiddenForAdmin = false)
+            .filter { ch -> ch.isQuranRadio || (ch.isVisible && ch.isActive) }
+            .map { ch ->
+                if (!ch.isQuranRadio && ch.activeLiveStreamId.isNotBlank()) {
+                    val liveMatch = streams.firstOrNull { it.id == ch.activeLiveStreamId && it.isActive }
+                    if (liveMatch != null) {
+                        ch.copy(isLive = true, viewerCount = maxOf(ch.viewerCount, liveMatch.viewerCount))
+                    } else {
+                        ch
+                    }
+                } else {
+                    ch
+                }
+            }
+    }
+        .catch { e -> if (e is CancellationException) throw e }
+        .stateIn(
+            viewModelScope,
+            SharingStarted.WhileSubscribed(5000L),
+            QuranRadioDefaults.resolveEffectiveChannels(emptyList(), AdminSettings(), includeHiddenForAdmin = false)
+        )
+
+    private val rawAdminChannels: Flow<List<VyoraChannel>> = _isAdmin
+        .flatMapLatest { admin ->
+            if (admin && channelRepo != null) channelRepo.observeAllChannelsAdmin() else flowOf(emptyList())
+        }
+
+    val adminChannels: StateFlow<List<VyoraChannel>> = combine(
+        rawAdminChannels,
+        adminSettings
+    ) { remote, settings ->
+        QuranRadioDefaults.resolveEffectiveChannels(remote, settings, includeHiddenForAdmin = true)
+    }
+        .catch { e -> if (e is CancellationException) throw e }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    private val rawChannelPackages: Flow<List<ChannelPackage>> =
+        channelRepo?.observeActivePackages() ?: flowOf(emptyList())
+
+    val channelPackages: StateFlow<List<ChannelPackage>> = combine(
+        rawChannelPackages,
+        adminSettings
+    ) { remote, settings ->
+        remote.ifEmpty { QuranRadioDefaults.defaultPackages(settings.defaultChannelPricePoints) }
+    }
+        .catch { e -> if (e is CancellationException) throw e }
+        .stateIn(
+            viewModelScope,
+            SharingStarted.WhileSubscribed(5000L),
+            QuranRadioDefaults.defaultPackages()
+        )
+
+    val adminChannelPackages: StateFlow<List<ChannelPackage>> = _isAdmin
+        .flatMapLatest { admin ->
+            if (admin && channelRepo != null) channelRepo.observeAllPackagesAdmin() else flowOf(emptyList())
+        }
         .catch { e -> if (e is CancellationException) throw e }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
 
@@ -1523,7 +1612,82 @@ class VyoraAppViewModel(
     }
 
     fun setStudioVideoUri(uri: Uri?) {
-        _studioEditorState.update { it.copy(selectedVideoUri = uri) }
+        _studioEditorState.update {
+            it.copy(
+                selectedVideoUri = uri,
+                videoDurationMs = 0L,
+                videoSegments = emptyList(),
+                isExportingSegments = false,
+                segmentExportProgress = 0
+            )
+        }
+    }
+
+    fun initStudioSegments(durationMs: Long) {
+        if (durationMs <= 0L) return
+        _studioEditorState.update { state ->
+            val segments = if (state.videoSegments.isEmpty()) {
+                VideoSegmentMath.initialSegment(durationMs)
+            } else {
+                state.videoSegments
+            }
+            val selectedDurMs = VideoSegmentMath.totalSelectedDurationMs(segments).takeIf { it > 0L } ?: durationMs
+            state.copy(
+                videoDurationMs = durationMs,
+                videoSegments = segments,
+                durationSec = (selectedDurMs / 1000L).coerceIn(1L, 300L)
+            )
+        }
+    }
+
+    fun updateStudioSegments(segments: List<VideoSegmentClip>) {
+        _studioEditorState.update { state ->
+            val selectedMs = VideoSegmentMath.totalSelectedDurationMs(segments)
+            val resolvedSec = if (selectedMs > 0L) (selectedMs / 1000L).coerceIn(1L, 300L) else state.durationSec
+            state.copy(
+                videoSegments = segments,
+                durationSec = resolvedSec
+            )
+        }
+    }
+
+    fun applyEditedSegmentsToStudio(context: Context) {
+        val snapshot = _studioEditorState.value
+        val sourceUri = snapshot.selectedVideoUri ?: return
+        if (snapshot.isExportingSegments) return
+        if (!VideoSegmentMath.needsSegmentExport(snapshot.videoSegments, snapshot.videoDurationMs)) return
+        val appCtx = context.applicationContext
+        _studioEditorState.update { it.copy(isExportingSegments = true, segmentExportProgress = 2) }
+        viewModelScope.launch {
+            val exportRes = VideoSegmentEditor.exportSelectedSegments(
+                context = appCtx,
+                sourceUri = sourceUri,
+                segments = snapshot.videoSegments,
+                onProgress = { pct ->
+                    _studioEditorState.update { it.copy(segmentExportProgress = pct) }
+                }
+            )
+            exportRes.onSuccess { exportedFile ->
+                val newUri = Uri.fromFile(exportedFile)
+                val newDurMs = VideoSegmentEditor.extractDurationMs(appCtx, newUri)
+                    .takeIf { it > 0L }
+                    ?: VideoSegmentMath.totalSelectedDurationMs(snapshot.videoSegments)
+                _studioEditorState.update {
+                    it.copy(
+                        selectedVideoUri = newUri,
+                        videoDurationMs = newDurMs,
+                        videoSegments = VideoSegmentMath.initialSegment(newDurMs),
+                        durationSec = (newDurMs / 1000L).coerceIn(1L, 300L),
+                        isExportingSegments = false,
+                        segmentExportProgress = 100
+                    )
+                }
+                _toastMessage.value = appCtx.getString(R.string.studio_segment_applied_toast)
+            }.onFailure { err ->
+                _studioEditorState.update { it.copy(isExportingSegments = false, segmentExportProgress = 0) }
+                _toastMessage.value = err.localizedMessage ?: "Failed to merge video segments"
+            }
+        }
     }
 
     fun setStudioCoverUri(uri: Uri?) {
@@ -1679,32 +1843,66 @@ class VyoraAppViewModel(
     ) {
         val appCtx = context.applicationContext
         val store = draftStore ?: VideoDraftStore(appCtx)
+        val snapshot = _studioEditorState.value
+        val needsSegmentBake = snapshot.selectedVideoUri == videoUri &&
+            VideoSegmentMath.needsSegmentExport(snapshot.videoSegments, snapshot.videoDurationMs)
+
         viewModelScope.launch {
             _isSavingDraft.value = true
-            store.saveDraft(
-                existingDraftId = existingDraftId,
-                userId = currentUserId,
-                sourceVideoUri = videoUri,
-                sourceCoverUri = customCoverUri,
-                caption = caption,
-                soundId = sound?.id.orEmpty(),
-                soundTitle = sound?.title.orEmpty(),
-                soundArtist = sound?.artist.orEmpty(),
-                soundAudioUrl = sound?.audioUrl.orEmpty(),
-                filterPreset = filterPreset,
-                beautyIntensity = beautyIntensity,
-                originalVolume = originalVolume,
-                musicVolume = musicVolume,
-                durationSec = durationSec
-            ).onSuccess { savedDraft ->
-                _drafts.value = store.loadDrafts(currentUserId)
-                _toastMessage.value = appCtx.getString(R.string.drafts_saved_toast)
-                resetStudioEditor()
-                onSaved(savedDraft)
-            }.onFailure { err ->
-                _toastMessage.value = err.localizedMessage ?: "Unable to save draft"
+            var tempSegmentFile: File? = null
+            try {
+                var effectiveUri = videoUri
+                var effectiveDurationSec = durationSec
+                if (needsSegmentBake) {
+                    _studioEditorState.update { it.copy(isExportingSegments = true, segmentExportProgress = 2) }
+                    val segResult = VideoSegmentEditor.exportSelectedSegments(
+                        context = appCtx,
+                        sourceUri = videoUri,
+                        segments = snapshot.videoSegments,
+                        onProgress = { pct ->
+                            _studioEditorState.update { it.copy(segmentExportProgress = pct) }
+                        }
+                    )
+                    _studioEditorState.update { it.copy(isExportingSegments = false, segmentExportProgress = 0) }
+                    if (segResult.isFailure) {
+                        _toastMessage.value = segResult.exceptionOrNull()?.localizedMessage ?: "Unable to trim video"
+                        return@launch
+                    }
+                    tempSegmentFile = segResult.getOrThrow()
+                    effectiveUri = Uri.fromFile(tempSegmentFile)
+                    val selMs = VideoSegmentMath.totalSelectedDurationMs(snapshot.videoSegments)
+                    if (selMs > 0L) {
+                        effectiveDurationSec = (selMs / 1000L).coerceIn(1L, 300L)
+                    }
+                }
+
+                store.saveDraft(
+                    existingDraftId = existingDraftId,
+                    userId = currentUserId,
+                    sourceVideoUri = effectiveUri,
+                    sourceCoverUri = customCoverUri,
+                    caption = caption,
+                    soundId = sound?.id.orEmpty(),
+                    soundTitle = sound?.title.orEmpty(),
+                    soundArtist = sound?.artist.orEmpty(),
+                    soundAudioUrl = sound?.audioUrl.orEmpty(),
+                    filterPreset = filterPreset,
+                    beautyIntensity = beautyIntensity,
+                    originalVolume = originalVolume,
+                    musicVolume = musicVolume,
+                    durationSec = effectiveDurationSec
+                ).onSuccess { savedDraft ->
+                    _drafts.value = store.loadDrafts(currentUserId)
+                    _toastMessage.value = appCtx.getString(R.string.drafts_saved_toast)
+                    resetStudioEditor()
+                    onSaved(savedDraft)
+                }.onFailure { err ->
+                    _toastMessage.value = err.localizedMessage ?: "Unable to save draft"
+                }
+            } finally {
+                tempSegmentFile?.let { file -> runCatching { file.delete() } }
+                _isSavingDraft.value = false
             }
-            _isSavingDraft.value = false
         }
     }
 
@@ -1738,76 +1936,114 @@ class VyoraAppViewModel(
             return
         }
         val appCtx = context.applicationContext
+        val snapshot = _studioEditorState.value
+        val needsSegmentBake = snapshot.selectedVideoUri == videoUri &&
+            VideoSegmentMath.needsSegmentExport(snapshot.videoSegments, snapshot.videoDurationMs)
+
         viewModelScope.launch {
-            val authUser = auth.currentUser
-            if (currentUserProfile.value == null && authUser != null) {
-                userRepo.ensureUserProfile(
-                    uid = authUser.uid,
-                    email = authUser.email.orEmpty(),
-                    displayName = authUser.displayName,
-                    avatarUrl = authUser.photoUrl?.toString()
-                )
-            }
-
-            _uploadState.value = UploadStatus.Progress(2)
-            _videoPrepLabel.value = appCtx.getString(R.string.video_compressing_progress, 2)
-            val composedUriResult = VideoAudioMixer.composeVideoIfNeeded(
-                context = appCtx,
-                inputVideoUri = videoUri,
-                filterPreset = filterPreset,
-                audioUrl = soundUrl,
-                originalVolume = originalVolume,
-                musicVolume = musicVolume,
-                beautyIntensity = beautyIntensity,
-                onProgress = { mixPct ->
-                    val overall = (2 + mixPct * 0.22).toInt().coerceIn(2, 24)
-                    _uploadState.value = UploadStatus.Progress(overall)
-                    _videoPrepLabel.value = appCtx.getString(R.string.video_compressing_progress, mixPct)
-                }
-            )
-            if (composedUriResult.isFailure) {
-                val msg = composedUriResult.exceptionOrNull()?.localizedMessage
-                    ?: "تعذر دمج الصوت أو الفلتر مع الفيديو"
-                _toastMessage.value = msg
-                _videoPrepLabel.value = null
-                _uploadState.value = UploadStatus.Failed(msg)
-                return@launch
-            }
-            val composedUri = composedUriResult.getOrThrow()
-            var finalVideoUri = composedUri
             val tempFilesToClean = mutableListOf<File>()
-            if (composedUri != videoUri && composedUri.scheme == "file") {
-                composedUri.path?.let { tempFilesToClean.add(File(it)) }
-            } else {
-                val compressionRes = VyoraVideoCompressor.compressForUpload(
-                    context = appCtx,
-                    inputUri = videoUri,
-                    onProgress = { cmpPct ->
-                        val overall = (2 + cmpPct * 0.22).toInt().coerceIn(2, 24)
-                        _uploadState.value = UploadStatus.Progress(overall)
-                        _videoPrepLabel.value = appCtx.getString(R.string.video_compressing_progress, cmpPct)
+            try {
+                val authUser = auth.currentUser
+                if (currentUserProfile.value == null && authUser != null) {
+                    userRepo.ensureUserProfile(
+                        uid = authUser.uid,
+                        email = authUser.email.orEmpty(),
+                        displayName = authUser.displayName,
+                        avatarUrl = authUser.photoUrl?.toString()
+                    )
+                }
+
+                var effectiveVideoUri = videoUri
+                var effectiveDurationSec = durationSec
+                if (needsSegmentBake) {
+                    _uploadState.value = UploadStatus.Progress(2)
+                    _videoPrepLabel.value = appCtx.getString(R.string.studio_segment_exporting, 2)
+                    _studioEditorState.update { it.copy(isExportingSegments = true, segmentExportProgress = 2) }
+                    val segResult = VideoSegmentEditor.exportSelectedSegments(
+                        context = appCtx,
+                        sourceUri = videoUri,
+                        segments = snapshot.videoSegments,
+                        onProgress = { pct ->
+                            val scaled = (2 + pct * 0.14).toInt().coerceIn(2, 16)
+                            _uploadState.value = UploadStatus.Progress(scaled)
+                            _videoPrepLabel.value = appCtx.getString(R.string.studio_segment_exporting, pct)
+                            _studioEditorState.update { it.copy(segmentExportProgress = pct) }
+                        }
+                    )
+                    _studioEditorState.update { it.copy(isExportingSegments = false, segmentExportProgress = 0) }
+                    if (segResult.isFailure) {
+                        val msg = segResult.exceptionOrNull()?.localizedMessage ?: "Failed to trim video segments"
+                        _toastMessage.value = msg
+                        _videoPrepLabel.value = null
+                        _uploadState.value = UploadStatus.Failed(msg)
+                        return@launch
                     }
-                )
-                compressionRes.onSuccess { report ->
-                    finalVideoUri = report.outputUri
-                    report.tempFile?.let { tempFilesToClean.add(it) }
-                    if (report.wasCompressed && report.savedPercent() > 0) {
-                        _videoPrepLabel.value = appCtx.getString(
-                            R.string.video_compression_saved,
-                            VideoCompressionReport.formatBytesCompact(report.originalBytes),
-                            VideoCompressionReport.formatBytesCompact(report.compressedBytes),
-                            report.savedPercent()
-                        )
+                    val exportedFile = segResult.getOrThrow()
+                    tempFilesToClean.add(exportedFile)
+                    effectiveVideoUri = Uri.fromFile(exportedFile)
+                    val selectedMs = VideoSegmentMath.totalSelectedDurationMs(snapshot.videoSegments)
+                    if (selectedMs > 0L) {
+                        effectiveDurationSec = (selectedMs / 1000L).coerceIn(1L, 300L)
                     }
                 }
-            }
 
-            try {
+                _uploadState.value = UploadStatus.Progress(16)
+                _videoPrepLabel.value = appCtx.getString(R.string.video_compressing_progress, 2)
+                val composedUriResult = VideoAudioMixer.composeVideoIfNeeded(
+                    context = appCtx,
+                    inputVideoUri = effectiveVideoUri,
+                    filterPreset = filterPreset,
+                    audioUrl = soundUrl,
+                    originalVolume = originalVolume,
+                    musicVolume = musicVolume,
+                    beautyIntensity = beautyIntensity,
+                    onProgress = { mixPct ->
+                        val overall = (16 + mixPct * 0.16).toInt().coerceIn(16, 32)
+                        _uploadState.value = UploadStatus.Progress(overall)
+                        _videoPrepLabel.value = appCtx.getString(R.string.video_compressing_progress, mixPct)
+                    }
+                )
+                if (composedUriResult.isFailure) {
+                    val msg = composedUriResult.exceptionOrNull()?.localizedMessage
+                        ?: "تعذر دمج الصوت أو الفلتر مع الفيديو"
+                    _toastMessage.value = msg
+                    _videoPrepLabel.value = null
+                    _uploadState.value = UploadStatus.Failed(msg)
+                    return@launch
+                }
+                val composedUri = composedUriResult.getOrThrow()
+                var finalVideoUri = composedUri
+                if (composedUri != effectiveVideoUri && composedUri.scheme == "file") {
+                    composedUri.path?.let { tempFilesToClean.add(File(it)) }
+                } else {
+                    val compressionRes = VyoraVideoCompressor.compressForUpload(
+                        context = appCtx,
+                        inputUri = effectiveVideoUri,
+                        onProgress = { cmpPct ->
+                            val overall = (16 + cmpPct * 0.16).toInt().coerceIn(16, 32)
+                            _uploadState.value = UploadStatus.Progress(overall)
+                            _videoPrepLabel.value = appCtx.getString(R.string.video_compressing_progress, cmpPct)
+                        }
+                    )
+                    compressionRes.onSuccess { report ->
+                        finalVideoUri = report.outputUri
+                        report.tempFile?.let { tempFilesToClean.add(it) }
+                        if (report.wasCompressed && report.savedPercent() > 0) {
+                            _videoPrepLabel.value = appCtx.getString(
+                                R.string.video_compression_saved,
+                                VideoCompressionReport.formatBytesCompact(report.originalBytes),
+                                VideoCompressionReport.formatBytesCompact(report.compressedBytes),
+                                report.savedPercent()
+                            )
+                        }
+                    }
+                }
+
                 storageRepo.uploadVideoWithThumbnail(appCtx, currentUserId, finalVideoUri, customCoverUri)
                     .collect { status ->
                         when (status) {
                             is UploadStatus.Progress -> {
-                                val scaled = (24 + (status.percent * 0.76).toInt()).coerceIn(24, 99)
+                                val scaled = (32 + (status.percent * 0.68).toInt()).coerceIn(32, 99)
                                 _uploadState.value = UploadStatus.Progress(scaled)
                             }
                             is UploadStatus.Completed -> {
@@ -1819,7 +2055,7 @@ class VyoraAppViewModel(
                                     caption = caption,
                                     soundId = soundId,
                                     soundTitle = soundTitle,
-                                    durationSec = durationSec,
+                                    durationSec = effectiveDurationSec,
                                     contentHash = status.contentHash,
                                     fileSizeBytes = status.fileSizeBytes,
                                     isLiveReplay = false
@@ -2036,6 +2272,7 @@ class VyoraAppViewModel(
     fun endLiveStream(streamId: String) {
         viewModelScope.launch {
             liveRepo.endStream(streamId)
+            channelRepo?.clearLiveStreamFromChannels(streamId)
         }
     }
 
@@ -2049,6 +2286,7 @@ class VyoraAppViewModel(
         val creator = resolveCurrentProfile()
         viewModelScope.launch {
             liveRepo.endStream(streamId)
+            channelRepo?.clearLiveStreamFromChannels(streamId)
             val replayFile = recordedFilePath?.let { File(it) }
             if (creator == null || replayFile == null || !replayFile.exists() || replayFile.length() < 16_384L) {
                 runCatching { replayFile?.delete() }
@@ -4399,6 +4637,304 @@ class VyoraAppViewModel(
                 }
                 .onFailure { _toastMessage.value = it.localizedMessage ?: "تعذر مراجعة طلب الصرف" }
             _isAgencyBusy.value = false
+        }
+    }
+
+    // --- VYORA Channels & Holy Quran Radio Actions ---
+
+    fun observeChannel(channelId: String): Flow<VyoraChannel?> {
+        if (channelId == QuranRadioDefaults.QURAN_RADIO_CHANNEL_ID) {
+            return combine(
+                channelRepo?.observeChannel(channelId) ?: flowOf(null),
+                adminSettings
+            ) { remote, settings ->
+                QuranRadioDefaults.buildChannel(settings, remote)
+            }
+        }
+        return channelRepo?.observeChannel(channelId) ?: flowOf(null)
+    }
+
+    fun observeChannelGifts(channelId: String): Flow<List<ChannelGift>> =
+        channelRepo?.observeChannelGifts(channelId) ?: flowOf(emptyList())
+
+    fun setPendingChannelPurchase(draft: PendingChannelPurchaseDraft) {
+        _pendingChannelPurchase.value = draft
+    }
+
+    fun clearPendingChannelPurchase() {
+        _pendingChannelPurchase.value = null
+    }
+
+    fun completePendingChannelPurchase(
+        onSuccess: (String) -> Unit,
+        onInsufficientBalance: (Long) -> Unit
+    ) {
+        val draft = _pendingChannelPurchase.value ?: return
+        val repo = channelRepo ?: return
+        val owner = resolveCurrentProfile() ?: run {
+            _toastMessage.value = "يرجى تسجيل الدخول أولاً"
+            return
+        }
+        val settings = adminSettings.value
+        if (!settings.channelPurchaseEnabled) {
+            _toastMessage.value = appContext?.getString(R.string.channels_purchase_disabled)
+                ?: "شراء القنوات متوقف حالياً من قِبل الإدارة"
+            return
+        }
+        val currentPoints = (wallet.value?.points ?: 0L).coerceAtLeast(0L)
+        if (currentPoints < draft.pricePoints) {
+            onInsufficientBalance((draft.pricePoints - currentPoints).coerceAtLeast(1L))
+            return
+        }
+        viewModelScope.launch {
+            _isChannelBusy.value = true
+            repo.purchaseAndCreateChannel(
+                owner = owner,
+                name = draft.channelName,
+                description = draft.description,
+                category = draft.category,
+                operatingHours = draft.operatingHours,
+                packageId = draft.packageId,
+                pricePoints = draft.pricePoints,
+                pointValueUsd = settings.pointValueUsd
+            ).onSuccess { created ->
+                _pendingChannelPurchase.value = null
+                refreshAccountingSync()
+                _toastMessage.value = appContext?.getString(R.string.channels_purchase_success_toast)
+                    ?: "تم شراء وتفعيل قناتك في قنوات فيورا بنجاح ✓"
+                onSuccess(created.id)
+            }.onFailure { err ->
+                val raw = err.localizedMessage.orEmpty()
+                if (raw.startsWith("INSUFFICIENT_BALANCE:")) {
+                    val missing = (draft.pricePoints - currentPoints).coerceAtLeast(1L)
+                    onInsufficientBalance(missing)
+                } else {
+                    _toastMessage.value = raw.ifBlank { "تعذر إتمام شراء القناة" }
+                }
+            }
+            _isChannelBusy.value = false
+        }
+    }
+
+    suspend fun startLiveBroadcastForChannel(channel: VyoraChannel): LiveStream? {
+        if (channel.isQuranRadio) return null
+        val host = resolveCurrentProfile() ?: run {
+            _toastMessage.value = "Please sign in first."
+            return null
+        }
+        val title = "${channel.name} — بث مباشر"
+        val created = liveRepo.startStream(host, title).onFailure {
+            _toastMessage.value = it.localizedMessage ?: "تعذر بدء البث المباشر"
+        }.getOrNull() ?: return null
+        channelRepo?.linkLiveStreamToChannel(channel.id, created.id)
+        return created
+    }
+
+    fun saveChannelSchedule(
+        channelId: String,
+        name: String,
+        description: String,
+        category: String,
+        operatingHours: String,
+        upcomingBroadcastNote: String,
+        upcomingStartAtLabel: String,
+        programs: List<ChannelProgram>,
+        onDone: () -> Unit = {}
+    ) {
+        val repo = channelRepo ?: return
+        viewModelScope.launch {
+            _isChannelBusy.value = true
+            repo.updateChannelScheduleAndHours(
+                channelId = channelId,
+                name = name,
+                description = description,
+                category = category,
+                operatingHours = operatingHours,
+                upcomingBroadcastNote = upcomingBroadcastNote,
+                upcomingStartAtLabel = upcomingStartAtLabel,
+                programs = programs
+            ).onSuccess {
+                _toastMessage.value = appContext?.getString(R.string.channels_schedule_saved_toast)
+                    ?: "تم حفظ جدول البرامج وساعات العمل ✓"
+                onDone()
+            }.onFailure { err ->
+                _toastMessage.value = err.localizedMessage ?: "تعذر حفظ تعديلات القناة"
+            }
+            _isChannelBusy.value = false
+        }
+    }
+
+    fun updateChannelViewerPresence(channelId: String, delta: Long) {
+        val repo = channelRepo ?: return
+        viewModelScope.launch {
+            repo.updateChannelViewerPresence(channelId, delta)
+        }
+    }
+
+    suspend fun sendChannelGift(channel: VyoraChannel, gift: LiveGiftItem): Result<ChannelGift> {
+        val repo = channelRepo ?: return Result.failure(IllegalStateException("Channel service unavailable"))
+        val sender = resolveCurrentProfile()
+            ?: return Result.failure(IllegalStateException("يرجى تسجيل الدخول أولاً"))
+        val settings = adminSettings.value
+        val result = repo.sendChannelGift(
+            channel = channel,
+            sender = sender,
+            gift = gift,
+            pointValueUsd = settings.pointValueUsd,
+            hostSharePercent = settings.hostGiftSharePercent
+        )
+        result.onSuccess {
+            refreshAccountingSync()
+            _toastMessage.value = "تم إرسال ${gift.emoji} ${gift.nameAr} إلى ${channel.name} ✓"
+        }.onFailure { err ->
+            val rawMsg = err.localizedMessage.orEmpty()
+            if (!rawMsg.startsWith("INSUFFICIENT_BALANCE")) {
+                _toastMessage.value = rawMsg.ifBlank { "تعذر إرسال الهدية" }
+            }
+        }
+        return result
+    }
+
+    fun adminSaveChannelSettings(
+        channelPurchaseEnabled: Boolean,
+        defaultChannelPricePoints: Long,
+        defaultChannelFeatures: List<String>,
+        quranRadioEnabled: Boolean,
+        quranRadioTitle: String,
+        quranRadioStreamUrl: String,
+        channelPaymentNotes: String
+    ) {
+        viewModelScope.launch {
+            _isChannelBusy.value = true
+            walletAdminRepo.saveChannelAdminSettings(
+                channelPurchaseEnabled = channelPurchaseEnabled,
+                defaultChannelPricePoints = defaultChannelPricePoints,
+                defaultChannelFeatures = defaultChannelFeatures,
+                quranRadioEnabled = quranRadioEnabled,
+                quranRadioTitle = quranRadioTitle,
+                quranRadioStreamUrl = quranRadioStreamUrl,
+                channelPaymentNotes = channelPaymentNotes
+            ).onSuccess {
+                channelRepo?.adminSaveQuranRadioChannel(
+                    enabled = quranRadioEnabled,
+                    title = quranRadioTitle,
+                    streamUrl = quranRadioStreamUrl
+                )
+                _toastMessage.value = "تم حفظ إعدادات القنوات وإذاعة القرآن الكريم ✓"
+            }.onFailure { err ->
+                _toastMessage.value = err.localizedMessage ?: "تعذر حفظ إعدادات القنوات"
+            }
+            _isChannelBusy.value = false
+        }
+    }
+
+    fun adminUpsertChannel(
+        channelId: String?,
+        name: String,
+        description: String,
+        category: String,
+        ownerUserId: String,
+        ownerUsername: String,
+        ownerDisplayName: String,
+        operatingHours: String,
+        upcomingBroadcastNote: String,
+        upcomingStartAtLabel: String,
+        isActive: Boolean,
+        isVisible: Boolean,
+        pricePointsPaid: Long,
+        onDone: () -> Unit = {}
+    ) {
+        val repo = channelRepo ?: return
+        viewModelScope.launch {
+            _isChannelBusy.value = true
+            repo.adminUpsertChannel(
+                channelId = channelId,
+                name = name,
+                description = description,
+                category = category,
+                ownerUserId = ownerUserId,
+                ownerUsername = ownerUsername,
+                ownerDisplayName = ownerDisplayName,
+                operatingHours = operatingHours,
+                upcomingBroadcastNote = upcomingBroadcastNote,
+                upcomingStartAtLabel = upcomingStartAtLabel,
+                isActive = isActive,
+                isVisible = isVisible,
+                pricePointsPaid = pricePointsPaid
+            ).onSuccess {
+                _toastMessage.value = "تم حفظ بيانات القناة ✓"
+                onDone()
+            }.onFailure { err ->
+                _toastMessage.value = err.localizedMessage ?: "تعذر حفظ القناة"
+            }
+            _isChannelBusy.value = false
+        }
+    }
+
+    fun adminToggleChannelState(
+        channelId: String,
+        isActive: Boolean? = null,
+        isVisible: Boolean? = null
+    ) {
+        val repo = channelRepo ?: return
+        viewModelScope.launch {
+            repo.adminToggleChannelState(channelId, isActive, isVisible)
+                .onFailure { _toastMessage.value = it.localizedMessage }
+        }
+    }
+
+    fun adminDeleteChannel(channelId: String) {
+        val repo = channelRepo ?: return
+        viewModelScope.launch {
+            repo.adminDeleteChannel(channelId)
+                .onSuccess { _toastMessage.value = "تم حذف القناة" }
+                .onFailure { _toastMessage.value = it.localizedMessage }
+        }
+    }
+
+    fun adminUpsertChannelPackage(
+        packageId: String?,
+        nameAr: String,
+        nameEn: String,
+        descriptionAr: String,
+        pricePoints: Long,
+        features: List<String>,
+        services: List<String>,
+        benefits: List<String>,
+        isActive: Boolean,
+        sortOrder: Long,
+        onDone: () -> Unit = {}
+    ) {
+        val repo = channelRepo ?: return
+        viewModelScope.launch {
+            _isChannelBusy.value = true
+            repo.adminUpsertChannelPackage(
+                packageId = packageId,
+                nameAr = nameAr,
+                nameEn = nameEn,
+                descriptionAr = descriptionAr,
+                pricePoints = pricePoints,
+                features = features,
+                services = services,
+                benefits = benefits,
+                isActive = isActive,
+                sortOrder = sortOrder
+            ).onSuccess {
+                _toastMessage.value = "تم حفظ باقة القناة ✓"
+                onDone()
+            }.onFailure { err ->
+                _toastMessage.value = err.localizedMessage ?: "تعذر حفظ الباقة"
+            }
+            _isChannelBusy.value = false
+        }
+    }
+
+    fun adminDeleteChannelPackage(packageId: String) {
+        val repo = channelRepo ?: return
+        viewModelScope.launch {
+            repo.adminDeleteChannelPackage(packageId)
+                .onSuccess { _toastMessage.value = "تم حذف الباقة" }
+                .onFailure { _toastMessage.value = it.localizedMessage }
         }
     }
 

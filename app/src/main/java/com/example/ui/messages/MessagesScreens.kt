@@ -84,7 +84,10 @@ import com.example.ui.VyoraAppViewModel
 import com.example.ui.components.VerifiedBlueBadge
 import com.example.ui.components.VyoraAvatar
 import com.example.ui.components.VyoraEmptyState
+import com.example.ui.theme.AppThemeCatalog
 import com.example.ui.theme.VyoraTheme
+import com.example.ui.theme.VyoraThemeIcon
+import com.example.ui.theme.VyoraThemeIconKind
 import com.example.ui.theme.vString
 import kotlinx.coroutines.launch
 import java.io.File
@@ -120,13 +123,19 @@ fun ConversationsListScreen(
                 containerColor = MaterialTheme.colorScheme.primary,
                 modifier = Modifier.testTag("new_chat_fab")
             ) {
-                Icon(Icons.Filled.AddComment, contentDescription = vString(R.string.new_chat), tint = MaterialTheme.colorScheme.onPrimary)
+                VyoraThemeIcon(
+                    kind = VyoraThemeIconKind.MESSAGES,
+                    contentDescription = vString(R.string.new_chat),
+                    size = 26.dp,
+                    isSelected = true,
+                    tintOverride = if (VyoraTheme.tokens.id == AppThemeCatalog.THEME_DEFAULT) MaterialTheme.colorScheme.onPrimary else null
+                )
             }
         }
     ) { padding ->
         if (visibleConversations.isEmpty()) {
             VyoraEmptyState(
-                icon = Icons.AutoMirrored.Filled.Chat,
+                iconKind = VyoraThemeIconKind.MESSAGES,
                 title = vString(R.string.messages_title),
                 subtitle = vString(R.string.no_messages_yet),
                 actionLabel = vString(R.string.new_chat),

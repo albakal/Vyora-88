@@ -391,6 +391,15 @@ class WalletAdminRepository(
         "agencyDefaultBonusPercent" to settings.agencyDefaultBonusPercent.coerceIn(0L, 50L),
         "agencyDefaultFlatBonusPoints" to settings.agencyDefaultFlatBonusPoints.coerceIn(0L, 10_000_000L),
         "activeThemeId" to settings.activeThemeId.trim().lowercase().ifBlank { AdminSettings.DEFAULT_THEME_ID }.take(40),
+        "channelPurchaseEnabled" to settings.channelPurchaseEnabled,
+        "defaultChannelPricePoints" to settings.defaultChannelPricePoints.coerceIn(1L, 10_000_000L),
+        "defaultChannelFeatures" to settings.defaultChannelFeatures.map { it.trim().take(180) }.filter { it.isNotBlank() }.take(30),
+        "quranRadioEnabled" to settings.quranRadioEnabled,
+        "quranRadioTitle" to settings.quranRadioTitle.trim().ifBlank { com.example.data.model.QuranRadioDefaults.DEFAULT_TITLE_AR }.take(120),
+        "quranRadioStreamUrl" to settings.quranRadioStreamUrl.trim().take(1000).let { url ->
+            if (url.startsWith("https://")) url else com.example.data.model.QuranRadioDefaults.DEFAULT_STREAM_URL
+        },
+        "channelPaymentNotes" to settings.channelPaymentNotes.trim().take(1000),
         "updatedBy" to adminUid,
         "updatedAt" to FieldValue.serverTimestamp()
     )
@@ -1876,5 +1885,43 @@ class WalletAdminRepository(
         Unit
     }.onFailure { err ->
         if (err is CancellationException) throw err
+    }
+
+    suspend fun saveChannelAdminSettings(
+        channelPurchaseEnabled: Boolean,
+        defaultChannelPricePoints: Long,
+        defaultChannelFeatures: List<String>,
+        quranRadioEnabled: Boolean,
+        quranRadioTitle: String,
+        quranRadioStreamUrl: String,
+        channelPaymentNotes: String
+    ): Result<Unit> = runCatching {
+        val adminUid = requireUid()
+        val current = getCurrentGlobalSettings()
+        val resolvedTitle = quranRadioTitle.trim()
+            .ifBlank { com.example.data.model.QuranRadioDefaults.DEFAULT_TITLE_AR }
+            .take(120)
+        val resolvedStreamUrl = quranRadioStreamUrl.trim().let { raw ->
+            if (raw.startsWith("https://")) raw.take(1000)
+            else com.example.data.model.QuranRadioDefaults.DEFAULT_STREAM_URL
+        }
+        val updated = current.copy(
+            channelPurchaseEnabled = channelPurchaseEnabled,
+            defaultChannelPricePoints = defaultChannelPricePoints.coerceIn(1L, 10_000_000L),
+            defaultChannelFeatures = defaultChannelFeatures
+                .map { it.trim().take(180) }
+                .filter { it.isNotBlank() }
+                .take(30),
+            quranRadioEnabled = quranRadioEnabled,
+            quranRadioTitle = resolvedTitle,
+            quranRadioStreamUrl = resolvedStreamUrl,
+            channelPaymentNotes = channelPaymentNotes.trim().take(1000)
+        )
+        db.collection("admin_settings").document("global")
+            .set(buildSettingsMap(updated, adminUid)).await()
+        Unit
+    }.onFailure { err ->
+        if (err is CancellationException) throw err
+        FirestoreErrorHandler.handleFirestoreError(err as Exception, OperationType.UPDATE, "admin_settings/global", auth)
     }
 }

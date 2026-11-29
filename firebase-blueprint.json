@@ -322,6 +322,9 @@
         "points": { "type": "integer" },
         "balanceUsd": { "type": "number" },
         "totalEarnedUsd": { "type": "number" },
+        "lastGiftStreamId": { "type": "string" },
+        "lastGiftChannelId": { "type": "string" },
+        "lastGiftId": { "type": "string" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["userId", "points", "balanceUsd", "totalEarnedUsd", "updatedAt"]
@@ -336,6 +339,9 @@
         "pointsDelta": { "type": "integer" },
         "amountDelta": { "type": "number" },
         "description": { "type": "string" },
+        "streamId": { "type": "string" },
+        "channelId": { "type": "string" },
+        "giftId": { "type": "string" },
         "status": { "type": "string" },
         "createdAt": { "type": "string", "format": "date-time" }
       },
@@ -410,6 +416,13 @@
         "interstitialMaxVideosGap": { "type": "integer" },
         "autoFailoverEnabled": { "type": "boolean" },
         "activeThemeId": { "type": "string" },
+        "channelPurchaseEnabled": { "type": "boolean" },
+        "defaultChannelPricePoints": { "type": "integer" },
+        "defaultChannelFeatures": { "type": "array" },
+        "quranRadioEnabled": { "type": "boolean" },
+        "quranRadioTitle": { "type": "string" },
+        "quranRadioStreamUrl": { "type": "string" },
+        "channelPaymentNotes": { "type": "string" },
         "updatedBy": { "type": "string" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -611,11 +624,12 @@
     },
     "AppRevenueEntry": {
       "title": "AppRevenueEntry",
-      "description": "Platform commission revenue entry earned on every live gift.",
+      "description": "Platform commission revenue entry earned on every live or channel gift.",
       "type": "object",
       "properties": {
         "giftId": { "type": "string" },
         "streamId": { "type": "string" },
+        "channelId": { "type": "string" },
         "senderId": { "type": "string" },
         "hostId": { "type": "string" },
         "grossPoints": { "type": "integer" },
@@ -625,7 +639,7 @@
         "amountUsd": { "type": "number" },
         "createdAt": { "type": "string", "format": "date-time" }
       },
-      "required": ["giftId", "streamId", "senderId", "hostId", "grossPoints", "hostPoints", "appPointsEarned", "appSharePercent", "amountUsd", "createdAt"]
+      "required": ["giftId", "senderId", "hostId", "grossPoints", "hostPoints", "appPointsEarned", "appSharePercent", "amountUsd", "createdAt"]
     },
     "SupportFaqEntry": {
       "title": "SupportFaqEntry",
@@ -746,6 +760,85 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["userId", "username", "mediaUrl", "mediaType", "expiresAtMs", "createdAt"]
+    },
+    "VyoraChannel": {
+      "title": "VyoraChannel",
+      "description": "VYORA Channel owned by a creator or free Holy Quran Radio standalone channel.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string" },
+        "description": { "type": "string" },
+        "category": { "type": "string" },
+        "ownerUserId": { "type": "string" },
+        "ownerUsername": { "type": "string" },
+        "ownerDisplayName": { "type": "string" },
+        "avatarUrl": { "type": "string" },
+        "coverUrl": { "type": "string" },
+        "isQuranRadio": { "type": "boolean" },
+        "isFree": { "type": "boolean" },
+        "streamUrl": { "type": "string" },
+        "isLive": { "type": "boolean" },
+        "activeLiveStreamId": { "type": "string" },
+        "viewerCount": { "type": "integer" },
+        "operatingHours": { "type": "string" },
+        "upcomingBroadcastNote": { "type": "string" },
+        "upcomingStartAtLabel": { "type": "string" },
+        "programs": { "type": "array" },
+        "isActive": { "type": "boolean" },
+        "isVisible": { "type": "boolean" },
+        "packageId": { "type": "string" },
+        "pricePointsPaid": { "type": "integer" },
+        "giftsCount": { "type": "integer" },
+        "giftsPointsTotal": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "category", "isLive", "viewerCount", "isActive", "isVisible", "createdAt"]
+    },
+    "ChannelPackage": {
+      "title": "ChannelPackage",
+      "description": "Admin-defined pricing tier and feature benefits for purchasing a channel.",
+      "type": "object",
+      "properties": {
+        "nameAr": { "type": "string" },
+        "nameEn": { "type": "string" },
+        "descriptionAr": { "type": "string" },
+        "descriptionEn": { "type": "string" },
+        "pricePoints": { "type": "integer" },
+        "features": { "type": "array" },
+        "services": { "type": "array" },
+        "benefits": { "type": "array" },
+        "isActive": { "type": "boolean" },
+        "sortOrder": { "type": "integer" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["nameAr", "pricePoints", "isActive"]
+    },
+    "ChannelGift": {
+      "title": "ChannelGift",
+      "description": "Paid gift sent inside a creator channel.",
+      "type": "object",
+      "properties": {
+        "channelId": { "type": "string" },
+        "senderId": { "type": "string" },
+        "senderUsername": { "type": "string" },
+        "senderAvatarUrl": { "type": "string" },
+        "hostId": { "type": "string" },
+        "giftId": { "type": "string" },
+        "giftName": { "type": "string" },
+        "giftEmoji": { "type": "string" },
+        "pointsCost": { "type": "integer" },
+        "amountUsd": { "type": "number" },
+        "grossAmountUsd": { "type": "number" },
+        "hostSharePercent": { "type": "integer" },
+        "hostPointsEarned": { "type": "integer" },
+        "hostAmountUsd": { "type": "number" },
+        "appSharePercent": { "type": "integer" },
+        "appPointsEarned": { "type": "integer" },
+        "appAmountUsd": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["channelId", "senderId", "hostId", "giftId", "giftName", "giftEmoji", "pointsCost", "amountUsd", "hostSharePercent", "appSharePercent", "hostPointsEarned", "appPointsEarned", "hostAmountUsd", "appAmountUsd", "createdAt"]
     }
   },
   "firestore": {
@@ -912,6 +1005,18 @@
     "/stories/{storyId}": {
       "schema": { "$ref": "#/entities/UserStory" },
       "description": "24-hour ephemeral in-app user stories."
+    },
+    "/vyora_channels/{channelId}": {
+      "schema": { "$ref": "#/entities/VyoraChannel" },
+      "description": "VYORA Creator channels and standalone free Holy Quran Radio."
+    },
+    "/vyora_channels/{channelId}/gifts/{giftId}": {
+      "schema": { "$ref": "#/entities/ChannelGift" },
+      "description": "Paid gifts sent directly to creator channels."
+    },
+    "/channel_packages/{pkgId}": {
+      "schema": { "$ref": "#/entities/ChannelPackage" },
+      "description": "Admin-managed channel pricing packages and feature lists."
     }
   }
 }

@@ -571,6 +571,13 @@ data class AdminSettings(
     val agencyDefaultBonusPercent: Long = 5L,
     val agencyDefaultFlatBonusPoints: Long = 500L,
     val activeThemeId: String = DEFAULT_THEME_ID,
+    @get:PropertyName("channelPurchaseEnabled") val channelPurchaseEnabled: Boolean = true,
+    val defaultChannelPricePoints: Long = 1000L,
+    val defaultChannelFeatures: List<String> = emptyList(),
+    @get:PropertyName("quranRadioEnabled") val quranRadioEnabled: Boolean = true,
+    val quranRadioTitle: String = QuranRadioDefaults.DEFAULT_TITLE_AR,
+    val quranRadioStreamUrl: String = QuranRadioDefaults.DEFAULT_STREAM_URL,
+    val channelPaymentNotes: String = "",
     val updatedBy: String = "",
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {

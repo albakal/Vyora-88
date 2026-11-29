@@ -68,6 +68,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.data.model.UserProfile
+import com.example.data.model.UserStory
 import com.example.data.model.VideoPost
 import com.example.media.VyoraPlayerPool
 import com.example.ui.UiState
@@ -77,11 +78,17 @@ import com.example.ui.components.VerifiedBlueBadge
 import com.example.ui.components.VyoraAvatar
 import com.example.ui.components.VyoraEmptyState
 import com.example.ui.feed.CommentsBottomSheet
+import com.example.ui.feed.ProfilePhotoPreviewDialog
 import com.example.ui.feed.ShareAndDownloadBottomSheet
-import com.example.ui.feed.StoriesStrip
 import com.example.ui.feed.StoryViewerDialog
+import com.example.ui.feed.UserAvatarChoiceSheet
 import com.example.ui.feed.VideoFeedItem
+import com.example.ui.feed.storiesForUser
+import com.example.ui.feed.userHasActiveStories
+import com.example.ui.theme.AppThemeCatalog
 import com.example.ui.theme.VyoraTheme
+import com.example.ui.theme.VyoraThemeIcon
+import com.example.ui.theme.VyoraThemeIconKind
 import com.example.ui.theme.vString
 import kotlinx.coroutines.launch
 
@@ -119,7 +126,9 @@ fun FriendsScreen(
     var commentTargetVideo by remember { mutableStateOf<VideoPost?>(null) }
     var shareTargetVideo by remember { mutableStateOf<VideoPost?>(null) }
     var reportTargetVideo by remember { mutableStateOf<VideoPost?>(null) }
-    var selectedStoryIndex by remember { mutableStateOf<Int?>(null) }
+    var avatarChoiceTargetUser by remember { mutableStateOf<UserProfile?>(null) }
+    var photoPreviewTargetUser by remember { mutableStateOf<UserProfile?>(null) }
+    var activeUserStories by remember { mutableStateOf<List<UserStory>>(emptyList()) }
 
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
@@ -180,11 +189,11 @@ fun FriendsScreen(
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
-                            .padding(top = 185.dp, start = 20.dp, end = 20.dp),
+                            .padding(top = 130.dp, start = 20.dp, end = 20.dp),
                         contentAlignment = Alignment.Center
                     ) {
                         VyoraEmptyState(
-                            icon = Icons.Filled.Group,
+                            iconKind = VyoraThemeIconKind.FRIENDS,
                             title = vString(R.string.friends_empty_title),
                             subtitle = vString(R.string.friends_empty_subtitle),
                             actionLabel = vString(R.string.studio_record_video),
@@ -239,6 +248,7 @@ fun FriendsScreen(
                             isBookmarked = isBookmarked,
                             isLiked = isLiked,
                             isCreatorVerified = video.userId in verifiedUserIds,
+                            hasCreatorActiveStory = userHasActiveStories(activeStories, video.userId),
                             isDownloading = activeDownloadVideoId == video.id,
                             downloadProgress = if (activeDownloadVideoId == video.id) downloadProgress else null,
                             onFocusedPlaybackChanged = {},
@@ -253,6 +263,16 @@ fun FriendsScreen(
                                     username = video.creatorUsername,
                                     avatarUrl = video.creatorAvatarUrl
                                 )
+                            },
+                            onCreatorAvatarClick = {
+                                avatarChoiceTargetUser = users.firstOrNull { it.resolvedUserId() == video.userId }
+                                    ?: UserProfile(
+                                        userId = video.userId,
+                                        username = video.creatorUsername,
+                                        displayName = video.creatorUsername,
+                                        avatarUrl = video.creatorAvatarUrl,
+                                        isVerified = video.userId in verifiedUserIds
+                                    )
                             },
                             onOpenProfile = { onOpenUserProfile(video.userId) },
                             onOpenSound = { onOpenSoundDetail(video.soundId, video.soundTitle, video.id) },
@@ -290,7 +310,14 @@ fun FriendsScreen(
                 OutlinedTextField(
                     value = searchQuery,
                     onValueChange = { searchQuery = it },
-                    leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null, tint = Color.White) },
+                    leadingIcon = {
+                        VyoraThemeIcon(
+                            kind = VyoraThemeIconKind.SEARCH,
+                            contentDescription = null,
+                            size = 22.dp,
+                            tintOverride = if (tokens.id == AppThemeCatalog.THEME_DEFAULT) Color.White else null
+                        )
+                    },
                     trailingIcon = {
                         if (searchQuery.isNotEmpty()) {
                             IconButton(onClick = { searchQuery = "" }) {
@@ -337,10 +364,11 @@ fun FriendsScreen(
                                     Text("${followRequests.size}", color = tokens.onTertiary)
                                 }
                             }) {
-                                Icon(
-                                    imageVector = Icons.Filled.Notifications,
+                                VyoraThemeIcon(
+                                    kind = VyoraThemeIconKind.NOTIFICATIONS,
                                     contentDescription = vString(R.string.follow_requests_title),
-                                    tint = tokens.secondary
+                                    size = 24.dp,
+                                    tintOverride = if (tokens.id == AppThemeCatalog.THEME_DEFAULT) tokens.secondary else null
                                 )
                             }
                         }
@@ -423,7 +451,13 @@ fun FriendsScreen(
                                         .padding(vertical = 4.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    VyoraAvatar(avatarUrl = user.avatarUrl, name = user.displayName, size = 40.dp)
+                                    VyoraAvatar(
+                                        avatarUrl = user.avatarUrl,
+                                        name = user.displayName,
+                                        size = 40.dp,
+                                        hasActiveStory = userHasActiveStories(activeStories, uid),
+                                        onClick = { avatarChoiceTargetUser = user }
+                                    )
                                     Spacer(modifier = Modifier.width(10.dp))
                                     Column(modifier = Modifier.weight(1f)) {
                                         Row(
@@ -477,23 +511,8 @@ fun FriendsScreen(
                     }
                 }
             } else {
-                if (activeStories.isNotEmpty()) {
-                    Text(
-                        text = vString(R.string.stories_section_title),
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.Bold,
-                        color = tokens.secondary,
-                        modifier = Modifier.padding(horizontal = 14.dp)
-                    )
-                    StoriesStrip(
-                        stories = activeStories,
-                        currentUserId = viewModel.currentUserId,
-                        verifiedUserIds = verifiedUserIds,
-                        onStoryClick = { idx -> selectedStoryIndex = idx }
-                    )
-                }
                 if (suggestedUsers.isNotEmpty()) {
-                    // Horizontal Follow Suggestions Row right beneath the search bar / stories
+                    // Horizontal Follow Suggestions Row right beneath the search bar (StoriesStrip removed to preserve feed space)
                     Text(
                         text = vString(R.string.suggestions_title),
                         style = MaterialTheme.typography.labelLarge,
@@ -501,30 +520,32 @@ fun FriendsScreen(
                         color = Color.White.copy(alpha = 0.92f),
                         modifier = Modifier.padding(horizontal = 14.dp)
                     )
-                LazyRow(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("friends_suggestions_row"),
-                    contentPadding = PaddingValues(horizontal = 12.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    items(suggestedUsers, key = { "fsug_${it.resolvedUserId()}" }) { user ->
-                        val uid = user.resolvedUserId()
-                        val isFollowing = uid in followingIds
-                        FriendsOverlaySuggestionCard(
-                            user = user,
-                            isFollowing = isFollowing,
-                            onOpenProfile = { onOpenUserProfile(uid) },
-                            onToggleFollow = { viewModel.followOrUnfollow(user) },
-                            onOpenChat = {
-                                scope.launch {
-                                    val convId = viewModel.openConversationWith(uid)
-                                    if (convId != null) onOpenChat(convId, uid)
+                    LazyRow(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("friends_suggestions_row"),
+                        contentPadding = PaddingValues(horizontal = 12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        items(suggestedUsers, key = { "fsug_${it.resolvedUserId()}" }) { user ->
+                            val uid = user.resolvedUserId()
+                            val isFollowing = uid in followingIds
+                            FriendsOverlaySuggestionCard(
+                                user = user,
+                                isFollowing = isFollowing,
+                                hasActiveStory = userHasActiveStories(activeStories, uid),
+                                onAvatarClick = { avatarChoiceTargetUser = user },
+                                onOpenProfile = { onOpenUserProfile(uid) },
+                                onToggleFollow = { viewModel.followOrUnfollow(user) },
+                                onOpenChat = {
+                                    scope.launch {
+                                        val convId = viewModel.openConversationWith(uid)
+                                        if (convId != null) onOpenChat(convId, uid)
+                                    }
                                 }
-                            }
-                        )
+                            )
+                        }
                     }
-                }
                 }
             }
         }
@@ -584,13 +605,49 @@ fun FriendsScreen(
         )
     }
 
-    if (selectedStoryIndex != null && activeStories.isNotEmpty()) {
+    if (avatarChoiceTargetUser != null) {
+        val target = avatarChoiceTargetUser!!
+        val uid = target.resolvedUserId()
+        val userStories = storiesForUser(activeStories, uid)
+        UserAvatarChoiceSheet(
+            displayName = target.displayName.ifBlank { target.username },
+            username = target.username,
+            avatarUrl = target.avatarUrl,
+            isVerified = target.isVerified || uid in verifiedUserIds,
+            userStories = userStories,
+            showOpenProfileOption = true,
+            onViewPhoto = { photoPreviewTargetUser = target },
+            onViewStory = {
+                if (userStories.isNotEmpty()) {
+                    activeUserStories = userStories
+                } else {
+                    viewModel.showToast(context.getString(R.string.avatar_choice_no_story))
+                }
+            },
+            onOpenProfile = { onOpenUserProfile(uid) },
+            onDismiss = { avatarChoiceTargetUser = null }
+        )
+    }
+
+    if (photoPreviewTargetUser != null) {
+        val target = photoPreviewTargetUser!!
+        val uid = target.resolvedUserId()
+        ProfilePhotoPreviewDialog(
+            displayName = target.displayName.ifBlank { target.username },
+            username = target.username,
+            avatarUrl = target.avatarUrl,
+            isVerified = target.isVerified || uid in verifiedUserIds,
+            onDismiss = { photoPreviewTargetUser = null }
+        )
+    }
+
+    if (activeUserStories.isNotEmpty()) {
         StoryViewerDialog(
-            stories = activeStories,
-            initialIndex = selectedStoryIndex!!,
+            stories = activeUserStories,
+            initialIndex = 0,
             verifiedUserIds = verifiedUserIds,
             onMarkViewed = { storyId -> viewModel.markStoryViewed(storyId) },
-            onDismiss = { selectedStoryIndex = null }
+            onDismiss = { activeUserStories = emptyList() }
         )
     }
 }
@@ -599,6 +656,8 @@ fun FriendsScreen(
 private fun FriendsOverlaySuggestionCard(
     user: UserProfile,
     isFollowing: Boolean,
+    hasActiveStory: Boolean,
+    onAvatarClick: () -> Unit,
     onOpenProfile: () -> Unit,
     onToggleFollow: () -> Unit,
     onOpenChat: () -> Unit
@@ -622,7 +681,13 @@ private fun FriendsOverlaySuggestionCard(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                VyoraAvatar(avatarUrl = user.avatarUrl, name = user.displayName, size = 38.dp)
+                VyoraAvatar(
+                    avatarUrl = user.avatarUrl,
+                    name = user.displayName,
+                    size = 38.dp,
+                    hasActiveStory = hasActiveStory,
+                    onClick = onAvatarClick
+                )
                 Spacer(modifier = Modifier.width(8.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Row(

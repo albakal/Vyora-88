@@ -31,10 +31,12 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Chat
+import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.AutoStories
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DownloadDone
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Share
@@ -707,5 +709,327 @@ fun openSavedVideoInGallery(
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
         runCatching { context.startActivity(fallback) }
+    }
+}
+
+fun storiesForUser(
+    stories: List<UserStory>,
+    userId: String,
+    nowMs: Long = System.currentTimeMillis()
+): List<UserStory> {
+    if (userId.isBlank()) return emptyList()
+    return stories.filter { it.userId == userId && !it.isExpired(nowMs) }
+}
+
+fun userHasActiveStories(
+    stories: List<UserStory>,
+    userId: String,
+    nowMs: Long = System.currentTimeMillis()
+): Boolean {
+    return storiesForUser(stories, userId, nowMs).isNotEmpty()
+}
+
+@kotlin.OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun UserAvatarChoiceSheet(
+    displayName: String,
+    username: String,
+    avatarUrl: String,
+    isVerified: Boolean,
+    userStories: List<UserStory>,
+    showOpenProfileOption: Boolean,
+    onViewPhoto: () -> Unit,
+    onViewStory: () -> Unit,
+    onOpenProfile: () -> Unit = {},
+    onDismiss: () -> Unit
+) {
+    val tokens = VyoraTheme.tokens
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val hasStories = userStories.isNotEmpty()
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = MaterialTheme.colorScheme.surface
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 20.dp, vertical = 10.dp)
+                .testTag("avatar_choice_sheet"),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                VyoraAvatar(
+                    avatarUrl = avatarUrl,
+                    name = displayName.ifBlank { username },
+                    size = 52.dp,
+                    hasActiveStory = hasStories
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Text(
+                            text = displayName.ifBlank { "@$username" },
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        if (isVerified) {
+                            VerifiedBlueBadge(size = 16.dp)
+                        }
+                    }
+                    Text(
+                        text = if (username.isNotBlank()) "@$username" else vString(R.string.avatar_choice_title),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+
+            AvatarChoiceOptionRow(
+                icon = Icons.Filled.AccountCircle,
+                title = vString(R.string.avatar_choice_view_photo),
+                subtitle = vString(R.string.profile_photo_preview_title),
+                accentColor = tokens.primary,
+                onClick = {
+                    onDismiss()
+                    onViewPhoto()
+                },
+                testTag = "avatar_choice_view_photo_btn"
+            )
+
+            AvatarChoiceOptionRow(
+                icon = Icons.Filled.AutoStories,
+                title = if (hasStories) {
+                    vString(R.string.avatar_choice_view_story, userStories.size)
+                } else {
+                    vString(R.string.avatar_choice_view_story, 0)
+                },
+                subtitle = if (hasStories) {
+                    vString(R.string.stories_section_title)
+                } else {
+                    vString(R.string.avatar_choice_no_story)
+                },
+                accentColor = if (hasStories) tokens.tertiary else MaterialTheme.colorScheme.onSurfaceVariant,
+                onClick = {
+                    onDismiss()
+                    onViewStory()
+                },
+                testTag = "avatar_choice_view_story_btn"
+            )
+
+            if (showOpenProfileOption) {
+                AvatarChoiceOptionRow(
+                    icon = Icons.Filled.Person,
+                    title = vString(R.string.avatar_choice_open_profile),
+                    subtitle = if (username.isNotBlank()) "@$username" else displayName,
+                    accentColor = tokens.secondary,
+                    onClick = {
+                        onDismiss()
+                        onOpenProfile()
+                    },
+                    testTag = "avatar_choice_open_profile_btn"
+                )
+            }
+
+            Spacer(modifier = Modifier.height(6.dp))
+        }
+    }
+}
+
+@Composable
+private fun AvatarChoiceOptionRow(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    accentColor: Color,
+    testTag: String,
+    onClick: () -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        modifier = Modifier
+            .fillMaxWidth()
+            .minimumInteractiveComponentSize()
+            .clip(RoundedCornerShape(14.dp))
+            .clickable { onClick() }
+            .testTag(testTag)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Surface(
+                shape = CircleShape,
+                color = accentColor.copy(alpha = 0.16f),
+                modifier = Modifier.size(42.dp)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = null,
+                        tint = accentColor,
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun ProfilePhotoPreviewDialog(
+    displayName: String,
+    username: String,
+    avatarUrl: String,
+    isVerified: Boolean,
+    onDismiss: () -> Unit
+) {
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.94f))
+                .clickable { onDismiss() }
+                .testTag("profile_photo_preview_dialog")
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .statusBarsPadding()
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Column {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Text(
+                                text = displayName.ifBlank { "@$username" },
+                                style = MaterialTheme.typography.titleMedium,
+                                color = Color.White,
+                                fontWeight = FontWeight.Bold
+                            )
+                            if (isVerified) {
+                                VerifiedBlueBadge(size = 16.dp)
+                            }
+                        }
+                        if (username.isNotBlank()) {
+                            Text(
+                                text = "@$username",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = Color.White.copy(alpha = 0.72f)
+                            )
+                        }
+                    }
+                }
+                IconButton(
+                    onClick = onDismiss,
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("profile_photo_preview_close_btn")
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Close,
+                        contentDescription = "Close",
+                        tint = Color.White
+                    )
+                }
+            }
+
+            Box(
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .padding(24.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                if (avatarUrl.isNotBlank()) {
+                    AsyncImage(
+                        model = avatarUrl,
+                        contentDescription = displayName.ifBlank { username },
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .size(280.dp)
+                            .clip(CircleShape)
+                            .border(
+                                width = 3.dp,
+                                brush = Brush.linearGradient(
+                                    listOf(VyoraTheme.tokens.primary, VyoraTheme.tokens.secondary)
+                                ),
+                                shape = CircleShape
+                            )
+                    )
+                } else {
+                    Surface(
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        modifier = Modifier
+                            .size(220.dp)
+                            .border(
+                                width = 3.dp,
+                                brush = Brush.linearGradient(
+                                    listOf(VyoraTheme.tokens.primary, VyoraTheme.tokens.secondary)
+                                ),
+                                shape = CircleShape
+                            )
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(20.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center
+                        ) {
+                            Text(
+                                text = (displayName.ifBlank { username }).take(1).uppercase().ifBlank { "V" },
+                                style = MaterialTheme.typography.displayLarge,
+                                color = MaterialTheme.colorScheme.primary,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Text(
+                                text = vString(R.string.profile_photo_empty),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            }
+        }
     }
 }

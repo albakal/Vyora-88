@@ -1,0 +1,590 @@
+package com.example.ui.admin
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Radio
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.R
+import com.example.data.model.AdminSettings
+import com.example.data.model.ChannelCategory
+import com.example.data.model.ChannelPackage
+import com.example.data.model.QuranRadioDefaults
+import com.example.data.model.VyoraChannel
+import com.example.ui.VyoraAppViewModel
+import com.example.ui.theme.CrimsonError
+import com.example.ui.theme.EmeraldLive
+import com.example.ui.theme.VyoraTheme
+import com.example.ui.theme.vString
+
+@Composable
+fun AdminChannelsSection(
+    viewModel: VyoraAppViewModel,
+    settings: AdminSettings
+) {
+    val tokens = VyoraTheme.tokens
+    val isArabic = LocalLayoutDirection.current == LayoutDirection.Rtl
+    val adminChannels by viewModel.adminChannels.collectAsStateWithLifecycle()
+    val adminPackages by viewModel.adminChannelPackages.collectAsStateWithLifecycle()
+    val isChannelBusy by viewModel.isChannelBusy.collectAsStateWithLifecycle()
+
+    var quranEnabled by remember(settings.quranRadioEnabled) { mutableStateOf(settings.quranRadioEnabled) }
+    var quranTitle by remember(settings.quranRadioTitle) {
+        mutableStateOf(settings.quranRadioTitle.ifBlank { QuranRadioDefaults.DEFAULT_TITLE_AR })
+    }
+    var quranStreamUrl by remember(settings.quranRadioStreamUrl) {
+        mutableStateOf(settings.quranRadioStreamUrl.ifBlank { QuranRadioDefaults.DEFAULT_STREAM_URL })
+    }
+    var purchaseEnabled by remember(settings.channelPurchaseEnabled) { mutableStateOf(settings.channelPurchaseEnabled) }
+    var defaultPriceStr by remember(settings.defaultChannelPricePoints) {
+        mutableStateOf(settings.defaultChannelPricePoints.toString())
+    }
+    var defaultFeaturesText by remember(settings.defaultChannelFeatures) {
+        mutableStateOf(settings.defaultChannelFeatures.joinToString("\n"))
+    }
+    var paymentNotes by remember(settings.channelPaymentNotes) {
+        mutableStateOf(settings.channelPaymentNotes)
+    }
+
+    var editingChannel by remember { mutableStateOf<VyoraChannel?>(null) }
+    var showCreateChannelDialog by remember { mutableStateOf(false) }
+    var editingPackage by remember { mutableStateOf<ChannelPackage?>(null) }
+    var showCreatePkgDialog by remember { mutableStateOf(false) }
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        // 1. Standalone Holy Quran Radio Config (Free 24/7)
+        item {
+            Card(
+                shape = MaterialTheme.shapes.large,
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Icon(Icons.Filled.Radio, contentDescription = null, tint = EmeraldLive)
+                        Text(
+                            text = vString(R.string.admin_channels_quran_section),
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("تفعيل إذاعة القرآن الكريم (مجانية 24 ساعة)")
+                        Switch(checked = quranEnabled, onCheckedChange = { quranEnabled = it })
+                    }
+                    OutlinedTextField(
+                        value = quranTitle,
+                        onValueChange = { quranTitle = it },
+                        label = { Text("اسم قناة القرآن") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = quranStreamUrl,
+                        onValueChange = { quranStreamUrl = it },
+                        label = { Text("رابط البث الصوتي المباشر (HTTPS)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            }
+        }
+
+        // 2. Pricing, Purchase Toggle, & Global Features
+        item {
+            Card(
+                shape = MaterialTheme.shapes.large,
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        text = vString(R.string.admin_channels_pricing_section),
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("تفعيل خدمة شراء القنوات للمستخدمين")
+                        Switch(checked = purchaseEnabled, onCheckedChange = { purchaseEnabled = it })
+                    }
+                    OutlinedTextField(
+                        value = defaultPriceStr,
+                        onValueChange = { defaultPriceStr = it },
+                        label = { Text("السعر الافتراضي لشراء القناة (نقاط)") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = defaultFeaturesText,
+                        onValueChange = { defaultFeaturesText = it },
+                        label = { Text("مميزات وخدمات القناة (سطر لكل ميزة)") },
+                        maxLines = 5,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = paymentNotes,
+                        onValueChange = { paymentNotes = it },
+                        label = { Text("ملاحظات وإرشادات الدفع لصفحة شراء القناة") },
+                        maxLines = 3,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Button(
+                        enabled = !isChannelBusy,
+                        onClick = {
+                            val parsedPrice = defaultPriceStr.toLongOrNull()?.coerceAtLeast(1L)
+                                ?: settings.defaultChannelPricePoints
+                            val features = defaultFeaturesText
+                                .lines()
+                                .map { it.trim() }
+                                .filter { it.isNotBlank() }
+                            viewModel.adminSaveChannelSettings(
+                                channelPurchaseEnabled = purchaseEnabled,
+                                defaultChannelPricePoints = parsedPrice,
+                                defaultChannelFeatures = features,
+                                quranRadioEnabled = quranEnabled,
+                                quranRadioTitle = quranTitle,
+                                quranRadioStreamUrl = quranStreamUrl,
+                                channelPaymentNotes = paymentNotes
+                            )
+                        },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = tokens.primary,
+                            contentColor = tokens.onPrimary
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("admin_channels_save_settings_btn")
+                    ) {
+                        Text("حفظ إعدادات القنوات والإذاعة", fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+        }
+
+        // 3. Channel Packages Manager
+        item {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = vString(R.string.admin_channels_packages_section),
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold
+                )
+                OutlinedButton(
+                    onClick = { showCreatePkgDialog = true },
+                    modifier = Modifier.height(48.dp)
+                ) {
+                    Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("إضافة باقة")
+                }
+            }
+        }
+
+        items(adminPackages, key = { "pkg_${it.id}" }) { pkg ->
+            Card(
+                shape = MaterialTheme.shapes.medium,
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+            ) {
+                Row(
+                    modifier = Modifier.padding(12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(pkg.nameAr, fontWeight = FontWeight.Bold)
+                        Text("${pkg.pricePoints} نقطة • ${if (pkg.isActive) "مفعّلة" else "موقوفة"}", style = MaterialTheme.typography.labelSmall)
+                    }
+                    IconButton(onClick = { editingPackage = pkg }) {
+                        Icon(Icons.Filled.Edit, contentDescription = "Edit package")
+                    }
+                    IconButton(onClick = { viewModel.adminDeleteChannelPackage(pkg.id) }) {
+                        Icon(Icons.Filled.Delete, contentDescription = "Delete package", tint = CrimsonError)
+                    }
+                }
+            }
+        }
+
+        // 4. All Channels Manager (Add / Rename / Toggle Active-Visible / Delete)
+        item {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = vString(R.string.admin_channels_list_section, adminChannels.size),
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold
+                )
+                Button(
+                    onClick = { showCreateChannelDialog = true },
+                    colors = ButtonDefaults.buttonColors(containerColor = tokens.primary, contentColor = tokens.onPrimary),
+                    modifier = Modifier
+                        .height(48.dp)
+                        .testTag("admin_add_channel_btn")
+                ) {
+                    Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("إضافة قناة")
+                }
+            }
+        }
+
+        items(adminChannels, key = { "adm_ch_${it.id}" }) { ch ->
+            Card(
+                shape = MaterialTheme.shapes.medium,
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(ch.name, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleSmall)
+                            Text(
+                                text = "${ch.resolvedCategory().label(isArabic)} • @${ch.ownerUsername.ifBlank { "VYORA" }}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        if (!ch.isQuranRadio) {
+                            IconButton(onClick = { editingChannel = ch }) {
+                                Icon(Icons.Filled.Edit, contentDescription = "Edit channel")
+                            }
+                            IconButton(onClick = { viewModel.adminDeleteChannel(ch.id) }) {
+                                Icon(Icons.Filled.Delete, contentDescription = "Delete channel", tint = CrimsonError)
+                            }
+                        } else {
+                            Surface(color = EmeraldLive.copy(alpha = 0.18f), shape = MaterialTheme.shapes.small) {
+                                Text(
+                                    text = "مجانية 24 ساعة",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = EmeraldLive,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    if (!ch.isQuranRadio) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text("مفعّلة", style = MaterialTheme.typography.labelMedium)
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Switch(
+                                    checked = ch.isActive,
+                                    onCheckedChange = { checked ->
+                                        viewModel.adminToggleChannelState(ch.id, isActive = checked)
+                                    }
+                                )
+                            }
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text("ظاهرة بالقائمة", style = MaterialTheme.typography.labelMedium)
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Switch(
+                                    checked = ch.isVisible,
+                                    onCheckedChange = { checked ->
+                                        viewModel.adminToggleChannelState(ch.id, isVisible = checked)
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showCreateChannelDialog || editingChannel != null) {
+        AdminChannelUpsertDialog(
+            initial = editingChannel,
+            isArabic = isArabic,
+            isBusy = isChannelBusy,
+            onDismiss = {
+                showCreateChannelDialog = false
+                editingChannel = null
+            },
+            onSave = { name, desc, cat, ownerId, ownerUsername, hours, note, startLabel, active, visible ->
+                viewModel.adminUpsertChannel(
+                    channelId = editingChannel?.id,
+                    name = name,
+                    description = desc,
+                    category = cat,
+                    ownerUserId = ownerId,
+                    ownerUsername = ownerUsername,
+                    ownerDisplayName = ownerUsername,
+                    operatingHours = hours,
+                    upcomingBroadcastNote = note,
+                    upcomingStartAtLabel = startLabel,
+                    isActive = active,
+                    isVisible = visible,
+                    pricePointsPaid = editingChannel?.pricePointsPaid ?: 0L,
+                    onDone = {
+                        showCreateChannelDialog = false
+                        editingChannel = null
+                    }
+                )
+            }
+        )
+    }
+
+    if (showCreatePkgDialog || editingPackage != null) {
+        AdminChannelPackageDialog(
+            initial = editingPackage,
+            isBusy = isChannelBusy,
+            onDismiss = {
+                showCreatePkgDialog = false
+                editingPackage = null
+            },
+            onSave = { nameAr, nameEn, descAr, price, featText, srvText, benText, active, sort ->
+                viewModel.adminUpsertChannelPackage(
+                    packageId = editingPackage?.id,
+                    nameAr = nameAr,
+                    nameEn = nameEn,
+                    descriptionAr = descAr,
+                    pricePoints = price,
+                    features = featText.lines().map { it.trim() }.filter { it.isNotBlank() },
+                    services = srvText.lines().map { it.trim() }.filter { it.isNotBlank() },
+                    benefits = benText.lines().map { it.trim() }.filter { it.isNotBlank() },
+                    isActive = active,
+                    sortOrder = sort,
+                    onDone = {
+                        showCreatePkgDialog = false
+                        editingPackage = null
+                    }
+                )
+            }
+        )
+    }
+}
+
+@Composable
+private fun AdminChannelUpsertDialog(
+    initial: VyoraChannel?,
+    isArabic: Boolean,
+    isBusy: Boolean,
+    onDismiss: () -> Unit,
+    onSave: (
+        name: String,
+        desc: String,
+        cat: String,
+        ownerId: String,
+        ownerUsername: String,
+        hours: String,
+        note: String,
+        startLabel: String,
+        active: Boolean,
+        visible: Boolean
+    ) -> Unit
+) {
+    var name by remember { mutableStateOf(initial?.name.orEmpty()) }
+    var desc by remember { mutableStateOf(initial?.description.orEmpty()) }
+    var cat by remember { mutableStateOf(initial?.category ?: ChannelCategory.BROADCASTER.key) }
+    var ownerId by remember { mutableStateOf(initial?.ownerUserId.orEmpty()) }
+    var ownerUsername by remember { mutableStateOf(initial?.ownerUsername.orEmpty()) }
+    var hours by remember { mutableStateOf(initial?.operatingHours.orEmpty()) }
+    var note by remember { mutableStateOf(initial?.upcomingBroadcastNote.orEmpty()) }
+    var startLabel by remember { mutableStateOf(initial?.upcomingStartAtLabel.orEmpty()) }
+    var active by remember { mutableStateOf(initial?.isActive ?: true) }
+    var visible by remember { mutableStateOf(initial?.isVisible ?: true) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(if (initial == null) "إضافة قناة جديدة" else "تعديل القناة") },
+        text = {
+            LazyColumn(
+                modifier = Modifier.height(380.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                item {
+                    OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("اسم القناة") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(value = desc, onValueChange = { desc = it }, label = { Text("الوصف") }, maxLines = 2, modifier = Modifier.fillMaxWidth())
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(vertical = 4.dp)) {
+                        items(ChannelCategory.selectableForCreators(), key = { it.key }) { itemCat ->
+                            FilterChip(selected = cat == itemCat.key, onClick = { cat = itemCat.key }, label = { Text(itemCat.label(isArabic)) })
+                        }
+                    }
+                    OutlinedTextField(value = ownerId, onValueChange = { ownerId = it }, label = { Text("معرّف المالك (UID)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(value = ownerUsername, onValueChange = { ownerUsername = it }, label = { Text("اسم المستخدم للمالك") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(value = hours, onValueChange = { hours = it }, label = { Text("ساعات العمل") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(value = startLabel, onValueChange = { startLabel = it }, label = { Text("موعد البث القادم") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(value = note, onValueChange = { note = it }, label = { Text("ملاحظة البث القادم") }, maxLines = 2, modifier = Modifier.fillMaxWidth())
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Text("مفعّلة")
+                        Switch(checked = active, onCheckedChange = { active = it })
+                    }
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Text("ظاهرة للمستخدمين")
+                        Switch(checked = visible, onCheckedChange = { visible = it })
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                enabled = !isBusy && name.isNotBlank(),
+                onClick = { onSave(name, desc, cat, ownerId, ownerUsername, hours, note, startLabel, active, visible) }
+            ) {
+                Text(vString(R.string.save))
+            }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(vString(R.string.dismiss)) } }
+    )
+}
+
+@Composable
+private fun AdminChannelPackageDialog(
+    initial: ChannelPackage?,
+    isBusy: Boolean,
+    onDismiss: () -> Unit,
+    onSave: (
+        nameAr: String,
+        nameEn: String,
+        descAr: String,
+        pricePoints: Long,
+        featuresText: String,
+        servicesText: String,
+        benefitsText: String,
+        isActive: Boolean,
+        sortOrder: Long
+    ) -> Unit
+) {
+    var nameAr by remember { mutableStateOf(initial?.nameAr.orEmpty()) }
+    var nameEn by remember { mutableStateOf(initial?.nameEn.orEmpty()) }
+    var descAr by remember { mutableStateOf(initial?.descriptionAr.orEmpty()) }
+    var priceStr by remember { mutableStateOf((initial?.pricePoints ?: 1000L).toString()) }
+    var features by remember { mutableStateOf(initial?.features?.joinToString("\n").orEmpty()) }
+    var services by remember { mutableStateOf(initial?.services?.joinToString("\n").orEmpty()) }
+    var benefits by remember { mutableStateOf(initial?.benefits?.joinToString("\n").orEmpty()) }
+    var active by remember { mutableStateOf(initial?.isActive ?: true) }
+    var sortStr by remember { mutableStateOf((initial?.sortOrder ?: 1L).toString()) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(if (initial == null) "إضافة باقة قناة" else "تعديل الباقة") },
+        text = {
+            LazyColumn(
+                modifier = Modifier.height(380.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                item {
+                    OutlinedTextField(value = nameAr, onValueChange = { nameAr = it }, label = { Text("اسم الباقة (عربي)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(value = nameEn, onValueChange = { nameEn = it }, label = { Text("Package Name (EN)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(value = descAr, onValueChange = { descAr = it }, label = { Text("وصف الباقة") }, maxLines = 2, modifier = Modifier.fillMaxWidth())
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(
+                            value = priceStr,
+                            onValueChange = { priceStr = it },
+                            label = { Text("السعر (نقاط)") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                        OutlinedTextField(
+                            value = sortStr,
+                            onValueChange = { sortStr = it },
+                            label = { Text("الترتيب") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    OutlinedTextField(value = features, onValueChange = { features = it }, label = { Text("المميزات (سطر لكل بند)") }, maxLines = 3, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(value = services, onValueChange = { services = it }, label = { Text("الخدمات (سطر لكل بند)") }, maxLines = 3, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(value = benefits, onValueChange = { benefits = it }, label = { Text("الفوائد (سطر لكل بند)") }, maxLines = 3, modifier = Modifier.fillMaxWidth())
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Text("مفعّلة")
+                        Switch(checked = active, onCheckedChange = { active = it })
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                enabled = !isBusy && nameAr.isNotBlank(),
+                onClick = {
+                    val p = priceStr.toLongOrNull()?.coerceAtLeast(1L) ?: 1000L
+                    val s = sortStr.toLongOrNull()?.coerceAtLeast(0L) ?: 1L
+                    onSave(nameAr, nameEn, descAr, p, features, services, benefits, active, s)
+                }
+            ) {
+                Text(vString(R.string.save))
+            }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(vString(R.string.dismiss)) } }
+    )
+}

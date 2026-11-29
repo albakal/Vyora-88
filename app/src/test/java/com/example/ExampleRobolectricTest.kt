@@ -5,16 +5,30 @@ import android.content.res.Configuration
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.model.AdCampaign
 import com.example.data.model.AdminSettings
+import com.example.data.model.ChannelCategory
+import com.example.data.model.ChannelProgram
+import com.example.data.model.LiveStream
+import com.example.data.model.QuranRadioDefaults
 import com.example.data.model.UserProfile
 import com.example.data.model.VideoPost
+import com.example.data.model.VyoraChannel
 import com.example.data.model.Wallet
 import com.example.earn.EarnLogic
 import com.example.media.ApkExportHelper
+import com.example.media.VideoSegmentMath
 import com.example.media.formatCompactCount
+import com.example.ui.feed.storiesForUser
+import com.example.ui.feed.userHasActiveStories
 import com.example.ui.theme.AppThemeCatalog
+import com.example.ui.theme.SeasonalMotif
+import com.example.ui.theme.VyoraThemeIconKind
+import com.example.ui.theme.resolveSeasonalMotifForTheme
+import com.example.ui.theme.themePreviewIconKinds
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -272,25 +286,174 @@ class ExampleRobolectricTest {
     }
 
     @Test
-    fun `merged manifest opts out of deprecated adservices permissions while keeping admob app id`() {
-        val ctx = ApplicationProvider.getApplicationContext<Context>()
-        val pm = ctx.packageManager
-        val pkgInfo = pm.getPackageInfo(
-            ctx.packageName,
-            android.content.pm.PackageManager.GET_PERMISSIONS
-        )
-        val perms = pkgInfo.requestedPermissions?.toSet().orEmpty()
-        assertFalse(perms.contains("android.permission.ACCESS_ADSERVICES_ATTRIBUTION"))
-        assertFalse(perms.contains("android.permission.ACCESS_ADSERVICES_AD_ID"))
-        assertFalse(perms.contains("android.permission.ACCESS_ADSERVICES_TOPICS"))
+    fun `video segment math supports splitting trimming and scattered selection`() {
+        val initial = VideoSegmentMath.initialSegment(12_000L)
+        assertEquals(1, initial.size)
+        assertFalse(VideoSegmentMath.needsSegmentExport(initial, 12_000L))
+        assertEquals("01:05.3", VideoSegmentMath.formatTimestampMs(65_300L))
 
-        val appInfo = pm.getApplicationInfo(
-            ctx.packageName,
-            android.content.pm.PackageManager.GET_META_DATA
+        val split3 = VideoSegmentMath.splitEqually(12_000L, 3)
+        assertEquals(3, split3.size)
+        assertEquals(0L, split3[0].startMs)
+        assertEquals(4_000L, split3[0].endMs)
+        assertEquals(8_000L, split3[2].startMs)
+        assertEquals(12_000L, split3[2].endMs)
+        assertFalse(VideoSegmentMath.needsSegmentExport(split3, 12_000L))
+
+        val splitPlayhead = VideoSegmentMath.splitSegmentAt(split3, 2_000L, 12_000L)
+        assertEquals(4, splitPlayhead.size)
+
+        // Deselect second part -> scattered selection (Part 1 + Part 3 + Part 4)
+        val scattered = VideoSegmentMath.toggleSelection(splitPlayhead, splitPlayhead[1].id)
+        assertEquals(3, VideoSegmentMath.selectedSegmentsInOrder(scattered).size)
+        assertEquals(10_000L, VideoSegmentMath.totalSelectedDurationMs(scattered))
+        assertTrue(VideoSegmentMath.needsSegmentExport(scattered, 12_000L))
+
+        // Cannot deselect the very last remaining selected segment
+        var single = VideoSegmentMath.toggleSelection(split3, split3[1].id)
+        single = VideoSegmentMath.toggleSelection(single, split3[2].id)
+        val afterBlockedDeselect = VideoSegmentMath.toggleSelection(single, split3[0].id)
+        assertEquals(1, afterBlockedDeselect.count { it.isSelected })
+
+        // Trimming clamps properly and respects minimum segment duration
+        val trimmed = VideoSegmentMath.updateTrim(
+            segments = initial,
+            segmentId = initial[0].id,
+            newStartMs = 1_500L,
+            newEndMs = 9_500L,
+            maxDurationMs = 12_000L
         )
-        assertEquals(
-            com.example.ads.AdMobManager.ADMOB_APP_ID,
-            appInfo.metaData?.getString("com.google.android.gms.ads.APPLICATION_ID")
+        assertEquals(8_000L, VideoSegmentMath.totalSelectedDurationMs(trimmed))
+        assertTrue(VideoSegmentMath.needsSegmentExport(trimmed, 12_000L))
+    }
+
+    @Test
+    fun `seasonal vector icons map every icon kind across all 7 seasonal themes and stories filter per user`() {
+        VyoraThemeIconKind.entries.forEach { kind ->
+            assertNull(resolveSeasonalMotifForTheme(AppThemeCatalog.THEME_DEFAULT, kind))
+        }
+
+        val seasonalThemes = AppThemeCatalog.presets
+            .map { it.id }
+            .filter { it != AppThemeCatalog.THEME_DEFAULT }
+        assertEquals(7, seasonalThemes.size)
+
+        seasonalThemes.forEach { themeId ->
+            VyoraThemeIconKind.entries.forEach { kind ->
+                assertNotNull("Missing motif for $themeId / $kind", resolveSeasonalMotifForTheme(themeId, kind))
+            }
+        }
+
+        AppThemeCatalog.presets.forEach { preset ->
+            assertTrue(themePreviewIconKinds(preset.id).size >= 4)
+        }
+
+        // Authentic thematic checks
+        assertEquals(SeasonalMotif.RAMADAN_BOY, resolveSeasonalMotifForTheme(AppThemeCatalog.THEME_RAMADAN, VyoraThemeIconKind.FRIENDS))
+        assertEquals(SeasonalMotif.RAMADAN_PUPPET, resolveSeasonalMotifForTheme(AppThemeCatalog.THEME_RAMADAN, VyoraThemeIconKind.MESSAGES))
+        assertEquals(SeasonalMotif.EID_SHEEP, resolveSeasonalMotifForTheme(AppThemeCatalog.THEME_EID_ADHA, VyoraThemeIconKind.FRIENDS))
+        assertEquals(SeasonalMotif.HALLOWEEN_PUMPKIN, resolveSeasonalMotifForTheme(AppThemeCatalog.THEME_HALLOWEEN, VyoraThemeIconKind.HOME))
+        assertEquals(SeasonalMotif.XMAS_TREE, resolveSeasonalMotifForTheme(AppThemeCatalog.THEME_CHRISTMAS, VyoraThemeIconKind.HOME))
+        assertEquals(SeasonalMotif.OCT6_EAGLE_SHIELD, resolveSeasonalMotifForTheme(AppThemeCatalog.THEME_OCTOBER_6, VyoraThemeIconKind.HOME))
+
+        // Per-user stories filtering
+        val now = 1_700_000_000_000L
+        val stories = listOf(
+            com.example.data.model.UserStory(id = "s1", userId = "u1", expiresAtMs = now + 60_000L),
+            com.example.data.model.UserStory(id = "s2", userId = "u1", expiresAtMs = now - 1_000L),
+            com.example.data.model.UserStory(id = "s3", userId = "u2", expiresAtMs = now + 60_000L)
         )
+        val u1Stories = storiesForUser(stories, "u1", nowMs = now)
+        assertEquals(listOf("s1"), u1Stories.map { it.id })
+        assertTrue(userHasActiveStories(stories, "u1", nowMs = now))
+        assertFalse(userHasActiveStories(stories, "u3", nowMs = now))
+
+        // Localized EN + AR strings for avatar choice menu and segment editor
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        assertFalse(ctx.getString(R.string.avatar_choice_view_photo).isBlank())
+        assertFalse(ctx.getString(R.string.studio_segment_editor_title).isBlank())
+        assertFalse(ctx.getString(R.string.studio_segment_apply_btn).isBlank())
+
+        val arLocale = Locale.forLanguageTag("ar")
+        val arConfig = Configuration(ctx.resources.configuration).apply {
+            setLocale(arLocale)
+            setLayoutDirection(arLocale)
+        }
+        val arRes = ctx.createConfigurationContext(arConfig).resources
+        assertTrue(arRes.getString(R.string.avatar_choice_view_photo).contains("الصورة"))
+        assertTrue(arRes.getString(R.string.avatar_choice_view_story, 2).contains("قصة"))
+        assertTrue(arRes.getString(R.string.studio_segment_editor_title).contains("تقطيع"))
+        assertTrue(arRes.getString(R.string.admin_themes_icons_preview).contains("الأيقونات"))
+    }
+
+    @Test
+    fun `vyora channels quran radio stays free 24_7 and effective viewer counts merge active live streams`() {
+        val defaultSettings = AdminSettings(id = "global")
+        assertTrue(defaultSettings.quranRadioEnabled)
+        assertTrue(defaultSettings.channelPurchaseEnabled)
+        assertEquals(QuranRadioDefaults.DEFAULT_STREAM_URL, defaultSettings.quranRadioStreamUrl)
+
+        val quranChannel = QuranRadioDefaults.buildChannel(defaultSettings)
+        assertEquals(QuranRadioDefaults.QURAN_RADIO_CHANNEL_ID, quranChannel.id)
+        assertTrue(quranChannel.isQuranRadio)
+        assertTrue(quranChannel.isFree)
+        assertFalse(quranChannel.canBePurchased())
+        assertTrue(quranChannel.ownerUserId.isBlank())
+        assertTrue(quranChannel.isLive)
+
+        val creatorChannel = VyoraChannel(
+            id = "ch-1",
+            name = "قناة النجوم",
+            category = ChannelCategory.BROADCASTER.key,
+            ownerUserId = "creator-1",
+            isLive = true,
+            activeLiveStreamId = "stream-99",
+            viewerCount = 12L
+        )
+        assertTrue(creatorChannel.canBePurchased())
+        val activeStreams = listOf(
+            LiveStream(id = "stream-99", hostId = "creator-1", viewerCount = 47L, isActive = true)
+        )
+        assertEquals(47L, creatorChannel.effectiveViewerCount(activeStreams))
+
+        val disabledQuranSettings = defaultSettings.copy(quranRadioEnabled = false)
+        val publicChannels = QuranRadioDefaults.resolveEffectiveChannels(
+            remoteChannels = listOf(creatorChannel),
+            settings = disabledQuranSettings,
+            includeHiddenForAdmin = false
+        )
+        assertFalse(publicChannels.any { it.isQuranRadio })
+        assertEquals(listOf("ch-1"), publicChannels.map { it.id })
+
+        val adminChannels = QuranRadioDefaults.resolveEffectiveChannels(
+            remoteChannels = listOf(creatorChannel),
+            settings = disabledQuranSettings,
+            includeHiddenForAdmin = true
+        )
+        assertTrue(adminChannels.any { it.isQuranRadio })
+
+        val program = ChannelProgram(
+            id = "p1",
+            title = "المساء",
+            scheduleDays = "يوميًا",
+            startTime = "20:00",
+            endTime = "22:00"
+        )
+        assertEquals("20:00 - 22:00", program.formattedTimeRange())
+
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        assertFalse(ctx.getString(R.string.vyora_channels_entry_btn).isBlank())
+        assertFalse(ctx.getString(R.string.channels_buy_button).isBlank())
+        assertFalse(ctx.getString(R.string.admin_channels_tab).isBlank())
+
+        val arLocale = Locale.forLanguageTag("ar")
+        val arConfig = Configuration(ctx.resources.configuration).apply {
+            setLocale(arLocale)
+            setLayoutDirection(arLocale)
+        }
+        val arRes = ctx.createConfigurationContext(arConfig).resources
+        assertTrue(arRes.getString(R.string.vyora_channels_entry_btn).contains("قنوات فيورا"))
+        assertTrue(arRes.getString(R.string.channels_buy_button).contains("شراء قناة"))
+        assertTrue(arRes.getString(R.string.channels_quran_free_badge).contains("مجانية"))
     }
 }

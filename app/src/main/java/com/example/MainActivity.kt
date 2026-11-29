@@ -88,6 +88,7 @@ import com.example.data.remote.PaymentGatewayRepository
 import com.example.data.remote.StorageMediaRepository
 import com.example.data.remote.SupportAiRepository
 import com.example.data.repository.AgencyRepository
+import com.example.data.repository.ChannelRepository
 import com.example.data.repository.ChatRepository
 import com.example.data.repository.LiveRepository
 import com.example.data.repository.NotificationRepository
@@ -107,6 +108,9 @@ import com.example.ui.agency.AgencyDashboardScreen
 import com.example.ui.auth.AuthScreen
 import com.example.ui.auth.attemptAutoGoogleSignIn
 import com.example.ui.auth.observeFirebaseAuthUser
+import com.example.ui.channels.BuyChannelScreen
+import com.example.ui.channels.ChannelDetailScreen
+import com.example.ui.channels.VyoraChannelsScreen
 import com.example.ui.components.InterstitialAdDialog
 import com.example.ui.components.InterestsPickerBottomSheet
 import com.example.ui.discover.DiscoverSearchScreen
@@ -130,7 +134,10 @@ import com.example.ui.studio.CreateStudioScreen
 import com.example.ui.theme.ElectricViolet
 import com.example.ui.theme.NeonCyan
 import com.example.ui.theme.PulseMagenta
+import com.example.ui.theme.AppThemeCatalog
 import com.example.ui.theme.VyoraTheme
+import com.example.ui.theme.VyoraThemeIcon
+import com.example.ui.theme.VyoraThemeIconKind
 import com.example.ui.theme.vString
 import com.example.ui.wallet.NotificationsScreen
 import com.example.ui.wallet.WalletScreen
@@ -156,12 +163,16 @@ object VyoraRoutes {
     const val AGENCY_DASHBOARD = "agency_dashboard"
     const val LIVE_LOBBY = "live_lobby"
     const val LIVE_ROOM = "live_room/{streamId}/{isHost}"
+    const val CHANNELS = "channels"
+    const val CHANNEL_DETAIL = "channel_detail/{channelId}"
+    const val BUY_CHANNEL = "buy_channel"
     const val CHAT = "chat/{convId}/{peerId}"
     const val USER_PROFILE = "user_profile/{userId}"
     const val SOUND = "sound?id={soundId}&title={soundTitle}&videoId={sourceVideoId}"
 
     fun wallet(topUp: Boolean = false, verify: Boolean = false) = "wallet?topUp=$topUp&verify=$verify"
     fun liveRoom(streamId: String, isHost: Boolean) = "live_room/${Uri.encode(streamId)}/$isHost"
+    fun channelDetail(channelId: String) = "channel_detail/${Uri.encode(channelId)}"
     fun chat(convId: String, peerId: String) = "chat/${Uri.encode(convId)}/${Uri.encode(peerId)}"
     fun userProfile(userId: String) = "user_profile/${Uri.encode(userId)}"
     fun sound(soundId: String, soundTitle: String, sourceVideoId: String = "") =
@@ -307,7 +318,8 @@ class MainActivity : ComponentActivity() {
                                         prefsRepo = prefsRepo,
                                         appContext = appCtx,
                                         agencyRepo = agencyRepo,
-                                        paymentGatewayRepo = PaymentGatewayRepository(firebaseAuth)
+                                        paymentGatewayRepo = PaymentGatewayRepository(firebaseAuth),
+                                        channelRepo = ChannelRepository(firestore, firebaseAuth)
                                     )
                                 }
                             }
@@ -830,7 +842,12 @@ private fun VyoraAuthenticatedApp(
                         openTopUpInitially = openTopUp,
                         openVerifyInitially = openVerify,
                         onBack = { navController.popBackStack() },
-                        onOpenEarnWithUs = { navController.navigate(VyoraRoutes.EARN_WITH_US) }
+                        onOpenEarnWithUs = { navController.navigate(VyoraRoutes.EARN_WITH_US) },
+                        onOpenChannelDetail = { chId ->
+                            navController.navigate(VyoraRoutes.channelDetail(chId)) {
+                                popUpTo(VyoraRoutes.WALLET) { inclusive = true }
+                            }
+                        }
                     )
                 }
 
@@ -879,8 +896,47 @@ private fun VyoraAuthenticatedApp(
                         viewModel = viewModel,
                         onBack = { navController.popBackStack() },
                         onOpenAgencies = { navController.navigate(VyoraRoutes.AGENCY_DASHBOARD) },
+                        onOpenChannels = { navController.navigate(VyoraRoutes.CHANNELS) },
                         onEnterStream = { streamId, isHost ->
                             navController.navigate(VyoraRoutes.liveRoom(streamId, isHost))
+                        }
+                    )
+                }
+
+                composable(VyoraRoutes.CHANNELS) {
+                    VyoraChannelsScreen(
+                        viewModel = viewModel,
+                        onBack = { navController.popBackStack() },
+                        onOpenChannelDetail = { chId -> navController.navigate(VyoraRoutes.channelDetail(chId)) },
+                        onOpenBuyChannel = { navController.navigate(VyoraRoutes.BUY_CHANNEL) }
+                    )
+                }
+
+                composable(
+                    route = VyoraRoutes.CHANNEL_DETAIL,
+                    arguments = listOf(navArgument("channelId") { type = NavType.StringType })
+                ) { entry ->
+                    val channelId = Uri.decode(entry.arguments?.getString("channelId").orEmpty())
+                    ChannelDetailScreen(
+                        channelId = channelId,
+                        viewModel = viewModel,
+                        onBack = { navController.popBackStack() },
+                        onEnterLiveStream = { streamId, isHost ->
+                            navController.navigate(VyoraRoutes.liveRoom(streamId, isHost))
+                        },
+                        onNavigateToWalletTopUp = {
+                            navController.navigate(VyoraRoutes.wallet(topUp = true))
+                        }
+                    )
+                }
+
+                composable(VyoraRoutes.BUY_CHANNEL) {
+                    BuyChannelScreen(
+                        viewModel = viewModel,
+                        onBack = { navController.popBackStack() },
+                        onProceedToPaymentMethods = {
+                            navController.popBackStack()
+                            navController.navigate(VyoraRoutes.wallet(topUp = true))
                         }
                     )
                 }
@@ -1011,7 +1067,7 @@ private fun VyoraBottomNavBar(
             horizontalArrangement = Arrangement.SpaceEvenly
         ) {
             VyoraNavTabItem(
-                icon = Icons.Filled.Home,
+                iconKind = VyoraThemeIconKind.HOME,
                 label = vString(R.string.nav_home),
                 selected = currentRoute == VyoraRoutes.HOME,
                 activeColor = activeColor,
@@ -1021,7 +1077,7 @@ private fun VyoraBottomNavBar(
                 modifier = Modifier.weight(1f)
             )
             VyoraNavTabItem(
-                icon = Icons.Filled.Group,
+                iconKind = VyoraThemeIconKind.FRIENDS,
                 label = vString(R.string.nav_friends),
                 selected = currentRoute == VyoraRoutes.FRIENDS,
                 activeColor = activeColor,
@@ -1043,16 +1099,17 @@ private fun VyoraBottomNavBar(
                     .testTag("nav_create_button"),
                 contentAlignment = Alignment.Center
             ) {
-                Icon(
-                    imageVector = Icons.Filled.Add,
+                VyoraThemeIcon(
+                    kind = VyoraThemeIconKind.CREATE_ADD,
                     contentDescription = vString(R.string.nav_create),
-                    tint = Color.White,
-                    modifier = Modifier.size(26.dp)
+                    size = 26.dp,
+                    isSelected = true,
+                    tintOverride = if (tokens.id == AppThemeCatalog.THEME_DEFAULT) Color.White else null
                 )
             }
 
             VyoraNavTabItem(
-                icon = Icons.AutoMirrored.Filled.Chat,
+                iconKind = VyoraThemeIconKind.MESSAGES,
                 label = vString(R.string.nav_messages),
                 selected = currentRoute == VyoraRoutes.MESSAGES,
                 activeColor = activeColor,
@@ -1062,7 +1119,7 @@ private fun VyoraBottomNavBar(
                 modifier = Modifier.weight(1f)
             )
             VyoraNavTabItem(
-                icon = Icons.Filled.Person,
+                iconKind = VyoraThemeIconKind.PROFILE,
                 label = vString(R.string.nav_profile),
                 selected = currentRoute == VyoraRoutes.PROFILE,
                 activeColor = activeColor,
@@ -1077,7 +1134,7 @@ private fun VyoraBottomNavBar(
 
 @Composable
 private fun VyoraNavTabItem(
-    icon: ImageVector,
+    iconKind: VyoraThemeIconKind,
     label: String,
     selected: Boolean,
     activeColor: Color,
@@ -1086,6 +1143,7 @@ private fun VyoraNavTabItem(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val tokens = com.example.ui.theme.VyoraTheme.tokens
     val tint = if (selected) activeColor else inactiveColor
     Column(
         modifier = modifier
@@ -1096,11 +1154,12 @@ private fun VyoraNavTabItem(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center
     ) {
-        Icon(
-            imageVector = icon,
+        VyoraThemeIcon(
+            kind = iconKind,
             contentDescription = label,
-            tint = tint,
-            modifier = Modifier.size(24.dp)
+            size = 24.dp,
+            isSelected = selected,
+            tintOverride = if (tokens.id == AppThemeCatalog.THEME_DEFAULT) tint else null
         )
         Text(
             text = label,
