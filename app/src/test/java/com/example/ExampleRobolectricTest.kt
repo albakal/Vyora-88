@@ -7,6 +7,7 @@ import com.example.data.model.AdCampaign
 import com.example.data.model.AdminSettings
 import com.example.data.model.ChannelCategory
 import com.example.data.model.ChannelProgram
+import com.example.data.model.ExternalStreamContentType
 import com.example.data.model.LiveStream
 import com.example.data.model.QuranRadioDefaults
 import com.example.data.model.UserProfile
@@ -455,5 +456,72 @@ class ExampleRobolectricTest {
         assertTrue(arRes.getString(R.string.vyora_channels_entry_btn).contains("قنوات فيورا"))
         assertTrue(arRes.getString(R.string.channels_buy_button).contains("شراء قناة"))
         assertTrue(arRes.getString(R.string.channels_quran_free_badge).contains("مجانية"))
+    }
+
+    @Test
+    fun `external internet live streams for foreign movies and sports enforce https and quran radio isolation`() {
+        val selectableTypes = ExternalStreamContentType.selectableForLinking()
+        assertTrue(selectableTypes.contains(ExternalStreamContentType.FOREIGN_MOVIES))
+        assertTrue(selectableTypes.contains(ExternalStreamContentType.SPORTS))
+        assertFalse(selectableTypes.contains(ExternalStreamContentType.NONE))
+
+        val moviesChannel = VyoraChannel(
+            id = "ch-movies",
+            name = "Cinema Box",
+            category = ChannelCategory.FOREIGN_MOVIES.key,
+            externalStreamEnabled = true,
+            externalStreamType = ExternalStreamContentType.FOREIGN_MOVIES.key,
+            externalStreamLabel = "Action HD",
+            streamUrl = "https://stream.example.com/movies/live.m3u8"
+        )
+        assertTrue(moviesChannel.hasActiveExternalStream())
+        assertTrue(moviesChannel.isPlayableLive())
+        assertTrue(moviesChannel.isMoviesChannel())
+        assertFalse(moviesChannel.isSportsChannel())
+        assertEquals(ExternalStreamContentType.FOREIGN_MOVIES, moviesChannel.resolvedExternalStreamType())
+
+        val sportsChannel = VyoraChannel(
+            id = "ch-sports",
+            name = "Arena Live",
+            category = ChannelCategory.BROADCASTER.key,
+            externalStreamEnabled = true,
+            externalStreamType = ExternalStreamContentType.SPORTS.key,
+            externalStreamLabel = "Match Day 1",
+            streamUrl = "https://cdn.example.com/sports/feed.mpd"
+        )
+        assertTrue(sportsChannel.hasActiveExternalStream())
+        assertTrue(sportsChannel.isPlayableLive())
+        assertTrue(sportsChannel.isSportsChannel())
+        assertFalse(sportsChannel.isMoviesChannel())
+
+        // Insecure http:// URL must be rejected
+        val insecureChannel = moviesChannel.copy(streamUrl = "http://insecure.example.com/live.m3u8")
+        assertFalse(insecureChannel.hasActiveExternalStream())
+        assertFalse(insecureChannel.isPlayableLive())
+
+        // Holy Quran Radio cannot ever switch to external movies/sports stream mode
+        val tamperedQuran = QuranRadioDefaults.buildChannel(AdminSettings(id = "global")).copy(
+            externalStreamEnabled = true,
+            externalStreamType = ExternalStreamContentType.FOREIGN_MOVIES.key
+        )
+        assertFalse(tamperedQuran.hasActiveExternalStream())
+        assertTrue(tamperedQuran.isPlayableLive())
+
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        assertFalse(ctx.getString(R.string.channels_filter_movies).isBlank())
+        assertFalse(ctx.getString(R.string.channels_filter_sports).isBlank())
+        assertFalse(ctx.getString(R.string.channels_manage_channel_btn).isBlank())
+        assertFalse(ctx.getString(R.string.channels_ext_stream_section).isBlank())
+
+        val arLocale = Locale.forLanguageTag("ar")
+        val arConfig = Configuration(ctx.resources.configuration).apply {
+            setLocale(arLocale)
+            setLayoutDirection(arLocale)
+        }
+        val arRes = ctx.createConfigurationContext(arConfig).resources
+        assertEquals("أفلام أجنبي", arRes.getString(R.string.channels_filter_movies))
+        assertEquals("قنوات رياضية", arRes.getString(R.string.channels_filter_sports))
+        assertTrue(arRes.getString(R.string.channels_manage_channel_btn).contains("إدارة"))
+        assertTrue(arRes.getString(R.string.channels_ext_stream_invalid_url).contains("https://"))
     }
 }

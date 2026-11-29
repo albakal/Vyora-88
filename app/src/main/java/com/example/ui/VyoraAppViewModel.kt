@@ -645,9 +645,13 @@ class VyoraAppViewModel(
                     val liveMatch = streams.firstOrNull { it.id == ch.activeLiveStreamId && it.isActive }
                     if (liveMatch != null) {
                         ch.copy(isLive = true, viewerCount = maxOf(ch.viewerCount, liveMatch.viewerCount))
+                    } else if (ch.hasActiveExternalStream()) {
+                        ch.copy(isLive = true)
                     } else {
                         ch
                     }
+                } else if (ch.hasActiveExternalStream() && !ch.isLive) {
+                    ch.copy(isLive = true)
                 } else {
                     ch
                 }
@@ -4739,6 +4743,10 @@ class VyoraAppViewModel(
         upcomingBroadcastNote: String,
         upcomingStartAtLabel: String,
         programs: List<ChannelProgram>,
+        externalStreamEnabled: Boolean = false,
+        externalStreamType: String = "none",
+        externalStreamLabel: String = "",
+        streamUrl: String = "",
         onDone: () -> Unit = {}
     ) {
         val repo = channelRepo ?: return
@@ -4752,7 +4760,11 @@ class VyoraAppViewModel(
                 operatingHours = operatingHours,
                 upcomingBroadcastNote = upcomingBroadcastNote,
                 upcomingStartAtLabel = upcomingStartAtLabel,
-                programs = programs
+                programs = programs,
+                externalStreamEnabled = externalStreamEnabled,
+                externalStreamType = externalStreamType,
+                externalStreamLabel = externalStreamLabel,
+                streamUrl = streamUrl
             ).onSuccess {
                 _toastMessage.value = appContext?.getString(R.string.channels_schedule_saved_toast)
                     ?: "تم حفظ جدول البرامج وساعات العمل ✓"
@@ -4842,6 +4854,10 @@ class VyoraAppViewModel(
         isActive: Boolean,
         isVisible: Boolean,
         pricePointsPaid: Long,
+        externalStreamEnabled: Boolean = false,
+        externalStreamType: String = "none",
+        externalStreamLabel: String = "",
+        streamUrl: String = "",
         onDone: () -> Unit = {}
     ) {
         val repo = channelRepo ?: return
@@ -4860,7 +4876,11 @@ class VyoraAppViewModel(
                 upcomingStartAtLabel = upcomingStartAtLabel,
                 isActive = isActive,
                 isVisible = isVisible,
-                pricePointsPaid = pricePointsPaid
+                pricePointsPaid = pricePointsPaid,
+                externalStreamEnabled = externalStreamEnabled,
+                externalStreamType = externalStreamType,
+                externalStreamLabel = externalStreamLabel,
+                streamUrl = streamUrl
             ).onSuccess {
                 _toastMessage.value = "تم حفظ بيانات القناة ✓"
                 onDone()

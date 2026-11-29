@@ -13,6 +13,8 @@ enum class ChannelCategory(
 ) {
     PERSONAL("personal", "قناة شخصية", "Personal Channel"),
     BROADCASTER("broadcaster", "قناة مذيع", "Broadcaster Channel"),
+    FOREIGN_MOVIES("foreign_movies", "أفلام أجنبي", "Foreign Movies"),
+    SPORTS("sports", "قنوات رياضية", "Sports Channels"),
     ENTERTAINMENT("entertainment", "ترفيه ومنوعات", "Entertainment"),
     RELIGIOUS("religious", "دينية وثقافية", "Religious & Cultural"),
     NEWS_SPORT("news_sport", "أخبار ورياضة", "News & Sports"),
@@ -26,6 +28,28 @@ enum class ChannelCategory(
 
         fun selectableForCreators(): List<ChannelCategory> =
             entries.filterNot { it == QURAN_RADIO }
+    }
+}
+
+enum class ExternalStreamContentType(
+    val key: String,
+    val labelAr: String,
+    val labelEn: String
+) {
+    NONE("none", "بث فيورا الداخلي فقط", "VYORA Live Only"),
+    FOREIGN_MOVIES("foreign_movies", "بث مباشر أفلام أجنبي", "Foreign Movies Live"),
+    SPORTS("sports", "بث مباشر قنوات رياضية", "Sports Live Channel"),
+    LIVE_TV("live_tv", "بث تلفزيوني مباشر", "Live TV Broadcast"),
+    AUDIO_RADIO("audio_radio", "بث إذاعي / صوتي مباشر", "Live Audio Stream");
+
+    fun label(isArabic: Boolean): String = if (isArabic) labelAr else labelEn
+
+    companion object {
+        fun fromKey(raw: String): ExternalStreamContentType =
+            entries.firstOrNull { it.key.equals(raw.trim(), ignoreCase = true) } ?: NONE
+
+        fun selectableForLinking(): List<ExternalStreamContentType> =
+            entries.filterNot { it == NONE }
     }
 }
 
@@ -73,6 +97,9 @@ data class VyoraChannel(
     @get:PropertyName("isQuranRadio") val isQuranRadio: Boolean = false,
     @get:PropertyName("isFree") val isFree: Boolean = false,
     val streamUrl: String = "",
+    @get:PropertyName("externalStreamEnabled") val externalStreamEnabled: Boolean = false,
+    val externalStreamType: String = ExternalStreamContentType.NONE.key,
+    val externalStreamLabel: String = "",
     @get:PropertyName("isLive") val isLive: Boolean = false,
     val activeLiveStreamId: String = "",
     val viewerCount: Long = 0L,
@@ -93,6 +120,24 @@ data class VyoraChannel(
 
     fun resolvedCategory(): ChannelCategory =
         if (isQuranRadio) ChannelCategory.QURAN_RADIO else ChannelCategory.fromKey(category)
+
+    fun resolvedExternalStreamType(): ExternalStreamContentType =
+        ExternalStreamContentType.fromKey(externalStreamType)
+
+    fun hasActiveExternalStream(): Boolean =
+        !isQuranRadio && externalStreamEnabled && streamUrl.trim().startsWith("https://")
+
+    fun isPlayableLive(): Boolean =
+        isQuranRadio || (isLive && activeLiveStreamId.isNotBlank()) || hasActiveExternalStream()
+
+    fun isMoviesChannel(): Boolean =
+        category == ChannelCategory.FOREIGN_MOVIES.key ||
+            (hasActiveExternalStream() && externalStreamType == ExternalStreamContentType.FOREIGN_MOVIES.key)
+
+    fun isSportsChannel(): Boolean =
+        category == ChannelCategory.SPORTS.key ||
+            category == ChannelCategory.NEWS_SPORT.key ||
+            (hasActiveExternalStream() && externalStreamType == ExternalStreamContentType.SPORTS.key)
 
     fun effectiveViewerCount(activeStreams: List<LiveStream> = emptyList()): Long {
         if (isQuranRadio) return viewerCount.coerceAtLeast(0L)

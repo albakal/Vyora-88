@@ -802,7 +802,7 @@ service cloud.firestore {
     function isValidVyoraChannel(data) {
       return data.name is string && data.name.size() >= 1 && data.name.size() <= 100 &&
              (!('description' in data) || data.description == null || (data.description is string && data.description.size() <= 1000)) &&
-             data.category is string && data.category in ['personal', 'broadcaster', 'entertainment', 'religious', 'news_sport', 'quran_radio'] &&
+             data.category is string && data.category in ['personal', 'broadcaster', 'foreign_movies', 'sports', 'entertainment', 'religious', 'news_sport', 'quran_radio'] &&
              data.get('ownerUserId', '') is string && data.get('ownerUserId', '').size() <= 128 &&
              (!('ownerUsername' in data) || data.ownerUsername == null || (data.ownerUsername is string && data.ownerUsername.size() <= 60)) &&
              (!('ownerDisplayName' in data) || data.ownerDisplayName == null || (data.ownerDisplayName is string && data.ownerDisplayName.size() <= 80)) &&
@@ -811,6 +811,10 @@ service cloud.firestore {
              data.get('isQuranRadio', false) is bool &&
              data.get('isFree', false) is bool &&
              (!('streamUrl' in data) || data.streamUrl == null || (data.streamUrl is string && data.streamUrl.size() <= 1000 && (data.streamUrl == '' || data.streamUrl.matches('^https://.*')))) &&
+             (!('externalStreamEnabled' in data) || data.externalStreamEnabled is bool) &&
+             (!('externalStreamType' in data) || data.externalStreamType == null || (data.externalStreamType is string && data.externalStreamType in ['none', 'foreign_movies', 'sports', 'live_tv', 'audio_radio'])) &&
+             (!('externalStreamLabel' in data) || data.externalStreamLabel == null || (data.externalStreamLabel is string && data.externalStreamLabel.size() <= 120)) &&
+             (data.get('externalStreamEnabled', false) == false || (data.get('streamUrl', '') is string && data.get('streamUrl', '').matches('^https://.*'))) &&
              data.isLive is bool &&
              (!('activeLiveStreamId' in data) || data.activeLiveStreamId == null || (data.activeLiveStreamId is string && data.activeLiveStreamId.size() <= 128)) &&
              data.viewerCount is int && data.viewerCount >= 0 && data.viewerCount <= 10000000 &&
@@ -826,7 +830,7 @@ service cloud.firestore {
              data.get('giftsPointsTotal', 0) is int && data.get('giftsPointsTotal', 0) >= 0 &&
              (
                data.get('isQuranRadio', false) == false ||
-               (data.get('isFree', false) == true && data.get('pricePointsPaid', 0) == 0 && data.get('ownerUserId', '') == '')
+               (data.get('isFree', false) == true && data.get('pricePointsPaid', 0) == 0 && data.get('ownerUserId', '') == '' && data.get('externalStreamEnabled', false) == false)
              );
     }
 
@@ -2122,6 +2126,7 @@ service cloud.firestore {
                            incoming().diff(existing()).affectedKeys().hasOnly([
                              'name', 'description', 'category', 'operatingHours',
                              'upcomingBroadcastNote', 'upcomingStartAtLabel', 'programs',
+                             'streamUrl', 'externalStreamEnabled', 'externalStreamType', 'externalStreamLabel',
                              'isLive', 'activeLiveStreamId', 'viewerCount', 'updatedAt'
                            ])
                          ) ||

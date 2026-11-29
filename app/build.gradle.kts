@@ -121,8 +121,10 @@ dependencies {
   // implementation(libs.firebase.storage)
   implementation(libs.kotlinx.coroutines.play.services)
 
-  // Media3 ExoPlayer, Transformer & Effect for streaming and watermarked video export
+  // Media3 ExoPlayer, HLS/DASH, Transformer & Effect for live channels, streaming and watermarked export
   implementation(libs.androidx.media3.exoplayer)
+  implementation(libs.androidx.media3.exoplayer.hls)
+  implementation(libs.androidx.media3.exoplayer.dash)
   implementation(libs.androidx.media3.ui)
   implementation(libs.androidx.media3.common)
   implementation(libs.androidx.media3.transformer)

@@ -999,4 +999,22 @@
     <string name="save">حفظ</string>
     <string name="back">رجوع</string>
     <string name="delete">حذف</string>
+    <string name="channels_filter_movies">أفلام أجنبي</string>
+    <string name="channels_filter_sports">قنوات رياضية</string>
+    <string name="channels_manage_channel_btn">إدارة القناة والبث</string>
+    <string name="channels_ext_stream_section">ربط بث مباشر عبر الإنترنت (أفلام أجنبي / رياضة / تلفزيون)</string>
+    <string name="channels_ext_stream_toggle">تفعيل البث المباشر عبر الإنترنت</string>
+    <string name="channels_ext_stream_type_label">نوع البث الخارجي</string>
+    <string name="channels_ext_stream_name_label">اسم البث المعروض (اختياري)</string>
+    <string name="channels_ext_stream_url_label">رابط البث المباشر (HTTPS .m3u8 / .mpd / .mp4 / صوتي)</string>
+    <string name="channels_ext_stream_hint">يدعم روابط البث المباشر المصرح بها بصيغة HTTPS مثل HLS (.m3u8) وDASH (.mpd) وMP4 والبث الصوتي.</string>
+    <string name="channels_ext_stream_invalid_url">يرجى إدخال رابط بث مباشر صحيح يبدأ بـ https://</string>
+    <string name="channels_ext_stream_playing">يعمل البث المباشر عبر الإنترنت الآن</string>
+    <string name="channels_ext_stream_buffering">جاري تحميل البث المباشر عبر الإنترنت...</string>
+    <string name="channels_ext_stream_reconnecting">انقطع البث — جاري إعادة الاتصال تلقائياً (محاولة %1$d)...</string>
+    <string name="channels_ext_stream_error">تعذر تشغيل البث. تأكد من صحة رابط HTTPS واضغط إعادة الاتصال.</string>
+    <string name="channels_ext_stream_mute">كتم الصوت</string>
+    <string name="channels_ext_stream_unmute">تشغيل الصوت</string>
+    <string name="channels_ext_stream_fullscreen">ملء الشاشة</string>
+    <string name="channels_ext_stream_linked_badge">بث عبر الإنترنت</string>
 </resources>

@@ -67,8 +67,10 @@ import com.example.ui.theme.VyoraTheme
 import com.example.ui.theme.VyoraThemeIconKind
 import com.example.ui.theme.vString
 
+import com.example.data.model.ExternalStreamContentType
+
 private enum class ChannelListFilter {
-    ALL, LIVE, QURAN, MINE
+    ALL, LIVE, MOVIES, SPORTS, QURAN, MINE
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -89,7 +91,9 @@ fun VyoraChannelsScreen(
     val filteredChannels = remember(channels, filter, viewModel.currentUserId) {
         when (filter) {
             ChannelListFilter.ALL -> channels
-            ChannelListFilter.LIVE -> channels.filter { it.isLive || it.isQuranRadio }
+            ChannelListFilter.LIVE -> channels.filter { it.isPlayableLive() }
+            ChannelListFilter.MOVIES -> channels.filter { it.isMoviesChannel() }
+            ChannelListFilter.SPORTS -> channels.filter { it.isSportsChannel() }
             ChannelListFilter.QURAN -> channels.filter { it.isQuranRadio }
             ChannelListFilter.MINE -> channels.filter { it.ownerUserId == viewModel.currentUserId }
         }
@@ -241,6 +245,22 @@ fun VyoraChannelsScreen(
                             onClick = { filter = ChannelListFilter.LIVE },
                             label = { Text(vString(R.string.channels_filter_live)) },
                             modifier = Modifier.testTag("channels_filter_live")
+                        )
+                    }
+                    item {
+                        FilterChip(
+                            selected = filter == ChannelListFilter.MOVIES,
+                            onClick = { filter = ChannelListFilter.MOVIES },
+                            label = { Text(vString(R.string.channels_filter_movies)) },
+                            modifier = Modifier.testTag("channels_filter_movies")
+                        )
+                    }
+                    item {
+                        FilterChip(
+                            selected = filter == ChannelListFilter.SPORTS,
+                            onClick = { filter = ChannelListFilter.SPORTS },
+                            label = { Text(vString(R.string.channels_filter_sports)) },
+                            modifier = Modifier.testTag("channels_filter_sports")
                         )
                     }
                     item {
@@ -413,9 +433,28 @@ private fun VyoraChannelCard(
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                         )
                     }
-                } else if (channel.isLive) {
+                } else if (channel.isLive || channel.hasActiveExternalStream()) {
                     Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         VyoraLiveBadge(label = vString(R.string.channels_live_badge))
+                        if (channel.hasActiveExternalStream()) {
+                            val extLabel = when (channel.resolvedExternalStreamType()) {
+                                ExternalStreamContentType.FOREIGN_MOVIES -> vString(R.string.channels_filter_movies)
+                                ExternalStreamContentType.SPORTS -> vString(R.string.channels_filter_sports)
+                                else -> vString(R.string.channels_ext_stream_linked_badge)
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = tokens.secondary.copy(alpha = 0.16f)
+                            ) {
+                                Text(
+                                    text = extLabel,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = tokens.secondary,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                )
+                            }
+                        }
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Icon(
                                 imageVector = Icons.Filled.Visibility,

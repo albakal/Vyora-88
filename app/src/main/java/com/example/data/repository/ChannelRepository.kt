@@ -4,6 +4,7 @@ import com.example.data.model.ChannelCategory
 import com.example.data.model.ChannelGift
 import com.example.data.model.ChannelPackage
 import com.example.data.model.ChannelProgram
+import com.example.data.model.ExternalStreamContentType
 import com.example.data.model.GiftSplitCalculator
 import com.example.data.model.LiveGiftItem
 import com.example.data.model.QuranRadioDefaults
@@ -252,6 +253,9 @@ class ChannelRepository(
                     "isQuranRadio" to false,
                     "isFree" to false,
                     "streamUrl" to "",
+                    "externalStreamEnabled" to false,
+                    "externalStreamType" to ExternalStreamContentType.NONE.key,
+                    "externalStreamLabel" to "",
                     "isLive" to false,
                     "activeLiveStreamId" to "",
                     "viewerCount" to 0L,
@@ -302,7 +306,11 @@ class ChannelRepository(
         operatingHours: String,
         upcomingBroadcastNote: String,
         upcomingStartAtLabel: String,
-        programs: List<ChannelProgram>
+        programs: List<ChannelProgram>,
+        externalStreamEnabled: Boolean = false,
+        externalStreamType: String = ExternalStreamContentType.NONE.key,
+        externalStreamLabel: String = "",
+        streamUrl: String = ""
     ): Result<Unit> = runCatching {
         requireUid()
         require(channelId.isNotBlank() && channelId != QuranRadioDefaults.QURAN_RADIO_CHANNEL_ID)
@@ -311,12 +319,31 @@ class ChannelRepository(
         val cleanCat = ChannelCategory.fromKey(category)
             .let { if (it == ChannelCategory.QURAN_RADIO) ChannelCategory.BROADCASTER else it }
             .key
+        val cleanStreamUrl = streamUrl.trim().take(1000)
+        if (externalStreamEnabled) {
+            require(cleanStreamUrl.startsWith("https://")) {
+                "يرجى إدخال رابط بث مباشر صحيح يبدأ بـ https://"
+            }
+        } else if (cleanStreamUrl.isNotBlank()) {
+            require(cleanStreamUrl.startsWith("https://")) {
+                "يرجى إدخال رابط بث مباشر صحيح يبدأ بـ https://"
+            }
+        }
+        val cleanExtType = ExternalStreamContentType.fromKey(externalStreamType).let {
+            if (externalStreamEnabled && it == ExternalStreamContentType.NONE) ExternalStreamContentType.LIVE_TV else it
+        }.key
+        val cleanExtLabel = externalStreamLabel.trim().take(120)
         val programMaps = programs.take(30).map { prog ->
             val resolvedId = prog.id.ifBlank { UUID.randomUUID().toString().replace("-", "").take(16) }
             prog.copy(id = resolvedId).toFirestoreMap()
         }
-        db.collection("vyora_channels").document(channelId)
-            .update(
+        val chRef = db.collection("vyora_channels").document(channelId)
+        db.runTransaction { tx ->
+            val snap = tx.get(chRef)
+            val activeLiveId = snap.getString("activeLiveStreamId").orEmpty()
+            val effectiveIsLive = externalStreamEnabled || activeLiveId.isNotBlank()
+            tx.update(
+                chRef,
                 mapOf(
                     "name" to cleanName,
                     "description" to description.trim().take(1000),
@@ -325,10 +352,15 @@ class ChannelRepository(
                     "upcomingBroadcastNote" to upcomingBroadcastNote.trim().take(400),
                     "upcomingStartAtLabel" to upcomingStartAtLabel.trim().take(100),
                     "programs" to programMaps,
+                    "streamUrl" to cleanStreamUrl,
+                    "externalStreamEnabled" to externalStreamEnabled,
+                    "externalStreamType" to cleanExtType,
+                    "externalStreamLabel" to cleanExtLabel,
+                    "isLive" to effectiveIsLive,
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
             )
-            .await()
+        }.await()
         Unit
     }.onFailure { err ->
         if (err is CancellationException) throw err
@@ -362,9 +394,11 @@ class ChannelRepository(
             .await()
         for (doc in snaps.documents) {
             runCatching {
+                val keepExternalLive = doc.getBoolean("externalStreamEnabled") == true &&
+                    !doc.getString("streamUrl").isNullOrBlank()
                 doc.reference.update(
                     mapOf(
-                        "isLive" to false,
+                        "isLive" to keepExternalLive,
                         "activeLiveStreamId" to "",
                         "viewerCount" to 0L,
                         "updatedAt" to FieldValue.serverTimestamp()
@@ -604,7 +638,11 @@ class ChannelRepository(
         upcomingStartAtLabel: String,
         isActive: Boolean,
         isVisible: Boolean,
-        pricePointsPaid: Long
+        pricePointsPaid: Long,
+        externalStreamEnabled: Boolean = false,
+        externalStreamType: String = ExternalStreamContentType.NONE.key,
+        externalStreamLabel: String = "",
+        streamUrl: String = ""
     ): Result<String> = runCatching {
         requireUid()
         val cleanName = name.trim().take(100)
@@ -614,8 +652,18 @@ class ChannelRepository(
         require(resolvedId != QuranRadioDefaults.QURAN_RADIO_CHANNEL_ID) {
             "إذاعة القرآن الكريم تُدار من قسم الإعدادات المخصص لها"
         }
+        val cleanStreamUrl = streamUrl.trim().take(1000)
+        if (externalStreamEnabled || cleanStreamUrl.isNotBlank()) {
+            require(cleanStreamUrl.startsWith("https://")) {
+                "يرجى إدخال رابط بث مباشر صحيح يبدأ بـ https://"
+            }
+        }
+        val cleanExtType = ExternalStreamContentType.fromKey(externalStreamType).let {
+            if (externalStreamEnabled && it == ExternalStreamContentType.NONE) ExternalStreamContentType.LIVE_TV else it
+        }.key
         val ref = db.collection("vyora_channels").document(resolvedId)
         val existingSnap = runCatching { ref.get().await() }.getOrNull()
+        val existingActiveStreamId = existingSnap?.getString("activeLiveStreamId").orEmpty()
         val payload = hashMapOf<String, Any>(
             "name" to cleanName,
             "description" to description.trim().take(1000),
@@ -627,6 +675,11 @@ class ChannelRepository(
             "ownerDisplayName" to ownerDisplayName.trim().take(80),
             "isQuranRadio" to false,
             "isFree" to false,
+            "streamUrl" to cleanStreamUrl,
+            "externalStreamEnabled" to externalStreamEnabled,
+            "externalStreamType" to cleanExtType,
+            "externalStreamLabel" to externalStreamLabel.trim().take(120),
+            "isLive" to (externalStreamEnabled || existingActiveStreamId.isNotBlank()),
             "operatingHours" to operatingHours.trim().take(200),
             "upcomingBroadcastNote" to upcomingBroadcastNote.trim().take(400),
             "upcomingStartAtLabel" to upcomingStartAtLabel.trim().take(100),
@@ -638,8 +691,6 @@ class ChannelRepository(
         if (existingSnap == null || !existingSnap.exists()) {
             payload["avatarUrl"] = ""
             payload["coverUrl"] = ""
-            payload["streamUrl"] = ""
-            payload["isLive"] = false
             payload["activeLiveStreamId"] = ""
             payload["viewerCount"] = 0L
             payload["programs"] = emptyList<Map<String, Any>>()
@@ -707,6 +758,9 @@ class ChannelRepository(
             "isQuranRadio" to true,
             "isFree" to true,
             "streamUrl" to cleanUrl.take(1000),
+            "externalStreamEnabled" to false,
+            "externalStreamType" to ExternalStreamContentType.NONE.key,
+            "externalStreamLabel" to "",
             "isLive" to enabled,
             "operatingHours" to QuranRadioDefaults.OPERATING_HOURS_24_7_AR,
             "isActive" to enabled,

@@ -53,6 +53,7 @@ import com.example.R
 import com.example.data.model.AdminSettings
 import com.example.data.model.ChannelCategory
 import com.example.data.model.ChannelPackage
+import com.example.data.model.ExternalStreamContentType
 import com.example.data.model.QuranRadioDefaults
 import com.example.data.model.VyoraChannel
 import com.example.ui.VyoraAppViewModel
@@ -316,6 +317,16 @@ fun AdminChannelsSection(
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
+                            if (ch.hasActiveExternalStream()) {
+                                val typeLabel = ch.resolvedExternalStreamType().label(isArabic)
+                                val labelSuffix = ch.externalStreamLabel.takeIf { it.isNotBlank() }?.let { " ($it)" }.orEmpty()
+                                Text(
+                                    text = "$typeLabel$labelSuffix",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = EmeraldLive,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
                         }
                         if (!ch.isQuranRadio) {
                             IconButton(onClick = { editingChannel = ch }) {
@@ -378,7 +389,7 @@ fun AdminChannelsSection(
                 showCreateChannelDialog = false
                 editingChannel = null
             },
-            onSave = { name, desc, cat, ownerId, ownerUsername, hours, note, startLabel, active, visible ->
+            onSave = { name, desc, cat, ownerId, ownerUsername, hours, note, startLabel, active, visible, extEnabled, extType, extLabel, streamUrl ->
                 viewModel.adminUpsertChannel(
                     channelId = editingChannel?.id,
                     name = name,
@@ -393,6 +404,10 @@ fun AdminChannelsSection(
                     isActive = active,
                     isVisible = visible,
                     pricePointsPaid = editingChannel?.pricePointsPaid ?: 0L,
+                    externalStreamEnabled = extEnabled,
+                    externalStreamType = extType,
+                    externalStreamLabel = extLabel,
+                    streamUrl = streamUrl,
                     onDone = {
                         showCreateChannelDialog = false
                         editingChannel = null
@@ -448,7 +463,11 @@ private fun AdminChannelUpsertDialog(
         note: String,
         startLabel: String,
         active: Boolean,
-        visible: Boolean
+        visible: Boolean,
+        extEnabled: Boolean,
+        extType: String,
+        extLabel: String,
+        streamUrl: String
     ) -> Unit
 ) {
     var name by remember { mutableStateOf(initial?.name.orEmpty()) }
@@ -461,13 +480,26 @@ private fun AdminChannelUpsertDialog(
     var startLabel by remember { mutableStateOf(initial?.upcomingStartAtLabel.orEmpty()) }
     var active by remember { mutableStateOf(initial?.isActive ?: true) }
     var visible by remember { mutableStateOf(initial?.isVisible ?: true) }
+    var extEnabled by remember { mutableStateOf(initial?.externalStreamEnabled ?: false) }
+    var extType by remember {
+        mutableStateOf(
+            initial?.externalStreamType
+                ?.takeIf { it.isNotBlank() && it != ExternalStreamContentType.NONE.key }
+                ?: ExternalStreamContentType.FOREIGN_MOVIES.key
+        )
+    }
+    var extLabel by remember { mutableStateOf(initial?.externalStreamLabel.orEmpty()) }
+    var streamUrl by remember { mutableStateOf(initial?.streamUrl.orEmpty()) }
+
+    val cleanUrl = streamUrl.trim()
+    val urlError = (extEnabled || cleanUrl.isNotBlank()) && !cleanUrl.startsWith("https://")
 
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(if (initial == null) "إضافة قناة جديدة" else "تعديل القناة") },
         text = {
             LazyColumn(
-                modifier = Modifier.height(380.dp),
+                modifier = Modifier.height(420.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 item {
@@ -483,6 +515,48 @@ private fun AdminChannelUpsertDialog(
                     OutlinedTextField(value = hours, onValueChange = { hours = it }, label = { Text("ساعات العمل") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                     OutlinedTextField(value = startLabel, onValueChange = { startLabel = it }, label = { Text("موعد البث القادم") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                     OutlinedTextField(value = note, onValueChange = { note = it }, label = { Text("ملاحظة البث القادم") }, maxLines = 2, modifier = Modifier.fillMaxWidth())
+
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = vString(R.string.channels_ext_stream_section),
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Text(vString(R.string.channels_ext_stream_toggle))
+                        Switch(checked = extEnabled, onCheckedChange = { extEnabled = it })
+                    }
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(vertical = 4.dp)) {
+                        items(ExternalStreamContentType.selectableForLinking(), key = { it.key }) { typeItem ->
+                            FilterChip(
+                                selected = extType == typeItem.key,
+                                onClick = { extType = typeItem.key },
+                                label = { Text(typeItem.label(isArabic)) }
+                            )
+                        }
+                    }
+                    OutlinedTextField(
+                        value = extLabel,
+                        onValueChange = { extLabel = it },
+                        label = { Text(vString(R.string.channels_ext_stream_name_label)) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = streamUrl,
+                        onValueChange = { streamUrl = it },
+                        label = { Text(vString(R.string.channels_ext_stream_url_label)) },
+                        isError = urlError,
+                        supportingText = {
+                            Text(
+                                if (urlError) vString(R.string.channels_ext_stream_invalid_url)
+                                else vString(R.string.channels_ext_stream_hint)
+                            )
+                        },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                         Text("مفعّلة")
                         Switch(checked = active, onCheckedChange = { active = it })
@@ -496,8 +570,14 @@ private fun AdminChannelUpsertDialog(
         },
         confirmButton = {
             Button(
-                enabled = !isBusy && name.isNotBlank(),
-                onClick = { onSave(name, desc, cat, ownerId, ownerUsername, hours, note, startLabel, active, visible) }
+                enabled = !isBusy && name.isNotBlank() && !urlError,
+                onClick = {
+                    val resolvedType = if (extEnabled) extType else ExternalStreamContentType.NONE.key
+                    onSave(
+                        name, desc, cat, ownerId, ownerUsername, hours, note, startLabel,
+                        active, visible, extEnabled, resolvedType, extLabel, cleanUrl
+                    )
+                }
             ) {
                 Text(vString(R.string.save))
             }

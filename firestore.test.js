@@ -2324,6 +2324,60 @@ test("VYORA Channels enforce atomic wallet purchase, owner program updates, free
   });
   giftBatch.update(chRef, { giftsCount: 1, giftsPointsTotal: 100 });
   await assertSucceeds(giftBatch.commit());
+
+  // Channel owner can link a live internet foreign movies or sports HTTPS stream in Channel Management
+  await assertSucceeds(alice.collection("vyora_channels").doc("ch_alice_1").update({
+    category: "foreign_movies",
+    externalStreamEnabled: true,
+    externalStreamType: "foreign_movies",
+    externalStreamLabel: "سينما أفلام أجنبي مباشر",
+    streamUrl: "https://cdn.example.com/movies/live/index.m3u8",
+    isLive: true,
+    updatedAt: pastTimestamp(),
+  }));
+
+  // Insecure non-HTTPS stream URL must be rejected
+  await assertFails(alice.collection("vyora_channels").doc("ch_alice_1").update({
+    externalStreamEnabled: true,
+    externalStreamType: "sports",
+    streamUrl: "http://insecure.example.com/sports/live.m3u8",
+    updatedAt: pastTimestamp(),
+  }));
+
+  // Non-owner cannot hijack external stream URL on Alice's channel
+  await assertFails(bob.collection("vyora_channels").doc("ch_alice_1").update({
+    externalStreamEnabled: true,
+    externalStreamType: "sports",
+    streamUrl: "https://evil.example.com/stream.m3u8",
+    updatedAt: pastTimestamp(),
+  }));
+
+  // Admin can create or update a dedicated Sports Channel linked to an online live stream
+  await assertSucceeds(superAdmin.collection("vyora_channels").doc("ch_sports_1").set({
+    name: "فيورا سبورت المباشرة",
+    description: "تغطية رياضية ومباريات مباشرة",
+    category: "sports",
+    ownerUserId: ALICE_UID,
+    ownerUsername: "alice",
+    ownerDisplayName: "Alice",
+    isQuranRadio: false,
+    isFree: false,
+    streamUrl: "https://cdn.example.com/sports/channel1.m3u8",
+    externalStreamEnabled: true,
+    externalStreamType: "sports",
+    externalStreamLabel: "القناة الرياضية 1",
+    isLive: true,
+    activeLiveStreamId: "",
+    viewerCount: 0,
+    operatingHours: "24/7",
+    isActive: true,
+    isVisible: true,
+    pricePointsPaid: 0,
+    giftsCount: 0,
+    giftsPointsTotal: 0,
+    createdAt: pastTimestamp(),
+    updatedAt: pastTimestamp(),
+  }));
 });
 
 

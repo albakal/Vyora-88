@@ -55,6 +55,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -77,10 +78,14 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.data.model.ChannelCategory
 import com.example.data.model.ChannelProgram
+import com.example.data.model.ExternalStreamContentType
 import com.example.data.model.QuranRadioDefaults
 import com.example.data.model.VyoraChannel
 import com.example.ui.VyoraAppViewModel
@@ -134,6 +139,8 @@ fun ChannelDetailScreen(
                     isLive = true,
                     viewerCount = maxOf(ch.viewerCount, matchedLive.viewerCount)
                 )
+            } else if (!ch.isQuranRadio && ch.hasActiveExternalStream()) {
+                ch.copy(isLive = true)
             } else ch
         }
     }
@@ -156,14 +163,48 @@ fun ChannelDetailScreen(
     val radioController = remember(context) { QuranRadioPlayerController(context) }
     val radioState by radioController.state.collectAsStateWithLifecycle()
 
+    // Dedicated Media3 HLS/DASH/MP4 live internet stream player for linked movie/sports/TV channels
+    val extStreamController = remember(context) { ChannelInternetStreamController(context) }
+    val extStreamState by extStreamController.state.collectAsStateWithLifecycle()
+    val lifecycleOwner = LocalLifecycleOwner.current
+
     LaunchedEffect(channel?.isQuranRadio, channel?.streamUrl, channel?.isActive) {
         val ch = channel
         if (ch != null && ch.isQuranRadio && ch.isActive && ch.streamUrl.startsWith("https://")) {
             radioController.startOrResume(ch.streamUrl)
         }
     }
+    LaunchedEffect(channel?.id, channel?.isQuranRadio, channel?.externalStreamEnabled, channel?.streamUrl, channel?.isActive) {
+        val ch = channel
+        if (ch != null && !ch.isQuranRadio && ch.isActive && ch.hasActiveExternalStream()) {
+            extStreamController.startOrResume(ch.streamUrl)
+        } else {
+            extStreamController.pause()
+        }
+    }
+    DisposableEffect(lifecycleOwner, channel?.id, channel?.externalStreamEnabled, channel?.streamUrl, channel?.isActive) {
+        val observer = LifecycleEventObserver { _, event ->
+            val ch = channel
+            when (event) {
+                Lifecycle.Event.ON_STOP -> extStreamController.pause()
+                Lifecycle.Event.ON_START -> {
+                    if (ch != null && !ch.isQuranRadio && ch.isActive && ch.hasActiveExternalStream()) {
+                        extStreamController.startOrResume(ch.streamUrl)
+                    }
+                }
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
     DisposableEffect(Unit) {
-        onDispose { radioController.release() }
+        onDispose {
+            radioController.release()
+            extStreamController.release()
+        }
     }
 
     var showScheduleDialog by remember { mutableStateOf(false) }
@@ -376,117 +417,141 @@ fun ChannelDetailScreen(
                         }
                     }
 
+                    // Linked External Internet Stream Player (Foreign Movies / Sports / Live TV / Audio)
+                    if (channel.hasActiveExternalStream()) {
+                        item {
+                            ChannelInternetStreamPlayerCard(
+                                channel = channel,
+                                streamState = extStreamState,
+                                controller = extStreamController,
+                                onPlay = { extStreamController.startOrResume(channel.streamUrl) },
+                                onPause = { extStreamController.pause() },
+                                onReconnect = { extStreamController.reconnectNow() },
+                                onToggleMute = { extStreamController.toggleMute() }
+                            )
+                        }
+                    }
+
                     // Broadcast state card: Live Watch button OR Friendly Waiting message + Working Hours
-                    item {
-                        Card(
-                            shape = MaterialTheme.shapes.large,
-                            colors = CardDefaults.cardColors(
-                                containerColor = if (channel.isLive) {
-                                    EmeraldLive.copy(alpha = 0.12f)
-                                } else {
-                                    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
-                                }
-                            ),
-                            border = BorderStroke(
-                                1.dp,
-                                if (channel.isLive) EmeraldLive.copy(alpha = 0.5f) else MaterialTheme.colorScheme.outlineVariant
-                            ),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Column(
-                                modifier = Modifier.padding(16.dp),
-                                verticalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                if (channel.isLive && channel.activeLiveStreamId.isNotBlank()) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Filled.LiveTv,
-                                            contentDescription = null,
-                                            tint = EmeraldLive
-                                        )
-                                        Text(
-                                            text = vString(R.string.channels_live_badge),
-                                            style = MaterialTheme.typography.titleMedium,
-                                            fontWeight = FontWeight.Bold,
-                                            color = EmeraldLive
-                                        )
+                    val hasInAppLive = channel.isLive && channel.activeLiveStreamId.isNotBlank()
+                    val showWaitingNotice = !hasInAppLive && !channel.hasActiveExternalStream()
+                    val showBroadcastCard = hasInAppLive || showWaitingNotice ||
+                        channel.operatingHours.isNotBlank() ||
+                        channel.upcomingStartAtLabel.isNotBlank() ||
+                        channel.upcomingBroadcastNote.isNotBlank()
+
+                    if (showBroadcastCard) {
+                        item {
+                            Card(
+                                shape = MaterialTheme.shapes.large,
+                                colors = CardDefaults.cardColors(
+                                    containerColor = if (hasInAppLive) {
+                                        EmeraldLive.copy(alpha = 0.12f)
+                                    } else {
+                                        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
                                     }
-                                    Button(
-                                        onClick = { onEnterLiveStream(channel.activeLiveStreamId, isOwner) },
-                                        colors = ButtonDefaults.buttonColors(
-                                            containerColor = EmeraldLive,
-                                            contentColor = MaterialTheme.colorScheme.onPrimary
-                                        ),
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .height(50.dp)
-                                            .testTag("channel_watch_live_btn")
-                                    ) {
-                                        Icon(Icons.Filled.PlayArrow, contentDescription = null)
-                                        Spacer(modifier = Modifier.width(6.dp))
+                                ),
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (hasInAppLive) EmeraldLive.copy(alpha = 0.5f) else MaterialTheme.colorScheme.outlineVariant
+                                ),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(16.dp),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    if (hasInAppLive) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Filled.LiveTv,
+                                                contentDescription = null,
+                                                tint = EmeraldLive
+                                            )
+                                            Text(
+                                                text = vString(R.string.channels_live_badge),
+                                                style = MaterialTheme.typography.titleMedium,
+                                                fontWeight = FontWeight.Bold,
+                                                color = EmeraldLive
+                                            )
+                                        }
+                                        Button(
+                                            onClick = { onEnterLiveStream(channel.activeLiveStreamId, isOwner) },
+                                            colors = ButtonDefaults.buttonColors(
+                                                containerColor = EmeraldLive,
+                                                contentColor = MaterialTheme.colorScheme.onPrimary
+                                            ),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(50.dp)
+                                                .testTag("channel_watch_live_btn")
+                                        ) {
+                                            Icon(Icons.Filled.PlayArrow, contentDescription = null)
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Text(
+                                                text = vString(R.string.channels_watch_live_btn),
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                        }
+                                    } else if (showWaitingNotice) {
                                         Text(
-                                            text = vString(R.string.channels_watch_live_btn),
+                                            text = vString(R.string.channels_waiting_title),
+                                            style = MaterialTheme.typography.titleMedium,
                                             fontWeight = FontWeight.Bold
                                         )
-                                    }
-                                } else {
-                                    Text(
-                                        text = vString(R.string.channels_waiting_title),
-                                        style = MaterialTheme.typography.titleMedium,
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                    Text(
-                                        text = vString(R.string.channels_waiting_subtitle),
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-
-                                if (channel.operatingHours.isNotBlank()) {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Icon(
-                                            imageVector = Icons.Filled.Schedule,
-                                            contentDescription = null,
-                                            tint = tokens.secondary,
-                                            modifier = Modifier.size(18.dp)
-                                        )
-                                        Spacer(modifier = Modifier.width(6.dp))
                                         Text(
-                                            text = "${vString(R.string.channels_working_hours_label)}: ${channel.operatingHours}",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            fontWeight = FontWeight.SemiBold
+                                            text = vString(R.string.channels_waiting_subtitle),
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
                                     }
-                                }
 
-                                if (channel.upcomingStartAtLabel.isNotBlank() || channel.upcomingBroadcastNote.isNotBlank()) {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Icon(
-                                            imageVector = Icons.Filled.EventAvailable,
-                                            contentDescription = null,
-                                            tint = AmberGold,
-                                            modifier = Modifier.size(18.dp)
-                                        )
-                                        Spacer(modifier = Modifier.width(6.dp))
-                                        Text(
-                                            text = buildString {
-                                                append(vString(R.string.channels_upcoming_broadcast_label))
-                                                append(": ")
-                                                if (channel.upcomingStartAtLabel.isNotBlank()) {
-                                                    append(channel.upcomingStartAtLabel)
-                                                }
-                                                if (channel.upcomingBroadcastNote.isNotBlank()) {
-                                                    if (channel.upcomingStartAtLabel.isNotBlank()) append(" — ")
-                                                    append(channel.upcomingBroadcastNote)
-                                                }
-                                            },
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = AmberGold,
-                                            fontWeight = FontWeight.SemiBold
-                                        )
+                                    if (channel.operatingHours.isNotBlank()) {
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Icon(
+                                                imageVector = Icons.Filled.Schedule,
+                                                contentDescription = null,
+                                                tint = tokens.secondary,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Text(
+                                                text = "${vString(R.string.channels_working_hours_label)}: ${channel.operatingHours}",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                fontWeight = FontWeight.SemiBold
+                                            )
+                                        }
+                                    }
+
+                                    if (channel.upcomingStartAtLabel.isNotBlank() || channel.upcomingBroadcastNote.isNotBlank()) {
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Icon(
+                                                imageVector = Icons.Filled.EventAvailable,
+                                                contentDescription = null,
+                                                tint = AmberGold,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Text(
+                                                text = buildString {
+                                                    append(vString(R.string.channels_upcoming_broadcast_label))
+                                                    append(": ")
+                                                    if (channel.upcomingStartAtLabel.isNotBlank()) {
+                                                        append(channel.upcomingStartAtLabel)
+                                                    }
+                                                    if (channel.upcomingBroadcastNote.isNotBlank()) {
+                                                        if (channel.upcomingStartAtLabel.isNotBlank()) append(" — ")
+                                                        append(channel.upcomingBroadcastNote)
+                                                    }
+                                                },
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = AmberGold,
+                                                fontWeight = FontWeight.SemiBold
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -561,7 +626,7 @@ fun ChannelDetailScreen(
                                     Icon(Icons.Filled.Edit, contentDescription = null, modifier = Modifier.size(18.dp))
                                     Spacer(modifier = Modifier.width(6.dp))
                                     Text(
-                                        text = vString(R.string.channels_manage_schedule_btn),
+                                        text = vString(R.string.channels_manage_channel_btn),
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
@@ -661,7 +726,7 @@ fun ChannelDetailScreen(
             isBusy = isChannelBusy,
             isArabic = isArabic,
             onDismiss = { if (!isChannelBusy) showScheduleDialog = false },
-            onSave = { name, desc, cat, hours, note, startLabel, programs ->
+            onSave = { name, desc, cat, hours, note, startLabel, programs, extEnabled, extType, extLabel, streamUrl ->
                 viewModel.saveChannelSchedule(
                     channelId = channel.id,
                     name = name,
@@ -671,6 +736,10 @@ fun ChannelDetailScreen(
                     upcomingBroadcastNote = note,
                     upcomingStartAtLabel = startLabel,
                     programs = programs,
+                    externalStreamEnabled = extEnabled,
+                    externalStreamType = extType,
+                    externalStreamLabel = extLabel,
+                    streamUrl = streamUrl,
                     onDone = { showScheduleDialog = false }
                 )
             }
@@ -862,7 +931,11 @@ private fun ChannelScheduleEditorDialog(
         operatingHours: String,
         upcomingNote: String,
         upcomingStartAt: String,
-        programs: List<ChannelProgram>
+        programs: List<ChannelProgram>,
+        externalStreamEnabled: Boolean,
+        externalStreamType: String,
+        externalStreamLabel: String,
+        streamUrl: String
     ) -> Unit
 ) {
     var name by remember { mutableStateOf(channel.name) }
@@ -871,6 +944,19 @@ private fun ChannelScheduleEditorDialog(
     var operatingHours by remember { mutableStateOf(channel.operatingHours) }
     var upcomingNote by remember { mutableStateOf(channel.upcomingBroadcastNote) }
     var upcomingStartAt by remember { mutableStateOf(channel.upcomingStartAtLabel) }
+    var extEnabled by remember { mutableStateOf(channel.externalStreamEnabled) }
+    var extType by remember {
+        mutableStateOf(
+            channel.resolvedExternalStreamType().let {
+                if (it == ExternalStreamContentType.NONE) ExternalStreamContentType.FOREIGN_MOVIES.key else it.key
+            }
+        )
+    }
+    var extLabel by remember { mutableStateOf(channel.externalStreamLabel) }
+    var streamUrl by remember { mutableStateOf(channel.streamUrl) }
+    val trimmedUrl = streamUrl.trim()
+    val urlInvalid = extEnabled && !trimmedUrl.startsWith("https://")
+
     val programs = remember {
         mutableStateListOf<ChannelProgram>().apply { addAll(channel.programs) }
     }
@@ -883,12 +969,12 @@ private fun ChannelScheduleEditorDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(vString(R.string.channels_manage_schedule_btn)) },
+        title = { Text(vString(R.string.channels_manage_channel_btn)) },
         text = {
             LazyColumn(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(420.dp),
+                    .height(450.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 item {
@@ -946,6 +1032,86 @@ private fun ChannelScheduleEditorDialog(
                         maxLines = 2,
                         modifier = Modifier.fillMaxWidth()
                     )
+                }
+
+                // External Internet Live Stream Configuration (Movies / Sports / Live TV / Audio)
+                item {
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                    Text(
+                        text = vString(R.string.channels_ext_stream_section),
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = vString(R.string.channels_ext_stream_toggle),
+                            style = MaterialTheme.typography.bodyMedium,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Switch(
+                            checked = extEnabled,
+                            onCheckedChange = { extEnabled = it },
+                            modifier = Modifier.testTag("channel_ext_stream_switch")
+                        )
+                    }
+                    if (extEnabled) {
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = vString(R.string.channels_ext_stream_hint),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = vString(R.string.channels_ext_stream_type_label),
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            items(ExternalStreamContentType.selectableForLinking(), key = { it.key }) { type ->
+                                FilterChip(
+                                    selected = extType == type.key,
+                                    onClick = { extType = type.key },
+                                    label = { Text(type.label(isArabic)) },
+                                    modifier = Modifier.testTag("channel_ext_stream_type_${type.key}")
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(6.dp))
+                        OutlinedTextField(
+                            value = extLabel,
+                            onValueChange = { extLabel = it },
+                            label = { Text(vString(R.string.channels_ext_stream_name_label)) },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Spacer(modifier = Modifier.height(6.dp))
+                        OutlinedTextField(
+                            value = streamUrl,
+                            onValueChange = { streamUrl = it },
+                            label = { Text(vString(R.string.channels_ext_stream_url_label)) },
+                            placeholder = { Text("https://example.com/live/stream.m3u8") },
+                            singleLine = true,
+                            isError = urlInvalid,
+                            supportingText = {
+                                if (urlInvalid) {
+                                    Text(
+                                        text = vString(R.string.channels_ext_stream_invalid_url),
+                                        color = CrimsonError
+                                    )
+                                }
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("channel_ext_stream_url_input")
+                        )
+                    }
                 }
 
                 item {
@@ -1061,7 +1227,7 @@ private fun ChannelScheduleEditorDialog(
         },
         confirmButton = {
             Button(
-                enabled = !isBusy && name.isNotBlank(),
+                enabled = !isBusy && name.isNotBlank() && !urlInvalid,
                 onClick = {
                     onSave(
                         name,
@@ -1070,7 +1236,11 @@ private fun ChannelScheduleEditorDialog(
                         operatingHours,
                         upcomingNote,
                         upcomingStartAt,
-                        programs.toList()
+                        programs.toList(),
+                        extEnabled,
+                        if (extEnabled) extType else ExternalStreamContentType.NONE.key,
+                        if (extEnabled) extLabel.trim() else "",
+                        if (extEnabled) trimmedUrl else ""
                     )
                 },
                 modifier = Modifier.testTag("channel_save_schedule_confirm_btn")

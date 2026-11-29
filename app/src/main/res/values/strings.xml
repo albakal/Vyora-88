@@ -1006,4 +1006,22 @@
     <string name="save">Save</string>
     <string name="back">Back</string>
     <string name="delete">Delete</string>
+    <string name="channels_filter_movies">Foreign Movies</string>
+    <string name="channels_filter_sports">Sports</string>
+    <string name="channels_manage_channel_btn">Manage Channel &amp; Stream</string>
+    <string name="channels_ext_stream_section">Internet Live Stream Link (Movies / Sports / TV)</string>
+    <string name="channels_ext_stream_toggle">Enable Internet Live Stream</string>
+    <string name="channels_ext_stream_type_label">Stream Content Type</string>
+    <string name="channels_ext_stream_name_label">Stream Feed Name (optional)</string>
+    <string name="channels_ext_stream_url_label">Live Stream URL (HTTPS .m3u8 / .mpd / .mp4 / audio)</string>
+    <string name="channels_ext_stream_hint">Supports authorized live HLS (.m3u8), DASH (.mpd), MP4, and internet audio streams over HTTPS.</string>
+    <string name="channels_ext_stream_invalid_url">Enter a valid HTTPS stream link starting with https://</string>
+    <string name="channels_ext_stream_playing">Streaming Live via Internet</string>
+    <string name="channels_ext_stream_buffering">Loading live internet broadcast...</string>
+    <string name="channels_ext_stream_reconnecting">Stream interrupted — Reconnecting (%1$d)...</string>
+    <string name="channels_ext_stream_error">Could not play stream. Check the HTTPS link and tap Reconnect.</string>
+    <string name="channels_ext_stream_mute">Mute</string>
+    <string name="channels_ext_stream_unmute">Unmute</string>
+    <string name="channels_ext_stream_fullscreen">Fullscreen</string>
+    <string name="channels_ext_stream_linked_badge">Online Live Stream</string>
 </resources>
