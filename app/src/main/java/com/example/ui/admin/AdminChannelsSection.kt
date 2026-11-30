@@ -17,9 +17,14 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Newspaper
+import androidx.compose.material.icons.filled.Payments
 import androidx.compose.material.icons.filled.Radio
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -36,6 +41,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -52,11 +58,16 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.data.model.AdminSettings
 import com.example.data.model.ChannelCategory
+import com.example.data.model.ChannelNewsItem
 import com.example.data.model.ChannelPackage
+import com.example.data.model.ChannelPayoutRequest
 import com.example.data.model.ExternalStreamContentType
+import com.example.data.model.NewsTickerSpeed
 import com.example.data.model.QuranRadioDefaults
 import com.example.data.model.VyoraChannel
 import com.example.ui.VyoraAppViewModel
+import com.example.ui.channels.ChannelNewsEditorDialog
+import com.example.ui.theme.AmberGold
 import com.example.ui.theme.CrimsonError
 import com.example.ui.theme.EmeraldLive
 import com.example.ui.theme.VyoraTheme
@@ -71,7 +82,15 @@ fun AdminChannelsSection(
     val isArabic = LocalLayoutDirection.current == LayoutDirection.Rtl
     val adminChannels by viewModel.adminChannels.collectAsStateWithLifecycle()
     val adminPackages by viewModel.adminChannelPackages.collectAsStateWithLifecycle()
+    val globalNews by viewModel.globalTvNews.collectAsStateWithLifecycle()
+    val channelPayouts by viewModel.adminChannelPayoutRequests.collectAsStateWithLifecycle()
     val isChannelBusy by viewModel.isChannelBusy.collectAsStateWithLifecycle()
+
+    LaunchedEffect(adminChannels.size) {
+        if (adminChannels.isNotEmpty()) {
+            viewModel.refreshAdminChannelPayouts()
+        }
+    }
 
     var quranEnabled by remember(settings.quranRadioEnabled) { mutableStateOf(settings.quranRadioEnabled) }
     var quranTitle by remember(settings.quranRadioTitle) {
@@ -91,10 +110,26 @@ fun AdminChannelsSection(
         mutableStateOf(settings.channelPaymentNotes)
     }
 
+    // VYORA TV Global Ad Split, Subscriptions & News Ticker Policy
+    var adMinShareStr by remember(settings.channelAdMinSharePercent) { mutableStateOf(settings.channelAdMinSharePercent.toString()) }
+    var adMaxShareStr by remember(settings.channelAdMaxSharePercent) { mutableStateOf(settings.channelAdMaxSharePercent.toString()) }
+    var adDefaultShareStr by remember(settings.channelAdDefaultSharePercent) { mutableStateOf(settings.channelAdDefaultSharePercent.toString()) }
+    var adImpRewardStr by remember(settings.channelAdImpressionRewardPoints) { mutableStateOf(settings.channelAdImpressionRewardPoints.toString()) }
+    var adClickRewardStr by remember(settings.channelAdClickRewardPoints) { mutableStateOf(settings.channelAdClickRewardPoints.toString()) }
+    var subMinPriceStr by remember(settings.channelSubMinPricePoints) { mutableStateOf(settings.channelSubMinPricePoints.toString()) }
+    var subMaxPriceStr by remember(settings.channelSubMaxPricePoints) { mutableStateOf(settings.channelSubMaxPricePoints.toString()) }
+    var subPlatformPctStr by remember(settings.channelSubPlatformPercent) { mutableStateOf(settings.channelSubPlatformPercent.toString()) }
+    var globalTickerEnabled by remember(settings.globalNewsTickerEnabled) { mutableStateOf(settings.globalNewsTickerEnabled) }
+    var globalTickerSpeed by remember(settings.globalNewsTickerSpeed) { mutableStateOf(settings.globalNewsTickerSpeed) }
+
     var editingChannel by remember { mutableStateOf<VyoraChannel?>(null) }
+    var governingChannel by remember { mutableStateOf<VyoraChannel?>(null) }
     var showCreateChannelDialog by remember { mutableStateOf(false) }
     var editingPackage by remember { mutableStateOf<ChannelPackage?>(null) }
     var showCreatePkgDialog by remember { mutableStateOf(false) }
+    var editingGlobalNews by remember { mutableStateOf<ChannelNewsItem?>(null) }
+    var showAddGlobalNews by remember { mutableStateOf(false) }
+    var reviewingPayout by remember { mutableStateOf<Pair<ChannelPayoutRequest, Boolean>?>(null) }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -190,6 +225,32 @@ fun AdminChannelsSection(
                         maxLines = 3,
                         modifier = Modifier.fillMaxWidth()
                     )
+
+                    Text("سياسة أرباح الإعلانات والاشتراكات في VYORA TV", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(value = adMinShareStr, onValueChange = { adMinShareStr = it }, label = { Text("أدنى حصة إعلان %") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true, modifier = Modifier.weight(1f))
+                        OutlinedTextField(value = adMaxShareStr, onValueChange = { adMaxShareStr = it }, label = { Text("أقصى حصة %") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true, modifier = Modifier.weight(1f))
+                        OutlinedTextField(value = adDefaultShareStr, onValueChange = { adDefaultShareStr = it }, label = { Text("الافتراضي %") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true, modifier = Modifier.weight(1f))
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(value = adImpRewardStr, onValueChange = { adImpRewardStr = it }, label = { Text("نقاط المشاهدة") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true, modifier = Modifier.weight(1f))
+                        OutlinedTextField(value = adClickRewardStr, onValueChange = { adClickRewardStr = it }, label = { Text("نقاط النقرة") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true, modifier = Modifier.weight(1f))
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(value = subMinPriceStr, onValueChange = { subMinPriceStr = it }, label = { Text("أدنى اشتراك (ن)") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true, modifier = Modifier.weight(1f))
+                        OutlinedTextField(value = subMaxPriceStr, onValueChange = { subMaxPriceStr = it }, label = { Text("أقصى اشتراك (ن)") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true, modifier = Modifier.weight(1f))
+                        OutlinedTextField(value = subPlatformPctStr, onValueChange = { subPlatformPctStr = it }, label = { Text("عمولة المنصة %") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true, modifier = Modifier.weight(1f))
+                    }
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Text("تفعيل شريط الأخبار على قنوات VYORA TV")
+                        Switch(checked = globalTickerEnabled, onCheckedChange = { globalTickerEnabled = it })
+                    }
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        items(NewsTickerSpeed.entries, key = { it.key }) { spd ->
+                            FilterChip(selected = globalTickerSpeed == spd.key, onClick = { globalTickerSpeed = spd.key }, label = { Text(spd.label(isArabic)) })
+                        }
+                    }
+
                     Button(
                         enabled = !isChannelBusy,
                         onClick = {
@@ -206,7 +267,17 @@ fun AdminChannelsSection(
                                 quranRadioEnabled = quranEnabled,
                                 quranRadioTitle = quranTitle,
                                 quranRadioStreamUrl = quranStreamUrl,
-                                channelPaymentNotes = paymentNotes
+                                channelPaymentNotes = paymentNotes,
+                                channelAdMinSharePercent = adMinShareStr.toLongOrNull(),
+                                channelAdMaxSharePercent = adMaxShareStr.toLongOrNull(),
+                                channelAdDefaultSharePercent = adDefaultShareStr.toLongOrNull(),
+                                channelAdImpressionRewardPoints = adImpRewardStr.toLongOrNull(),
+                                channelAdClickRewardPoints = adClickRewardStr.toLongOrNull(),
+                                channelSubMinPricePoints = subMinPriceStr.toLongOrNull(),
+                                channelSubMaxPricePoints = subMaxPriceStr.toLongOrNull(),
+                                channelSubPlatformPercent = subPlatformPctStr.toLongOrNull(),
+                                globalNewsTickerEnabled = globalTickerEnabled,
+                                globalNewsTickerSpeed = globalTickerSpeed
                             )
                         },
                         colors = ButtonDefaults.buttonColors(
@@ -218,7 +289,81 @@ fun AdminChannelsSection(
                             .height(48.dp)
                             .testTag("admin_channels_save_settings_btn")
                     ) {
-                        Text("حفظ إعدادات القنوات والإذاعة", fontWeight = FontWeight.Bold)
+                        Text("حفظ إعدادات VYORA TV والإذاعة", fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+        }
+
+        // 2B. Admin Global News Ticker Feed
+        item {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Icon(Icons.Filled.Newspaper, contentDescription = null, tint = tokens.secondary)
+                    Text("شريط الأخبار العام (${globalNews.size})", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                }
+                OutlinedButton(
+                    onClick = { showAddGlobalNews = true },
+                    modifier = Modifier.height(48.dp).testTag("admin_add_global_news_btn")
+                ) {
+                    Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("خبر عام")
+                }
+            }
+        }
+
+        items(globalNews, key = { "adm_gnews_${it.id}" }) { newsItem ->
+            Card(shape = MaterialTheme.shapes.medium, colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+                Row(modifier = Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(newsItem.text, fontWeight = FontWeight.SemiBold)
+                        Text(if (newsItem.isActive) "نشط عام" else "متوقف", style = MaterialTheme.typography.labelSmall, color = tokens.secondary)
+                    }
+                    IconButton(onClick = { editingGlobalNews = newsItem }) { Icon(Icons.Filled.Edit, contentDescription = "Edit news") }
+                    IconButton(onClick = { viewModel.deleteTvNewsItem(newsItem.id) }) { Icon(Icons.Filled.Delete, contentDescription = "Delete news", tint = CrimsonError) }
+                }
+            }
+        }
+
+        // 2C. Channel Payouts Queue
+        item {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Icon(Icons.Filled.Payments, contentDescription = null, tint = EmeraldLive)
+                    Text("طلبات صرف أرباح VYORA TV (${channelPayouts.size})", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                }
+                IconButton(onClick = { viewModel.refreshAdminChannelPayouts() }) {
+                    Icon(Icons.Filled.Refresh, contentDescription = "Refresh payouts")
+                }
+            }
+        }
+
+        items(channelPayouts, key = { "adm_pay_${it.id}" }) { pay ->
+            Card(shape = MaterialTheme.shapes.medium, colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("${pay.pointsRequested} نقطة ($${pay.amountUsd}) • ${pay.method} • ${pay.status}", fontWeight = FontWeight.Bold)
+                    Text("القناة: ${pay.channelId} • البيانات: ${pay.accountDetails}", style = MaterialTheme.typography.bodySmall)
+                    if (pay.status == "pending") {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(
+                                onClick = { reviewingPayout = pay to true },
+                                colors = ButtonDefaults.buttonColors(containerColor = EmeraldLive, contentColor = MaterialTheme.colorScheme.onPrimary),
+                                modifier = Modifier.weight(1f).height(48.dp)
+                            ) { Text("موافقة") }
+                            OutlinedButton(
+                                onClick = { reviewingPayout = pay to false },
+                                modifier = Modifier.weight(1f).height(48.dp)
+                            ) { Text("رفض", color = CrimsonError) }
+                        }
                     }
                 }
             }
@@ -327,8 +472,25 @@ fun AdminChannelsSection(
                                     fontWeight = FontWeight.SemiBold
                                 )
                             }
+                            if (!ch.isQuranRadio && (ch.isEncrypted || ch.isSuspendedByAdmin || ch.tickerBlockedByAdmin)) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    if (ch.isEncrypted) {
+                                        Icon(Icons.Filled.Lock, contentDescription = null, tint = AmberGold, modifier = Modifier.size(14.dp))
+                                        Text("مشفرة (${ch.subscriptionPricePoints} ن)", style = MaterialTheme.typography.labelSmall, color = AmberGold)
+                                    }
+                                    if (ch.isSuspendedByAdmin) {
+                                        Text("موقوفة إدارياً", style = MaterialTheme.typography.labelSmall, color = CrimsonError, fontWeight = FontWeight.Bold)
+                                    }
+                                }
+                            }
                         }
                         if (!ch.isQuranRadio) {
+                            IconButton(
+                                onClick = { governingChannel = ch },
+                                modifier = Modifier.testTag("admin_channel_governance_btn_${ch.id}")
+                            ) {
+                                Icon(Icons.Filled.AdminPanelSettings, contentDescription = "Channel Governance", tint = tokens.secondary)
+                            }
                             IconButton(onClick = { editingChannel = ch }) {
                                 Icon(Icons.Filled.Edit, contentDescription = "Edit channel")
                             }
@@ -442,6 +604,66 @@ fun AdminChannelsSection(
                         editingPackage = null
                     }
                 )
+            }
+        )
+    }
+
+    governingChannel?.let { targetCh ->
+        AdminChannelGovernanceDialog(
+            channel = targetCh,
+            isBusy = isChannelBusy,
+            onDismiss = { governingChannel = null },
+            onSave = { canTicker, blockTicker, canEnc, canAds, canMov, susp, reason ->
+                viewModel.adminUpdateChannelGovernance(
+                    channelId = targetCh.id,
+                    canManageNewsTicker = canTicker,
+                    tickerBlockedByAdmin = blockTicker,
+                    canUseEncryption = canEnc,
+                    canRunAds = canAds,
+                    canUploadMovies = canMov,
+                    isSuspendedByAdmin = susp,
+                    suspensionReason = reason,
+                    onDone = { governingChannel = null }
+                )
+            }
+        )
+    }
+
+    if (showAddGlobalNews || editingGlobalNews != null) {
+        ChannelNewsEditorDialog(
+            initial = editingGlobalNews,
+            onDismiss = {
+                showAddGlobalNews = false
+                editingGlobalNews = null
+            },
+            onSave = { txt, hrs, pri, act ->
+                val now = System.currentTimeMillis()
+                viewModel.upsertTvNewsItem(
+                    channelId = "global",
+                    existingId = editingGlobalNews?.id,
+                    text = txt,
+                    startAtMs = editingGlobalNews?.startAtMs?.takeIf { it > 0L } ?: now,
+                    endAtMs = now + hrs * 3600_000L,
+                    isActive = act,
+                    priority = pri,
+                    onDone = {
+                        showAddGlobalNews = false
+                        editingGlobalNews = null
+                    }
+                )
+            }
+        )
+    }
+
+    reviewingPayout?.let { (pay, approve) ->
+        AdminChannelPayoutReviewDialog(
+            payout = pay,
+            approve = approve,
+            isBusy = isChannelBusy,
+            onDismiss = { reviewingPayout = null },
+            onConfirm = { note ->
+                viewModel.adminReviewChannelPayout(pay, approve, note)
+                reviewingPayout = null
             }
         )
     }

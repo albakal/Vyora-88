@@ -2,6 +2,7 @@ package com.example.data.repository
 
 import android.content.Context
 import com.example.R
+import com.example.data.model.CommentReactionType
 import com.example.data.model.HashtagItem
 import com.example.data.model.SoundTrack
 import com.example.data.model.TrendingSong
@@ -608,7 +609,12 @@ class VideoRepository(
                 "username" to actor.username.ifBlank { "creator" }.take(50),
                 "avatarUrl" to actor.avatarUrl.take(2000),
                 "text" to trimmed,
-                "createdAt" to FieldValue.serverTimestamp()
+                "likeCount" to 0L,
+                "heartCount" to 0L,
+                "angryCount" to 0L,
+                "supportCount" to 0L,
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
             )
             val cleanParent = parentCommentId.trim().take(128)
             val cleanReplyTo = replyToUsername.trim().take(50)
@@ -641,6 +647,123 @@ class VideoRepository(
     }.onFailure { err ->
         if (err is CancellationException) throw err
         FirestoreErrorHandler.handleFirestoreError(err as Exception, OperationType.WRITE, "videos/${video.id}/comments", auth)
+    }
+
+    suspend fun fetchMyCommentReactions(
+        videoId: String,
+        commentIds: List<String>
+    ): Map<String, CommentReactionType> {
+        val uid = auth.currentUser?.uid ?: return emptyMap()
+        val cleanVideoId = videoId.trim()
+        val distinctIds = commentIds.map { it.trim() }.filter { it.isNotEmpty() }.distinct().take(60)
+        if (cleanVideoId.isEmpty() || distinctIds.isEmpty()) return emptyMap()
+        return coroutineScope {
+            distinctIds.map { cid ->
+                async {
+                    val reaction = runCatching {
+                        val snap = db.collection("videos").document(cleanVideoId)
+                            .collection("comments").document(cid)
+                            .collection("reactions").document(uid)
+                            .get()
+                            .await()
+                        if (!snap.exists()) null
+                        else CommentReactionType.fromKey(snap.getString("type"))
+                    }.getOrNull()
+                    if (reaction != null) cid to reaction else null
+                }
+            }.awaitAll().filterNotNull().toMap()
+        }
+    }
+
+    suspend fun toggleCommentReaction(
+        videoId: String,
+        comment: VideoComment,
+        reaction: CommentReactionType,
+        actor: UserProfile
+    ): Result<CommentReactionType?> = runCatching {
+        val uid = requireUid()
+        val cleanVideoId = videoId.trim()
+        val cleanCommentId = comment.id.trim()
+        require(cleanVideoId.isNotEmpty() && cleanCommentId.isNotEmpty()) { "Invalid comment reference" }
+
+        val commentRef = db.collection("videos").document(cleanVideoId)
+            .collection("comments").document(cleanCommentId)
+        val reactionRef = commentRef.collection("reactions").document(uid)
+
+        val fieldFor = { type: CommentReactionType ->
+            when (type) {
+                CommentReactionType.LIKE -> "likeCount"
+                CommentReactionType.HEART -> "heartCount"
+                CommentReactionType.ANGRY -> "angryCount"
+                CommentReactionType.SUPPORT -> "supportCount"
+            }
+        }
+
+        val resultingReaction = db.runTransaction { tx ->
+            val cSnap = tx.get(commentRef)
+            require(cSnap.exists()) { "Comment no longer exists" }
+            val rSnap = tx.get(reactionRef)
+            val prevType = if (rSnap.exists()) CommentReactionType.fromKey(rSnap.getString("type")) else null
+
+            val counts = mutableMapOf(
+                CommentReactionType.LIKE to (cSnap.getLong("likeCount") ?: 0L).coerceAtLeast(0L),
+                CommentReactionType.HEART to (cSnap.getLong("heartCount") ?: 0L).coerceAtLeast(0L),
+                CommentReactionType.ANGRY to (cSnap.getLong("angryCount") ?: 0L).coerceAtLeast(0L),
+                CommentReactionType.SUPPORT to (cSnap.getLong("supportCount") ?: 0L).coerceAtLeast(0L)
+            )
+
+            if (prevType != null) {
+                counts[prevType] = ((counts[prevType] ?: 0L) - 1L).coerceAtLeast(0L)
+            }
+
+            val nextType = if (prevType == reaction) {
+                tx.delete(reactionRef)
+                null
+            } else {
+                counts[reaction] = (counts[reaction] ?: 0L) + 1L
+                val reactionPayload = mutableMapOf<String, Any>(
+                    "userId" to uid,
+                    "videoId" to cleanVideoId,
+                    "commentId" to cleanCommentId,
+                    "type" to reaction.key,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                if (!rSnap.exists()) {
+                    reactionPayload["createdAt"] = FieldValue.serverTimestamp()
+                } else {
+                    val existingCreated = rSnap.getTimestamp("createdAt")
+                    if (existingCreated != null) reactionPayload["createdAt"] = existingCreated
+                }
+                tx.set(reactionRef, reactionPayload)
+                reaction
+            }
+
+            tx.update(
+                commentRef,
+                mapOf(
+                    fieldFor(CommentReactionType.LIKE) to (counts[CommentReactionType.LIKE] ?: 0L),
+                    fieldFor(CommentReactionType.HEART) to (counts[CommentReactionType.HEART] ?: 0L),
+                    fieldFor(CommentReactionType.ANGRY) to (counts[CommentReactionType.ANGRY] ?: 0L),
+                    fieldFor(CommentReactionType.SUPPORT) to (counts[CommentReactionType.SUPPORT] ?: 0L),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            )
+            nextType
+        }.await()
+
+        if (resultingReaction != null && comment.userId.isNotBlank() && comment.userId != uid) {
+            sendVideoNotification(
+                recipientId = comment.userId,
+                actor = actor,
+                type = "comment_reaction",
+                targetId = cleanVideoId,
+                message = "reacted ${resultingReaction.emoji} to your comment"
+            )
+        }
+        resultingReaction
+    }.onFailure { err ->
+        if (err is CancellationException) throw err
+        FirestoreErrorHandler.handleFirestoreError(err as Exception, OperationType.WRITE, "videos/$videoId/comments/${comment.id}/reactions", auth)
     }
 
     suspend fun recordShare(video: VideoPost, actor: UserProfile): Result<Unit> = runCatching {

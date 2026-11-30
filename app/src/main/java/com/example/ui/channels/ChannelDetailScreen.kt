@@ -32,11 +32,14 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.EventAvailable
 import androidx.compose.material.icons.filled.LiveTv
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Radio
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material3.AlertDialog
@@ -67,6 +70,9 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -83,8 +89,13 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
+import com.example.data.model.ChannelAd
+import com.example.data.model.ChannelAdPlacement
+import com.example.data.model.ChannelBroadcastMode
 import com.example.data.model.ChannelCategory
+import com.example.data.model.ChannelMovieStatus
 import com.example.data.model.ChannelProgram
+import com.example.data.model.ChannelRevenueCalculator
 import com.example.data.model.ExternalStreamContentType
 import com.example.data.model.QuranRadioDefaults
 import com.example.data.model.VyoraChannel
@@ -100,7 +111,11 @@ import com.example.ui.theme.VyoraLiveBadge
 import com.example.ui.theme.VyoraTheme
 import com.example.ui.theme.VyoraThemeIconKind
 import com.example.ui.theme.vString
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import java.util.UUID
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -110,7 +125,8 @@ fun ChannelDetailScreen(
     viewModel: VyoraAppViewModel,
     onBack: () -> Unit,
     onEnterLiveStream: (streamId: String, isHost: Boolean) -> Unit,
-    onNavigateToWalletTopUp: () -> Unit
+    onNavigateToWalletTopUp: () -> Unit,
+    onOpenOwnerDashboard: (String) -> Unit = {}
 ) {
     val context = LocalContext.current
     val tokens = VyoraTheme.tokens
@@ -126,6 +142,29 @@ fun ChannelDetailScreen(
     val settings by viewModel.adminSettings.collectAsStateWithLifecycle()
     val verifiedUserIds by viewModel.verifiedUserIds.collectAsStateWithLifecycle()
     val isChannelBusy by viewModel.isChannelBusy.collectAsStateWithLifecycle()
+    val isAdmin by viewModel.isAdmin.collectAsStateWithLifecycle()
+    val serverOffsetMs by viewModel.serverClockOffsetMs.collectAsStateWithLifecycle()
+
+    val protectedCfg by remember(channelId) { viewModel.observeChannelProtectedConfig(channelId) }
+        .collectAsStateWithLifecycle(initialValue = null)
+    val movies by remember(channelId) { viewModel.observeChannelMovies(channelId) }
+        .collectAsStateWithLifecycle(initialValue = emptyList())
+    val ads by remember(channelId) { viewModel.observeChannelAds(channelId, includeInactive = false) }
+        .collectAsStateWithLifecycle(initialValue = emptyList())
+    val channelNews by remember(channelId) { viewModel.observeChannelNews(channelId) }
+        .collectAsStateWithLifecycle(initialValue = emptyList())
+    val globalNews by viewModel.globalTvNews.collectAsStateWithLifecycle()
+    val mySub by remember(channelId) { viewModel.observeMyChannelSubscription(channelId) }
+        .collectAsStateWithLifecycle(initialValue = null)
+
+    LaunchedEffect(Unit) { viewModel.refreshServerClock() }
+    var nowMs by remember(serverOffsetMs) { mutableLongStateOf(System.currentTimeMillis() + serverOffsetMs) }
+    LaunchedEffect(serverOffsetMs) {
+        while (true) {
+            nowMs = System.currentTimeMillis() + serverOffsetMs
+            delay(1000L)
+        }
+    }
 
     val channel: VyoraChannel? = remember(remoteChannel, allChannels, channelId, settings, liveStreams) {
         val base = remoteChannel ?: allChannels.firstOrNull { it.id == channelId }
@@ -146,6 +185,44 @@ fun ChannelDetailScreen(
     }
 
     val isOwner = channel != null && !channel.isQuranRadio && channel.ownerUserId == viewModel.currentUserId
+    val isSuspended = channel != null && !channel.isQuranRadio && channel.isSuspendedByAdmin
+    val hasAccess = channel != null && (
+        channel.isQuranRadio ||
+            isOwner ||
+            isAdmin ||
+            !channel.isEncrypted ||
+            (mySub?.isCurrentlyActive(nowMs) == true)
+        )
+    val isLiveOverride = channel != null && !channel.isQuranRadio &&
+        channel.resolvedBroadcastMode() == ChannelBroadcastMode.LIVE_OVERRIDE
+    val (activeMovie, activeMovieSync) = remember(movies, channel?.broadcastMode, nowMs / 1000L) {
+        ChannelRevenueCalculator.resolveActiveMovie(movies, channel?.broadcastMode ?: "auto_cinema", nowMs)
+    }
+    val resolvedExternalUrl = remember(channel?.streamUrl, protectedCfg?.streamUrl) {
+        protectedCfg?.streamUrl?.takeIf { it.startsWith("https://") } ?: channel?.streamUrl.orEmpty()
+    }
+    val hasAuthorizedExternalStream = channel != null &&
+        !channel.isQuranRadio &&
+        !isLiveOverride &&
+        resolvedExternalUrl.startsWith("https://") &&
+        (channel.externalStreamEnabled || channel.isEncrypted)
+
+    val shouldPlaySyncedMovie = channel != null &&
+        !channel.isQuranRadio &&
+        !isSuspended &&
+        hasAccess &&
+        activeMovie != null &&
+        activeMovieSync != null
+    val shouldPlayExtController = channel != null &&
+        !channel.isQuranRadio &&
+        !isSuspended &&
+        hasAccess &&
+        (shouldPlaySyncedMovie || hasAuthorizedExternalStream)
+    val effectivePlaybackUrl = when {
+        shouldPlaySyncedMovie -> activeMovie!!.mediaUrl
+        hasAuthorizedExternalStream -> resolvedExternalUrl
+        else -> ""
+    }
 
     // Track viewer presence on creator channels when viewing the channel page
     DisposableEffect(channelId) {
@@ -163,7 +240,7 @@ fun ChannelDetailScreen(
     val radioController = remember(context) { QuranRadioPlayerController(context) }
     val radioState by radioController.state.collectAsStateWithLifecycle()
 
-    // Dedicated Media3 HLS/DASH/MP4 live internet stream player for linked movie/sports/TV channels
+    // Dedicated Media3 HLS/DASH/MP4 live internet stream & synced cinema player
     val extStreamController = remember(context) { ChannelInternetStreamController(context) }
     val extStreamState by extStreamController.state.collectAsStateWithLifecycle()
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -174,22 +251,33 @@ fun ChannelDetailScreen(
             radioController.startOrResume(ch.streamUrl)
         }
     }
-    LaunchedEffect(channel?.id, channel?.isQuranRadio, channel?.externalStreamEnabled, channel?.streamUrl, channel?.isActive) {
-        val ch = channel
-        if (ch != null && !ch.isQuranRadio && ch.isActive && ch.hasActiveExternalStream()) {
-            extStreamController.startOrResume(ch.streamUrl)
+    LaunchedEffect(channel?.id, effectivePlaybackUrl, shouldPlayExtController, shouldPlaySyncedMovie, activeMovie?.id) {
+        if (shouldPlayExtController && effectivePlaybackUrl.startsWith("https://")) {
+            extStreamController.startSyncedMedia(
+                mediaUrl = effectivePlaybackUrl,
+                startPositionMs = if (shouldPlaySyncedMovie) activeMovieSync?.positionMs ?: 0L else 0L,
+                isMovieSyncMode = shouldPlaySyncedMovie
+            )
         } else {
             extStreamController.pause()
         }
     }
-    DisposableEffect(lifecycleOwner, channel?.id, channel?.externalStreamEnabled, channel?.streamUrl, channel?.isActive) {
+    LaunchedEffect(shouldPlaySyncedMovie, activeMovie?.id, nowMs / 8_000L) {
+        if (shouldPlaySyncedMovie && activeMovieSync != null) {
+            extStreamController.syncDriftIfNeeded(activeMovieSync.positionMs)
+        }
+    }
+    DisposableEffect(lifecycleOwner, channel?.id, effectivePlaybackUrl, shouldPlayExtController, shouldPlaySyncedMovie) {
         val observer = LifecycleEventObserver { _, event ->
-            val ch = channel
             when (event) {
                 Lifecycle.Event.ON_STOP -> extStreamController.pause()
                 Lifecycle.Event.ON_START -> {
-                    if (ch != null && !ch.isQuranRadio && ch.isActive && ch.hasActiveExternalStream()) {
-                        extStreamController.startOrResume(ch.streamUrl)
+                    if (shouldPlayExtController && effectivePlaybackUrl.startsWith("https://")) {
+                        extStreamController.startSyncedMedia(
+                            mediaUrl = effectivePlaybackUrl,
+                            startPositionMs = if (shouldPlaySyncedMovie) activeMovieSync?.positionMs ?: 0L else 0L,
+                            isMovieSyncMode = shouldPlaySyncedMovie
+                        )
                     }
                 }
                 else -> Unit
@@ -204,6 +292,54 @@ fun ChannelDetailScreen(
         onDispose {
             radioController.release()
             extStreamController.release()
+        }
+    }
+
+    val eligibleNews = remember(globalNews, channelNews, nowMs / 10_000L) {
+        (channelNews + globalNews)
+            .filter { it.isEligibleAt(nowMs) }
+            .sortedByDescending { it.priority }
+    }
+
+    val eligibleBanners = remember(ads, nowMs / 10_000L) {
+        ads.filter { it.isEligibleAt(nowMs) && it.resolvedPlacement() == ChannelAdPlacement.BANNER }
+    }
+    var bannerIndex by remember { mutableIntStateOf(0) }
+    var bannerCycle by remember { mutableIntStateOf(0) }
+    LaunchedEffect(eligibleBanners) {
+        if (eligibleBanners.isEmpty()) return@LaunchedEffect
+        while (true) {
+            val currentAd = eligibleBanners[bannerIndex % eligibleBanners.size]
+            delay(currentAd.displayDurationSec.coerceIn(3L, 60L) * 1000L)
+            bannerIndex = (bannerIndex + 1) % eligibleBanners.size
+            bannerCycle += 1
+        }
+    }
+
+    val interstitialShownCounts = remember(channelId) { mutableStateMapOf<String, Int>() }
+    val interstitialLastShownMs = remember(channelId) { mutableStateMapOf<String, Long>() }
+    var activeInterstitialAd by remember { mutableStateOf<ChannelAd?>(null) }
+    var activeInterstitialCycle by remember { mutableIntStateOf(0) }
+    LaunchedEffect(ads, hasAccess, isSuspended, channel?.isQuranRadio, channel?.canRunAds) {
+        if (channel == null || channel.isQuranRadio || !hasAccess || isSuspended || !channel.canRunAds) return@LaunchedEffect
+        while (true) {
+            delay(4000L)
+            if (activeInterstitialAd == null) {
+                val nowCheck = System.currentTimeMillis() + serverOffsetMs
+                val candidate = ads.firstOrNull { ad ->
+                    ad.resolvedPlacement() == ChannelAdPlacement.INTERSTITIAL &&
+                        ad.isEligibleAt(nowCheck) &&
+                        (interstitialShownCounts[ad.id] ?: 0) < ad.maxRepeats.toInt() &&
+                        (nowCheck - (interstitialLastShownMs[ad.id] ?: 0L)) >= ad.repeatIntervalSec * 1000L
+                }
+                if (candidate != null) {
+                    val nextCount = (interstitialShownCounts[candidate.id] ?: 0) + 1
+                    interstitialShownCounts[candidate.id] = nextCount
+                    interstitialLastShownMs[candidate.id] = nowCheck
+                    activeInterstitialCycle = nextCount
+                    activeInterstitialAd = candidate
+                }
+            }
         }
     }
 
@@ -398,47 +534,181 @@ fun ChannelDetailScreen(
                                             )
                                         }
                                     }
-                                    if (channel.giftsCount > 0L) {
-                                        Surface(
-                                            shape = RoundedCornerShape(10.dp),
-                                            color = AmberGold.copy(alpha = 0.16f)
-                                        ) {
-                                            Text(
-                                                text = "🎁 ${vString(R.string.channels_gifts_stats, channel.giftsCount.toInt(), channel.giftsPointsTotal.toInt())}",
-                                                style = MaterialTheme.typography.labelMedium,
-                                                color = AmberGold,
-                                                fontWeight = FontWeight.Bold,
-                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-                                            )
+                                        if (!isQuranBadgePlaceholder(channel)) {
+                                            if (channel.isEncrypted) {
+                                                Surface(
+                                                    shape = RoundedCornerShape(10.dp),
+                                                    color = AmberGold.copy(alpha = 0.16f)
+                                                ) {
+                                                    Row(
+                                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                                                        verticalAlignment = Alignment.CenterVertically
+                                                    ) {
+                                                        Icon(Icons.Filled.Lock, contentDescription = null, tint = AmberGold, modifier = Modifier.size(14.dp))
+                                                        Spacer(modifier = Modifier.width(4.dp))
+                                                        Text(
+                                                            text = if (mySub?.isCurrentlyActive(nowMs) == true) {
+                                                                vString(R.string.vyora_tv_subscribed_badge)
+                                                            } else {
+                                                                vString(R.string.vyora_tv_encrypted_badge)
+                                                            },
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            color = AmberGold,
+                                                            fontWeight = FontWeight.Bold
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        if (channel.giftsCount > 0L) {
+                                            Surface(
+                                                shape = RoundedCornerShape(10.dp),
+                                                color = AmberGold.copy(alpha = 0.16f)
+                                            ) {
+                                                Text(
+                                                    text = "🎁 ${vString(R.string.channels_gifts_stats, channel.giftsCount.toInt(), channel.giftsPointsTotal.toInt())}",
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    color = AmberGold,
+                                                    fontWeight = FontWeight.Bold,
+                                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                                )
+                                            }
                                         }
                                     }
                                 }
                             }
                         }
+
+                    // Admin Suspension Notice
+                    if (isSuspended) {
+                        item {
+                            Surface(
+                                shape = MaterialTheme.shapes.medium,
+                                color = CrimsonError.copy(alpha = 0.14f),
+                                border = BorderStroke(1.dp, CrimsonError),
+                                modifier = Modifier.fillMaxWidth().testTag("vyora_tv_suspended_notice")
+                            ) {
+                                Text(
+                                    text = channel.suspensionReason.ifBlank { vString(R.string.vyora_tv_suspended_notice) },
+                                    color = CrimsonError,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(14.dp)
+                                )
+                            }
+                        }
                     }
 
-                    // Linked External Internet Stream Player (Foreign Movies / Sports / Live TV / Audio)
-                    if (channel.hasActiveExternalStream()) {
+                    // Pinned Channel Notification Alert
+                    if (channel.pinnedNotificationText.isNotBlank()) {
+                        item {
+                            ChannelPinnedAlertCard(channel = channel)
+                        }
+                    }
+
+                    // Instant Live Override Banner
+                    if (isLiveOverride) {
+                        item {
+                            ChannelLiveOverrideBanner(
+                                isLiveOverride = true,
+                                isLiveStreamConnected = channel.isLive && channel.activeLiveStreamId.isNotBlank()
+                            )
+                        }
+                    }
+
+                    // Encrypted Channel Subscription Paywall OR Authorized Video Player + Logo + Ticker
+                    if (!isSuspended && !hasAccess) {
+                        item {
+                            ChannelEncryptionPaywallCard(
+                                channel = channel,
+                                walletPoints = (wallet?.points ?: 0L).coerceAtLeast(0L),
+                                pointValueUsd = settings.pointValueUsd,
+                                isBusy = isChannelBusy,
+                                onSubscribe = {
+                                    viewModel.subscribeToChannel(
+                                        channel = channel,
+                                        onInsufficientBalance = { _ -> onNavigateToWalletTopUp() }
+                                    )
+                                },
+                                onTopUp = onNavigateToWalletTopUp
+                            )
+                        }
+                    } else if (shouldPlayExtController) {
                         item {
                             ChannelInternetStreamPlayerCard(
                                 channel = channel,
                                 streamState = extStreamState,
                                 controller = extStreamController,
-                                onPlay = { extStreamController.startOrResume(channel.streamUrl) },
+                                onPlay = {
+                                    extStreamController.startSyncedMedia(
+                                        mediaUrl = effectivePlaybackUrl,
+                                        startPositionMs = if (shouldPlaySyncedMovie) activeMovieSync?.positionMs ?: 0L else 0L,
+                                        isMovieSyncMode = shouldPlaySyncedMovie
+                                    )
+                                },
                                 onPause = { extStreamController.pause() },
                                 onReconnect = { extStreamController.reconnectNow() },
-                                onToggleMute = { extStreamController.toggleMute() }
+                                onToggleMute = { extStreamController.toggleMute() },
+                                playerTitleOverride = activeMovie?.title,
+                                playerSubtitleOverride = activeMovie?.description?.takeIf { it.isNotBlank() }
+                                    ?: activeMovie?.resolvedSourceType()?.label(isArabic),
+                                badgeLabelOverride = if (shouldPlaySyncedMovie) {
+                                    vString(R.string.vyora_tv_cinema_now_playing, activeMovie!!.title).take(24)
+                                } else null,
+                                isAudioOnlyOverride = if (shouldPlaySyncedMovie) false else null,
+                                overlayContent = {
+                                    ChannelLogoWatermarkOverlay(
+                                        logoUrl = channel.logoUrl,
+                                        logoPosition = channel.resolvedLogoPosition(),
+                                        logoSize = channel.resolvedLogoSize(),
+                                        channelName = channel.name
+                                    )
+                                },
+                                bottomOverlayContent = {
+                                    ChannelNewsTickerBar(
+                                        items = eligibleNews,
+                                        speed = channel.resolvedTickerSpeed(),
+                                        tickerEnabled = channel.newsTickerEnabled && settings.globalNewsTickerEnabled,
+                                        blockedByAdmin = channel.tickerBlockedByAdmin
+                                    )
+                                }
+                            )
+                        }
+                    }
+
+                    // Per-Channel Isolated Fixed Banner Ad
+                    if (hasAccess && !isSuspended && channel.canRunAds && eligibleBanners.isNotEmpty()) {
+                        val bannerAd = eligibleBanners[bannerIndex % eligibleBanners.size]
+                        item {
+                            ChannelFixedBannerAdBar(
+                                ad = bannerAd,
+                                onImpression = {
+                                    viewModel.recordChannelAdMetric(
+                                        channelId = channel.id,
+                                        adId = bannerAd.id,
+                                        isClick = false,
+                                        cycleKey = bannerCycle
+                                    )
+                                },
+                                onClick = {
+                                    viewModel.recordChannelAdMetric(
+                                        channelId = channel.id,
+                                        adId = bannerAd.id,
+                                        isClick = true
+                                    )
+                                }
                             )
                         }
                     }
 
                     // Broadcast state card: Live Watch button OR Friendly Waiting message + Working Hours
                     val hasInAppLive = channel.isLive && channel.activeLiveStreamId.isNotBlank()
-                    val showWaitingNotice = !hasInAppLive && !channel.hasActiveExternalStream()
-                    val showBroadcastCard = hasInAppLive || showWaitingNotice ||
-                        channel.operatingHours.isNotBlank() ||
-                        channel.upcomingStartAtLabel.isNotBlank() ||
-                        channel.upcomingBroadcastNote.isNotBlank()
+                    val showWaitingNotice = !hasInAppLive && !shouldPlayExtController && !isLiveOverride
+                    val showBroadcastCard = hasAccess && !isSuspended && (
+                        hasInAppLive || showWaitingNotice ||
+                            channel.operatingHours.isNotBlank() ||
+                            channel.upcomingStartAtLabel.isNotBlank() ||
+                            channel.upcomingBroadcastNote.isNotBlank()
+                        )
 
                     if (showBroadcastCard) {
                         item {
@@ -561,54 +831,77 @@ fun ChannelDetailScreen(
                     // Owner controls OR Viewer Send Gift button
                     item {
                         if (isOwner) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                Button(
-                                    enabled = !isStartingLive,
-                                    onClick = {
-                                        if (channel.isLive && channel.activeLiveStreamId.isNotBlank()) {
-                                            onEnterLiveStream(channel.activeLiveStreamId, true)
-                                        } else if (hasPermissions) {
-                                            scope.launch {
-                                                isStartingLive = true
-                                                val started = viewModel.startLiveBroadcastForChannel(channel)
-                                                isStartingLive = false
-                                                if (started != null) {
-                                                    onEnterLiveStream(started.id, true)
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Button(
+                                        enabled = !isStartingLive,
+                                        onClick = {
+                                            if (channel.isLive && channel.activeLiveStreamId.isNotBlank()) {
+                                                onEnterLiveStream(channel.activeLiveStreamId, true)
+                                            } else if (hasPermissions) {
+                                                scope.launch {
+                                                    isStartingLive = true
+                                                    val started = viewModel.triggerChannelLiveOverride(channel, startInAppBroadcast = true)
+                                                    isStartingLive = false
+                                                    if (started != null) {
+                                                        onEnterLiveStream(started.id, true)
+                                                    }
                                                 }
-                                            }
-                                        } else {
-                                            permLauncher.launch(
-                                                arrayOf(
-                                                    Manifest.permission.CAMERA,
-                                                    Manifest.permission.RECORD_AUDIO
+                                            } else {
+                                                permLauncher.launch(
+                                                    arrayOf(
+                                                        Manifest.permission.CAMERA,
+                                                        Manifest.permission.RECORD_AUDIO
+                                                    )
                                                 )
+                                            }
+                                        },
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = tokens.tertiary,
+                                            contentColor = tokens.onTertiary
+                                        ),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .height(50.dp)
+                                            .testTag("channel_owner_go_live_btn")
+                                    ) {
+                                        if (isStartingLive) {
+                                            CircularProgressIndicator(
+                                                modifier = Modifier.size(20.dp),
+                                                strokeWidth = 2.dp,
+                                                color = tokens.onTertiary
+                                            )
+                                        } else {
+                                            Icon(Icons.Filled.Videocam, contentDescription = null, modifier = Modifier.size(18.dp))
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Text(
+                                                text = if (channel.isLive) vString(R.string.channels_watch_live_btn)
+                                                else vString(R.string.channels_start_live_btn),
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                fontWeight = FontWeight.Bold
                                             )
                                         }
-                                    },
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = tokens.tertiary,
-                                        contentColor = tokens.onTertiary
-                                    ),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .height(50.dp)
-                                        .testTag("channel_owner_go_live_btn")
-                                ) {
-                                    if (isStartingLive) {
-                                        CircularProgressIndicator(
-                                            modifier = Modifier.size(20.dp),
-                                            strokeWidth = 2.dp,
-                                            color = tokens.onTertiary
-                                        )
-                                    } else {
-                                        Icon(Icons.Filled.Videocam, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    }
+
+                                    Button(
+                                        onClick = { onOpenOwnerDashboard(channel.id) },
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = tokens.primary,
+                                            contentColor = tokens.onPrimary
+                                        ),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .height(50.dp)
+                                            .testTag("channel_owner_open_dashboard_btn")
+                                    ) {
+                                        Icon(Icons.Filled.Settings, contentDescription = null, modifier = Modifier.size(18.dp))
                                         Spacer(modifier = Modifier.width(6.dp))
                                         Text(
-                                            text = if (channel.isLive) vString(R.string.channels_watch_live_btn)
-                                            else vString(R.string.channels_start_live_btn),
+                                            text = vString(R.string.vyora_tv_open_owner_panel),
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
                                             fontWeight = FontWeight.Bold
@@ -619,20 +912,16 @@ fun ChannelDetailScreen(
                                 OutlinedButton(
                                     onClick = { showScheduleDialog = true },
                                     modifier = Modifier
-                                        .weight(1f)
-                                        .height(50.dp)
+                                        .fillMaxWidth()
+                                        .height(48.dp)
                                         .testTag("channel_owner_manage_schedule_btn")
                                 ) {
                                     Icon(Icons.Filled.Edit, contentDescription = null, modifier = Modifier.size(18.dp))
                                     Spacer(modifier = Modifier.width(6.dp))
-                                    Text(
-                                        text = vString(R.string.channels_manage_channel_btn),
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
+                                    Text(vString(R.string.channels_manage_schedule_btn))
                                 }
                             }
-                        } else if (channel.ownerUserId.isNotBlank()) {
+                        } else if (channel.ownerUserId.isNotBlank() && !isSuspended) {
                             Button(
                                 onClick = { showGiftSheet = true },
                                 colors = ButtonDefaults.buttonColors(
@@ -650,6 +939,55 @@ fun ChannelDetailScreen(
                                     text = vString(R.string.channels_send_gift_btn),
                                     fontWeight = FontWeight.Bold
                                 )
+                            }
+                        }
+                    }
+
+                    // Scheduled Cinema & Short Videos Queue
+                    if (hasAccess && !isSuspended && movies.isNotEmpty()) {
+                        item {
+                            Text(
+                                text = vString(R.string.vyora_tv_tab_cinema),
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        items(movies.take(10), key = { "ch_mov_${it.id}" }) { mov ->
+                            val timeStr = remember(mov.scheduledStartAtMs) {
+                                SimpleDateFormat("MM-dd HH:mm", Locale.getDefault()).format(Date(mov.scheduledStartAtMs))
+                            }
+                            val isPlayingNow = activeMovie?.id == mov.id
+                            Card(
+                                shape = MaterialTheme.shapes.medium,
+                                colors = CardDefaults.cardColors(
+                                    containerColor = if (isPlayingNow) EmeraldLive.copy(alpha = 0.14f) else MaterialTheme.colorScheme.surface
+                                ),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Icon(Icons.Filled.Movie, contentDescription = null, tint = if (isPlayingNow) EmeraldLive else tokens.secondary)
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(mov.title, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Text(
+                                            text = "$timeStr • ${mov.durationSec / 60} د • ${mov.resolvedSourceType().label(isArabic)}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    if (isPlayingNow) {
+                                        VyoraLiveBadge(label = vString(R.string.channels_live_badge))
+                                    } else {
+                                        Text(
+                                            text = mov.resolvedStatus().label(isArabic),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = if (mov.resolvedStatus() == ChannelMovieStatus.STOPPED_FOR_LIVE) CrimsonError else tokens.secondary
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
@@ -790,7 +1128,32 @@ fun ChannelDetailScreen(
             onDismiss = { if (sendingGiftId == null) showGiftSheet = false }
         )
     }
+
+    val interstitial = activeInterstitialAd
+    if (interstitial != null && channel != null && !channel.isQuranRadio) {
+        ChannelInterstitialAdDialog(
+            ad = interstitial,
+            onImpression = {
+                viewModel.recordChannelAdMetric(
+                    channelId = channel.id,
+                    adId = interstitial.id,
+                    isClick = false,
+                    cycleKey = activeInterstitialCycle
+                )
+            },
+            onClick = {
+                viewModel.recordChannelAdMetric(
+                    channelId = channel.id,
+                    adId = interstitial.id,
+                    isClick = true
+                )
+            },
+            onDismiss = { activeInterstitialAd = null }
+        )
+    }
 }
+
+private fun isQuranBadgePlaceholder(channel: VyoraChannel): Boolean = channel.isQuranRadio
 
 @Composable
 private fun QuranRadioPlayerCard(

@@ -36,7 +36,7 @@ enum class ExternalStreamContentType(
     val labelAr: String,
     val labelEn: String
 ) {
-    NONE("none", "بث فيورا الداخلي فقط", "VYORA Live Only"),
+    NONE("none", "بث VYORA TV الداخلي فقط", "VYORA TV Live Only"),
     FOREIGN_MOVIES("foreign_movies", "بث مباشر أفلام أجنبي", "Foreign Movies Live"),
     SPORTS("sports", "بث مباشر قنوات رياضية", "Sports Live Channel"),
     LIVE_TV("live_tv", "بث تلفزيوني مباشر", "Live TV Broadcast"),
@@ -50,6 +50,143 @@ enum class ExternalStreamContentType(
 
         fun selectableForLinking(): List<ExternalStreamContentType> =
             entries.filterNot { it == NONE }
+    }
+}
+
+enum class ChannelLogoPosition(
+    val key: String,
+    val labelAr: String,
+    val labelEn: String
+) {
+    TOP_START("top_start", "أعلى اليمين / البداية", "Top Start"),
+    TOP_END("top_end", "أعلى اليسار / النهاية", "Top End"),
+    BOTTOM_START("bottom_start", "أسفل اليمين / البداية", "Bottom Start"),
+    BOTTOM_END("bottom_end", "أسفل اليسار / النهاية", "Bottom End");
+
+    fun label(isArabic: Boolean): String = if (isArabic) labelAr else labelEn
+
+    companion object {
+        fun fromKey(raw: String): ChannelLogoPosition =
+            entries.firstOrNull { it.key.equals(raw.trim(), ignoreCase = true) } ?: TOP_END
+    }
+}
+
+enum class ChannelLogoSize(
+    val key: String,
+    val labelAr: String,
+    val labelEn: String,
+    val dpSize: Int
+) {
+    SMALL("small", "صغير", "Small", 34),
+    MEDIUM("medium", "متوسط", "Medium", 46),
+    LARGE("large", "كبير", "Large", 60);
+
+    fun label(isArabic: Boolean): String = if (isArabic) labelAr else labelEn
+
+    companion object {
+        fun fromKey(raw: String): ChannelLogoSize =
+            entries.firstOrNull { it.key.equals(raw.trim(), ignoreCase = true) } ?: MEDIUM
+    }
+}
+
+enum class ChannelBroadcastMode(val key: String) {
+    AUTO_CINEMA("auto_cinema"),
+    LIVE_OVERRIDE("live_override"),
+    EXTERNAL_STREAM("external_stream");
+
+    companion object {
+        fun fromKey(raw: String): ChannelBroadcastMode =
+            entries.firstOrNull { it.key.equals(raw.trim(), ignoreCase = true) } ?: AUTO_CINEMA
+    }
+}
+
+enum class ChannelMovieSourceType(
+    val key: String,
+    val labelAr: String,
+    val labelEn: String
+) {
+    EXTERNAL_LICENSED("external_licensed", "مكتبة الأفلام المجانية", "Licensed Library"),
+    CLOUD_UPLOADED("cloud_uploaded", "فيلم مرفوع سحابياً", "Uploaded Movie"),
+    SHORT_VIDEO("short_video", "فيديو قصير (حتى 20 دقيقة)", "Short Video (<= 20 min)");
+
+    fun label(isArabic: Boolean): String = if (isArabic) labelAr else labelEn
+
+    companion object {
+        const val SHORT_VIDEO_MAX_DURATION_SEC = 20L * 60L // 1200 sec = 20 minutes
+        const val FEATURE_MOVIE_MAX_DURATION_SEC = 8L * 3600L
+
+        fun fromKey(raw: String): ChannelMovieSourceType =
+            entries.firstOrNull { it.key.equals(raw.trim(), ignoreCase = true) } ?: EXTERNAL_LICENSED
+    }
+}
+
+enum class ChannelMovieStatus(
+    val key: String,
+    val labelAr: String,
+    val labelEn: String
+) {
+    SCHEDULED("scheduled", "مجدول للعرض", "Scheduled"),
+    PLAYING("playing", "يُعرض الآن", "Playing Now"),
+    STOPPED_FOR_LIVE("stopped_for_live", "متوقف للبث المباشر", "Stopped for Live"),
+    COMPLETED("completed", "انتهى العرض", "Completed"),
+    CANCELLED("cancelled", "ملغي", "Cancelled");
+
+    fun label(isArabic: Boolean): String = if (isArabic) labelAr else labelEn
+
+    companion object {
+        fun fromKey(raw: String): ChannelMovieStatus =
+            entries.firstOrNull { it.key.equals(raw.trim(), ignoreCase = true) } ?: SCHEDULED
+    }
+}
+
+enum class ChannelAdPlacement(
+    val key: String,
+    val labelAr: String,
+    val labelEn: String
+) {
+    BANNER("banner", "إعلان ثابت أسفل/أعلى البث", "Fixed Banner Ad"),
+    INTERSTITIAL("interstitial", "إعلان بيني (فاصل)", "Interstitial Ad");
+
+    fun label(isArabic: Boolean): String = if (isArabic) labelAr else labelEn
+
+    companion object {
+        fun fromKey(raw: String): ChannelAdPlacement =
+            entries.firstOrNull { it.key.equals(raw.trim(), ignoreCase = true) } ?: BANNER
+    }
+}
+
+enum class ChannelAdMediaType(
+    val key: String,
+    val labelAr: String,
+    val labelEn: String
+) {
+    TEXT("text", "إعلان نصي", "Text Ad"),
+    IMAGE("image", "صورة إعلانية", "Image Ad"),
+    VIDEO("video", "فيديو إعلاني", "Video Ad");
+
+    fun label(isArabic: Boolean): String = if (isArabic) labelAr else labelEn
+
+    companion object {
+        fun fromKey(raw: String): ChannelAdMediaType =
+            entries.firstOrNull { it.key.equals(raw.trim(), ignoreCase = true) } ?: TEXT
+    }
+}
+
+enum class NewsTickerSpeed(
+    val key: String,
+    val labelAr: String,
+    val labelEn: String,
+    val pixelsPerSecond: Float
+) {
+    SLOW("slow", "بطيئة", "Slow", 42f),
+    MEDIUM("medium", "متوسطة", "Medium", 72f),
+    FAST("fast", "سريعة", "Fast", 110f);
+
+    fun label(isArabic: Boolean): String = if (isArabic) labelAr else labelEn
+
+    companion object {
+        fun fromKey(raw: String): NewsTickerSpeed =
+            entries.firstOrNull { it.key.equals(raw.trim(), ignoreCase = true) } ?: MEDIUM
     }
 }
 
@@ -94,12 +231,18 @@ data class VyoraChannel(
     val ownerDisplayName: String = "",
     val avatarUrl: String = "",
     val coverUrl: String = "",
+    val logoUrl: String = "",
+    val logoPosition: String = ChannelLogoPosition.TOP_END.key,
+    val logoSize: String = ChannelLogoSize.MEDIUM.key,
     @get:PropertyName("isQuranRadio") val isQuranRadio: Boolean = false,
     @get:PropertyName("isFree") val isFree: Boolean = false,
     val streamUrl: String = "",
     @get:PropertyName("externalStreamEnabled") val externalStreamEnabled: Boolean = false,
     val externalStreamType: String = ExternalStreamContentType.NONE.key,
     val externalStreamLabel: String = "",
+    val broadcastMode: String = ChannelBroadcastMode.AUTO_CINEMA.key,
+    val currentMovieId: String = "",
+    @get:PropertyName("isPlayingScheduledMovie") val isPlayingScheduledMovie: Boolean = false,
     @get:PropertyName("isLive") val isLive: Boolean = false,
     val activeLiveStreamId: String = "",
     val viewerCount: Long = 0L,
@@ -109,6 +252,28 @@ data class VyoraChannel(
     val programs: List<ChannelProgram> = emptyList(),
     @get:PropertyName("isActive") val isActive: Boolean = true,
     @get:PropertyName("isVisible") val isVisible: Boolean = true,
+    @get:PropertyName("isEncrypted") val isEncrypted: Boolean = false,
+    val subscriptionPricePoints: Long = 100L,
+    val subscriptionDurationDays: Long = 30L,
+    val totalSubscribersCount: Long = 0L,
+    val totalSubscriptionRevenuePoints: Long = 0L,
+    val adRevenueSharePercent: Long = 70L,
+    val totalAdImpressions: Long = 0L,
+    val totalAdClicks: Long = 0L,
+    val totalAdRevenuePoints: Long = 0L,
+    val availableEarningsPoints: Long = 0L,
+    val withdrawnEarningsPoints: Long = 0L,
+    @get:PropertyName("newsTickerEnabled") val newsTickerEnabled: Boolean = true,
+    val newsTickerSpeed: String = NewsTickerSpeed.MEDIUM.key,
+    @get:PropertyName("tickerBlockedByAdmin") val tickerBlockedByAdmin: Boolean = false,
+    @get:PropertyName("canManageNewsTicker") val canManageNewsTicker: Boolean = true,
+    @get:PropertyName("canUseEncryption") val canUseEncryption: Boolean = true,
+    @get:PropertyName("canRunAds") val canRunAds: Boolean = true,
+    @get:PropertyName("canUploadMovies") val canUploadMovies: Boolean = true,
+    @get:PropertyName("isSuspendedByAdmin") val isSuspendedByAdmin: Boolean = false,
+    val suspensionReason: String = "",
+    val pinnedNotificationText: String = "",
+    val pinnedNotificationAtMs: Long = 0L,
     val packageId: String = "",
     val pricePointsPaid: Long = 0L,
     val giftsCount: Long = 0L,
@@ -124,15 +289,31 @@ data class VyoraChannel(
     fun resolvedExternalStreamType(): ExternalStreamContentType =
         ExternalStreamContentType.fromKey(externalStreamType)
 
+    fun resolvedLogoPosition(): ChannelLogoPosition =
+        ChannelLogoPosition.fromKey(logoPosition)
+
+    fun resolvedLogoSize(): ChannelLogoSize =
+        ChannelLogoSize.fromKey(logoSize)
+
+    fun resolvedBroadcastMode(): ChannelBroadcastMode =
+        ChannelBroadcastMode.fromKey(broadcastMode)
+
+    fun resolvedTickerSpeed(): NewsTickerSpeed =
+        NewsTickerSpeed.fromKey(newsTickerSpeed)
+
     fun hasActiveExternalStream(): Boolean =
         !isQuranRadio && externalStreamEnabled && streamUrl.trim().startsWith("https://")
 
     fun isPlayableLive(): Boolean =
-        isQuranRadio || (isLive && activeLiveStreamId.isNotBlank()) || hasActiveExternalStream()
+        isQuranRadio ||
+            (isLive && activeLiveStreamId.isNotBlank()) ||
+            hasActiveExternalStream() ||
+            isPlayingScheduledMovie
 
     fun isMoviesChannel(): Boolean =
         category == ChannelCategory.FOREIGN_MOVIES.key ||
-            (hasActiveExternalStream() && externalStreamType == ExternalStreamContentType.FOREIGN_MOVIES.key)
+            (hasActiveExternalStream() && externalStreamType == ExternalStreamContentType.FOREIGN_MOVIES.key) ||
+            isPlayingScheduledMovie
 
     fun isSportsChannel(): Boolean =
         category == ChannelCategory.SPORTS.key ||
@@ -144,6 +325,256 @@ data class VyoraChannel(
         if (!isLive || activeLiveStreamId.isBlank()) return viewerCount.coerceAtLeast(0L)
         val matched = activeStreams.firstOrNull { it.id == activeLiveStreamId && it.isActive }
         return maxOf(viewerCount.coerceAtLeast(0L), matched?.viewerCount?.coerceAtLeast(0L) ?: 0L)
+    }
+}
+
+@IgnoreExtraProperties
+data class ChannelProtectedStreamConfig(
+    @DocumentId val id: String = "stream_config",
+    val channelId: String = "",
+    val streamUrl: String = "",
+    val backupStreamUrl: String = "",
+    val updatedBy: String = "",
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+data class MoviePlaybackSync(
+    val isActive: Boolean,
+    val positionMs: Long,
+    val remainingMs: Long,
+    val hasEnded: Boolean
+)
+
+@IgnoreExtraProperties
+data class ChannelMovie(
+    @DocumentId val id: String = "",
+    val channelId: String = "",
+    val ownerUserId: String = "",
+    val title: String = "",
+    val description: String = "",
+    val posterUrl: String = "",
+    val mediaUrl: String = "",
+    val sourceType: String = ChannelMovieSourceType.EXTERNAL_LICENSED.key,
+    val licenseAttribution: String = "",
+    val durationSec: Long = 0L,
+    val scheduledStartAtMs: Long = 0L,
+    val scheduledEndAtMs: Long = 0L,
+    val status: String = ChannelMovieStatus.SCHEDULED.key,
+    val createdBy: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+) {
+    fun resolvedSourceType(): ChannelMovieSourceType =
+        ChannelMovieSourceType.fromKey(sourceType)
+
+    fun resolvedStatus(): ChannelMovieStatus =
+        ChannelMovieStatus.fromKey(status)
+
+    fun effectiveEndAtMs(): Long {
+        val durMs = durationSec.coerceAtLeast(1L) * 1000L
+        return if (scheduledEndAtMs > scheduledStartAtMs) scheduledEndAtMs else scheduledStartAtMs + durMs
+    }
+
+    fun computeSyncPlaybackState(nowMs: Long): MoviePlaybackSync {
+        val st = resolvedStatus()
+        if (st == ChannelMovieStatus.CANCELLED || st == ChannelMovieStatus.STOPPED_FOR_LIVE) {
+            return MoviePlaybackSync(isActive = false, positionMs = 0L, remainingMs = 0L, hasEnded = false)
+        }
+        val endMs = effectiveEndAtMs()
+        if (scheduledStartAtMs <= 0L || endMs <= scheduledStartAtMs) {
+            return MoviePlaybackSync(isActive = false, positionMs = 0L, remainingMs = 0L, hasEnded = false)
+        }
+        if (nowMs < scheduledStartAtMs) {
+            return MoviePlaybackSync(isActive = false, positionMs = 0L, remainingMs = scheduledStartAtMs - nowMs, hasEnded = false)
+        }
+        if (nowMs >= endMs || st == ChannelMovieStatus.COMPLETED) {
+            return MoviePlaybackSync(isActive = false, positionMs = durationSec.coerceAtLeast(0L) * 1000L, remainingMs = 0L, hasEnded = true)
+        }
+        val elapsedMs = (nowMs - scheduledStartAtMs).coerceAtLeast(0L)
+        val remainingMs = (endMs - nowMs).coerceAtLeast(0L)
+        return MoviePlaybackSync(
+            isActive = true,
+            positionMs = elapsedMs,
+            remainingMs = remainingMs,
+            hasEnded = false
+        )
+    }
+}
+
+@IgnoreExtraProperties
+data class ChannelAd(
+    @DocumentId val id: String = "",
+    val channelId: String = "",
+    val ownerUserId: String = "",
+    val title: String = "",
+    val bodyText: String = "",
+    val mediaType: String = ChannelAdMediaType.TEXT.key,
+    val mediaUrl: String = "",
+    val placement: String = ChannelAdPlacement.BANNER.key,
+    val ctaUrl: String = "",
+    val startAtMs: Long = 0L,
+    val endAtMs: Long = 0L,
+    val displayDurationSec: Long = 8L,
+    val maxRepeats: Long = 3L,
+    val repeatIntervalSec: Long = 180L,
+    @get:PropertyName("isActive") val isActive: Boolean = true,
+    val impressionsCount: Long = 0L,
+    val clicksCount: Long = 0L,
+    val earnedPoints: Long = 0L,
+    val ownerSharePercent: Long = 70L,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+) {
+    fun resolvedPlacement(): ChannelAdPlacement = ChannelAdPlacement.fromKey(placement)
+    fun resolvedMediaType(): ChannelAdMediaType = ChannelAdMediaType.fromKey(mediaType)
+
+    fun isEligibleAt(nowMs: Long): Boolean {
+        if (!isActive) return false
+        if (startAtMs > 0L && nowMs < startAtMs) return false
+        if (endAtMs > 0L && nowMs > endAtMs) return false
+        return true
+    }
+
+    fun ctrPercent(): Double {
+        if (impressionsCount <= 0L) return 0.0
+        return Math.round((clicksCount.toDouble() / impressionsCount.toDouble()) * 10000.0) / 100.0
+    }
+}
+
+@IgnoreExtraProperties
+data class ChannelNewsItem(
+    @DocumentId val id: String = "",
+    val channelId: String = "global",
+    val authorId: String = "",
+    val text: String = "",
+    val startAtMs: Long = 0L,
+    val endAtMs: Long = 0L,
+    @get:PropertyName("isActive") val isActive: Boolean = true,
+    val priority: Long = 1L,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+) {
+    fun isEligibleAt(nowMs: Long): Boolean {
+        if (!isActive || text.isBlank()) return false
+        if (startAtMs > 0L && nowMs < startAtMs) return false
+        if (endAtMs > 0L && nowMs > endAtMs) return false
+        return true
+    }
+}
+
+@IgnoreExtraProperties
+data class ChannelSubscription(
+    @DocumentId val id: String = "",
+    val channelId: String = "",
+    val userId: String = "",
+    val username: String = "",
+    val pricePointsPaid: Long = 0L,
+    val ownerPointsEarned: Long = 0L,
+    val appPointsEarned: Long = 0L,
+    val startedAtMs: Long = 0L,
+    val expiresAtMs: Long = 0L,
+    @get:PropertyName("isActive") val isActive: Boolean = true,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+) {
+    fun isCurrentlyActive(nowMs: Long): Boolean = isActive && expiresAtMs > nowMs
+}
+
+@IgnoreExtraProperties
+data class ChannelLedgerEntry(
+    @DocumentId val id: String = "",
+    val channelId: String = "",
+    val ownerUserId: String = "",
+    val type: String = "ad_revenue",
+    val grossPoints: Long = 0L,
+    val ownerSharePercent: Long = 70L,
+    val ownerPoints: Long = 0L,
+    val platformPoints: Long = 0L,
+    val description: String = "",
+    val referenceId: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null
+)
+
+@IgnoreExtraProperties
+data class ChannelPayoutRequest(
+    @DocumentId val id: String = "",
+    val channelId: String = "",
+    val ownerUserId: String = "",
+    val pointsRequested: Long = 0L,
+    val amountUsd: Double = 0.0,
+    val method: String = "wallet_transfer",
+    val accountDetails: String = "",
+    val status: String = "pending",
+    val reviewedBy: String = "",
+    val reviewNote: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+data class ChannelRevenueSplitResult(
+    val grossPoints: Long,
+    val ownerSharePercent: Long,
+    val ownerPoints: Long,
+    val platformPoints: Long
+)
+
+object ChannelRevenueCalculator {
+    fun splitRevenue(
+        grossPoints: Long,
+        ownerSharePercent: Long,
+        minSharePercent: Long = 0L,
+        maxSharePercent: Long = 100L
+    ): ChannelRevenueSplitResult {
+        val safeGross = grossPoints.coerceAtLeast(0L)
+        val lo = minSharePercent.coerceIn(0L, 100L)
+        val hi = maxSharePercent.coerceIn(lo, 100L)
+        val clampedShare = ownerSharePercent.coerceIn(lo, hi)
+        val ownerPts = ((safeGross * clampedShare) / 100L).coerceIn(0L, safeGross)
+        val platformPts = (safeGross - ownerPts).coerceAtLeast(0L)
+        return ChannelRevenueSplitResult(
+            grossPoints = safeGross,
+            ownerSharePercent = clampedShare,
+            ownerPoints = ownerPts,
+            platformPoints = platformPts
+        )
+    }
+
+    fun resolveActiveMovie(
+        movies: List<ChannelMovie>,
+        broadcastMode: String,
+        nowMs: Long
+    ): Pair<ChannelMovie?, MoviePlaybackSync?> {
+        if (ChannelBroadcastMode.fromKey(broadcastMode) == ChannelBroadcastMode.LIVE_OVERRIDE) {
+            return null to null
+        }
+        val active = movies
+            .asSequence()
+            .mapNotNull { movie ->
+                val sync = movie.computeSyncPlaybackState(nowMs)
+                if (sync.isActive) movie to sync else null
+            }
+            .sortedByDescending { it.first.scheduledStartAtMs }
+            .firstOrNull()
+        return active ?: (null to null)
+    }
+
+    fun computeSubscriptionExpiry(
+        existingExpiresAtMs: Long?,
+        durationDays: Long,
+        nowMs: Long
+    ): Long {
+        val safeDays = durationDays.coerceIn(1L, 3650L)
+        val base = maxOf(nowMs, existingExpiresAtMs ?: 0L)
+        return base + safeDays * 86_400_000L
+    }
+
+    fun isValidShortVideoDuration(sourceType: String, durationSec: Long): Boolean {
+        val type = ChannelMovieSourceType.fromKey(sourceType)
+        return if (type == ChannelMovieSourceType.SHORT_VIDEO) {
+            durationSec in 1L..ChannelMovieSourceType.SHORT_VIDEO_MAX_DURATION_SEC
+        } else {
+            durationSec in 1L..ChannelMovieSourceType.FEATURE_MOVIE_MAX_DURATION_SEC
+        }
     }
 }
 
@@ -226,6 +657,7 @@ object QuranRadioDefaults {
             coverUrl = remoteOverride?.coverUrl.orEmpty(),
             isQuranRadio = true,
             isFree = true,
+            isEncrypted = false,
             streamUrl = resolvedUrl,
             isLive = settings.quranRadioEnabled,
             activeLiveStreamId = "",
@@ -269,20 +701,20 @@ object QuranRadioDefaults {
             id = "standard_channel",
             nameAr = "باقة القناة القياسية",
             nameEn = "Standard Channel",
-            descriptionAr = "أنشئ قناتك الخاصة باسمك، جدول برامجك، وتفاعل مباشر مع جمهورك.",
-            descriptionEn = "Launch your own named channel with program schedules and live fan gifts.",
+            descriptionAr = "أنشئ قناتك الخاصة باسمك، جدول برامجك، وتفاعل مباشر مع جمهورك في VYORA TV.",
+            descriptionEn = "Launch your own named channel on VYORA TV with cinema scheduling, ads, and live streaming.",
             pricePoints = defaultPricePoints.coerceAtLeast(1L),
             features = listOf(
-                "اسم قناة خاص بك وهوية مميزة داخل قنوات فيورا",
-                "إدارة جدول البرامج ومواعيد البث وساعات العمل بحرية",
-                "استلام الهدايا من المشاهدين وإضافة الأرباح لمحفظتك"
+                "اسم قناة خاص بك وشعار مخصص داخل VYORA TV",
+                "تشغيل أفلام مجدولة وفيديوهات قصيرة حتى 20 دقيقة",
+                "نظام إعلانات مستقل وأرباح اشتراكات وهدايا مباشرة"
             ),
             services = listOf(
-                "ربط فوري بالبث المباشر داخل التطبيق",
-                "عرض عدد المشاهدين المباشر للجميع"
+                "انتقال فوري من السينما إلى البث المباشر",
+                "شريط أخبار سفلي وإشعارات لمتابعي القناة"
             ),
             benefits = listOf(
-                "انتشار أوسع داخل قسم البث المباشر",
+                "لوحة تحكم مستقلة بالكامل لصاحب القناة",
                 "ملكية كاملة للقناة وتعديل البرامج في أي وقت"
             ),
             isActive = true,

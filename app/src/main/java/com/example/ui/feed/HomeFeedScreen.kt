@@ -13,22 +13,29 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -64,6 +71,7 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.outlined.Flag
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
@@ -102,10 +110,13 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -119,6 +130,7 @@ import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import coil.compose.AsyncImage
 import com.example.R
+import com.example.data.model.CommentReactionType
 import com.example.data.model.InterestCatalog
 import com.example.data.model.UserStory
 import com.example.data.model.VideoComment
@@ -1159,9 +1171,16 @@ internal fun CommentsBottomSheet(
     val comments by viewModel.observeComments(video.id)
         .collectAsStateWithLifecycle(initialValue = emptyList())
     val verifiedUserIds by viewModel.verifiedUserIds.collectAsStateWithLifecycle()
+    val myCommentReactions by viewModel.myCommentReactions.collectAsStateWithLifecycle()
     var commentText by remember { mutableStateOf("") }
     var replyTarget by remember { mutableStateOf<VideoComment?>(null) }
     var reportComment by remember { mutableStateOf<VideoComment?>(null) }
+
+    LaunchedEffect(video.id, comments.map { it.id }) {
+        if (comments.isNotEmpty()) {
+            viewModel.syncCommentReactions(video.id, comments.map { it.id })
+        }
+    }
 
     val topLevelComments = remember(comments) {
         comments.filter { it.parentCommentId.isBlank() }
@@ -1219,6 +1238,8 @@ internal fun CommentsBottomSheet(
                             item = item,
                             isReply = false,
                             isVerified = item.userId in verifiedUserIds,
+                            selectedReaction = myCommentReactions[item.id],
+                            onToggleReaction = { reaction -> viewModel.toggleCommentReaction(video.id, item, reaction) },
                             onReply = { replyTarget = item },
                             onReport = { reportComment = item }
                         )
@@ -1228,6 +1249,8 @@ internal fun CommentsBottomSheet(
                                 item = child,
                                 isReply = true,
                                 isVerified = child.userId in verifiedUserIds,
+                                selectedReaction = myCommentReactions[child.id],
+                                onToggleReaction = { reaction -> viewModel.toggleCommentReaction(video.id, child, reaction) },
                                 onReply = { replyTarget = item },
                                 onReport = { reportComment = child }
                             )
@@ -1240,6 +1263,8 @@ internal fun CommentsBottomSheet(
                             item = orphan,
                             isReply = false,
                             isVerified = orphan.userId in verifiedUserIds,
+                            selectedReaction = myCommentReactions[orphan.id],
+                            onToggleReaction = { reaction -> viewModel.toggleCommentReaction(video.id, orphan, reaction) },
                             onReply = { replyTarget = orphan },
                             onReport = { reportComment = orphan }
                         )
@@ -1327,25 +1352,42 @@ internal fun CommentsBottomSheet(
     }
 
     if (reportComment != null) {
+        val target = reportComment!!
         ReportDialog(
             onDismiss = { reportComment = null },
             onSubmit = { reason, details ->
                 val taggedDetails = "[video:${video.id}] $details".trim()
-                viewModel.submitReport("comment", reportComment!!.id, reason, taggedDetails)
+                viewModel.submitReport(
+                    targetType = "comment",
+                    targetId = target.id,
+                    reason = reason,
+                    details = taggedDetails,
+                    videoId = video.id,
+                    targetUserId = target.userId,
+                    targetUsername = target.username,
+                    commentText = target.text
+                )
                 reportComment = null
             }
         )
     }
 }
 
+@kotlin.OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun CommentItemRow(
     item: VideoComment,
     isReply: Boolean,
     isVerified: Boolean = false,
+    selectedReaction: CommentReactionType? = null,
+    onToggleReaction: (CommentReactionType) -> Unit = {},
     onReply: () -> Unit,
     onReport: () -> Unit
 ) {
+    val tokens = VyoraTheme.tokens
+    val isArabic = LocalLayoutDirection.current == LayoutDirection.Rtl
+    var showReactionTray by remember(item.id) { mutableStateOf(false) }
+
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -1358,7 +1400,7 @@ private fun CommentItemRow(
             size = if (isReply) 28.dp else 36.dp
         )
         Spacer(modifier = Modifier.width(10.dp))
-        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(
                     text = "@${item.username}",
@@ -1373,32 +1415,176 @@ private fun CommentItemRow(
                     Text(
                         text = "-> @${item.replyToUsername}",
                         style = MaterialTheme.typography.labelSmall,
-                        color = VyoraTheme.tokens.secondary
+                        color = tokens.secondary
                     )
                 }
             }
             Text(item.text, style = MaterialTheme.typography.bodyLarge)
-            TextButton(
-                onClick = onReply,
-                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 4.dp, vertical = 0.dp),
-                modifier = Modifier.testTag("reply_comment_${item.id}")
+
+            val activeCounts = CommentReactionType.entries.filter { item.countFor(it) > 0L }
+            if (activeCounts.isNotEmpty()) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier.padding(top = 2.dp)
+                ) {
+                    activeCounts.forEach { reactionType ->
+                        val isSelected = selectedReaction == reactionType
+                        val count = item.countFor(reactionType)
+                        Surface(
+                            shape = CircleShape,
+                            color = if (isSelected) {
+                                tokens.primary.copy(alpha = 0.22f)
+                            } else {
+                                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+                            },
+                            border = BorderStroke(
+                                width = 1.dp,
+                                color = if (isSelected) tokens.primary else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+                            ),
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .clickable { onToggleReaction(reactionType) }
+                                .testTag("comment_reaction_chip_${reactionType.key}_${item.id}")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(3.dp)
+                            ) {
+                                Text(reactionType.emoji, fontSize = 12.sp)
+                                Text(
+                                    text = formatCompactCount(count),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                    color = if (isSelected) tokens.secondary else MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Filled.Reply,
-                    contentDescription = null,
-                    modifier = Modifier.size(14.dp),
-                    tint = VyoraTheme.tokens.secondary
-                )
-                Spacer(modifier = Modifier.width(4.dp))
-                Text(
-                    text = vString(R.string.comment_reply),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = VyoraTheme.tokens.secondary
-                )
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = if (selectedReaction != null || showReactionTray) {
+                        tokens.primary.copy(alpha = 0.16f)
+                    } else {
+                        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)
+                    },
+                    border = if (selectedReaction != null) {
+                        BorderStroke(1.dp, tokens.primary.copy(alpha = 0.6f))
+                    } else {
+                        null
+                    },
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(16.dp))
+                        .clickable { showReactionTray = !showReactionTray }
+                        .testTag("comment_react_btn_${item.id}")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(selectedReaction?.emoji ?: "👍", fontSize = 13.sp)
+                        Text(
+                            text = selectedReaction?.label(isArabic) ?: vString(R.string.comment_react_btn),
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = if (selectedReaction != null) FontWeight.Bold else FontWeight.Medium,
+                            color = if (selectedReaction != null) tokens.secondary else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+
+                TextButton(
+                    onClick = onReply,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                    modifier = Modifier.testTag("reply_comment_${item.id}")
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.Reply,
+                        contentDescription = null,
+                        modifier = Modifier.size(14.dp),
+                        tint = tokens.secondary
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(
+                        text = vString(R.string.comment_reply),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = tokens.secondary
+                    )
+                }
+            }
+
+            AnimatedVisibility(
+                visible = showReactionTray,
+                enter = fadeIn() + expandVertically(),
+                exit = fadeOut() + shrinkVertically()
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(22.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    tonalElevation = 4.dp,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
+                    modifier = Modifier
+                        .padding(top = 2.dp)
+                        .testTag("comment_reaction_tray_${item.id}")
+                ) {
+                    FlowRow(
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        CommentReactionType.entries.forEach { reactionOption ->
+                            val isSelected = selectedReaction == reactionOption
+                            Surface(
+                                shape = RoundedCornerShape(16.dp),
+                                color = if (isSelected) tokens.primary.copy(alpha = 0.22f) else Color.Transparent,
+                                modifier = Modifier
+                                    .heightIn(min = 36.dp)
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .clickable {
+                                        showReactionTray = false
+                                        onToggleReaction(reactionOption)
+                                    }
+                                    .testTag("comment_react_opt_${reactionOption.key}_${item.id}")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Text(reactionOption.emoji, fontSize = 15.sp)
+                                    Text(
+                                        text = reactionOption.label(isArabic),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                        color = if (isSelected) tokens.secondary else MaterialTheme.colorScheme.onSurface
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
-        IconButton(onClick = onReport) {
-            Icon(Icons.Filled.MoreVert, contentDescription = vString(R.string.report), modifier = Modifier.size(18.dp))
+        IconButton(
+            onClick = onReport,
+            modifier = Modifier
+                .minimumInteractiveComponentSize()
+                .testTag("report_comment_flag_${item.id}")
+        ) {
+            Icon(
+                imageVector = Icons.Outlined.Flag,
+                contentDescription = vString(R.string.report),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(20.dp)
+            )
         }
     }
 }

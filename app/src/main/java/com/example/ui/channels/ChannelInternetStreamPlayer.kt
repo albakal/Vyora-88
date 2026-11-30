@@ -7,6 +7,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -53,6 +54,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -87,6 +89,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlin.math.abs
 
 enum class InternetStreamStatus {
     IDLE,
@@ -103,6 +106,7 @@ data class InternetStreamUiState(
     val streamUrl: String = "",
     val isMuted: Boolean = false,
     val hasVideoTrack: Boolean = true,
+    val isMovieSyncMode: Boolean = false,
     val errorDetail: String = ""
 )
 
@@ -117,6 +121,8 @@ class ChannelInternetStreamController(
     private var wantsPlayback: Boolean = false
     private var currentStreamUrl: String = ""
     private var reconnectAttempts = 0
+    private var pendingSeekPositionMs: Long = -1L
+    private var currentIsMovieSync: Boolean = false
 
     private val _state = MutableStateFlow(InternetStreamUiState())
     val state: StateFlow<InternetStreamUiState> = _state.asStateFlow()
@@ -130,7 +136,7 @@ class ChannelInternetStreamController(
             .setAllowCrossProtocolRedirects(true)
             .setConnectTimeoutMs(15_000)
             .setReadTimeoutMs(15_000)
-            .setUserAgent("VYORA-LiveChannel/1.2 (Android)")
+            .setUserAgent("VYORA-TV/1.5 (Android)")
         val mediaSourceFactory = DefaultMediaSourceFactory(appContext)
             .setDataSourceFactory(httpFactory)
         val audioAttributes = AudioAttributes.Builder()
@@ -159,6 +165,13 @@ class ChannelInternetStreamController(
                                 }
                             }
                             Player.STATE_READY -> {
+                                if (pendingSeekPositionMs > 0L) {
+                                    val seekTarget = pendingSeekPositionMs
+                                    pendingSeekPositionMs = -1L
+                                    if (abs(exo.currentPosition - seekTarget) > 3_500L) {
+                                        exo.seekTo(seekTarget)
+                                    }
+                                }
                                 if (exo.playWhenReady) {
                                     reconnectAttempts = 0
                                     reconnectJob?.cancel()
@@ -172,8 +185,11 @@ class ChannelInternetStreamController(
                                 }
                             }
                             Player.STATE_ENDED -> {
-                                if (wantsPlayback) {
+                                if (wantsPlayback && !currentIsMovieSync) {
                                     scheduleAutoReconnect("Stream ended")
+                                } else {
+                                    wantsPlayback = false
+                                    _state.value = _state.value.copy(status = InternetStreamStatus.PAUSED)
                                 }
                             }
                             Player.STATE_IDLE -> Unit
@@ -210,7 +226,15 @@ class ChannelInternetStreamController(
     }
 
     fun startOrResume(streamUrl: String) {
-        val cleanUrl = streamUrl.trim()
+        startSyncedMedia(mediaUrl = streamUrl, startPositionMs = 0L, isMovieSyncMode = false)
+    }
+
+    fun startSyncedMedia(
+        mediaUrl: String,
+        startPositionMs: Long = 0L,
+        isMovieSyncMode: Boolean = false
+    ) {
+        val cleanUrl = mediaUrl.trim()
         if (!cleanUrl.startsWith("https://")) {
             _state.value = _state.value.copy(
                 status = InternetStreamStatus.ERROR,
@@ -219,27 +243,45 @@ class ChannelInternetStreamController(
             return
         }
         wantsPlayback = true
+        currentIsMovieSync = isMovieSyncMode
         val urlChanged = cleanUrl != currentStreamUrl
         currentStreamUrl = cleanUrl
         reconnectJob?.cancel()
         val exo = ensurePlayer()
         if (urlChanged || exo.playbackState == Player.STATE_IDLE) {
             reconnectAttempts = 0
+            pendingSeekPositionMs = if (isMovieSyncMode && startPositionMs > 0L) startPositionMs else -1L
             _state.value = _state.value.copy(
                 status = InternetStreamStatus.BUFFERING,
                 reconnectAttempt = 0,
                 streamUrl = cleanUrl,
+                isMovieSyncMode = isMovieSyncMode,
                 errorDetail = ""
             )
             exo.setMediaItem(MediaItem.fromUri(cleanUrl))
             exo.prepare()
+            if (pendingSeekPositionMs > 0L) {
+                exo.seekTo(pendingSeekPositionMs)
+            }
         } else {
+            if (isMovieSyncMode && startPositionMs > 0L) {
+                syncDriftIfNeeded(startPositionMs)
+            }
             _state.value = _state.value.copy(
                 status = if (exo.isPlaying) InternetStreamStatus.PLAYING else InternetStreamStatus.BUFFERING,
-                streamUrl = cleanUrl
+                streamUrl = cleanUrl,
+                isMovieSyncMode = isMovieSyncMode
             )
         }
         exo.playWhenReady = true
+    }
+
+    fun syncDriftIfNeeded(targetPositionMs: Long) {
+        val exo = player ?: return
+        if (!currentIsMovieSync || targetPositionMs <= 0L) return
+        if (exo.playbackState == Player.STATE_READY && abs(exo.currentPosition - targetPositionMs) > 3_500L) {
+            exo.seekTo(targetPositionMs)
+        }
     }
 
     fun pause() {
@@ -321,21 +363,28 @@ fun ChannelInternetStreamPlayerCard(
     onPlay: () -> Unit,
     onPause: () -> Unit,
     onReconnect: () -> Unit,
-    onToggleMute: () -> Unit
+    onToggleMute: () -> Unit,
+    playerTitleOverride: String? = null,
+    playerSubtitleOverride: String? = null,
+    badgeLabelOverride: String? = null,
+    isAudioOnlyOverride: Boolean? = null,
+    overlayContent: @Composable BoxScope.() -> Unit = {},
+    bottomOverlayContent: @Composable BoxScope.() -> Unit = {}
 ) {
     val tokens = VyoraTheme.tokens
     val isArabic = LocalLayoutDirection.current == LayoutDirection.Rtl
     val extType = channel.resolvedExternalStreamType()
-    val isAudioOnly = extType == ExternalStreamContentType.AUDIO_RADIO
+    val isAudioOnly = isAudioOnlyOverride ?: (extType == ExternalStreamContentType.AUDIO_RADIO)
     val isPlaying = streamState.status == InternetStreamStatus.PLAYING
     val isBusy = streamState.status == InternetStreamStatus.BUFFERING ||
         streamState.status == InternetStreamStatus.RECONNECTING
     var isFullscreen by remember { mutableStateOf(false) }
 
-    val typeIcon = when (extType) {
-        ExternalStreamContentType.FOREIGN_MOVIES -> Icons.Filled.Movie
-        ExternalStreamContentType.SPORTS -> Icons.Filled.SportsSoccer
-        ExternalStreamContentType.AUDIO_RADIO -> Icons.Filled.Radio
+    val typeIcon = when {
+        streamState.isMovieSyncMode -> Icons.Filled.Movie
+        extType == ExternalStreamContentType.FOREIGN_MOVIES -> Icons.Filled.Movie
+        extType == ExternalStreamContentType.SPORTS -> Icons.Filled.SportsSoccer
+        extType == ExternalStreamContentType.AUDIO_RADIO -> Icons.Filled.Radio
         else -> Icons.Filled.LiveTv
     }
 
@@ -369,18 +418,23 @@ fun ChannelInternetStreamPlayerCard(
                     )
                     Column {
                         Text(
-                            text = channel.externalStreamLabel.ifBlank { extType.label(isArabic) },
+                            text = playerTitleOverride
+                                ?: channel.externalStreamLabel.ifBlank { extType.label(isArabic) },
                             style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.Bold
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                         Text(
-                            text = extType.label(isArabic),
+                            text = playerSubtitleOverride ?: extType.label(isArabic),
                             style = MaterialTheme.typography.labelSmall,
-                            color = tokens.secondary
+                            color = tokens.secondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
-                VyoraLiveBadge(label = vString(R.string.channels_live_badge))
+                VyoraLiveBadge(label = badgeLabelOverride ?: vString(R.string.channels_live_badge))
             }
 
             if (!isAudioOnly) {
@@ -396,7 +450,7 @@ fun ChannelInternetStreamPlayerCard(
                         AndroidView(
                             factory = { ctx ->
                                 PlayerView(ctx).apply {
-                                    useController = true
+                                    useController = !streamState.isMovieSyncMode
                                     resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
                                     setShowBuffering(PlayerView.SHOW_BUFFERING_NEVER)
                                     layoutParams = ViewGroup.LayoutParams(
@@ -406,6 +460,7 @@ fun ChannelInternetStreamPlayerCard(
                                 }
                             },
                             update = { pv ->
+                                pv.useController = !streamState.isMovieSyncMode
                                 val target = controller.playerOrNull()
                                 if (pv.player !== target) {
                                     pv.player = target
@@ -414,6 +469,8 @@ fun ChannelInternetStreamPlayerCard(
                             modifier = Modifier.fillMaxSize()
                         )
                     }
+
+                    overlayContent()
 
                     if (isBusy) {
                         CircularProgressIndicator(
@@ -443,6 +500,8 @@ fun ChannelInternetStreamPlayerCard(
                             )
                         }
                     }
+
+                    bottomOverlayContent()
                 }
             }
 
@@ -533,7 +592,7 @@ fun ChannelInternetStreamPlayerCard(
                 AndroidView(
                     factory = { ctx ->
                         PlayerView(ctx).apply {
-                            useController = true
+                            useController = !streamState.isMovieSyncMode
                             resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
                             layoutParams = ViewGroup.LayoutParams(
                                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -542,6 +601,7 @@ fun ChannelInternetStreamPlayerCard(
                         }
                     },
                     update = { pv ->
+                        pv.useController = !streamState.isMovieSyncMode
                         val target = controller.playerOrNull()
                         if (pv.player !== target) {
                             pv.player = target
@@ -549,6 +609,8 @@ fun ChannelInternetStreamPlayerCard(
                     },
                     modifier = Modifier.fillMaxSize()
                 )
+                overlayContent()
+                bottomOverlayContent()
                 IconButton(
                     onClick = { isFullscreen = false },
                     modifier = Modifier

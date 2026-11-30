@@ -138,9 +138,28 @@
         "text": { "type": "string" },
         "parentCommentId": { "type": "string" },
         "replyToUsername": { "type": "string" },
-        "createdAt": { "type": "string", "format": "date-time" }
+        "likeCount": { "type": "integer" },
+        "heartCount": { "type": "integer" },
+        "angryCount": { "type": "integer" },
+        "supportCount": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["videoId", "userId", "username", "text", "createdAt"]
+    },
+    "VideoCommentReaction": {
+      "title": "VideoCommentReaction",
+      "description": "User emoji reaction on a video comment (like, heart, angry, support).",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "videoId": { "type": "string" },
+        "commentId": { "type": "string" },
+        "type": { "type": "string", "enum": ["like", "heart", "angry", "support"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "videoId", "commentId", "type", "updatedAt"]
     },
     "HashtagItem": {
       "title": "HashtagItem",
@@ -306,6 +325,10 @@
         "targetId": { "type": "string" },
         "reason": { "type": "string" },
         "details": { "type": "string" },
+        "videoId": { "type": "string" },
+        "targetUserId": { "type": "string" },
+        "targetUsername": { "type": "string" },
+        "commentText": { "type": "string" },
         "status": { "type": "string", "enum": ["pending", "approved", "dismissed"] },
         "reviewedBy": { "type": "string" },
         "createdAt": { "type": "string", "format": "date-time" },
@@ -423,6 +446,16 @@
         "quranRadioTitle": { "type": "string" },
         "quranRadioStreamUrl": { "type": "string" },
         "channelPaymentNotes": { "type": "string" },
+        "channelAdMinSharePercent": { "type": "integer" },
+        "channelAdMaxSharePercent": { "type": "integer" },
+        "channelAdDefaultSharePercent": { "type": "integer" },
+        "channelAdImpressionRewardPoints": { "type": "integer" },
+        "channelAdClickRewardPoints": { "type": "integer" },
+        "channelSubMinPricePoints": { "type": "integer" },
+        "channelSubMaxPricePoints": { "type": "integer" },
+        "channelSubPlatformPercent": { "type": "integer" },
+        "globalNewsTickerEnabled": { "type": "boolean" },
+        "globalNewsTickerSpeed": { "type": "string", "enum": ["slow", "medium", "fast"] },
         "updatedBy": { "type": "string" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -774,12 +807,18 @@
         "ownerDisplayName": { "type": "string" },
         "avatarUrl": { "type": "string" },
         "coverUrl": { "type": "string" },
+        "logoUrl": { "type": "string" },
+        "logoPosition": { "type": "string", "enum": ["top_start", "top_end", "bottom_start", "bottom_end"] },
+        "logoSize": { "type": "string", "enum": ["small", "medium", "large"] },
         "isQuranRadio": { "type": "boolean" },
         "isFree": { "type": "boolean" },
         "streamUrl": { "type": "string" },
         "externalStreamEnabled": { "type": "boolean" },
         "externalStreamType": { "type": "string", "enum": ["none", "foreign_movies", "sports", "live_tv", "audio_radio"] },
         "externalStreamLabel": { "type": "string" },
+        "broadcastMode": { "type": "string", "enum": ["auto_cinema", "live_override", "external_stream"] },
+        "currentMovieId": { "type": "string" },
+        "isPlayingScheduledMovie": { "type": "boolean" },
         "isLive": { "type": "boolean" },
         "activeLiveStreamId": { "type": "string" },
         "viewerCount": { "type": "integer" },
@@ -789,6 +828,28 @@
         "programs": { "type": "array" },
         "isActive": { "type": "boolean" },
         "isVisible": { "type": "boolean" },
+        "isEncrypted": { "type": "boolean" },
+        "subscriptionPricePoints": { "type": "integer" },
+        "subscriptionDurationDays": { "type": "integer" },
+        "totalSubscribersCount": { "type": "integer" },
+        "totalSubscriptionRevenuePoints": { "type": "integer" },
+        "adRevenueSharePercent": { "type": "integer" },
+        "totalAdImpressions": { "type": "integer" },
+        "totalAdClicks": { "type": "integer" },
+        "totalAdRevenuePoints": { "type": "integer" },
+        "availableEarningsPoints": { "type": "integer" },
+        "withdrawnEarningsPoints": { "type": "integer" },
+        "newsTickerEnabled": { "type": "boolean" },
+        "newsTickerSpeed": { "type": "string", "enum": ["slow", "medium", "fast"] },
+        "tickerBlockedByAdmin": { "type": "boolean" },
+        "canManageNewsTicker": { "type": "boolean" },
+        "canUseEncryption": { "type": "boolean" },
+        "canRunAds": { "type": "boolean" },
+        "canUploadMovies": { "type": "boolean" },
+        "isSuspendedByAdmin": { "type": "boolean" },
+        "suspensionReason": { "type": "string" },
+        "pinnedNotificationText": { "type": "string" },
+        "pinnedNotificationAtMs": { "type": "integer" },
         "packageId": { "type": "string" },
         "pricePointsPaid": { "type": "integer" },
         "giftsCount": { "type": "integer" },
@@ -842,6 +903,142 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["channelId", "senderId", "hostId", "giftId", "giftName", "giftEmoji", "pointsCost", "amountUsd", "hostSharePercent", "appSharePercent", "hostPointsEarned", "appPointsEarned", "hostAmountUsd", "appAmountUsd", "createdAt"]
+    },
+    "ChannelProtectedStreamConfig": {
+      "title": "ChannelProtectedStreamConfig",
+      "description": "Subscription-gated protected stream URL for encrypted VYORA TV channels.",
+      "type": "object",
+      "properties": {
+        "channelId": { "type": "string" },
+        "streamUrl": { "type": "string" },
+        "externalStreamType": { "type": "string" },
+        "externalStreamLabel": { "type": "string" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["channelId", "streamUrl", "updatedAt"]
+    },
+    "ChannelMovie": {
+      "title": "ChannelMovie",
+      "description": "Scheduled movie or short video (<= 20 min) synced to server time on a VYORA TV channel.",
+      "type": "object",
+      "properties": {
+        "channelId": { "type": "string" },
+        "ownerUserId": { "type": "string" },
+        "title": { "type": "string" },
+        "description": { "type": "string" },
+        "sourceType": { "type": "string", "enum": ["movie_url", "free_library", "uploaded_video", "short_video"] },
+        "videoUrl": { "type": "string" },
+        "posterUrl": { "type": "string" },
+        "licenseNote": { "type": "string" },
+        "durationSec": { "type": "integer" },
+        "scheduledStartAtMs": { "type": "integer" },
+        "scheduledEndAtMs": { "type": "integer" },
+        "status": { "type": "string", "enum": ["scheduled", "playing", "completed", "interrupted_by_live", "cancelled"] },
+        "autoLoop": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["channelId", "ownerUserId", "title", "sourceType", "videoUrl", "durationSec", "scheduledStartAtMs", "scheduledEndAtMs", "status"]
+    },
+    "ChannelAd": {
+      "title": "ChannelAd",
+      "description": "Isolated channel-only banner or interstitial advertisement.",
+      "type": "object",
+      "properties": {
+        "channelId": { "type": "string" },
+        "ownerUserId": { "type": "string" },
+        "title": { "type": "string" },
+        "details": { "type": "string" },
+        "mediaType": { "type": "string", "enum": ["text", "image", "video"] },
+        "mediaUrl": { "type": "string" },
+        "placement": { "type": "string", "enum": ["banner", "interstitial"] },
+        "ctaUrl": { "type": "string" },
+        "ctaLabel": { "type": "string" },
+        "scheduledStartAtMs": { "type": "integer" },
+        "scheduledEndAtMs": { "type": "integer" },
+        "durationSec": { "type": "integer" },
+        "maxRepeatsPerViewer": { "type": "integer" },
+        "repeatIntervalSec": { "type": "integer" },
+        "isActive": { "type": "boolean" },
+        "impressionsCount": { "type": "integer" },
+        "clicksCount": { "type": "integer" },
+        "earnedPoints": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["channelId", "ownerUserId", "title", "mediaType", "placement", "isActive"]
+    },
+    "ChannelNewsItem": {
+      "title": "ChannelNewsItem",
+      "description": "Global VYORA TV or per-channel bottom news ticker entry.",
+      "type": "object",
+      "properties": {
+        "channelId": { "type": "string" },
+        "ownerUserId": { "type": "string" },
+        "text": { "type": "string" },
+        "isGlobal": { "type": "boolean" },
+        "isActive": { "type": "boolean" },
+        "scheduledStartAtMs": { "type": "integer" },
+        "scheduledEndAtMs": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["channelId", "text", "isGlobal", "isActive"]
+    },
+    "ChannelSubscription": {
+      "title": "ChannelSubscription",
+      "description": "Active paid subscription unlocking encrypted VYORA TV channel playback.",
+      "type": "object",
+      "properties": {
+        "channelId": { "type": "string" },
+        "userId": { "type": "string" },
+        "username": { "type": "string" },
+        "pricePointsPaid": { "type": "integer" },
+        "startedAtMs": { "type": "integer" },
+        "expiresAtMs": { "type": "integer" },
+        "isActive": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["channelId", "userId", "pricePointsPaid", "startedAtMs", "expiresAtMs", "isActive"]
+    },
+    "ChannelLedgerEntry": {
+      "title": "ChannelLedgerEntry",
+      "description": "Financial ledger entry splitting VYORA TV channel ad/subscription revenue between owner and platform.",
+      "type": "object",
+      "properties": {
+        "channelId": { "type": "string" },
+        "ownerUserId": { "type": "string" },
+        "type": { "type": "string", "enum": ["ad_revenue", "subscription_income", "payout_withdrawal", "gift_income"] },
+        "referenceId": { "type": "string" },
+        "grossPoints": { "type": "integer" },
+        "ownerSharePercent": { "type": "integer" },
+        "ownerPoints": { "type": "integer" },
+        "platformPoints": { "type": "integer" },
+        "description": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["channelId", "ownerUserId", "type", "grossPoints", "ownerSharePercent", "ownerPoints", "platformPoints", "createdAt"]
+    },
+    "ChannelPayoutRequest": {
+      "title": "ChannelPayoutRequest",
+      "description": "Channel owner payout request reviewed by Finance/Channel Admin.",
+      "type": "object",
+      "properties": {
+        "channelId": { "type": "string" },
+        "channelName": { "type": "string" },
+        "ownerUserId": { "type": "string" },
+        "ownerUsername": { "type": "string" },
+        "pointsRequested": { "type": "integer" },
+        "amountUsd": { "type": "number" },
+        "method": { "type": "string", "enum": ["wallet_transfer", "vodafone_cash", "instapay", "bank"] },
+        "accountDetails": { "type": "string" },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected"] },
+        "reviewedBy": { "type": "string" },
+        "reviewNote": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["channelId", "ownerUserId", "pointsRequested", "amountUsd", "method", "accountDetails", "status", "createdAt"]
     }
   },
   "firestore": {
@@ -884,6 +1081,10 @@
     "/videos/{videoId}/comments/{commentId}": {
       "schema": { "$ref": "#/entities/VideoComment" },
       "description": "Video comments."
+    },
+    "/videos/{videoId}/comments/{commentId}/reactions/{userId}": {
+      "schema": { "$ref": "#/entities/VideoCommentReaction" },
+      "description": "Emoji reactions on video comments."
     },
     "/hashtags/{tagId}": {
       "schema": { "$ref": "#/entities/HashtagItem" },
@@ -1016,6 +1217,34 @@
     "/vyora_channels/{channelId}/gifts/{giftId}": {
       "schema": { "$ref": "#/entities/ChannelGift" },
       "description": "Paid gifts sent directly to creator channels."
+    },
+    "/vyora_channels/{channelId}/protected/{docId}": {
+      "schema": { "$ref": "#/entities/ChannelProtectedStreamConfig" },
+      "description": "Subscription-gated protected stream credentials for encrypted channels."
+    },
+    "/vyora_channels/{channelId}/movies/{movieId}": {
+      "schema": { "$ref": "#/entities/ChannelMovie" },
+      "description": "Scheduled movies and short videos (<= 20 min) inside a VYORA TV channel."
+    },
+    "/vyora_channels/{channelId}/ads/{adId}": {
+      "schema": { "$ref": "#/entities/ChannelAd" },
+      "description": "Per-channel isolated banner and interstitial advertisements."
+    },
+    "/vyora_channels/{channelId}/subscriptions/{subId}": {
+      "schema": { "$ref": "#/entities/ChannelSubscription" },
+      "description": "Active paid subscriptions unlocking encrypted channels."
+    },
+    "/vyora_channels/{channelId}/ledger/{entryId}": {
+      "schema": { "$ref": "#/entities/ChannelLedgerEntry" },
+      "description": "Financial ledger entries for channel ads, subscriptions, and owner payouts."
+    },
+    "/vyora_channels/{channelId}/payout_requests/{reqId}": {
+      "schema": { "$ref": "#/entities/ChannelPayoutRequest" },
+      "description": "Channel owner payout withdrawal requests."
+    },
+    "/vyora_tv_news/{newsId}": {
+      "schema": { "$ref": "#/entities/ChannelNewsItem" },
+      "description": "Global VYORA TV and per-channel news ticker items."
     },
     "/channel_packages/{pkgId}": {
       "schema": { "$ref": "#/entities/ChannelPackage" },

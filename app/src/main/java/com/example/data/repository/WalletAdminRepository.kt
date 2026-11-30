@@ -151,23 +151,30 @@ class WalletAdminRepository(
         targetType: String,
         targetId: String,
         reason: String,
-        details: String
+        details: String,
+        videoId: String = "",
+        targetUserId: String = "",
+        targetUsername: String = "",
+        commentText: String = ""
     ): Result<Unit> = runCatching {
         val uid = requireUid()
         val reportId = UUID.randomUUID().toString().replace("-", "")
-        db.collection("reports").document(reportId).set(
-            mapOf(
-                "reporterId" to uid,
-                "targetType" to targetType.trim().take(40),
-                "targetId" to targetId.trim().take(128),
-                "reason" to reason.trim().take(150),
-                "details" to details.trim().take(1000),
-                "status" to "pending",
-                "reviewedBy" to "",
-                "createdAt" to FieldValue.serverTimestamp(),
-                "updatedAt" to FieldValue.serverTimestamp()
-            )
-        ).await()
+        val payload = mutableMapOf<String, Any>(
+            "reporterId" to uid,
+            "targetType" to targetType.trim().take(40),
+            "targetId" to targetId.trim().take(128),
+            "reason" to reason.trim().take(150),
+            "details" to details.trim().take(1000),
+            "status" to "pending",
+            "reviewedBy" to "",
+            "createdAt" to FieldValue.serverTimestamp(),
+            "updatedAt" to FieldValue.serverTimestamp()
+        )
+        videoId.trim().take(128).takeIf { it.isNotEmpty() }?.let { payload["videoId"] = it }
+        targetUserId.trim().take(128).takeIf { it.isNotEmpty() }?.let { payload["targetUserId"] = it }
+        targetUsername.trim().take(50).takeIf { it.isNotEmpty() }?.let { payload["targetUsername"] = it }
+        commentText.trim().take(500).takeIf { it.isNotEmpty() }?.let { payload["commentText"] = it }
+        db.collection("reports").document(reportId).set(payload).await()
         Unit
     }.onFailure { err ->
         if (err is CancellationException) throw err
@@ -333,6 +340,72 @@ class WalletAdminRepository(
         FirestoreErrorHandler.handleFirestoreError(err as Exception, OperationType.UPDATE, "reports/$reportId", auth)
     }
 
+    suspend fun fetchReportedComment(
+        videoId: String,
+        commentId: String
+    ): com.example.data.model.VideoComment? = runCatching {
+        requireUid()
+        val cleanVid = videoId.trim()
+        val cleanCid = commentId.trim()
+        if (cleanVid.isEmpty() || cleanCid.isEmpty()) return@runCatching null
+        val snap = db.collection("videos").document(cleanVid)
+            .collection("comments").document(cleanCid)
+            .get()
+            .await()
+        if (!snap.exists()) null
+        else snap.toObject(com.example.data.model.VideoComment::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+    }.getOrNull()
+
+    suspend fun deleteReportedCommentAndApprove(
+        report: ModerationReport,
+        resolvedVideoId: String
+    ): Result<Boolean> = runCatching {
+        val adminUid = requireUid()
+        val cleanVid = resolvedVideoId.trim()
+        val cleanCid = report.targetId.trim()
+        var deletedComment = false
+
+        if (cleanVid.isNotEmpty() && cleanCid.isNotEmpty()) {
+            val videoRef = db.collection("videos").document(cleanVid)
+            val commentRef = videoRef.collection("comments").document(cleanCid)
+            deletedComment = db.runTransaction { tx ->
+                val cSnap = tx.get(commentRef)
+                val vSnap = tx.get(videoRef)
+                if (!cSnap.exists()) return@runTransaction false
+                tx.delete(commentRef)
+                if (vSnap.exists()) {
+                    val curCount = (vSnap.getLong("commentsCount") ?: 0L).coerceAtLeast(0L)
+                    if (curCount > 0L) {
+                        tx.update(
+                            videoRef,
+                            mapOf(
+                                "commentsCount" to curCount - 1L,
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        )
+                    }
+                }
+                true
+            }.await()
+        }
+
+        if (report.id.isNotBlank() && report.status == "pending") {
+            db.collection("reports").document(report.id)
+                .update(
+                    mapOf(
+                        "status" to "approved",
+                        "reviewedBy" to adminUid,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+                .await()
+        }
+        deletedComment
+    }.onFailure { err ->
+        if (err is CancellationException) throw err
+        FirestoreErrorHandler.handleFirestoreError(err as Exception, OperationType.DELETE, "reports/${report.id}", auth)
+    }
+
     private fun buildSettingsMap(
         settings: AdminSettings,
         adminUid: String
@@ -400,6 +473,16 @@ class WalletAdminRepository(
             if (url.startsWith("https://")) url else com.example.data.model.QuranRadioDefaults.DEFAULT_STREAM_URL
         },
         "channelPaymentNotes" to settings.channelPaymentNotes.trim().take(1000),
+        "channelAdMinSharePercent" to settings.channelAdMinSharePercent.coerceIn(0L, 100L),
+        "channelAdMaxSharePercent" to settings.channelAdMaxSharePercent.coerceIn(settings.channelAdMinSharePercent.coerceIn(0L, 100L), 100L),
+        "channelAdDefaultSharePercent" to settings.channelAdDefaultSharePercent.coerceIn(0L, 100L),
+        "channelAdImpressionRewardPoints" to settings.channelAdImpressionRewardPoints.coerceIn(0L, 50L),
+        "channelAdClickRewardPoints" to settings.channelAdClickRewardPoints.coerceIn(0L, 200L),
+        "channelSubMinPricePoints" to settings.channelSubMinPricePoints.coerceIn(1L, 10_000_000L),
+        "channelSubMaxPricePoints" to settings.channelSubMaxPricePoints.coerceIn(settings.channelSubMinPricePoints.coerceIn(1L, 10_000_000L), 10_000_000L),
+        "channelSubPlatformPercent" to settings.channelSubPlatformPercent.coerceIn(0L, 90L),
+        "globalNewsTickerEnabled" to settings.globalNewsTickerEnabled,
+        "globalNewsTickerSpeed" to com.example.data.model.NewsTickerSpeed.fromKey(settings.globalNewsTickerSpeed).key,
         "updatedBy" to adminUid,
         "updatedAt" to FieldValue.serverTimestamp()
     )
@@ -1894,7 +1977,17 @@ class WalletAdminRepository(
         quranRadioEnabled: Boolean,
         quranRadioTitle: String,
         quranRadioStreamUrl: String,
-        channelPaymentNotes: String
+        channelPaymentNotes: String,
+        channelAdMinSharePercent: Long? = null,
+        channelAdMaxSharePercent: Long? = null,
+        channelAdDefaultSharePercent: Long? = null,
+        channelAdImpressionRewardPoints: Long? = null,
+        channelAdClickRewardPoints: Long? = null,
+        channelSubMinPricePoints: Long? = null,
+        channelSubMaxPricePoints: Long? = null,
+        channelSubPlatformPercent: Long? = null,
+        globalNewsTickerEnabled: Boolean? = null,
+        globalNewsTickerSpeed: String? = null
     ): Result<Unit> = runCatching {
         val adminUid = requireUid()
         val current = getCurrentGlobalSettings()
@@ -1905,6 +1998,11 @@ class WalletAdminRepository(
             if (raw.startsWith("https://")) raw.take(1000)
             else com.example.data.model.QuranRadioDefaults.DEFAULT_STREAM_URL
         }
+        val minAdShare = (channelAdMinSharePercent ?: current.channelAdMinSharePercent).coerceIn(0L, 100L)
+        val maxAdShare = (channelAdMaxSharePercent ?: current.channelAdMaxSharePercent).coerceIn(minAdShare, 100L)
+        val defAdShare = (channelAdDefaultSharePercent ?: current.channelAdDefaultSharePercent).coerceIn(minAdShare, maxAdShare)
+        val minSubPrice = (channelSubMinPricePoints ?: current.channelSubMinPricePoints).coerceIn(1L, 10_000_000L)
+        val maxSubPrice = (channelSubMaxPricePoints ?: current.channelSubMaxPricePoints).coerceIn(minSubPrice, 10_000_000L)
         val updated = current.copy(
             channelPurchaseEnabled = channelPurchaseEnabled,
             defaultChannelPricePoints = defaultChannelPricePoints.coerceIn(1L, 10_000_000L),
@@ -1915,7 +2013,19 @@ class WalletAdminRepository(
             quranRadioEnabled = quranRadioEnabled,
             quranRadioTitle = resolvedTitle,
             quranRadioStreamUrl = resolvedStreamUrl,
-            channelPaymentNotes = channelPaymentNotes.trim().take(1000)
+            channelPaymentNotes = channelPaymentNotes.trim().take(1000),
+            channelAdMinSharePercent = minAdShare,
+            channelAdMaxSharePercent = maxAdShare,
+            channelAdDefaultSharePercent = defAdShare,
+            channelAdImpressionRewardPoints = (channelAdImpressionRewardPoints ?: current.channelAdImpressionRewardPoints).coerceIn(0L, 50L),
+            channelAdClickRewardPoints = (channelAdClickRewardPoints ?: current.channelAdClickRewardPoints).coerceIn(0L, 200L),
+            channelSubMinPricePoints = minSubPrice,
+            channelSubMaxPricePoints = maxSubPrice,
+            channelSubPlatformPercent = (channelSubPlatformPercent ?: current.channelSubPlatformPercent).coerceIn(0L, 90L),
+            globalNewsTickerEnabled = globalNewsTickerEnabled ?: current.globalNewsTickerEnabled,
+            globalNewsTickerSpeed = com.example.data.model.NewsTickerSpeed.fromKey(
+                globalNewsTickerSpeed ?: current.globalNewsTickerSpeed
+            ).key
         )
         db.collection("admin_settings").document("global")
             .set(buildSettingsMap(updated, adminUid)).await()

@@ -5,8 +5,18 @@ import android.content.res.Configuration
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.model.AdCampaign
 import com.example.data.model.AdminSettings
+import com.example.data.model.ChannelAd
+import com.example.data.model.ChannelAdMediaType
+import com.example.data.model.ChannelAdPlacement
+import com.example.data.model.ChannelBroadcastMode
 import com.example.data.model.ChannelCategory
+import com.example.data.model.ChannelMovie
+import com.example.data.model.ChannelMovieSourceType
+import com.example.data.model.ChannelMovieStatus
+import com.example.data.model.ChannelNewsItem
 import com.example.data.model.ChannelProgram
+import com.example.data.model.ChannelRevenueCalculator
+import com.example.data.model.ChannelSubscription
 import com.example.data.model.ExternalStreamContentType
 import com.example.data.model.LiveStream
 import com.example.data.model.QuranRadioDefaults
@@ -453,7 +463,9 @@ class ExampleRobolectricTest {
             setLayoutDirection(arLocale)
         }
         val arRes = ctx.createConfigurationContext(arConfig).resources
-        assertTrue(arRes.getString(R.string.vyora_channels_entry_btn).contains("قنوات فيورا"))
+        assertEquals("VYORA TV", ctx.getString(R.string.vyora_channels_entry_btn))
+        assertEquals("VYORA TV", arRes.getString(R.string.vyora_channels_entry_btn))
+        assertEquals("VYORA TV", arRes.getString(R.string.admin_channels_tab))
         assertTrue(arRes.getString(R.string.channels_buy_button).contains("شراء قناة"))
         assertTrue(arRes.getString(R.string.channels_quran_free_badge).contains("مجانية"))
     }
@@ -519,9 +531,159 @@ class ExampleRobolectricTest {
             setLayoutDirection(arLocale)
         }
         val arRes = ctx.createConfigurationContext(arConfig).resources
-        assertEquals("أفلام أجنبي", arRes.getString(R.string.channels_filter_movies))
+        assertEquals("أفلام وسينما", arRes.getString(R.string.channels_filter_movies))
         assertEquals("قنوات رياضية", arRes.getString(R.string.channels_filter_sports))
-        assertTrue(arRes.getString(R.string.channels_manage_channel_btn).contains("إدارة"))
+        assertEquals("لوحة تحكم القناة", arRes.getString(R.string.channels_manage_channel_btn))
         assertTrue(arRes.getString(R.string.channels_ext_stream_invalid_url).contains("https://"))
     }
+
+    @Test
+    fun `vyora tv cinema clock sync short video limit revenue split ads news ticker and encryption work`() {
+        val nowMs = 1_750_000_100_000L
+
+        // 1. Cinema server-clock playback sync
+        val activeMovie = ChannelMovie(
+            id = "mov-1",
+            channelId = "ch-tv",
+            title = "Scheduled Feature",
+            mediaUrl = "https://cdn.example.com/movie.mp4",
+            sourceType = ChannelMovieSourceType.EXTERNAL_LICENSED.key,
+            durationSec = 3600L,
+            scheduledStartAtMs = nowMs - 45_000L,
+            scheduledEndAtMs = nowMs + 3_555_000L,
+            status = ChannelMovieStatus.SCHEDULED.key
+        )
+        val (resolvedMovie, resolvedSync) = ChannelRevenueCalculator.resolveActiveMovie(
+            movies = listOf(activeMovie),
+            broadcastMode = ChannelBroadcastMode.AUTO_CINEMA.key,
+            nowMs = nowMs
+        )
+        assertNotNull(resolvedMovie)
+        assertNotNull(resolvedSync)
+        assertEquals("mov-1", resolvedMovie?.id)
+        assertTrue(resolvedSync!!.isActive)
+        assertEquals(45_000L, resolvedSync.positionMs)
+
+        // Live override pauses cinema resolution immediately
+        val (overrideMovie, overrideSync) = ChannelRevenueCalculator.resolveActiveMovie(
+            movies = listOf(activeMovie),
+            broadcastMode = ChannelBroadcastMode.LIVE_OVERRIDE.key,
+            nowMs = nowMs
+        )
+        assertNull(overrideMovie)
+        assertNull(overrideSync)
+
+        // Stopped for live or cancelled movies must never play
+        val stoppedMovie = activeMovie.copy(status = ChannelMovieStatus.STOPPED_FOR_LIVE.key)
+        assertFalse(stoppedMovie.computeSyncPlaybackState(nowMs).isActive)
+        val cancelledMovie = activeMovie.copy(status = ChannelMovieStatus.CANCELLED.key)
+        assertFalse(cancelledMovie.computeSyncPlaybackState(nowMs).isActive)
+
+        // 2. Short video <= 20 min (1200s) enforcement
+        assertTrue(ChannelRevenueCalculator.isValidShortVideoDuration(ChannelMovieSourceType.SHORT_VIDEO.key, 1L))
+        assertTrue(ChannelRevenueCalculator.isValidShortVideoDuration(ChannelMovieSourceType.SHORT_VIDEO.key, 1200L))
+        assertFalse(ChannelRevenueCalculator.isValidShortVideoDuration(ChannelMovieSourceType.SHORT_VIDEO.key, 1201L))
+        assertFalse(ChannelRevenueCalculator.isValidShortVideoDuration(ChannelMovieSourceType.SHORT_VIDEO.key, 0L))
+        assertTrue(ChannelRevenueCalculator.isValidShortVideoDuration(ChannelMovieSourceType.CLOUD_UPLOADED.key, 5400L))
+
+        // 3. Revenue split clamping and sum invariant
+        val split = ChannelRevenueCalculator.splitRevenue(
+            grossPoints = 500L,
+            ownerSharePercent = 95L,
+            minSharePercent = 40L,
+            maxSharePercent = 80L
+        )
+        assertEquals(80L, split.ownerSharePercent)
+        assertEquals(400L, split.ownerPoints)
+        assertEquals(100L, split.platformPoints)
+        assertEquals(split.grossPoints, split.ownerPoints + split.platformPoints)
+
+        // 4. Subscription expiry extends active sub or starts from now if expired
+        val dayMs = 86_400_000L
+        val extended = ChannelRevenueCalculator.computeSubscriptionExpiry(
+            existingExpiresAtMs = nowMs + 5 * dayMs,
+            durationDays = 30L,
+            nowMs = nowMs
+        )
+        assertEquals(nowMs + 35 * dayMs, extended)
+        val renewedAfterExpiry = ChannelRevenueCalculator.computeSubscriptionExpiry(
+            existingExpiresAtMs = nowMs - 2 * dayMs,
+            durationDays = 30L,
+            nowMs = nowMs
+        )
+        assertEquals(nowMs + 30 * dayMs, renewedAfterExpiry)
+        assertTrue(ChannelSubscription(id = "s1", expiresAtMs = nowMs + 1000L, isActive = true).isCurrentlyActive(nowMs))
+        assertFalse(ChannelSubscription(id = "s2", expiresAtMs = nowMs - 1000L, isActive = true).isCurrentlyActive(nowMs))
+
+        // 5. Per-channel Ad and News Ticker eligibility
+        val activeAd = ChannelAd(
+            id = "ad-1",
+            channelId = "ch-tv",
+            title = "Sponsor",
+            mediaType = ChannelAdMediaType.IMAGE.key,
+            placement = ChannelAdPlacement.INTERSTITIAL.key,
+            startAtMs = nowMs - 10_000L,
+            endAtMs = nowMs + 10_000L,
+            isActive = true,
+            impressionsCount = 200L,
+            clicksCount = 15L
+        )
+        assertTrue(activeAd.isEligibleAt(nowMs))
+        assertEquals(7.5, activeAd.ctrPercent(), 0.01)
+        assertFalse(activeAd.copy(endAtMs = nowMs - 1L).isEligibleAt(nowMs))
+
+        val news = ChannelNewsItem(
+            id = "n1",
+            channelId = "ch-tv",
+            text = "Breaking TV news",
+            startAtMs = nowMs - 5_000L,
+            endAtMs = nowMs + 5_000L,
+            isActive = true
+        )
+        assertTrue(news.isEligibleAt(nowMs))
+        assertFalse(news.copy(isActive = false).isEligibleAt(nowMs))
+
+        // 6. Quran Radio stays free, unencrypted, and never externally redirected
+        val quran = QuranRadioDefaults.buildChannel(AdminSettings(id = "global")).copy(
+            isEncrypted = true,
+            externalStreamEnabled = true
+        )
+        val builtQuran = QuranRadioDefaults.buildChannel(AdminSettings(id = "global"), quran)
+        assertFalse(builtQuran.isEncrypted)
+        assertTrue(builtQuran.isFree)
+        assertFalse(builtQuran.hasActiveExternalStream())
+    }
+
+    @Test
+    fun `followers sheet comment emoji reactions and comment flag moderation localize properly`() {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val arLocale = Locale.forLanguageTag("ar")
+        val arConfig = Configuration(ctx.resources.configuration).apply {
+            setLocale(arLocale)
+            setLayoutDirection(arLocale)
+        }
+        val arRes = ctx.createConfigurationContext(arConfig).resources
+
+        // All 4 reaction labels and emojis present
+        assertEquals(
+            listOf("like", "heart", "angry", "support"),
+            com.example.data.model.CommentReactionType.entries.map { it.key }
+        )
+        assertEquals("لايك", arRes.getString(R.string.comment_reaction_like))
+        assertEquals("قلب", arRes.getString(R.string.comment_reaction_heart))
+        assertEquals("أغضبني", arRes.getString(R.string.comment_reaction_angry))
+        assertEquals("أدعمه", arRes.getString(R.string.comment_reaction_support))
+
+        // Followers exact count & sheet labels
+        assertTrue(arRes.getString(R.string.profile_exact_followers_count, "1,250").contains("1,250"))
+        assertFalse(ctx.getString(R.string.profile_followers_sheet_title).isBlank())
+        assertFalse(ctx.getString(R.string.profile_followers_private_notice).isBlank())
+
+        // Admin comment moderation strings
+        assertFalse(arRes.getString(R.string.admin_reported_comment_badge).isBlank())
+        assertFalse(arRes.getString(R.string.admin_delete_reported_comment).isBlank())
+        assertFalse(ctx.getString(R.string.admin_delete_reported_comment).isBlank())
+        assertFalse(arRes.getString(R.string.admin_comment_deleted_toast).isBlank())
+    }
 }
+

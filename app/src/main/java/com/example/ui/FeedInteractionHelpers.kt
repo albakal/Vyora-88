@@ -1,8 +1,10 @@
 package com.example.ui
 
+import com.example.data.model.CommentReactionType
 import com.example.data.model.ModerationReport
 import com.example.data.model.SoundTrack
 import com.example.data.model.TrendingSong
+import com.example.data.model.VideoComment
 import com.example.data.model.VideoPost
 
 data class OptimisticLikeState(
@@ -131,7 +133,42 @@ object FeedInteractionReducer {
         return null
     }
 
+    fun computeCommentReactionCounts(
+        comment: VideoComment,
+        previousReaction: CommentReactionType?,
+        clickedReaction: CommentReactionType
+    ): Pair<VideoComment, CommentReactionType?> {
+        val nextReaction = if (previousReaction == clickedReaction) null else clickedReaction
+        var like = comment.likeCount.coerceAtLeast(0L)
+        var heart = comment.heartCount.coerceAtLeast(0L)
+        var angry = comment.angryCount.coerceAtLeast(0L)
+        var support = comment.supportCount.coerceAtLeast(0L)
+
+        when (previousReaction) {
+            CommentReactionType.LIKE -> like = (like - 1L).coerceAtLeast(0L)
+            CommentReactionType.HEART -> heart = (heart - 1L).coerceAtLeast(0L)
+            CommentReactionType.ANGRY -> angry = (angry - 1L).coerceAtLeast(0L)
+            CommentReactionType.SUPPORT -> support = (support - 1L).coerceAtLeast(0L)
+            null -> Unit
+        }
+        when (nextReaction) {
+            CommentReactionType.LIKE -> like += 1L
+            CommentReactionType.HEART -> heart += 1L
+            CommentReactionType.ANGRY -> angry += 1L
+            CommentReactionType.SUPPORT -> support += 1L
+            null -> Unit
+        }
+        return comment.copy(
+            likeCount = like,
+            heartCount = heart,
+            angryCount = angry,
+            supportCount = support
+        ) to nextReaction
+    }
+
     fun extractReportTargetVideoId(report: ModerationReport): String {
+        val explicitVideoId = report.videoId.trim()
+        if (explicitVideoId.isNotEmpty()) return explicitVideoId
         val type = report.targetType.trim().lowercase()
         val rawTarget = report.targetId.trim()
             .removePrefix("video:")

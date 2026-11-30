@@ -22,15 +22,27 @@ import com.example.data.model.AgencyMember
 import com.example.data.model.AgencyPayoutRequest
 import com.example.data.model.AppNotification
 import com.example.data.model.AppRevenueEntry
+import com.example.data.model.ChannelAd
+import com.example.data.model.ChannelAdMediaType
 import com.example.data.model.ChannelGift
+import com.example.data.model.ChannelLedgerEntry
+import com.example.data.model.ChannelMovie
+import com.example.data.model.ChannelMovieSourceType
+import com.example.data.model.ChannelNewsItem
 import com.example.data.model.ChannelPackage
+import com.example.data.model.ChannelPayoutRequest
 import com.example.data.model.ChannelProgram
+import com.example.data.model.ChannelProtectedStreamConfig
+import com.example.data.model.ChannelRevenueCalculator
+import com.example.data.model.ChannelSubscription
 import com.example.data.model.ChatMessage
 import com.example.data.model.CloudStoragePool
+import com.example.data.model.CommentReactionType
 import com.example.data.model.Conversation
 import com.example.data.model.EarnAdminOverview
 import com.example.data.model.EarnDashboardState
 import com.example.data.model.EarnProgramConfig
+import com.example.data.model.FollowEdge
 import com.example.data.model.FollowRequest
 import com.example.data.model.GiftCatalogEntry
 import com.example.data.model.HashtagItem
@@ -62,7 +74,9 @@ import com.example.data.remote.EarnProgramRepository
 import com.example.data.remote.FirebaseBackendRepository
 import com.example.data.remote.FirebaseCloudSummary
 import com.example.data.remote.GatewayConfigStatus
+import com.example.data.remote.FreeCinemaCatalogService
 import com.example.data.remote.GatewayOrderStatus
+import com.example.data.remote.LicensedMovieItem
 import com.example.data.remote.PaymentGatewayRepository
 import com.example.data.remote.R2QuotaSummary
 import com.example.data.remote.StorageMediaRepository
@@ -105,9 +119,11 @@ import com.example.ui.feed.WatchWheelUiState
 import com.google.firebase.auth.FirebaseAuth
 import java.io.File
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -231,6 +247,11 @@ class VyoraAppViewModel(
     private val _optimisticLikes = MutableStateFlow<Map<String, OptimisticLikeState>>(emptyMap())
     private val _optimisticFollows = MutableStateFlow<Map<String, Boolean>>(emptyMap())
     private val followingInFlightIds = HashSet<String>()
+
+    private val _myCommentReactions = MutableStateFlow<Map<String, CommentReactionType>>(emptyMap())
+    val myCommentReactions: StateFlow<Map<String, CommentReactionType>> = _myCommentReactions.asStateFlow()
+    private val commentReactionInFlightIds = HashSet<String>()
+    private val _optimisticCommentReactions = MutableStateFlow<Map<String, Pair<String, VideoComment>>>(emptyMap())
 
     private val _downloadProgress = MutableStateFlow<Int?>(null)
     val downloadProgress: StateFlow<Int?> = _downloadProgress.asStateFlow()
@@ -623,12 +644,45 @@ class VyoraAppViewModel(
         .catch { e -> if (e is CancellationException) throw e }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
 
-    // --- VYORA Channels & Quran Radio System Flows ---
+    // --- VYORA TV & Quran Radio System Flows ---
     private val _pendingChannelPurchase = MutableStateFlow<PendingChannelPurchaseDraft?>(null)
     val pendingChannelPurchase: StateFlow<PendingChannelPurchaseDraft?> = _pendingChannelPurchase.asStateFlow()
 
     private val _isChannelBusy = MutableStateFlow(false)
     val isChannelBusy: StateFlow<Boolean> = _isChannelBusy.asStateFlow()
+
+    private val freeCinemaService = FreeCinemaCatalogService()
+    private val _freeCinemaCatalog = MutableStateFlow(freeCinemaService.curatedCatalog())
+    val freeCinemaCatalog: StateFlow<List<LicensedMovieItem>> = _freeCinemaCatalog.asStateFlow()
+
+    private val _isSearchingCinema = MutableStateFlow(false)
+    val isSearchingCinema: StateFlow<Boolean> = _isSearchingCinema.asStateFlow()
+
+    private val _channelVideoUploadProgress = MutableStateFlow(0)
+    val channelVideoUploadProgress: StateFlow<Int> = _channelVideoUploadProgress.asStateFlow()
+
+    private val _isTvMediaUploading = MutableStateFlow(false)
+    val isTvMediaUploading: StateFlow<Boolean> = _isTvMediaUploading.asStateFlow()
+
+    private val _adminChannelPayoutRequests = MutableStateFlow<List<ChannelPayoutRequest>>(emptyList())
+    val adminChannelPayoutRequests: StateFlow<List<ChannelPayoutRequest>> = _adminChannelPayoutRequests.asStateFlow()
+
+    private val recordedChannelAdImpressions = mutableSetOf<String>()
+
+    val serverClockOffsetMs: StateFlow<Long> =
+        channelRepo?.tv?.clockSync?.serverOffsetFlow ?: MutableStateFlow(0L).asStateFlow()
+
+    val myOwnedChannels: StateFlow<List<VyoraChannel>> = (
+        channelRepo?.tv?.observeOwnerChannels(currentUserId) ?: flowOf(emptyList())
+    )
+        .catch { e -> if (e is CancellationException) throw e }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    val globalTvNews: StateFlow<List<ChannelNewsItem>> = (
+        channelRepo?.tv?.observeGlobalNews() ?: flowOf(emptyList())
+    )
+        .catch { e -> if (e is CancellationException) throw e }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
 
     private val rawVisibleChannels: Flow<List<VyoraChannel>> =
         channelRepo?.observeVisibleChannels() ?: flowOf(emptyList())
@@ -1195,7 +1249,97 @@ class VyoraAppViewModel(
         }
     }
 
-    fun observeComments(videoId: String) = videoRepo.observeComments(videoId)
+    private fun VideoComment.reactionSignature(): String =
+        "$likeCount|$heartCount|$angryCount|$supportCount"
+
+    fun observeComments(videoId: String): Flow<List<VideoComment>> =
+        combine(videoRepo.observeComments(videoId), _optimisticCommentReactions) { list, overrides ->
+            if (overrides.isEmpty()) list
+            else list.map { c ->
+                val ov = overrides[c.id]
+                if (ov != null && (c.id in commentReactionInFlightIds || c.reactionSignature() == ov.first)) {
+                    ov.second
+                } else {
+                    c
+                }
+            }
+        }
+
+    fun syncCommentReactions(videoId: String, commentIds: List<String>) {
+        val cleanVideoId = videoId.trim()
+        val distinct = commentIds.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        if (cleanVideoId.isEmpty() || distinct.isEmpty()) return
+        viewModelScope.launch {
+            val fetched = videoRepo.fetchMyCommentReactions(cleanVideoId, distinct)
+            _myCommentReactions.update { current ->
+                val next = HashMap(current)
+                for (cid in distinct) {
+                    if (cid in commentReactionInFlightIds) continue
+                    val value = fetched[cid]
+                    if (value != null) next[cid] = value else next.remove(cid)
+                }
+                next
+            }
+        }
+    }
+
+    fun toggleCommentReaction(videoId: String, comment: VideoComment, reaction: CommentReactionType) {
+        val cleanVideoId = videoId.trim()
+        val cleanCommentId = comment.id.trim()
+        if (cleanVideoId.isEmpty() || cleanCommentId.isEmpty()) return
+        if (!commentReactionInFlightIds.add(cleanCommentId)) return
+        val actor = resolveCurrentProfile() ?: run {
+            commentReactionInFlightIds.remove(cleanCommentId)
+            return
+        }
+
+        val previousReaction = _myCommentReactions.value[cleanCommentId]
+        val (optimisticComment, optimisticReaction) = FeedInteractionReducer.computeCommentReactionCounts(
+            comment = comment,
+            previousReaction = previousReaction,
+            clickedReaction = reaction
+        )
+        val baseSig = comment.reactionSignature()
+        _myCommentReactions.update { current ->
+            val next = HashMap(current)
+            if (optimisticReaction != null) next[cleanCommentId] = optimisticReaction else next.remove(cleanCommentId)
+            next
+        }
+        _optimisticCommentReactions.update { current ->
+            current + (cleanCommentId to (baseSig to optimisticComment))
+        }
+
+        viewModelScope.launch {
+            try {
+                videoRepo.toggleCommentReaction(cleanVideoId, comment, reaction, actor)
+                    .onSuccess { serverReaction ->
+                        _myCommentReactions.update { current ->
+                            val next = HashMap(current)
+                            if (serverReaction != null) next[cleanCommentId] = serverReaction else next.remove(cleanCommentId)
+                            next
+                        }
+                    }
+                    .onFailure { err ->
+                        _myCommentReactions.update { current ->
+                            val next = HashMap(current)
+                            if (previousReaction != null) next[cleanCommentId] = previousReaction else next.remove(cleanCommentId)
+                            next
+                        }
+                        _optimisticCommentReactions.update { it - cleanCommentId }
+                        _toastMessage.value = err.localizedMessage
+                    }
+            } finally {
+                commentReactionInFlightIds.remove(cleanCommentId)
+            }
+        }
+    }
+
+    fun observeFollowers(userId: String): Flow<List<FollowEdge>> =
+        if (userId.isBlank()) flowOf(emptyList()) else userRepo.observeFollowers(userId)
+
+    fun observeFollowing(userId: String): Flow<List<FollowEdge>> =
+        if (userId.isBlank()) flowOf(emptyList()) else userRepo.observeFollowing(userId)
+
     fun observeMessages(conversationId: String) = chatRepo.observeMessages(conversationId, currentUserId)
     fun observeLiveComments(streamId: String) = liveRepo.observeLiveComments(streamId)
     fun observeLiveGifts(streamId: String): Flow<List<LiveGift>> = liveRepo.observeLiveGifts(streamId)
@@ -2464,9 +2608,27 @@ class VyoraAppViewModel(
         }
     }
 
-    fun submitReport(targetType: String, targetId: String, reason: String, details: String) {
+    fun submitReport(
+        targetType: String,
+        targetId: String,
+        reason: String,
+        details: String,
+        videoId: String = "",
+        targetUserId: String = "",
+        targetUsername: String = "",
+        commentText: String = ""
+    ) {
         viewModelScope.launch {
-            walletAdminRepo.submitReport(targetType, targetId, reason, details)
+            walletAdminRepo.submitReport(
+                targetType = targetType,
+                targetId = targetId,
+                reason = reason,
+                details = details,
+                videoId = videoId,
+                targetUserId = targetUserId,
+                targetUsername = targetUsername,
+                commentText = commentText
+            )
                 .onSuccess { _toastMessage.value = "Report submitted" }
                 .onFailure { _toastMessage.value = it.localizedMessage }
         }
@@ -2522,6 +2684,23 @@ class VyoraAppViewModel(
     fun adminResolveReport(reportId: String, status: String) {
         viewModelScope.launch {
             walletAdminRepo.updateReportStatus(reportId, status).onFailure { _toastMessage.value = it.localizedMessage }
+        }
+    }
+
+    suspend fun fetchReportedComment(videoId: String, commentId: String): VideoComment? =
+        walletAdminRepo.fetchReportedComment(videoId, commentId)
+
+    fun adminDeleteReportedComment(report: ModerationReport) {
+        val resolvedVideoId = FeedInteractionReducer.extractReportTargetVideoId(report)
+        viewModelScope.launch {
+            walletAdminRepo.deleteReportedCommentAndApprove(report, resolvedVideoId)
+                .onSuccess { deleted ->
+                    _toastMessage.value = appContext?.getString(
+                        if (deleted) R.string.admin_comment_deleted_toast
+                        else R.string.admin_comment_already_removed
+                    ) ?: if (deleted) "Comment deleted" else "Comment already removed"
+                }
+                .onFailure { _toastMessage.value = it.localizedMessage }
         }
     }
 
@@ -4705,7 +4884,7 @@ class VyoraAppViewModel(
                 _pendingChannelPurchase.value = null
                 refreshAccountingSync()
                 _toastMessage.value = appContext?.getString(R.string.channels_purchase_success_toast)
-                    ?: "تم شراء وتفعيل قناتك في قنوات فيورا بنجاح ✓"
+                    ?: "تم شراء وتفعيل قناتك في VYORA TV بنجاح ✓"
                 onSuccess(created.id)
             }.onFailure { err ->
                 val raw = err.localizedMessage.orEmpty()
@@ -4814,7 +4993,17 @@ class VyoraAppViewModel(
         quranRadioEnabled: Boolean,
         quranRadioTitle: String,
         quranRadioStreamUrl: String,
-        channelPaymentNotes: String
+        channelPaymentNotes: String,
+        channelAdMinSharePercent: Long? = null,
+        channelAdMaxSharePercent: Long? = null,
+        channelAdDefaultSharePercent: Long? = null,
+        channelAdImpressionRewardPoints: Long? = null,
+        channelAdClickRewardPoints: Long? = null,
+        channelSubMinPricePoints: Long? = null,
+        channelSubMaxPricePoints: Long? = null,
+        channelSubPlatformPercent: Long? = null,
+        globalNewsTickerEnabled: Boolean? = null,
+        globalNewsTickerSpeed: String? = null
     ) {
         viewModelScope.launch {
             _isChannelBusy.value = true
@@ -4825,16 +5014,26 @@ class VyoraAppViewModel(
                 quranRadioEnabled = quranRadioEnabled,
                 quranRadioTitle = quranRadioTitle,
                 quranRadioStreamUrl = quranRadioStreamUrl,
-                channelPaymentNotes = channelPaymentNotes
+                channelPaymentNotes = channelPaymentNotes,
+                channelAdMinSharePercent = channelAdMinSharePercent,
+                channelAdMaxSharePercent = channelAdMaxSharePercent,
+                channelAdDefaultSharePercent = channelAdDefaultSharePercent,
+                channelAdImpressionRewardPoints = channelAdImpressionRewardPoints,
+                channelAdClickRewardPoints = channelAdClickRewardPoints,
+                channelSubMinPricePoints = channelSubMinPricePoints,
+                channelSubMaxPricePoints = channelSubMaxPricePoints,
+                channelSubPlatformPercent = channelSubPlatformPercent,
+                globalNewsTickerEnabled = globalNewsTickerEnabled,
+                globalNewsTickerSpeed = globalNewsTickerSpeed
             ).onSuccess {
                 channelRepo?.adminSaveQuranRadioChannel(
                     enabled = quranRadioEnabled,
                     title = quranRadioTitle,
                     streamUrl = quranRadioStreamUrl
                 )
-                _toastMessage.value = "تم حفظ إعدادات القنوات وإذاعة القرآن الكريم ✓"
+                _toastMessage.value = "تم حفظ إعدادات VYORA TV وإذاعة القرآن الكريم ✓"
             }.onFailure { err ->
-                _toastMessage.value = err.localizedMessage ?: "تعذر حفظ إعدادات القنوات"
+                _toastMessage.value = err.localizedMessage ?: "تعذر حفظ إعدادات VYORA TV"
             }
             _isChannelBusy.value = false
         }
@@ -4955,6 +5154,592 @@ class VyoraAppViewModel(
             repo.adminDeleteChannelPackage(packageId)
                 .onSuccess { _toastMessage.value = "تم حذف الباقة" }
                 .onFailure { _toastMessage.value = it.localizedMessage }
+        }
+    }
+
+    // --- VYORA TV Comprehensive Owner, Cinema, Ads, Ticker, Encryption & Admin Governance Actions ---
+
+    fun serverNowMs(): Long =
+        channelRepo?.tv?.clockSync?.serverNowMs() ?: System.currentTimeMillis()
+
+    fun refreshServerClock() {
+        val tv = channelRepo?.tv ?: return
+        viewModelScope.launch {
+            tv.clockSync.refreshOffset()
+        }
+    }
+
+    fun observeChannelProtectedConfig(channelId: String): Flow<ChannelProtectedStreamConfig?> =
+        channelRepo?.tv?.observeProtectedStreamConfig(channelId) ?: flowOf(null)
+
+    fun observeChannelMovies(channelId: String): Flow<List<ChannelMovie>> =
+        channelRepo?.tv?.observeChannelMovies(channelId) ?: flowOf(emptyList())
+
+    fun observeChannelAds(channelId: String, includeInactive: Boolean): Flow<List<ChannelAd>> =
+        channelRepo?.tv?.observeChannelAds(channelId, includeInactive) ?: flowOf(emptyList())
+
+    fun observeChannelNews(channelId: String): Flow<List<ChannelNewsItem>> =
+        channelRepo?.tv?.observeChannelNews(channelId) ?: flowOf(emptyList())
+
+    fun observeMyChannelSubscription(channelId: String): Flow<ChannelSubscription?> =
+        channelRepo?.tv?.observeMySubscription(channelId, currentUserId) ?: flowOf(null)
+
+    fun observeChannelSubscribers(channelId: String): Flow<List<ChannelSubscription>> =
+        channelRepo?.tv?.observeChannelSubscribers(channelId) ?: flowOf(emptyList())
+
+    fun observeChannelLedger(channelId: String): Flow<List<ChannelLedgerEntry>> =
+        channelRepo?.tv?.observeChannelLedger(channelId) ?: flowOf(emptyList())
+
+    fun observeChannelPayoutRequests(channelId: String): Flow<List<ChannelPayoutRequest>> =
+        channelRepo?.tv?.observeChannelPayoutRequests(channelId) ?: flowOf(emptyList())
+
+    fun searchFreeCinemaLibrary(query: String) {
+        viewModelScope.launch {
+            _isSearchingCinema.value = true
+            freeCinemaService.searchPublicDomainMovies(query)
+                .onSuccess { list -> _freeCinemaCatalog.value = list }
+            _isSearchingCinema.value = false
+        }
+    }
+
+    fun uploadAndSetChannelLogo(
+        channelId: String,
+        uri: Uri,
+        logoPosition: String,
+        logoSize: String
+    ) {
+        val tv = channelRepo?.tv ?: return
+        viewModelScope.launch {
+            _isTvMediaUploading.value = true
+            storageRepo.uploadImage(currentUserId, "channel_logos", uri)
+                .onSuccess { uploadedUrl ->
+                    tv.updateChannelLogo(channelId, uploadedUrl, logoPosition, logoSize)
+                        .onSuccess { _toastMessage.value = "تم تحديث شعار القناة بنجاح ✓" }
+                        .onFailure { _toastMessage.value = it.localizedMessage ?: "تعذر حفظ الشعار" }
+                }
+                .onFailure {
+                    _toastMessage.value = it.localizedMessage ?: "تعذر رفع صورة الشعار"
+                }
+            _isTvMediaUploading.value = false
+        }
+    }
+
+    fun updateChannelLogoPlacement(
+        channelId: String,
+        logoUrl: String,
+        logoPosition: String,
+        logoSize: String
+    ) {
+        val tv = channelRepo?.tv ?: return
+        viewModelScope.launch {
+            _isChannelBusy.value = true
+            tv.updateChannelLogo(channelId, logoUrl, logoPosition, logoSize)
+                .onSuccess { _toastMessage.value = "تم تحديث موضع وحجم الشعار ✓" }
+                .onFailure { _toastMessage.value = it.localizedMessage ?: "تعذر تحديث الشعار" }
+            _isChannelBusy.value = false
+        }
+    }
+
+    fun deleteChannelLogo(channelId: String, logoPosition: String, logoSize: String) {
+        val tv = channelRepo?.tv ?: return
+        viewModelScope.launch {
+            _isChannelBusy.value = true
+            tv.updateChannelLogo(channelId, "", logoPosition, logoSize)
+                .onSuccess { _toastMessage.value = "تم حذف شعار القناة" }
+                .onFailure { _toastMessage.value = it.localizedMessage ?: "تعذر حذف الشعار" }
+            _isChannelBusy.value = false
+        }
+    }
+
+    fun saveOwnerChannelTvConfig(
+        channel: VyoraChannel,
+        name: String,
+        description: String,
+        category: String,
+        operatingHours: String,
+        externalStreamEnabled: Boolean,
+        externalStreamType: String,
+        externalStreamLabel: String,
+        streamUrl: String,
+        backupStreamUrl: String,
+        isEncrypted: Boolean,
+        subscriptionPricePoints: Long,
+        subscriptionDurationDays: Long,
+        adRevenueSharePercent: Long,
+        newsTickerEnabled: Boolean,
+        newsTickerSpeed: String,
+        onDone: () -> Unit = {}
+    ) {
+        val tv = channelRepo?.tv ?: return
+        viewModelScope.launch {
+            _isChannelBusy.value = true
+            tv.updateOwnerChannelTvConfig(
+                channel = channel,
+                settings = adminSettings.value,
+                name = name,
+                description = description,
+                category = category,
+                operatingHours = operatingHours,
+                externalStreamEnabled = externalStreamEnabled,
+                externalStreamType = externalStreamType,
+                externalStreamLabel = externalStreamLabel,
+                streamUrl = streamUrl,
+                backupStreamUrl = backupStreamUrl,
+                isEncrypted = isEncrypted,
+                subscriptionPricePoints = subscriptionPricePoints,
+                subscriptionDurationDays = subscriptionDurationDays,
+                adRevenueSharePercent = adRevenueSharePercent,
+                newsTickerEnabled = newsTickerEnabled,
+                newsTickerSpeed = newsTickerSpeed
+            ).onSuccess {
+                _toastMessage.value = "تم حفظ إعدادات قناة VYORA TV ✓"
+                onDone()
+            }.onFailure { err ->
+                _toastMessage.value = err.localizedMessage ?: "تعذر حفظ إعدادات القناة"
+            }
+            _isChannelBusy.value = false
+        }
+    }
+
+    fun scheduleLicensedMovie(
+        channel: VyoraChannel,
+        item: LicensedMovieItem,
+        scheduledStartAtMs: Long,
+        onDone: () -> Unit = {}
+    ) {
+        upsertChannelMovie(
+            channel = channel,
+            existingMovieId = null,
+            title = item.title,
+            description = item.description,
+            posterUrl = item.posterUrl,
+            mediaUrl = item.mediaUrl,
+            sourceType = ChannelMovieSourceType.EXTERNAL_LICENSED.key,
+            licenseAttribution = item.licenseAttribution,
+            durationSec = item.durationSec,
+            scheduledStartAtMs = scheduledStartAtMs,
+            onDone = onDone
+        )
+    }
+
+    fun upsertChannelMovie(
+        channel: VyoraChannel,
+        existingMovieId: String?,
+        title: String,
+        description: String,
+        posterUrl: String,
+        mediaUrl: String,
+        sourceType: String,
+        licenseAttribution: String,
+        durationSec: Long,
+        scheduledStartAtMs: Long,
+        onDone: () -> Unit = {}
+    ) {
+        val tv = channelRepo?.tv ?: return
+        viewModelScope.launch {
+            _isChannelBusy.value = true
+            tv.upsertChannelMovie(
+                channel = channel,
+                existingMovieId = existingMovieId,
+                title = title,
+                description = description,
+                posterUrl = posterUrl,
+                mediaUrl = mediaUrl,
+                sourceType = sourceType,
+                licenseAttribution = licenseAttribution,
+                durationSec = durationSec,
+                scheduledStartAtMs = scheduledStartAtMs
+            ).onSuccess {
+                _toastMessage.value = "تمت جدولة العرض في السينما بنجاح ✓"
+                onDone()
+            }.onFailure { err ->
+                _toastMessage.value = err.localizedMessage ?: "تعذر جدولة العرض"
+            }
+            _isChannelBusy.value = false
+        }
+    }
+
+    fun uploadCloudVideoAndScheduleMovie(
+        context: Context,
+        channel: VyoraChannel,
+        title: String,
+        description: String,
+        videoUri: Uri,
+        coverUri: Uri?,
+        sourceType: String,
+        scheduledStartAtMs: Long,
+        onDone: () -> Unit = {}
+    ) {
+        val tv = channelRepo?.tv ?: return
+        viewModelScope.launch {
+            _isTvMediaUploading.value = true
+            _channelVideoUploadProgress.value = 0
+
+            val measuredDurationSec = withContext(Dispatchers.IO) {
+                runCatching {
+                    val retriever = MediaMetadataRetriever()
+                    try {
+                        retriever.setDataSource(context, videoUri)
+                        val ms = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+                        (ms / 1000L).coerceAtLeast(1L)
+                    } finally {
+                        retriever.release()
+                    }
+                }.getOrDefault(0L)
+            }
+
+            if (measuredDurationSec <= 0L) {
+                _isTvMediaUploading.value = false
+                _toastMessage.value = "تعذر قراءة مدة الفيديو المختار"
+                return@launch
+            }
+            if (!ChannelRevenueCalculator.isValidShortVideoDuration(sourceType, measuredDurationSec)) {
+                _isTvMediaUploading.value = false
+                _toastMessage.value = if (sourceType == ChannelMovieSourceType.SHORT_VIDEO.key) {
+                    "الفيديو القصير يجب ألا تتجاوز مدته 20 دقيقة (1200 ثانية)"
+                } else {
+                    "مدة الفيلم غير صالحة"
+                }
+                return@launch
+            }
+
+            var uploadedResult: UploadStatus.Completed? = null
+            var failMsg: String? = null
+            storageRepo.uploadVideoWithThumbnail(context, currentUserId, videoUri, coverUri)
+                .collect { st ->
+                    when (st) {
+                        is UploadStatus.Progress -> _channelVideoUploadProgress.value = st.percent
+                        is UploadStatus.Completed -> uploadedResult = st
+                        is UploadStatus.Failed -> failMsg = st.message
+                    }
+                }
+
+            val completed = uploadedResult
+            if (completed == null) {
+                _isTvMediaUploading.value = false
+                _toastMessage.value = failMsg ?: "تعذر رفع الفيديو السحابي"
+                return@launch
+            }
+
+            tv.upsertChannelMovie(
+                channel = channel,
+                existingMovieId = null,
+                title = title,
+                description = description,
+                posterUrl = completed.thumbnailUrl,
+                mediaUrl = completed.downloadUrl,
+                sourceType = sourceType,
+                licenseAttribution = "VYORA TV Owner Upload",
+                durationSec = measuredDurationSec,
+                scheduledStartAtMs = scheduledStartAtMs
+            ).onSuccess {
+                _toastMessage.value = "تم رفع وجدولة الفيديو على القناة بنجاح ✓"
+                onDone()
+            }.onFailure { err ->
+                _toastMessage.value = err.localizedMessage ?: "تعذر حفظ العرض بعد الرفع"
+            }
+            _isTvMediaUploading.value = false
+            _channelVideoUploadProgress.value = 0
+        }
+    }
+
+    fun cancelOrDeleteChannelMovie(channelId: String, movieId: String, deletePermanently: Boolean) {
+        val tv = channelRepo?.tv ?: return
+        viewModelScope.launch {
+            _isChannelBusy.value = true
+            tv.cancelOrDeleteMovie(channelId, movieId, deletePermanently)
+                .onSuccess {
+                    _toastMessage.value = if (deletePermanently) "تم حذف العرض" else "تم إلغاء العرض المجدول"
+                }
+                .onFailure { _toastMessage.value = it.localizedMessage ?: "تعذر تعديل العرض" }
+            _isChannelBusy.value = false
+        }
+    }
+
+    suspend fun triggerChannelLiveOverride(channel: VyoraChannel, startInAppBroadcast: Boolean): LiveStream? {
+        val tv = channelRepo?.tv ?: return null
+        _isChannelBusy.value = true
+        val createdStream = if (startInAppBroadcast) {
+            startLiveBroadcastForChannel(channel)
+        } else {
+            null
+        }
+        val streamIdToLink = createdStream?.id ?: channel.activeLiveStreamId
+        tv.triggerInstantLiveOverride(channel, streamIdToLink)
+            .onSuccess { _toastMessage.value = "تم إيقاف السينما وتفعيل البث المباشر الفوري ✓" }
+            .onFailure { _toastMessage.value = it.localizedMessage ?: "تعذر تفعيل البث المباشر الفوري" }
+        _isChannelBusy.value = false
+        return createdStream
+    }
+
+    fun resumeChannelAutoCinema(channel: VyoraChannel) {
+        val tv = channelRepo?.tv ?: return
+        viewModelScope.launch {
+            _isChannelBusy.value = true
+            tv.resumeAutoCinemaMode(channel)
+                .onSuccess { _toastMessage.value = "تمت العودة إلى جدول السينما التلقائي ✓" }
+                .onFailure { _toastMessage.value = it.localizedMessage ?: "تعذر استئناف السينما" }
+            _isChannelBusy.value = false
+        }
+    }
+
+    fun upsertTvNewsItem(
+        channelId: String,
+        existingId: String?,
+        text: String,
+        startAtMs: Long,
+        endAtMs: Long,
+        isActive: Boolean,
+        priority: Long = 10L,
+        onDone: () -> Unit = {}
+    ) {
+        val tv = channelRepo?.tv ?: return
+        viewModelScope.launch {
+            _isChannelBusy.value = true
+            tv.upsertNewsItem(channelId, existingId, text, startAtMs, endAtMs, isActive, priority)
+                .onSuccess {
+                    _toastMessage.value = "تم حفظ شريط الأخبار ✓"
+                    onDone()
+                }
+                .onFailure { _toastMessage.value = it.localizedMessage ?: "تعذر حفظ الخبر" }
+            _isChannelBusy.value = false
+        }
+    }
+
+    fun deleteTvNewsItem(newsId: String) {
+        val tv = channelRepo?.tv ?: return
+        viewModelScope.launch {
+            tv.deleteNewsItem(newsId)
+                .onSuccess { _toastMessage.value = "تم حذف الخبر" }
+                .onFailure { _toastMessage.value = it.localizedMessage }
+        }
+    }
+
+    fun uploadChannelAdMediaAndSave(
+        channel: VyoraChannel,
+        existingAd: ChannelAd?,
+        title: String,
+        bodyText: String,
+        mediaType: String,
+        mediaUri: Uri?,
+        existingMediaUrl: String,
+        placement: String,
+        ctaUrl: String,
+        startAtMs: Long,
+        endAtMs: Long,
+        displayDurationSec: Long,
+        maxRepeats: Long,
+        repeatIntervalSec: Long,
+        isActive: Boolean,
+        ownerSharePercent: Long,
+        onDone: () -> Unit = {}
+    ) {
+        val tv = channelRepo?.tv ?: return
+        viewModelScope.launch {
+            _isTvMediaUploading.value = true
+            var resolvedUrl = existingMediaUrl.trim()
+            if (mediaUri != null) {
+                val uploadRes = if (mediaType == ChannelAdMediaType.VIDEO.key) {
+                    storageRepo.uploadMediaFile(currentUserId, "channel_ads", mediaUri, "mp4")
+                } else {
+                    storageRepo.uploadImage(currentUserId, "channel_ads", mediaUri)
+                }
+                val uploaded = uploadRes.onFailure {
+                    _toastMessage.value = it.localizedMessage ?: "تعذر رفع وسائط الإعلان"
+                }.getOrNull()
+                if (uploaded == null) {
+                    _isTvMediaUploading.value = false
+                    return@launch
+                }
+                resolvedUrl = uploaded
+            }
+
+            tv.upsertChannelAd(
+                channel = channel,
+                existingAd = existingAd,
+                title = title,
+                bodyText = bodyText,
+                mediaType = mediaType,
+                mediaUrl = resolvedUrl,
+                placement = placement,
+                ctaUrl = ctaUrl,
+                startAtMs = startAtMs,
+                endAtMs = endAtMs,
+                displayDurationSec = displayDurationSec,
+                maxRepeats = maxRepeats,
+                repeatIntervalSec = repeatIntervalSec,
+                isActive = isActive,
+                ownerSharePercent = ownerSharePercent
+            ).onSuccess {
+                _toastMessage.value = "تم حفظ إعلان القناة المستقل ✓"
+                onDone()
+            }.onFailure { err ->
+                _toastMessage.value = err.localizedMessage ?: "تعذر حفظ إعلان القناة"
+            }
+            _isTvMediaUploading.value = false
+        }
+    }
+
+    fun deleteChannelAd(channelId: String, adId: String) {
+        val tv = channelRepo?.tv ?: return
+        viewModelScope.launch {
+            tv.deleteChannelAd(channelId, adId)
+                .onSuccess { _toastMessage.value = "تم حذف الإعلان" }
+                .onFailure { _toastMessage.value = it.localizedMessage }
+        }
+    }
+
+    fun recordChannelAdMetric(channelId: String, adId: String, isClick: Boolean, cycleKey: Int = 0) {
+        val tv = channelRepo?.tv ?: return
+        if (!isClick) {
+            val dedupeKey = "$channelId:$adId:$cycleKey"
+            if (!recordedChannelAdImpressions.add(dedupeKey)) return
+        }
+        viewModelScope.launch {
+            tv.recordChannelAdMetric(channelId, adId, isClick, adminSettings.value)
+        }
+    }
+
+    fun subscribeToChannel(
+        channel: VyoraChannel,
+        onInsufficientBalance: (Long) -> Unit,
+        onSuccess: () -> Unit = {}
+    ) {
+        val tv = channelRepo?.tv ?: return
+        val subscriber = resolveCurrentProfile() ?: run {
+            _toastMessage.value = "يرجى تسجيل الدخول أولاً"
+            return
+        }
+        val currentPoints = (wallet.value?.points ?: 0L).coerceAtLeast(0L)
+        if (currentPoints < channel.subscriptionPricePoints) {
+            onInsufficientBalance((channel.subscriptionPricePoints - currentPoints).coerceAtLeast(1L))
+            return
+        }
+        viewModelScope.launch {
+            _isChannelBusy.value = true
+            tv.subscribeToChannel(channel, subscriber, adminSettings.value, serverNowMs())
+                .onSuccess {
+                    refreshAccountingSync()
+                    _toastMessage.value = "تم الاشتراك في ${channel.name} بنجاح ✓"
+                    onSuccess()
+                }
+                .onFailure { err ->
+                    val raw = err.localizedMessage.orEmpty()
+                    if (raw.startsWith("INSUFFICIENT_BALANCE:")) {
+                        onInsufficientBalance((channel.subscriptionPricePoints - currentPoints).coerceAtLeast(1L))
+                    } else {
+                        _toastMessage.value = raw.ifBlank { "تعذر إتمام الاشتراك" }
+                    }
+                }
+            _isChannelBusy.value = false
+        }
+    }
+
+    fun transferChannelEarningsToWallet(channelId: String, points: Long, onDone: () -> Unit = {}) {
+        val tv = channelRepo?.tv ?: return
+        viewModelScope.launch {
+            _isChannelBusy.value = true
+            tv.transferEarningsToWallet(channelId, points, adminSettings.value.pointValueUsd)
+                .onSuccess {
+                    refreshAccountingSync()
+                    _toastMessage.value = "تم تحويل الأرباح إلى محفظتك بنجاح ✓"
+                    onDone()
+                }
+                .onFailure { _toastMessage.value = it.localizedMessage ?: "تعذر تحويل الأرباح" }
+            _isChannelBusy.value = false
+        }
+    }
+
+    fun requestChannelExternalPayout(
+        channelId: String,
+        points: Long,
+        method: String,
+        accountDetails: String,
+        onDone: () -> Unit = {}
+    ) {
+        val tv = channelRepo?.tv ?: return
+        viewModelScope.launch {
+            _isChannelBusy.value = true
+            tv.requestExternalPayout(channelId, points, method, accountDetails, adminSettings.value.pointValueUsd)
+                .onSuccess {
+                    _toastMessage.value = "تم إرسال طلب صرف أرباح القناة للمراجعة ✓"
+                    onDone()
+                }
+                .onFailure { _toastMessage.value = it.localizedMessage ?: "تعذر إرسال طلب الصرف" }
+            _isChannelBusy.value = false
+        }
+    }
+
+    fun sendChannelFollowerAlert(channel: VyoraChannel, message: String, onDone: () -> Unit = {}) {
+        val tv = channelRepo?.tv ?: return
+        val actor = resolveCurrentProfile() ?: return
+        viewModelScope.launch {
+            _isChannelBusy.value = true
+            tv.pinAndBroadcastChannelAlert(channel, actor, message)
+                .onSuccess {
+                    _toastMessage.value = "تم تثبيت التنبيه وإرسال الإشعار للمتابعين ✓"
+                    onDone()
+                }
+                .onFailure { _toastMessage.value = it.localizedMessage ?: "تعذر إرسال الإشعار" }
+            _isChannelBusy.value = false
+        }
+    }
+
+    fun adminUpdateChannelGovernance(
+        channelId: String,
+        canManageNewsTicker: Boolean,
+        tickerBlockedByAdmin: Boolean,
+        canUseEncryption: Boolean,
+        canRunAds: Boolean,
+        canUploadMovies: Boolean,
+        isSuspendedByAdmin: Boolean,
+        suspensionReason: String,
+        onDone: () -> Unit = {}
+    ) {
+        val tv = channelRepo?.tv ?: return
+        viewModelScope.launch {
+            _isChannelBusy.value = true
+            tv.adminUpdateChannelGovernance(
+                channelId = channelId,
+                canManageNewsTicker = canManageNewsTicker,
+                tickerBlockedByAdmin = tickerBlockedByAdmin,
+                canUseEncryption = canUseEncryption,
+                canRunAds = canRunAds,
+                canUploadMovies = canUploadMovies,
+                isSuspendedByAdmin = isSuspendedByAdmin,
+                suspensionReason = suspensionReason
+            ).onSuccess {
+                _toastMessage.value = "تم تحديث صلاحيات القناة ✓"
+                onDone()
+            }.onFailure { _toastMessage.value = it.localizedMessage ?: "تعذر تحديث الصلاحيات" }
+            _isChannelBusy.value = false
+        }
+    }
+
+    fun refreshAdminChannelPayouts() {
+        val tv = channelRepo?.tv ?: return
+        val ids = adminChannels.value.map { it.id }
+        viewModelScope.launch {
+            tv.fetchAllPendingPayoutRequestsAdmin(ids)
+                .onSuccess { _adminChannelPayoutRequests.value = it }
+        }
+    }
+
+    fun adminReviewChannelPayout(
+        payout: ChannelPayoutRequest,
+        approve: Boolean,
+        reviewNote: String
+    ) {
+        val tv = channelRepo?.tv ?: return
+        viewModelScope.launch {
+            _isChannelBusy.value = true
+            tv.adminReviewChannelPayout(payout, approve, reviewNote)
+                .onSuccess {
+                    _toastMessage.value = if (approve) "تمت الموافقة على الصرف ✓" else "تم رفض الطلب وإرجاع النقاط للقناة"
+                    refreshAdminChannelPayouts()
+                }
+                .onFailure { _toastMessage.value = it.localizedMessage ?: "تعذر مراجعة الطلب" }
+            _isChannelBusy.value = false
         }
     }
 

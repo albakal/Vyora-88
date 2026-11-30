@@ -110,6 +110,7 @@ import com.example.ui.auth.attemptAutoGoogleSignIn
 import com.example.ui.auth.observeFirebaseAuthUser
 import com.example.ui.channels.BuyChannelScreen
 import com.example.ui.channels.ChannelDetailScreen
+import com.example.ui.channels.ChannelOwnerDashboardScreen
 import com.example.ui.channels.VyoraChannelsScreen
 import com.example.ui.components.InterstitialAdDialog
 import com.example.ui.components.InterestsPickerBottomSheet
@@ -165,6 +166,7 @@ object VyoraRoutes {
     const val LIVE_ROOM = "live_room/{streamId}/{isHost}"
     const val CHANNELS = "channels"
     const val CHANNEL_DETAIL = "channel_detail/{channelId}"
+    const val CHANNEL_OWNER_DASHBOARD = "channel_owner_dashboard/{channelId}"
     const val BUY_CHANNEL = "buy_channel"
     const val CHAT = "chat/{convId}/{peerId}"
     const val USER_PROFILE = "user_profile/{userId}"
@@ -173,6 +175,7 @@ object VyoraRoutes {
     fun wallet(topUp: Boolean = false, verify: Boolean = false) = "wallet?topUp=$topUp&verify=$verify"
     fun liveRoom(streamId: String, isHost: Boolean) = "live_room/${Uri.encode(streamId)}/$isHost"
     fun channelDetail(channelId: String) = "channel_detail/${Uri.encode(channelId)}"
+    fun channelOwnerDashboard(channelId: String) = "channel_owner_dashboard/${Uri.encode(channelId)}"
     fun chat(convId: String, peerId: String) = "chat/${Uri.encode(convId)}/${Uri.encode(peerId)}"
     fun userProfile(userId: String) = "user_profile/${Uri.encode(userId)}"
     fun sound(soundId: String, soundTitle: String, sourceVideoId: String = "") =
@@ -490,6 +493,13 @@ private fun VyoraAuthenticatedApp(
                 }
             }
             "support" -> navController.navigate(VyoraRoutes.SUPPORT)
+            "vyora_tv_channel" -> {
+                if (nav.targetId.isNotBlank()) {
+                    navController.navigate(VyoraRoutes.channelDetail(nav.targetId))
+                } else {
+                    navController.navigate(VyoraRoutes.CHANNELS)
+                }
+            }
             else -> navController.navigate(VyoraRoutes.NOTIFICATIONS)
         }
         onConsumeNotificationNav()
@@ -818,6 +828,9 @@ private fun VyoraAuthenticatedApp(
                         },
                         onOpenChat = { convId, peerId ->
                             navController.navigate(VyoraRoutes.chat(convId, peerId))
+                        },
+                        onOpenChannel = { chId ->
+                            navController.navigate(VyoraRoutes.channelDetail(chId))
                         }
                     )
                 }
@@ -908,7 +921,8 @@ private fun VyoraAuthenticatedApp(
                         viewModel = viewModel,
                         onBack = { navController.popBackStack() },
                         onOpenChannelDetail = { chId -> navController.navigate(VyoraRoutes.channelDetail(chId)) },
-                        onOpenBuyChannel = { navController.navigate(VyoraRoutes.BUY_CHANNEL) }
+                        onOpenBuyChannel = { navController.navigate(VyoraRoutes.BUY_CHANNEL) },
+                        onOpenOwnerDashboard = { chId -> navController.navigate(VyoraRoutes.channelOwnerDashboard(chId)) }
                     )
                 }
 
@@ -926,6 +940,24 @@ private fun VyoraAuthenticatedApp(
                         },
                         onNavigateToWalletTopUp = {
                             navController.navigate(VyoraRoutes.wallet(topUp = true))
+                        },
+                        onOpenOwnerDashboard = { chId ->
+                            navController.navigate(VyoraRoutes.channelOwnerDashboard(chId))
+                        }
+                    )
+                }
+
+                composable(
+                    route = VyoraRoutes.CHANNEL_OWNER_DASHBOARD,
+                    arguments = listOf(navArgument("channelId") { type = NavType.StringType })
+                ) { entry ->
+                    val channelId = Uri.decode(entry.arguments?.getString("channelId").orEmpty())
+                    ChannelOwnerDashboardScreen(
+                        channelId = channelId,
+                        viewModel = viewModel,
+                        onBack = { navController.popBackStack() },
+                        onEnterLiveStream = { streamId, isHost ->
+                            navController.navigate(VyoraRoutes.liveRoom(streamId, isHost))
                         }
                     )
                 }

@@ -2380,6 +2380,448 @@ test("VYORA Channels enforce atomic wallet purchase, owner program updates, free
   }));
 });
 
+test("VYORA TV enforces encrypted stream protection, paid subscriptions, owner isolation, short_video limit, ads split, ticker block, and earnings transfer", async () => {
+  const firebaseCompat = require("/usr/local/lib/node_modules/@firebase/rules-unit-testing/node_modules/firebase/compat/app").default;
+  require("/usr/local/lib/node_modules/@firebase/rules-unit-testing/node_modules/firebase/compat/firestore");
+  const increment = (n) => firebaseCompat.firestore.FieldValue.increment(n);
+
+  const superAdmin = dbFor(testEnv.authenticatedContext("admin_1", { email: ADMIN_EMAIL, email_verified: true }));
+  const alice = dbFor(testEnv.authenticatedContext(ALICE_UID, { email: "alice@example.com", email_verified: true }));
+  const bob = dbFor(testEnv.authenticatedContext(BOB_UID, { email: "bob@example.com", email_verified: true }));
+  const charlie = dbFor(testEnv.authenticatedContext("charlie_789", { email: "charlie@example.com", email_verified: true }));
+
+  await assertSucceeds(superAdmin.collection("wallets").doc(ALICE_UID).set({
+    userId: ALICE_UID, points: 500, balanceUsd: 5.0, totalEarnedUsd: 5.0, updatedAt: pastTimestamp(),
+  }));
+  await assertSucceeds(superAdmin.collection("wallets").doc(BOB_UID).set({
+    userId: BOB_UID, points: 600, balanceUsd: 6.0, totalEarnedUsd: 6.0, updatedAt: pastTimestamp(),
+  }));
+
+  // Admin creates an encrypted VYORA TV channel owned by Alice
+  const tvRef = superAdmin.collection("vyora_channels").doc("tv_alice_enc");
+  await assertSucceeds(tvRef.set({
+    name: "VYORA TV Alice Cinema",
+    description: "Encrypted cinema channel",
+    category: "foreign_movies",
+    ownerUserId: ALICE_UID,
+    ownerUsername: "alice",
+    ownerDisplayName: "Alice",
+    logoUrl: "https://cdn.example.com/logo.png",
+    logoPosition: "top_end",
+    logoSize: "medium",
+    isQuranRadio: false,
+    isFree: false,
+    streamUrl: "",
+    externalStreamEnabled: true,
+    externalStreamType: "foreign_movies",
+    externalStreamLabel: "Cinema VIP",
+    broadcastMode: "auto_cinema",
+    currentMovieId: "",
+    isPlayingScheduledMovie: false,
+    isLive: false,
+    activeLiveStreamId: "",
+    viewerCount: 0,
+    operatingHours: "24/7",
+    isActive: true,
+    isVisible: true,
+    isEncrypted: true,
+    subscriptionPricePoints: 100,
+    subscriptionDurationDays: 30,
+    totalSubscribersCount: 0,
+    totalSubscriptionRevenuePoints: 0,
+    adRevenueSharePercent: 70,
+    totalAdImpressions: 0,
+    totalAdClicks: 0,
+    totalAdRevenuePoints: 0,
+    availableEarningsPoints: 0,
+    withdrawnEarningsPoints: 0,
+    newsTickerEnabled: true,
+    newsTickerSpeed: "medium",
+    tickerBlockedByAdmin: false,
+    canManageNewsTicker: true,
+    canUseEncryption: true,
+    canRunAds: true,
+    canUploadMovies: true,
+    isSuspendedByAdmin: false,
+    suspensionReason: "",
+    pinnedNotificationText: "",
+    pinnedNotificationAtMs: 0,
+    pricePointsPaid: 1000,
+    giftsCount: 0,
+    giftsPointsTotal: 0,
+    createdAt: pastTimestamp(),
+    updatedAt: pastTimestamp(),
+  }));
+
+  // Owner (Alice) saves protected stream URL inside /protected/stream_config
+  await assertSucceeds(alice.collection("vyora_channels").doc("tv_alice_enc").collection("protected").doc("stream_config").set({
+    channelId: "tv_alice_enc",
+    streamUrl: "https://vip.cdn.example.com/alice/secret.m3u8",
+    backupStreamUrl: "",
+    updatedBy: ALICE_UID,
+    updatedAt: pastTimestamp(),
+  }));
+
+  // Bob (non-owner, non-subscriber) cannot read /protected/stream_config or /movies
+  await assertFails(bob.collection("vyora_channels").doc("tv_alice_enc").collection("protected").doc("stream_config").get());
+
+  // Short video (> 20 minutes / 1200s) must fail; <= 1200s succeeds for owner
+  const nowMs = Date.now();
+  await assertFails(alice.collection("vyora_channels").doc("tv_alice_enc").collection("movies").doc("short_too_long").set({
+    channelId: "tv_alice_enc",
+    ownerUserId: ALICE_UID,
+    title: "Long Short Clip",
+    sourceType: "short_video",
+    mediaUrl: "https://cdn.example.com/short_bad.mp4",
+    durationSec: 1205,
+    scheduledStartAtMs: nowMs,
+    scheduledEndAtMs: nowMs + 1205000,
+    status: "scheduled",
+    createdAt: pastTimestamp(),
+    updatedAt: pastTimestamp(),
+  }));
+  await assertSucceeds(alice.collection("vyora_channels").doc("tv_alice_enc").collection("movies").doc("mov_1").set({
+    channelId: "tv_alice_enc",
+    ownerUserId: ALICE_UID,
+    title: "Big Buck Bunny",
+    sourceType: "external_licensed",
+    mediaUrl: "https://archive.org/download/BigBuckBunny/bbb.mp4",
+    posterUrl: "https://archive.org/download/BigBuckBunny/bbb.jpg",
+    licenseAttribution: "Blender Foundation CC-BY",
+    durationSec: 600,
+    scheduledStartAtMs: nowMs,
+    scheduledEndAtMs: nowMs + 600000,
+    status: "scheduled",
+    createdAt: pastTimestamp(),
+    updatedAt: pastTimestamp(),
+  }));
+
+  // Bob still cannot read movies until subscribed
+  await assertFails(bob.collection("vyora_channels").doc("tv_alice_enc").collection("movies").doc("mov_1").get());
+
+  // Bob subscribes atomically (100 pts: 80 owner, 20 platform)
+  const subBatch = bob.batch();
+  const subLedgerId = "sub_bob_1";
+  subBatch.update(bob.collection("wallets").doc(BOB_UID), {
+    points: 500, balanceUsd: 5.0, updatedAt: pastTimestamp(),
+  });
+  subBatch.set(bob.collection("wallets").doc(BOB_UID).collection("transactions").doc("tx_sub_bob"), {
+    userId: BOB_UID, type: "channel_subscription", pointsDelta: -100, amountDelta: -1.0,
+    channelId: "tv_alice_enc", description: "Subscription", status: "completed", createdAt: pastTimestamp(),
+  });
+  subBatch.set(bob.collection("vyora_channels").doc("tv_alice_enc").collection("subscriptions").doc(BOB_UID), {
+    channelId: "tv_alice_enc", userId: BOB_UID, username: "bob", pricePointsPaid: 100,
+    ownerPointsEarned: 80, appPointsEarned: 20,
+    startedAtMs: nowMs, expiresAtMs: nowMs + 30 * 86400000, isActive: true, updatedAt: pastTimestamp(),
+  });
+  subBatch.set(bob.collection("vyora_channels").doc("tv_alice_enc").collection("ledger").doc(subLedgerId), {
+    channelId: "tv_alice_enc", ownerUserId: ALICE_UID, type: "subscription_income",
+    referenceId: BOB_UID, grossPoints: 100, ownerSharePercent: 80, ownerPoints: 80, platformPoints: 20,
+    description: "Channel subscription", createdAt: pastTimestamp(),
+  });
+  subBatch.set(bob.collection("app_revenue").doc(subLedgerId), {
+    giftId: subLedgerId, channelId: "tv_alice_enc", senderId: BOB_UID, hostId: ALICE_UID,
+    grossPoints: 100, hostPoints: 80, appPointsEarned: 20, appSharePercent: 20, amountUsd: 0.2,
+    sourceType: "channel_subscription", createdAt: pastTimestamp(),
+  });
+  subBatch.update(bob.collection("vyora_channels").doc("tv_alice_enc"), {
+    totalSubscribersCount: 1,
+    totalSubscriptionRevenuePoints: 100,
+    availableEarningsPoints: 80,
+    updatedAt: pastTimestamp(),
+  });
+  await assertSucceeds(subBatch.commit());
+
+  // Now subscribed Bob can read /protected/stream_config and /movies, while Charlie still cannot
+  await assertSucceeds(bob.collection("vyora_channels").doc("tv_alice_enc").collection("protected").doc("stream_config").get());
+  await assertSucceeds(bob.collection("vyora_channels").doc("tv_alice_enc").collection("movies").doc("mov_1").get());
+  await assertFails(charlie.collection("vyora_channels").doc("tv_alice_enc").collection("protected").doc("stream_config").get());
+
+  // Alice creates a channel ad; Bob cannot modify or delete Alice's ad, and only increments impression
+  await assertSucceeds(alice.collection("vyora_channels").doc("tv_alice_enc").collection("ads").doc("ad_ch_1").set({
+    channelId: "tv_alice_enc", ownerUserId: ALICE_UID, title: "Channel Sponsor", bodyText: "Offer inside Alice TV",
+    mediaType: "text", mediaUrl: "", placement: "banner", ctaUrl: "https://example.com/offer",
+    startAtMs: nowMs, endAtMs: nowMs + 86400000, displayDurationSec: 10, maxRepeats: 3,
+    repeatIntervalSec: 120, isActive: true, impressionsCount: 0, clicksCount: 0, earnedPoints: 0, ownerSharePercent: 70,
+    createdAt: pastTimestamp(), updatedAt: pastTimestamp(),
+  }));
+  await assertFails(bob.collection("vyora_channels").doc("tv_alice_enc").collection("ads").doc("ad_ch_1").delete());
+
+  // Bob records 1 ad impression (1 pt gross -> 1 pt owner)
+  const adImpBatch = bob.batch();
+  adImpBatch.update(bob.collection("vyora_channels").doc("tv_alice_enc").collection("ads").doc("ad_ch_1"), {
+    impressionsCount: 1, earnedPoints: 1, updatedAt: pastTimestamp(),
+  });
+  adImpBatch.update(bob.collection("vyora_channels").doc("tv_alice_enc"), {
+    totalAdImpressions: 1, totalAdRevenuePoints: 1, availableEarningsPoints: 81, updatedAt: pastTimestamp(),
+  });
+  adImpBatch.set(bob.collection("vyora_channels").doc("tv_alice_enc").collection("ledger").doc("ad_imp_1"), {
+    channelId: "tv_alice_enc", ownerUserId: ALICE_UID, type: "ad_revenue",
+    referenceId: "ad_ch_1", grossPoints: 1, ownerSharePercent: 70, ownerPoints: 1, platformPoints: 0,
+    description: "Ad impression", createdAt: pastTimestamp(),
+  });
+  await assertSucceeds(adImpBatch.commit());
+
+  // Alice can add channel news; Admin can block ticker and Alice is then blocked from writing news
+  await assertSucceeds(alice.collection("vyora_tv_news").doc("news_alice_1").set({
+    channelId: "tv_alice_enc", authorId: ALICE_UID, text: "Breaking movie premiere tonight!",
+    isActive: true, startAtMs: 0, endAtMs: 0, priority: 1,
+    createdAt: pastTimestamp(), updatedAt: pastTimestamp(),
+  }));
+  await assertFails(alice.collection("vyora_tv_news").doc("news_global_hack").set({
+    channelId: "global", authorId: ALICE_UID, text: "Fake Global News",
+    isActive: true, startAtMs: 0, endAtMs: 0, priority: 1,
+    createdAt: pastTimestamp(), updatedAt: pastTimestamp(),
+  }));
+  await assertSucceeds(superAdmin.collection("vyora_channels").doc("tv_alice_enc").update({
+    tickerBlockedByAdmin: true, updatedAt: pastTimestamp(),
+  }));
+  await assertFails(alice.collection("vyora_tv_news").doc("news_alice_2").set({
+    channelId: "tv_alice_enc", authorId: ALICE_UID, text: "Bypassed block",
+    isActive: true, startAtMs: 0, endAtMs: 0, priority: 1,
+    createdAt: pastTimestamp(), updatedAt: pastTimestamp(),
+  }));
+
+  // Alice transfers 81 availableEarningsPoints atomically to her wallet
+  const txPayoutId = "payout_tx_1";
+  const payoutBatch = alice.batch();
+  payoutBatch.update(alice.collection("vyora_channels").doc("tv_alice_enc"), {
+    availableEarningsPoints: 0, withdrawnEarningsPoints: 81, updatedAt: pastTimestamp(),
+  });
+  payoutBatch.set(alice.collection("vyora_channels").doc("tv_alice_enc").collection("ledger").doc(txPayoutId), {
+    channelId: "tv_alice_enc", ownerUserId: ALICE_UID, type: "payout_withdrawal",
+    referenceId: "wallet", grossPoints: 81, ownerSharePercent: 100, ownerPoints: 81, platformPoints: 0,
+    description: "Transfer to wallet", createdAt: pastTimestamp(),
+  });
+  payoutBatch.update(alice.collection("wallets").doc(ALICE_UID), {
+    points: increment(81), balanceUsd: increment(0.81), totalEarnedUsd: increment(0.81),
+    lastChannelPayoutChannelId: "tv_alice_enc", lastChannelPayoutTxId: txPayoutId, updatedAt: pastTimestamp(),
+  });
+  payoutBatch.set(alice.collection("wallets").doc(ALICE_UID).collection("transactions").doc(txPayoutId), {
+    userId: ALICE_UID, type: "channel_earnings_transfer", pointsDelta: 81, amountDelta: 0.81,
+    channelId: "tv_alice_enc", giftId: txPayoutId, description: "Channel earnings transfer", status: "completed",
+    createdAt: pastTimestamp(),
+  });
+  await assertSucceeds(payoutBatch.commit());
+});
+
+test("Profile followers visibility, comment emoji reactions (like/heart/angry/support), and comment report moderation", async () => {
+  const alice = dbFor(testEnv.authenticatedContext(ALICE_UID, { email: "alice@example.com", email_verified: true }));
+  const bob = dbFor(testEnv.authenticatedContext(BOB_UID, { email: "bob@example.com", email_verified: true }));
+  const charlie = dbFor(testEnv.authenticatedContext("charlie_789", { email: "charlie@example.com", email_verified: true }));
+  const superAdmin = dbFor(testEnv.authenticatedContext("admin_1", { email: ADMIN_EMAIL, email_verified: true }));
+
+  // Setup public Alice profile and private Bob profile
+  await assertSucceeds(
+    alice.collection("profiles").doc(ALICE_UID).set({
+      userId: ALICE_UID,
+      username: "alice",
+      displayName: "Alice",
+      bio: "",
+      avatarUrl: "",
+      isPrivate: false,
+      isBanned: false,
+      followersCount: 0,
+      followingCount: 0,
+      likesCount: 0,
+      createdAt: pastTimestamp(),
+      updatedAt: pastTimestamp(),
+    })
+  );
+  await assertSucceeds(
+    bob.collection("profiles").doc(BOB_UID).set({
+      userId: BOB_UID,
+      username: "bob",
+      displayName: "Bob",
+      bio: "",
+      avatarUrl: "",
+      isPrivate: true,
+      isBanned: false,
+      followersCount: 0,
+      followingCount: 0,
+      likesCount: 0,
+      createdAt: pastTimestamp(),
+      updatedAt: pastTimestamp(),
+    })
+  );
+
+  // Alice follows Charlie/Bob style edge on Alice's public followers & Bob's private followers
+  await assertSucceeds(
+    alice.collection("users").doc(ALICE_UID).collection("followers").doc("charlie_789").set({
+      userId: "charlie_789",
+      username: "charlie",
+      avatarUrl: "",
+      createdAt: pastTimestamp(),
+    })
+  );
+  await assertSucceeds(
+    bob.collection("users").doc(BOB_UID).collection("followers").doc("charlie_789").set({
+      userId: "charlie_789",
+      username: "charlie",
+      avatarUrl: "",
+      createdAt: pastTimestamp(),
+    })
+  );
+
+  // Any signed-in user can view Alice's (public) followers list, but NOT Bob's (private) followers list
+  await assertSucceeds(charlie.collection("users").doc(ALICE_UID).collection("followers").get());
+  await assertFails(charlie.collection("users").doc(BOB_UID).collection("followers").get());
+  await assertSucceeds(bob.collection("users").doc(BOB_UID).collection("followers").get());
+
+  // Video & comment setup
+  await assertSucceeds(
+    alice.collection("videos").doc("vid_react_1").set({
+      userId: ALICE_UID,
+      creatorUsername: "alice",
+      videoUrl: "https://cdn.vyora.example/v.mp4",
+      durationSec: 15,
+      viewsCount: 0,
+      likesCount: 0,
+      commentsCount: 0,
+      sharesCount: 0,
+      bookmarksCount: 0,
+      status: "active",
+      createdAt: pastTimestamp(),
+      updatedAt: pastTimestamp(),
+    })
+  );
+  await assertSucceeds(
+    bob.collection("videos").doc("vid_react_1").collection("comments").doc("c_react_1").set({
+      videoId: "vid_react_1",
+      userId: BOB_UID,
+      username: "bob",
+      avatarUrl: "",
+      text: "Check out this comment!",
+      likeCount: 0,
+      heartCount: 0,
+      angryCount: 0,
+      supportCount: 0,
+      createdAt: pastTimestamp(),
+      updatedAt: pastTimestamp(),
+    })
+  );
+  await assertSucceeds(
+    bob.collection("videos").doc("vid_react_1").update({
+      commentsCount: 1,
+      updatedAt: pastTimestamp(),
+    })
+  );
+
+  // Charlie reacts with 'support' then switches to 'heart' atomically
+  await assertSucceeds(
+    charlie.collection("videos").doc("vid_react_1").collection("comments").doc("c_react_1")
+      .collection("reactions").doc("charlie_789").set({
+        userId: "charlie_789",
+        videoId: "vid_react_1",
+        commentId: "c_react_1",
+        type: "support",
+        createdAt: pastTimestamp(),
+        updatedAt: pastTimestamp(),
+      })
+  );
+  await assertSucceeds(
+    charlie.collection("videos").doc("vid_react_1").collection("comments").doc("c_react_1").update({
+      supportCount: 1,
+      updatedAt: pastTimestamp(),
+    })
+  );
+  // Switch support -> heart
+  await assertSucceeds(
+    charlie.collection("videos").doc("vid_react_1").collection("comments").doc("c_react_1")
+      .collection("reactions").doc("charlie_789").update({
+        userId: "charlie_789",
+        videoId: "vid_react_1",
+        commentId: "c_react_1",
+        type: "heart",
+        updatedAt: pastTimestamp(),
+      })
+  );
+  await assertSucceeds(
+    charlie.collection("videos").doc("vid_react_1").collection("comments").doc("c_react_1").update({
+      supportCount: 0,
+      heartCount: 1,
+      updatedAt: pastTimestamp(),
+    })
+  );
+
+  // Reject invalid reaction type and inflated delta
+  await assertFails(
+    charlie.collection("videos").doc("vid_react_1").collection("comments").doc("c_react_1")
+      .collection("reactions").doc("charlie_789").update({
+        userId: "charlie_789",
+        videoId: "vid_react_1",
+        commentId: "c_react_1",
+        type: "invalid_emoji",
+        updatedAt: pastTimestamp(),
+      })
+  );
+  await assertFails(
+    charlie.collection("videos").doc("vid_react_1").collection("comments").doc("c_react_1").update({
+      likeCount: 5,
+      updatedAt: pastTimestamp(),
+    })
+  );
+  // Cannot tamper with comment text on reaction update
+  await assertFails(
+    charlie.collection("videos").doc("vid_react_1").collection("comments").doc("c_react_1").update({
+      text: "Hacked",
+      likeCount: 1,
+      updatedAt: pastTimestamp(),
+    })
+  );
+
+  // Charlie flags Bob's comment -> submits report with comment metadata
+  await assertSucceeds(
+    charlie.collection("reports").doc("rep_comment_1").set({
+      reporterId: "charlie_789",
+      targetType: "comment",
+      targetId: "c_react_1",
+      videoId: "vid_react_1",
+      targetUserId: BOB_UID,
+      targetUsername: "bob",
+      commentText: "Check out this comment!",
+      reason: "Harassment or hate speech",
+      details: "[video:vid_react_1] Abusive comment",
+      status: "pending",
+      reviewedBy: "",
+      createdAt: pastTimestamp(),
+      updatedAt: pastTimestamp(),
+    })
+  );
+
+  // Charlie cannot delete Bob's comment or approve the report
+  await assertFails(
+    charlie.collection("videos").doc("vid_react_1").collection("comments").doc("c_react_1").delete()
+  );
+  await assertFails(
+    charlie.collection("reports").doc("rep_comment_1").update({
+      status: "approved",
+      reviewedBy: "charlie_789",
+      updatedAt: pastTimestamp(),
+    })
+  );
+
+  // Admin/Moderator deletes reported comment, decrements commentsCount, and resolves report
+  await assertSucceeds(
+    superAdmin.collection("videos").doc("vid_react_1").collection("comments").doc("c_react_1").delete()
+  );
+  await assertSucceeds(
+    superAdmin.collection("videos").doc("vid_react_1").update({
+      commentsCount: 0,
+      updatedAt: pastTimestamp(),
+    })
+  );
+  await assertSucceeds(
+    superAdmin.collection("reports").doc("rep_comment_1").update({
+      status: "approved",
+      reviewedBy: "admin_1",
+      updatedAt: pastTimestamp(),
+    })
+  );
+});
+
+
+
 
 
 

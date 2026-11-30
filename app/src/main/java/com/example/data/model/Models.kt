@@ -142,6 +142,25 @@ data class VideoPost(
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
 
+enum class CommentReactionType(
+    val key: String,
+    val emoji: String,
+    val labelAr: String,
+    val labelEn: String
+) {
+    LIKE("like", "👍", "لايك", "Like"),
+    HEART("heart", "❤️", "قلب", "Love"),
+    ANGRY("angry", "😡", "أغضبني", "Angry"),
+    SUPPORT("support", "🤗", "أدعمه", "Support");
+
+    fun label(isArabic: Boolean): String = if (isArabic) labelAr else labelEn
+
+    companion object {
+        fun fromKey(raw: String?): CommentReactionType? =
+            entries.firstOrNull { it.key.equals(raw?.trim().orEmpty(), ignoreCase = true) }
+    }
+}
+
 @IgnoreExtraProperties
 data class VideoComment(
     @DocumentId val id: String = "",
@@ -152,8 +171,26 @@ data class VideoComment(
     val text: String = "",
     val parentCommentId: String = "",
     val replyToUsername: String = "",
-    @ServerTimestamp val createdAt: Timestamp? = null
-)
+    val likeCount: Long = 0L,
+    val heartCount: Long = 0L,
+    val angryCount: Long = 0L,
+    val supportCount: Long = 0L,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+) {
+    fun countFor(type: CommentReactionType): Long = when (type) {
+        CommentReactionType.LIKE -> likeCount.coerceAtLeast(0L)
+        CommentReactionType.HEART -> heartCount.coerceAtLeast(0L)
+        CommentReactionType.ANGRY -> angryCount.coerceAtLeast(0L)
+        CommentReactionType.SUPPORT -> supportCount.coerceAtLeast(0L)
+    }
+
+    fun totalReactionsCount(): Long =
+        likeCount.coerceAtLeast(0L) +
+            heartCount.coerceAtLeast(0L) +
+            angryCount.coerceAtLeast(0L) +
+            supportCount.coerceAtLeast(0L)
+}
 
 @IgnoreExtraProperties
 data class HashtagItem(
@@ -472,6 +509,10 @@ data class ModerationReport(
     val targetId: String = "",
     val reason: String = "",
     val details: String = "",
+    val videoId: String = "",
+    val targetUserId: String = "",
+    val targetUsername: String = "",
+    val commentText: String = "",
     val status: String = "pending",
     val reviewedBy: String = "",
     @ServerTimestamp val createdAt: Timestamp? = null,
@@ -578,6 +619,16 @@ data class AdminSettings(
     val quranRadioTitle: String = QuranRadioDefaults.DEFAULT_TITLE_AR,
     val quranRadioStreamUrl: String = QuranRadioDefaults.DEFAULT_STREAM_URL,
     val channelPaymentNotes: String = "",
+    val channelAdMinSharePercent: Long = 50L,
+    val channelAdMaxSharePercent: Long = 85L,
+    val channelAdDefaultSharePercent: Long = 70L,
+    val channelAdImpressionRewardPoints: Long = 1L,
+    val channelAdClickRewardPoints: Long = 3L,
+    val channelSubMinPricePoints: Long = 50L,
+    val channelSubMaxPricePoints: Long = 50_000L,
+    val channelSubPlatformPercent: Long = 20L,
+    @get:PropertyName("globalNewsTickerEnabled") val globalNewsTickerEnabled: Boolean = true,
+    val globalNewsTickerSpeed: String = "medium",
     val updatedBy: String = "",
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {

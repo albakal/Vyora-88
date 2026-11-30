@@ -1290,7 +1290,8 @@ fun NotificationsScreen(
     onBack: () -> Unit,
     onOpenUserProfile: (String) -> Unit,
     onOpenLiveStream: (String) -> Unit = {},
-    onOpenChat: (String, String) -> Unit = { _, _ -> }
+    onOpenChat: (String, String) -> Unit = { _, _ -> },
+    onOpenChannel: (String) -> Unit = {}
 ) {
     val context = LocalContext.current
     val tokens = VyoraTheme.tokens
@@ -1429,6 +1430,7 @@ fun NotificationsScreen(
                             "follow", "follow_request" -> Icons.Filled.PersonAdd to tokens.primary
                             "share" -> Icons.Filled.Share to AmberGold
                             "live" -> Icons.Filled.LiveTv to tokens.tertiary
+                            "vyora_tv_channel" -> Icons.Filled.LiveTv to tokens.primary
                             "video" -> Icons.Filled.Videocam to tokens.secondary
                             else -> Icons.Filled.CheckCircle to EmeraldLive
                         }
@@ -1448,6 +1450,9 @@ fun NotificationsScreen(
                                             onOpenLiveStream(notif.targetId)
                                         } else if (notif.actorId.isNotBlank()) {
                                             onOpenUserProfile(notif.actorId)
+                                        }
+                                        "vyora_tv_channel" -> if (notif.targetId.isNotBlank()) {
+                                            onOpenChannel(notif.targetId)
                                         }
                                         "message" -> if (notif.targetId.isNotBlank() && notif.actorId.isNotBlank()) {
                                             onOpenChat(notif.targetId, notif.actorId)
@@ -1489,7 +1494,7 @@ fun NotificationsScreen(
                                     "comment", "message" -> VyoraThemeIconKind.COMMENT
                                     "follow", "follow_request" -> VyoraThemeIconKind.FRIENDS
                                     "share" -> VyoraThemeIconKind.SHARE
-                                    "live" -> VyoraThemeIconKind.LIVE
+                                    "live", "vyora_tv_channel" -> VyoraThemeIconKind.LIVE
                                     "video" -> VyoraThemeIconKind.VIDEO_CLIP
                                     else -> VyoraThemeIconKind.NOTIFICATIONS
                                 }

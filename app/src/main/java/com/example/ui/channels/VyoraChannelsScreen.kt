@@ -24,9 +24,14 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.AddBusiness
 import androidx.compose.material.icons.filled.LiveTv
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Radio
 import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
+import coil.compose.AsyncImage
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -79,7 +84,8 @@ fun VyoraChannelsScreen(
     viewModel: VyoraAppViewModel,
     onBack: () -> Unit,
     onOpenChannelDetail: (String) -> Unit,
-    onOpenBuyChannel: () -> Unit
+    onOpenBuyChannel: () -> Unit,
+    onOpenOwnerDashboard: (String) -> Unit = {}
 ) {
     val tokens = VyoraTheme.tokens
     val isArabic = LocalLayoutDirection.current == LayoutDirection.Rtl
@@ -302,8 +308,10 @@ fun VyoraChannelsScreen(
                             VyoraChannelCard(
                                 channel = channel,
                                 isArabic = isArabic,
+                                isOwner = !channel.isQuranRadio && channel.ownerUserId == viewModel.currentUserId,
                                 isOwnerVerified = channel.ownerUserId in verifiedUserIds,
-                                onClick = { onOpenChannelDetail(channel.id) }
+                                onClick = { onOpenChannelDetail(channel.id) },
+                                onOpenDashboard = { onOpenOwnerDashboard(channel.id) }
                             )
                         }
                     }
@@ -317,8 +325,10 @@ fun VyoraChannelsScreen(
 private fun VyoraChannelCard(
     channel: VyoraChannel,
     isArabic: Boolean,
+    isOwner: Boolean,
     isOwnerVerified: Boolean,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    onOpenDashboard: () -> Unit
 ) {
     val tokens = VyoraTheme.tokens
     val isQuran = channel.isQuranRadio
@@ -367,6 +377,15 @@ private fun VyoraChannelCard(
                             )
                         }
                     }
+                } else if (channel.logoUrl.startsWith("https://")) {
+                    AsyncImage(
+                        model = channel.logoUrl,
+                        contentDescription = channel.name,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .size(56.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                    )
                 } else {
                     VyoraAvatar(
                         avatarUrl = channel.avatarUrl,
@@ -377,13 +396,41 @@ private fun VyoraChannelCard(
                 }
 
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(
-                        text = channel.name,
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = channel.name,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        if (!isQuran && channel.isEncrypted) {
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                color = AmberGold.copy(alpha = 0.2f)
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Lock,
+                                        contentDescription = vString(R.string.vyora_tv_encrypted_badge),
+                                        tint = AmberGold,
+                                        modifier = Modifier.size(12.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(3.dp))
+                                    Text(
+                                        text = "${channel.subscriptionPricePoints}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = AmberGold,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
+                        }
+                    }
 
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -534,6 +581,20 @@ private fun VyoraChannelCard(
                         color = AmberGold,
                         fontWeight = FontWeight.SemiBold
                     )
+                }
+            }
+
+            if (isOwner) {
+                androidx.compose.material3.OutlinedButton(
+                    onClick = onOpenDashboard,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("channel_card_owner_panel_${channel.id}")
+                ) {
+                    Icon(Icons.Filled.Settings, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(vString(R.string.vyora_tv_open_owner_panel), fontWeight = FontWeight.Bold)
                 }
             }
         }

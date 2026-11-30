@@ -28,6 +28,8 @@ class ChannelRepository(
     private val db: FirebaseFirestore,
     private val auth: FirebaseAuth
 ) {
+    val tv: ChannelTvRepository = ChannelTvRepository(db, auth)
+
     private fun requireUid(): String =
         auth.currentUser?.uid ?: throw IllegalStateException("Authentication required")
 
@@ -256,6 +258,12 @@ class ChannelRepository(
                     "externalStreamEnabled" to false,
                     "externalStreamType" to ExternalStreamContentType.NONE.key,
                     "externalStreamLabel" to "",
+                    "logoUrl" to "",
+                    "logoPosition" to "top_end",
+                    "logoSize" to "medium",
+                    "broadcastMode" to "auto_cinema",
+                    "currentMovieId" to "",
+                    "isPlayingScheduledMovie" to false,
                     "isLive" to false,
                     "activeLiveStreamId" to "",
                     "viewerCount" to 0L,
@@ -265,6 +273,28 @@ class ChannelRepository(
                     "programs" to emptyList<Map<String, Any>>(),
                     "isActive" to true,
                     "isVisible" to true,
+                    "isEncrypted" to false,
+                    "subscriptionPricePoints" to 100L,
+                    "subscriptionDurationDays" to 30L,
+                    "totalSubscribersCount" to 0L,
+                    "totalSubscriptionRevenuePoints" to 0L,
+                    "adRevenueSharePercent" to 70L,
+                    "totalAdImpressions" to 0L,
+                    "totalAdClicks" to 0L,
+                    "totalAdRevenuePoints" to 0L,
+                    "availableEarningsPoints" to 0L,
+                    "withdrawnEarningsPoints" to 0L,
+                    "newsTickerEnabled" to true,
+                    "newsTickerSpeed" to "medium",
+                    "tickerBlockedByAdmin" to false,
+                    "canManageNewsTicker" to true,
+                    "canUseEncryption" to true,
+                    "canRunAds" to true,
+                    "canUploadMovies" to true,
+                    "isSuspendedByAdmin" to false,
+                    "suspensionReason" to "",
+                    "pinnedNotificationText" to "",
+                    "pinnedNotificationAtMs" to 0L,
                     "packageId" to packageId.trim().take(128),
                     "pricePointsPaid" to resolvedPrice,
                     "giftsCount" to 0L,
@@ -664,6 +694,7 @@ class ChannelRepository(
         val ref = db.collection("vyora_channels").document(resolvedId)
         val existingSnap = runCatching { ref.get().await() }.getOrNull()
         val existingActiveStreamId = existingSnap?.getString("activeLiveStreamId").orEmpty()
+        val existingEncrypted = existingSnap?.getBoolean("isEncrypted") == true
         val payload = hashMapOf<String, Any>(
             "name" to cleanName,
             "description" to description.trim().take(1000),
@@ -675,7 +706,7 @@ class ChannelRepository(
             "ownerDisplayName" to ownerDisplayName.trim().take(80),
             "isQuranRadio" to false,
             "isFree" to false,
-            "streamUrl" to cleanStreamUrl,
+            "streamUrl" to if (existingEncrypted) "" else cleanStreamUrl,
             "externalStreamEnabled" to externalStreamEnabled,
             "externalStreamType" to cleanExtType,
             "externalStreamLabel" to externalStreamLabel.trim().take(120),
@@ -691,16 +722,57 @@ class ChannelRepository(
         if (existingSnap == null || !existingSnap.exists()) {
             payload["avatarUrl"] = ""
             payload["coverUrl"] = ""
+            payload["logoUrl"] = ""
+            payload["logoPosition"] = "top_end"
+            payload["logoSize"] = "medium"
+            payload["broadcastMode"] = "auto_cinema"
+            payload["currentMovieId"] = ""
+            payload["isPlayingScheduledMovie"] = false
             payload["activeLiveStreamId"] = ""
             payload["viewerCount"] = 0L
             payload["programs"] = emptyList<Map<String, Any>>()
             payload["packageId"] = ""
+            payload["isEncrypted"] = false
+            payload["subscriptionPricePoints"] = 100L
+            payload["subscriptionDurationDays"] = 30L
+            payload["totalSubscribersCount"] = 0L
+            payload["totalSubscriptionRevenuePoints"] = 0L
+            payload["adRevenueSharePercent"] = 70L
+            payload["totalAdImpressions"] = 0L
+            payload["totalAdClicks"] = 0L
+            payload["totalAdRevenuePoints"] = 0L
+            payload["availableEarningsPoints"] = 0L
+            payload["withdrawnEarningsPoints"] = 0L
+            payload["newsTickerEnabled"] = true
+            payload["newsTickerSpeed"] = "medium"
+            payload["tickerBlockedByAdmin"] = false
+            payload["canManageNewsTicker"] = true
+            payload["canUseEncryption"] = true
+            payload["canRunAds"] = true
+            payload["canUploadMovies"] = true
+            payload["isSuspendedByAdmin"] = false
+            payload["suspensionReason"] = ""
+            payload["pinnedNotificationText"] = ""
+            payload["pinnedNotificationAtMs"] = 0L
             payload["giftsCount"] = 0L
             payload["giftsPointsTotal"] = 0L
             payload["createdAt"] = FieldValue.serverTimestamp()
             ref.set(payload).await()
         } else {
             ref.update(payload).await()
+        }
+        if (cleanStreamUrl.isNotBlank()) {
+            runCatching {
+                ref.collection("protected").document("stream_config").set(
+                    mapOf(
+                        "channelId" to resolvedId,
+                        "streamUrl" to cleanStreamUrl,
+                        "backupStreamUrl" to "",
+                        "updatedBy" to requireUid(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
         }
         resolvedId
     }.onFailure { err ->

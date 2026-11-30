@@ -1,11 +1,15 @@
 package com.example.ui.admin
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.ui.draw.clip
 import com.example.ui.components.StandaloneVideoPlayer
+import androidx.compose.material.icons.filled.Flag
 import androidx.compose.material.icons.filled.OpenInFull
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -78,6 +82,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -103,6 +108,7 @@ import com.example.data.model.GiftCatalogEntry
 import com.example.data.model.ModeratorSpecialty
 import com.example.data.model.TrendingSong
 import com.example.data.model.UserProfile
+import com.example.data.model.VideoComment
 import com.example.earn.EarnLogic
 import com.example.media.ApkExportHelper
 import com.example.media.CloudSongCategory
@@ -125,7 +131,7 @@ import com.example.ui.theme.vString
 import kotlinx.coroutines.launch
 import java.util.Locale
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun AdminDashboardScreen(
     viewModel: VyoraAppViewModel,
@@ -661,6 +667,16 @@ fun AdminDashboardScreen(
                 }
 
                 "reports" -> {
+                    var reportFilter by remember { mutableStateOf("all") }
+                    val filteredReports = remember(reports, reportFilter) {
+                        when (reportFilter) {
+                            "pending" -> reports.filter { it.status.equals("pending", ignoreCase = true) }
+                            "comment" -> reports.filter { it.targetType.trim().equals("comment", ignoreCase = true) }
+                            "video" -> reports.filter { it.targetType.trim().equals("video", ignoreCase = true) }
+                            else -> reports
+                        }
+                    }
+
                     LazyColumn(
                         modifier = Modifier.fillMaxSize(),
                         contentPadding = PaddingValues(16.dp),
@@ -668,42 +684,182 @@ fun AdminDashboardScreen(
                     ) {
                         item {
                             Text(
-                                text = "Moderation Reports (${reports.size})",
+                                text = "Moderation Reports (${filteredReports.size}/${reports.size})",
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold
                             )
                         }
-                        if (reports.isEmpty()) {
+                        item {
+                            val pendingCount = reports.count { it.status.equals("pending", ignoreCase = true) }
+                            val commentCount = reports.count { it.targetType.trim().equals("comment", ignoreCase = true) }
+                            val videoCount = reports.count { it.targetType.trim().equals("video", ignoreCase = true) }
+                            LazyRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                item {
+                                    FilterChip(
+                                        selected = reportFilter == "all",
+                                        onClick = { reportFilter = "all" },
+                                        label = { Text("${vString(R.string.admin_reports_filter_all)} (${reports.size})") },
+                                        modifier = Modifier.testTag("reports_filter_all")
+                                    )
+                                }
+                                item {
+                                    FilterChip(
+                                        selected = reportFilter == "pending",
+                                        onClick = { reportFilter = "pending" },
+                                        label = { Text("${vString(R.string.admin_reports_filter_pending)} ($pendingCount)") },
+                                        modifier = Modifier.testTag("reports_filter_pending")
+                                    )
+                                }
+                                item {
+                                    FilterChip(
+                                        selected = reportFilter == "comment",
+                                        onClick = { reportFilter = "comment" },
+                                        label = { Text("${vString(R.string.admin_reports_filter_comments)} ($commentCount)") },
+                                        modifier = Modifier.testTag("reports_filter_comments")
+                                    )
+                                }
+                                item {
+                                    FilterChip(
+                                        selected = reportFilter == "video",
+                                        onClick = { reportFilter = "video" },
+                                        label = { Text("${vString(R.string.admin_reports_filter_videos)} ($videoCount)") },
+                                        modifier = Modifier.testTag("reports_filter_videos")
+                                    )
+                                }
+                            }
+                        }
+                        if (filteredReports.isEmpty()) {
                             item {
                                 Text(
-                                    text = "No moderation reports submitted yet.",
+                                    text = "No moderation reports matching filter.",
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
                         } else {
-                            items(reports, key = { it.id }) { rep ->
+                            items(filteredReports, key = { it.id }) { rep ->
+                                val isCommentReport = rep.targetType.trim().equals("comment", ignoreCase = true)
+                                val reportVideoId = remember(rep) {
+                                    FeedInteractionReducer.extractReportTargetVideoId(rep)
+                                }
+                                val fetchedComment by produceState<VideoComment?>(
+                                    initialValue = null,
+                                    key1 = rep.id,
+                                    key2 = reportVideoId,
+                                    key3 = rep.targetId
+                                ) {
+                                    if (isCommentReport && rep.commentText.isBlank() && reportVideoId.isNotBlank() && rep.targetId.isNotBlank()) {
+                                        value = viewModel.fetchReportedComment(reportVideoId, rep.targetId)
+                                    }
+                                }
+                                val resolvedCommentText = rep.commentText.ifBlank { fetchedComment?.text.orEmpty() }
+                                val resolvedCommentAuthor = rep.targetUsername.ifBlank { fetchedComment?.username.orEmpty() }
+                                val resolvedCommentAuthorUid = rep.targetUserId.ifBlank { fetchedComment?.userId.orEmpty() }
+
                                 Surface(
                                     shape = MaterialTheme.shapes.medium,
                                     color = MaterialTheme.colorScheme.surface,
                                     tonalElevation = 2.dp,
-                                    modifier = Modifier.fillMaxWidth()
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("admin_report_card_${rep.id}")
                                 ) {
-                                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                         Row(
                                             modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.SpaceBetween
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
                                         ) {
-                                            Text("${rep.targetType.uppercase()} • ${rep.reason}", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                                            Text(rep.status.uppercase(), style = MaterialTheme.typography.labelSmall, color = VyoraTheme.tokens.secondary)
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                modifier = Modifier.weight(1f)
+                                            ) {
+                                                if (isCommentReport) {
+                                                    Surface(
+                                                        shape = RoundedCornerShape(8.dp),
+                                                        color = CrimsonError.copy(alpha = 0.14f)
+                                                    ) {
+                                                        Row(
+                                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                                            verticalAlignment = Alignment.CenterVertically,
+                                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                                        ) {
+                                                            Icon(Icons.Filled.Flag, contentDescription = null, tint = CrimsonError, modifier = Modifier.size(13.dp))
+                                                            Text(
+                                                                text = vString(R.string.admin_reported_comment_badge),
+                                                                style = MaterialTheme.typography.labelSmall,
+                                                                color = CrimsonError,
+                                                                fontWeight = FontWeight.Bold
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                                Text(
+                                                    text = if (isCommentReport) rep.reason else "${rep.targetType.uppercase()} • ${rep.reason}",
+                                                    style = MaterialTheme.typography.titleSmall,
+                                                    fontWeight = FontWeight.Bold,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                            Text(
+                                                text = rep.status.uppercase(),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.Bold,
+                                                color = when (rep.status.lowercase()) {
+                                                    "approved" -> EmeraldLive
+                                                    "dismissed" -> MaterialTheme.colorScheme.onSurfaceVariant
+                                                    else -> AmberGold
+                                                }
+                                            )
                                         }
-                                        if (rep.details.isNotBlank()) {
-                                            Text(rep.details, style = MaterialTheme.typography.bodyMedium)
+
+                                        if (isCommentReport) {
+                                            Surface(
+                                                shape = RoundedCornerShape(10.dp),
+                                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                                                border = BorderStroke(1.dp, CrimsonError.copy(alpha = 0.28f)),
+                                                modifier = Modifier.fillMaxWidth()
+                                            ) {
+                                                Column(
+                                                    modifier = Modifier.padding(10.dp),
+                                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                                ) {
+                                                    if (resolvedCommentAuthor.isNotBlank()) {
+                                                        Text(
+                                                            text = "${vString(R.string.admin_comment_author_label)}: @$resolvedCommentAuthor",
+                                                            style = MaterialTheme.typography.labelMedium,
+                                                            color = VyoraTheme.tokens.secondary,
+                                                            fontWeight = FontWeight.SemiBold
+                                                        )
+                                                    }
+                                                    if (resolvedCommentText.isNotBlank()) {
+                                                        Text(
+                                                            text = "\"$resolvedCommentText\"",
+                                                            style = MaterialTheme.typography.bodyMedium,
+                                                            fontWeight = FontWeight.Medium
+                                                        )
+                                                    } else if (fetchedComment == null && rep.status != "pending") {
+                                                        Text(
+                                                            text = vString(R.string.admin_comment_already_removed),
+                                                            style = MaterialTheme.typography.bodySmall,
+                                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+
+                                        val cleanDetails = rep.details.replace(Regex("^\\[video:[a-zA-Z0-9_-]+]\\s*"), "").trim()
+                                        if (cleanDetails.isNotBlank()) {
+                                            Text(cleanDetails, style = MaterialTheme.typography.bodyMedium)
                                         }
                                         Text("Target ID: ${rep.targetId}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                        val reportVideoId = remember(rep) {
-                                            FeedInteractionReducer.extractReportTargetVideoId(rep)
-                                        }
+
                                         val isVideoWatchable = reportVideoId.isNotEmpty()
                                         val isInlinePlayingThisReport = isVideoWatchable &&
                                             inlineReportedReportId == rep.id &&
@@ -711,8 +867,11 @@ fun AdminDashboardScreen(
                                         if (isLoadingReportedVideo && inlineReportedReportId == rep.id) {
                                             LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                                         }
-                                        if (isVideoWatchable) {
-                                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        FlowRow(
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            if (isVideoWatchable) {
                                                 Button(
                                                     onClick = { viewModel.openReportedVideoPreview(reportVideoId, rep.id) },
                                                     colors = ButtonDefaults.buttonColors(
@@ -725,6 +884,31 @@ fun AdminDashboardScreen(
                                                     Spacer(modifier = Modifier.width(6.dp))
                                                     Text(vString(R.string.admin_watch_reported_video_btn), color = VyoraTheme.tokens.onPrimary)
                                                 }
+                                            }
+                                            if (isCommentReport) {
+                                                Button(
+                                                    onClick = { viewModel.adminDeleteReportedComment(rep) },
+                                                    colors = ButtonDefaults.buttonColors(containerColor = CrimsonError),
+                                                    modifier = Modifier.testTag("delete_reported_comment_${rep.id}")
+                                                ) {
+                                                    Icon(Icons.Filled.Delete, contentDescription = null, modifier = Modifier.size(16.dp))
+                                                    Spacer(modifier = Modifier.width(4.dp))
+                                                    Text(vString(R.string.admin_delete_reported_comment))
+                                                }
+                                                if (resolvedCommentAuthorUid.isNotBlank() &&
+                                                    resolvedCommentAuthorUid != viewModel.currentUserId &&
+                                                    adminAccess.canAccess(ModeratorSpecialty.USERS)
+                                                ) {
+                                                    OutlinedButton(
+                                                        onClick = { viewModel.adminSetUserBanned(resolvedCommentAuthorUid, true) },
+                                                        modifier = Modifier.testTag("ban_reported_comment_author_${rep.id}")
+                                                    ) {
+                                                        Icon(Icons.Filled.Block, contentDescription = null, tint = CrimsonError, modifier = Modifier.size(16.dp))
+                                                        Spacer(modifier = Modifier.width(4.dp))
+                                                        Text(vString(R.string.admin_ban_comment_author), color = CrimsonError)
+                                                    }
+                                                }
+                                            } else if (isVideoWatchable) {
                                                 Button(
                                                     onClick = {
                                                         viewModel.closeInlineReportedVideo()

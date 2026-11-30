@@ -176,5 +176,78 @@ class FeedInteractionAndModerationTest {
             details = "[video:vid_parent_77] spam comment"
         )
         assertEquals("vid_parent_77", FeedInteractionReducer.extractReportTargetVideoId(commentReport))
+
+        val explicitVideoCommentReport = ModerationReport(
+            id = "rep4",
+            targetType = "comment",
+            targetId = "cmt_789",
+            videoId = "vid_direct_88",
+            targetUserId = "u_bad",
+            targetUsername = "bad_user",
+            commentText = "offensive comment",
+            details = "[video:vid_fallback] extra notes"
+        )
+        assertEquals("vid_direct_88", FeedInteractionReducer.extractReportTargetVideoId(explicitVideoCommentReport))
+    }
+
+    @Test
+    fun `computeCommentReactionCounts adds switches and removes all four reactions accurately`() {
+        val base = com.example.data.model.VideoComment(
+            id = "c1",
+            videoId = "v1",
+            userId = "u1",
+            text = "Great video!"
+        )
+        assertEquals(0L, base.totalReactionsCount())
+
+        // 1. Add LIKE
+        val (afterLike, selLike) = FeedInteractionReducer.computeCommentReactionCounts(
+            comment = base,
+            previousReaction = null,
+            clickedReaction = com.example.data.model.CommentReactionType.LIKE
+        )
+        assertEquals(com.example.data.model.CommentReactionType.LIKE, selLike)
+        assertEquals(1L, afterLike.likeCount)
+        assertEquals(1L, afterLike.totalReactionsCount())
+
+        // 2. Switch LIKE -> HEART
+        val (afterHeart, selHeart) = FeedInteractionReducer.computeCommentReactionCounts(
+            comment = afterLike,
+            previousReaction = selLike,
+            clickedReaction = com.example.data.model.CommentReactionType.HEART
+        )
+        assertEquals(com.example.data.model.CommentReactionType.HEART, selHeart)
+        assertEquals(0L, afterHeart.likeCount)
+        assertEquals(1L, afterHeart.heartCount)
+
+        // 3. Switch HEART -> ANGRY
+        val (afterAngry, selAngry) = FeedInteractionReducer.computeCommentReactionCounts(
+            comment = afterHeart,
+            previousReaction = selHeart,
+            clickedReaction = com.example.data.model.CommentReactionType.ANGRY
+        )
+        assertEquals(com.example.data.model.CommentReactionType.ANGRY, selAngry)
+        assertEquals(0L, afterAngry.heartCount)
+        assertEquals(1L, afterAngry.angryCount)
+
+        // 4. Switch ANGRY -> SUPPORT
+        val (afterSupport, selSupport) = FeedInteractionReducer.computeCommentReactionCounts(
+            comment = afterAngry,
+            previousReaction = selAngry,
+            clickedReaction = com.example.data.model.CommentReactionType.SUPPORT
+        )
+        assertEquals(com.example.data.model.CommentReactionType.SUPPORT, selSupport)
+        assertEquals(0L, afterSupport.angryCount)
+        assertEquals(1L, afterSupport.supportCount)
+
+        // 5. Toggle SUPPORT off -> back to zero
+        val (afterToggleOff, selNone) = FeedInteractionReducer.computeCommentReactionCounts(
+            comment = afterSupport,
+            previousReaction = selSupport,
+            clickedReaction = com.example.data.model.CommentReactionType.SUPPORT
+        )
+        assertNull(selNone)
+        assertEquals(0L, afterToggleOff.supportCount)
+        assertEquals(0L, afterToggleOff.totalReactionsCount())
     }
 }

@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -48,11 +49,14 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.PauseCircle
+import androidx.compose.material.icons.filled.People
 import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.PhotoCamera
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SupportAgent
 import androidx.compose.material.icons.filled.Verified
@@ -66,6 +70,7 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -80,6 +85,8 @@ import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -109,6 +116,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import com.example.R
+import com.example.data.model.FollowEdge
 import com.example.data.model.UserProfile
 import com.example.data.model.UserStory
 import com.example.data.model.VideoPost
@@ -117,6 +125,7 @@ import com.example.media.BackgroundNotificationScheduler
 import com.example.media.LocalNotificationHelper
 import com.example.media.VyoraPlayerPool
 import com.example.media.formatCompactCount
+import java.text.NumberFormat
 import com.example.ui.UiState
 import com.example.ui.VyoraAppViewModel
 import com.example.ui.auth.signOutVyora
@@ -216,6 +225,7 @@ fun ProfileScreen(
     var showAvatarChoiceSheet by remember { mutableStateOf(false) }
     var showProfilePhotoPreview by remember { mutableStateOf(false) }
     var activeProfileStories by remember { mutableStateOf<List<UserStory>>(emptyList()) }
+    var followListSheetTab by remember { mutableStateOf<Int?>(null) } // 0 = Following, 1 = Followers
 
     val resolvedTargetUid = profile?.resolvedUserId()?.ifBlank { targetUserId } ?: targetUserId
     val profileUserStories = remember(activeStories, resolvedTargetUid) {
@@ -400,9 +410,23 @@ fun ProfileScreen(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceEvenly
                     ) {
-                        ProfileStat(formatCompactCount(profile?.followingCount ?: 0L), vString(R.string.following_label))
-                        ProfileStat(formatCompactCount(profile?.followersCount ?: 0L), vString(R.string.followers_label))
-                        ProfileStat(formatCompactCount(profile?.likesCount ?: 0L), vString(R.string.likes_label))
+                        ProfileStat(
+                            value = formatCompactCount(profile?.followingCount ?: 0L),
+                            label = vString(R.string.following_label),
+                            onClick = { followListSheetTab = 0 },
+                            modifier = Modifier.testTag("profile_following_stat")
+                        )
+                        ProfileStat(
+                            value = formatCompactCount(profile?.followersCount ?: 0L),
+                            label = vString(R.string.followers_label),
+                            onClick = { followListSheetTab = 1 },
+                            modifier = Modifier.testTag("profile_followers_stat")
+                        )
+                        ProfileStat(
+                            value = formatCompactCount(profile?.likesCount ?: 0L),
+                            label = vString(R.string.likes_label),
+                            modifier = Modifier.testTag("profile_likes_stat")
+                        )
                     }
                     Spacer(modifier = Modifier.height(16.dp))
 
@@ -1438,13 +1462,332 @@ fun ProfileScreen(
             onDismiss = { activeProfileStories = emptyList() }
         )
     }
+
+    if (followListSheetTab != null) {
+        ProfileFollowListSheet(
+            initialTab = followListSheetTab!!,
+            targetUserId = resolvedTargetUid,
+            profile = profile,
+            isOwnProfile = isOwnProfile,
+            isAdmin = isAdmin,
+            viewModel = viewModel,
+            onOpenUserProfile = { uid ->
+                followListSheetTab = null
+                onOpenUserProfile(uid)
+            },
+            onDismiss = { followListSheetTab = null }
+        )
+    }
 }
 
 @Composable
-private fun ProfileStat(value: String, label: String) {
-    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+private fun ProfileStat(
+    value: String,
+    label: String,
+    onClick: (() -> Unit)? = null,
+    modifier: Modifier = Modifier
+) {
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        modifier = modifier
+            .clip(RoundedCornerShape(12.dp))
+            .then(
+                if (onClick != null) {
+                    Modifier
+                        .clickable(onClick = onClick)
+                        .minimumInteractiveComponentSize()
+                } else {
+                    Modifier
+                }
+            )
+            .padding(horizontal = 12.dp, vertical = 6.dp)
+    ) {
         Text(value, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = VyoraTheme.tokens.secondary)
         Text(label, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ProfileFollowListSheet(
+    initialTab: Int,
+    targetUserId: String,
+    profile: UserProfile?,
+    isOwnProfile: Boolean,
+    isAdmin: Boolean,
+    viewModel: VyoraAppViewModel,
+    onOpenUserProfile: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val tokens = VyoraTheme.tokens
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val canViewLists = isOwnProfile || isAdmin || profile?.isPrivate != true
+
+    val followers by remember(targetUserId, canViewLists) {
+        if (canViewLists && targetUserId.isNotBlank()) viewModel.observeFollowers(targetUserId) else flowOf(emptyList())
+    }.collectAsStateWithLifecycle(initialValue = emptyList())
+    val following by remember(targetUserId, canViewLists) {
+        if (canViewLists && targetUserId.isNotBlank()) viewModel.observeFollowing(targetUserId) else flowOf(emptyList())
+    }.collectAsStateWithLifecycle(initialValue = emptyList())
+    val activeUsers by viewModel.activeUsers.collectAsStateWithLifecycle()
+    val myFollowingIds by viewModel.followingIds.collectAsStateWithLifecycle()
+    val verifiedUserIds by viewModel.verifiedUserIds.collectAsStateWithLifecycle()
+
+    var selectedTab by remember(initialTab) { mutableIntStateOf(initialTab.coerceIn(0, 1)) }
+    var searchQuery by remember { mutableStateOf("") }
+
+    val activeUsersById = remember(activeUsers) {
+        activeUsers.associateBy { it.resolvedUserId() }
+    }
+
+    val exactFollowersCount = maxOf(
+        (profile?.followersCount ?: 0L).coerceAtLeast(0L),
+        if (canViewLists) followers.size.toLong() else 0L
+    )
+    val exactFollowingCount = maxOf(
+        (profile?.followingCount ?: 0L).coerceAtLeast(0L),
+        if (canViewLists) following.size.toLong() else 0L
+    )
+    val numberFmt = remember { NumberFormat.getIntegerInstance() }
+    val formattedFollowers = numberFmt.format(exactFollowersCount)
+    val formattedFollowing = numberFmt.format(exactFollowingCount)
+
+    val sourceEdges = if (selectedTab == 1) followers else following
+    val filteredEdges = remember(sourceEdges, searchQuery, activeUsersById) {
+        val q = searchQuery.trim().lowercase()
+        if (q.isEmpty()) sourceEdges
+        else sourceEdges.filter { edge ->
+            val edgeUid = edge.userId.ifBlank { edge.id }
+            val resolved = activeUsersById[edgeUid]
+            val uname = (resolved?.username ?: edge.username).lowercase()
+            val dname = (resolved?.displayName ?: edge.username).lowercase()
+            uname.contains(q) || dname.contains(q)
+        }
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .fillMaxHeight(0.86f)
+                .navigationBarsPadding()
+                .padding(horizontal = 16.dp, vertical = 6.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column {
+                    Text(
+                        text = if (selectedTab == 1) {
+                            vString(R.string.profile_followers_sheet_title)
+                        } else {
+                            vString(R.string.profile_following_sheet_title)
+                        },
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = "@${profile?.username?.ifBlank { targetUserId.take(8) } ?: "creator"}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                IconButton(onClick = onDismiss) {
+                    Icon(Icons.Filled.Close, contentDescription = vString(R.string.dismiss))
+                }
+            }
+
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = tokens.primary.copy(alpha = 0.14f),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("follow_sheet_exact_count_banner")
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.People,
+                        contentDescription = null,
+                        tint = tokens.secondary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Text(
+                        text = if (selectedTab == 1) {
+                            vString(R.string.profile_exact_followers_count, formattedFollowers)
+                        } else {
+                            "${vString(R.string.following_label)}: $formattedFollowing"
+                        },
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = tokens.secondary
+                    )
+                }
+            }
+
+            TabRow(selectedTabIndex = selectedTab) {
+                Tab(
+                    selected = selectedTab == 0,
+                    onClick = { selectedTab = 0 },
+                    text = { Text("${vString(R.string.following_label)} ($formattedFollowing)") },
+                    modifier = Modifier.testTag("follow_sheet_tab_following")
+                )
+                Tab(
+                    selected = selectedTab == 1,
+                    onClick = { selectedTab = 1 },
+                    text = { Text("${vString(R.string.followers_label)} ($formattedFollowers)") },
+                    modifier = Modifier.testTag("follow_sheet_tab_followers")
+                )
+            }
+
+            if (!canViewLists) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f),
+                    contentAlignment = Alignment.Center
+                ) {
+                    VyoraEmptyState(
+                        icon = Icons.Filled.Lock,
+                        title = vString(R.string.profile_followers_sheet_title),
+                        subtitle = vString(R.string.profile_followers_private_notice)
+                    )
+                }
+            } else {
+                OutlinedTextField(
+                    value = searchQuery,
+                    onValueChange = { searchQuery = it },
+                    leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+                    placeholder = { Text(vString(R.string.profile_followers_search_hint)) },
+                    singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("followers_search_input")
+                )
+
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+
+                if (filteredEdges.isEmpty()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        VyoraEmptyState(
+                            icon = Icons.Filled.People,
+                            title = if (selectedTab == 1) {
+                                vString(R.string.profile_followers_sheet_title)
+                            } else {
+                                vString(R.string.profile_following_sheet_title)
+                            },
+                            subtitle = if (selectedTab == 1) {
+                                vString(R.string.profile_followers_empty)
+                            } else {
+                                vString(R.string.profile_following_empty)
+                            }
+                        )
+                    }
+                } else {
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        contentPadding = PaddingValues(bottom = 12.dp)
+                    ) {
+                        items(filteredEdges, key = { "${selectedTab}_${it.userId.ifBlank { it.id }}" }) { edge ->
+                            val edgeUid = edge.userId.ifBlank { edge.id }
+                            val resolved = activeUsersById[edgeUid]
+                            val username = resolved?.username?.ifBlank { edge.username } ?: edge.username.ifBlank { edgeUid.take(8) }
+                            val displayName = resolved?.displayName?.ifBlank { username } ?: username
+                            val avatarUrl = resolved?.avatarUrl?.ifBlank { edge.avatarUrl } ?: edge.avatarUrl
+                            val isVerified = resolved?.isVerified == true || edgeUid in verifiedUserIds
+                            val isFollowingUser = edgeUid in myFollowingIds
+                            val isMe = edgeUid == viewModel.currentUserId
+
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.32f),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .clickable { if (edgeUid.isNotBlank()) onOpenUserProfile(edgeUid) }
+                                    .testTag("follow_sheet_user_row_$edgeUid")
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    VyoraAvatar(
+                                        avatarUrl = avatarUrl,
+                                        name = displayName,
+                                        size = 44.dp
+                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
+                                            Text(
+                                                text = displayName,
+                                                style = MaterialTheme.typography.titleSmall,
+                                                fontWeight = FontWeight.SemiBold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f, fill = false)
+                                            )
+                                            if (isVerified) {
+                                                VerifiedBlueBadge(size = 14.dp)
+                                            }
+                                        }
+                                        Text(
+                                            text = "@$username",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    if (!isMe && edgeUid.isNotBlank()) {
+                                        if (isFollowingUser) {
+                                            OutlinedButton(
+                                                onClick = { viewModel.followOrUnfollowCreator(edgeUid, username, avatarUrl) },
+                                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                                modifier = Modifier.minimumInteractiveComponentSize()
+                                            ) {
+                                                Text(vString(R.string.following_label), style = MaterialTheme.typography.labelMedium)
+                                            }
+                                        } else {
+                                            Button(
+                                                onClick = { viewModel.followOrUnfollowCreator(edgeUid, username, avatarUrl) },
+                                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                                modifier = Modifier.minimumInteractiveComponentSize()
+                                            ) {
+                                                Text(vString(R.string.follow), style = MaterialTheme.typography.labelMedium)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
