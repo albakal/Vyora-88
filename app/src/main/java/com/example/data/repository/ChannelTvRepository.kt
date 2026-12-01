@@ -101,7 +101,7 @@ class ChannelTvRepository(
         val listener = db.collection("vyora_channels").document(channelId)
             .collection("movies")
             .orderBy("scheduledStartAtMs", Query.Direction.ASCENDING)
-            .limit(60)
+            .limit(120)
             .addSnapshotListener { snap, err ->
                 if (err != null) {
                     if (err.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) {
@@ -401,7 +401,76 @@ class ChannelTvRepository(
         FirestoreErrorHandler.handleFirestoreError(err as Exception, OperationType.WRITE, "vyora_channels/${channel.id}", auth)
     }
 
-    // --- Cinema & Scheduled Short Videos (<= 20 min) ---
+    // --- Cinema, Series, Programs & Scheduled Live Streams ---
+
+    suspend fun ensureVyoraNewsChannelDocument(): Result<Unit> = runCatching {
+        requireUid()
+        val ref = db.collection("vyora_channels").document(com.example.data.model.VyoraNewsDefaults.VYORA_NEWS_CHANNEL_ID)
+        val snap = ref.get().await()
+        if (!snap.exists()) {
+            val payload = hashMapOf<String, Any>(
+                "name" to com.example.data.model.VyoraNewsDefaults.DEFAULT_TITLE,
+                "description" to "القناة الرسمية لـ VYORA TV: مكتبة الأفلام والمسلسلات المجانية المرخصة، البرامج الإخبارية، والبث المباشر المجدول.",
+                "category" to ChannelCategory.NEWS_SPORT.key,
+                "ownerUserId" to "",
+                "ownerUsername" to "VYORA",
+                "ownerDisplayName" to com.example.data.model.VyoraNewsDefaults.DEFAULT_TITLE,
+                "avatarUrl" to "",
+                "coverUrl" to "",
+                "logoUrl" to "",
+                "logoPosition" to "top_end",
+                "logoSize" to "medium",
+                "isQuranRadio" to false,
+                "isFree" to true,
+                "streamUrl" to "",
+                "externalStreamEnabled" to false,
+                "externalStreamType" to ExternalStreamContentType.NONE.key,
+                "externalStreamLabel" to "",
+                "broadcastMode" to ChannelBroadcastMode.AUTO_CINEMA.key,
+                "currentMovieId" to "",
+                "isPlayingScheduledMovie" to false,
+                "isLive" to false,
+                "activeLiveStreamId" to "",
+                "viewerCount" to 0L,
+                "operatingHours" to com.example.data.model.VyoraNewsDefaults.OPERATING_HOURS_24_7,
+                "upcomingBroadcastNote" to "",
+                "upcomingStartAtLabel" to "",
+                "programs" to emptyList<Map<String, Any>>(),
+                "isActive" to true,
+                "isVisible" to true,
+                "isEncrypted" to false,
+                "subscriptionPricePoints" to 100L,
+                "subscriptionDurationDays" to 30L,
+                "totalSubscribersCount" to 0L,
+                "totalSubscriptionRevenuePoints" to 0L,
+                "adRevenueSharePercent" to 70L,
+                "totalAdImpressions" to 0L,
+                "totalAdClicks" to 0L,
+                "totalAdRevenuePoints" to 0L,
+                "availableEarningsPoints" to 0L,
+                "withdrawnEarningsPoints" to 0L,
+                "newsTickerEnabled" to true,
+                "newsTickerSpeed" to NewsTickerSpeed.MEDIUM.key,
+                "tickerBlockedByAdmin" to false,
+                "canManageNewsTicker" to true,
+                "canUseEncryption" to false,
+                "canRunAds" to true,
+                "canUploadMovies" to true,
+                "isSuspendedByAdmin" to false,
+                "suspensionReason" to "",
+                "pinnedNotificationText" to "مرحباً بكم في VYORA NEWS — أفلام ومسلسلات مجانية وبرامج على مدار الساعة",
+                "pinnedNotificationAtMs" to System.currentTimeMillis(),
+                "packageId" to "",
+                "pricePointsPaid" to 0L,
+                "giftsCount" to 0L,
+                "giftsPointsTotal" to 0L,
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            ref.set(payload).await()
+        }
+        Unit
+    }
 
     suspend fun upsertChannelMovie(
         channel: VyoraChannel,
@@ -410,33 +479,84 @@ class ChannelTvRepository(
         description: String,
         posterUrl: String,
         mediaUrl: String,
+        backupMediaUrl: String = "",
+        mediaKind: String = "movie",
         sourceType: String,
         licenseAttribution: String,
         durationSec: Long,
-        scheduledStartAtMs: Long
+        scheduledStartAtMs: Long,
+        scheduledEndAtMs: Long = 0L,
+        isAdminActor: Boolean = false,
+        allowConflictOverride: Boolean = false
     ): Result<String> = runCatching {
         val uid = requireUid()
         require(!channel.isQuranRadio)
         val cleanTitle = title.trim().take(150)
         require(cleanTitle.isNotEmpty()) { "عنوان العرض مطلوب" }
+        val resolvedType = ChannelMovieSourceType.fromKey(sourceType)
+        val cleanType = resolvedType.key
+
+        if (resolvedType.isCloudUploadType() && !isAdminActor && !channel.canUploadMovies) {
+            throw IllegalStateException("صلاحية رفع الأفلام والفيديوهات مقيدة من الإدارة لهذه القناة")
+        }
+
         val cleanMediaUrl = mediaUrl.trim().take(2000)
-        require(cleanMediaUrl.startsWith("https://") && cleanMediaUrl.length >= 10) {
-            "رابط الفيديو يجب أن يبدأ بـ https://"
+        if (resolvedType.requiresMediaUrl() || cleanMediaUrl.isNotBlank()) {
+            require(cleanMediaUrl.startsWith("https://") && cleanMediaUrl.length >= 10) {
+                "يرجى إدخال رابط بث أو فيديو صالح يبدأ بـ https://"
+            }
+        }
+        val cleanBackup = backupMediaUrl.trim().take(2000)
+        require(cleanBackup.isEmpty() || cleanBackup.startsWith("https://")) {
+            "الرابط الاحتياطي يجب أن يبدأ بـ https://"
         }
         val cleanPoster = posterUrl.trim().take(2000)
         require(cleanPoster.isEmpty() || cleanPoster.startsWith("https://")) {
             "رابط البوستر يجب أن يبدأ بـ https://"
         }
-        val cleanType = ChannelMovieSourceType.fromKey(sourceType).key
-        require(ChannelRevenueCalculator.isValidShortVideoDuration(cleanType, durationSec)) {
+
+        val safeStart = scheduledStartAtMs.coerceAtLeast(System.currentTimeMillis() - 120_000L)
+        val computedDurationSec = if (scheduledEndAtMs > safeStart) {
+            ((scheduledEndAtMs - safeStart) / 1000L).coerceAtLeast(1L)
+        } else {
+            durationSec
+        }
+        require(ChannelRevenueCalculator.isValidShortVideoDuration(cleanType, computedDurationSec)) {
             if (cleanType == ChannelMovieSourceType.SHORT_VIDEO.key) {
                 "الفيديو القصير يجب ألا تتجاوز مدته 20 دقيقة (1200 ثانية)"
             } else {
-                "يرجى إدخال مدة صحيحة للفيلم بالثواني"
+                "يرجى إدخال مدة صحيحة للعرض أو البث (من ثانية واحدة حتى 24 ساعة)"
             }
         }
-        val safeStart = scheduledStartAtMs.coerceAtLeast(System.currentTimeMillis() - 60_000L)
-        val safeEnd = safeStart + (durationSec * 1000L)
+        val safeEnd = if (scheduledEndAtMs > safeStart) scheduledEndAtMs else safeStart + (computedDurationSec * 1000L)
+
+        if (channel.id == com.example.data.model.VyoraNewsDefaults.VYORA_NEWS_CHANNEL_ID && isAdminActor) {
+            ensureVyoraNewsChannelDocument()
+        }
+
+        // Check schedule conflicts dynamically before saving
+        val existingSnap = db.collection("vyora_channels").document(channel.id)
+            .collection("movies")
+            .limit(120)
+            .get()
+            .await()
+        val existingItems = existingSnap.documents.mapNotNull {
+            it.toObject(ChannelMovie::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+        }
+        val conflicts = ChannelRevenueCalculator.detectScheduleConflicts(
+            candidateStartMs = safeStart,
+            candidateEndMs = safeEnd,
+            excludeItemId = existingMovieId,
+            existingItems = existingItems
+        )
+        val effectiveOverride = isAdminActor && allowConflictOverride
+        if (conflicts.isNotEmpty() && !effectiveOverride) {
+            val first = conflicts.first()
+            throw IllegalStateException(
+                "تعارض في الجدول: يتداخل مع «${first.existingItem.title}» لمدة ${first.overlapMinutes} دقيقة"
+            )
+        }
+
         val movieId = existingMovieId?.takeIf { it.isNotBlank() }
             ?: ("mov_" + UUID.randomUUID().toString().replace("-", "").take(16))
 
@@ -447,12 +567,15 @@ class ChannelTvRepository(
             "description" to description.trim().take(1000),
             "posterUrl" to cleanPoster,
             "mediaUrl" to cleanMediaUrl,
+            "backupMediaUrl" to cleanBackup,
+            "mediaKind" to mediaKind.trim().ifBlank { "movie" }.take(40),
             "sourceType" to cleanType,
             "licenseAttribution" to licenseAttribution.trim().take(240),
-            "durationSec" to durationSec,
+            "durationSec" to computedDurationSec,
             "scheduledStartAtMs" to safeStart,
             "scheduledEndAtMs" to safeEnd,
             "status" to ChannelMovieStatus.SCHEDULED.key,
+            "adminConflictOverride" to effectiveOverride,
             "createdBy" to uid,
             "updatedAt" to FieldValue.serverTimestamp()
         )
@@ -465,7 +588,9 @@ class ChannelTvRepository(
         movieId
     }.onFailure { err ->
         if (err is CancellationException) throw err
-        FirestoreErrorHandler.handleFirestoreError(err as Exception, OperationType.WRITE, "vyora_channels/${channel.id}/movies", auth)
+        if (err !is IllegalStateException && err !is IllegalArgumentException) {
+            FirestoreErrorHandler.handleFirestoreError(err as Exception, OperationType.WRITE, "vyora_channels/${channel.id}/movies", auth)
+        }
     }
 
     suspend fun cancelOrDeleteMovie(channelId: String, movieId: String, deletePermanently: Boolean): Result<Unit> = runCatching {

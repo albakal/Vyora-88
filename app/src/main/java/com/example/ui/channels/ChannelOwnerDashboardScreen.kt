@@ -31,6 +31,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.Campaign
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
@@ -42,6 +43,7 @@ import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Payments
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.UploadFile
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -90,11 +92,14 @@ import com.example.data.model.ChannelCategory
 import com.example.data.model.ChannelLogoPosition
 import com.example.data.model.ChannelLogoSize
 import com.example.data.model.ChannelMovie
+import com.example.data.model.ChannelMovieSourceType
 import com.example.data.model.ChannelMovieStatus
 import com.example.data.model.ChannelNewsItem
+import com.example.data.model.ChannelRevenueCalculator
 import com.example.data.model.ExternalStreamContentType
 import com.example.data.model.NewsTickerSpeed
 import com.example.data.model.VyoraChannel
+import com.example.data.remote.FreeCinemaCatalogService
 import com.example.data.remote.LicensedMovieItem
 import com.example.ui.VyoraAppViewModel
 import com.example.ui.components.VyoraEmptyState
@@ -261,6 +266,7 @@ fun ChannelOwnerDashboardScreen(
                         isBusy = isChannelBusy,
                         isUploading = isUploading,
                         uploadProgress = uploadProgress,
+                        isAdminActor = isAdmin,
                         viewModel = viewModel,
                         onEnterLiveStream = onEnterLiveStream
                     )
@@ -535,18 +541,26 @@ private fun OwnerCinemaLiveTab(
     isBusy: Boolean,
     isUploading: Boolean,
     uploadProgress: Int,
+    isAdminActor: Boolean,
     viewModel: VyoraAppViewModel,
     onEnterLiveStream: (String, Boolean) -> Unit
 ) {
     val context = LocalContext.current
     val tokens = VyoraTheme.tokens
+    val isArabic = LocalLayoutDirection.current == LayoutDirection.Rtl
     val scope = rememberCoroutineScope()
 
     var searchQuery by remember { mutableStateOf("") }
+    var libraryKindFilter by remember { mutableStateOf("all") }
     var pendingLicensedPick by remember { mutableStateOf<LicensedMovieItem?>(null) }
+    var pendingCustomSlotType by remember { mutableStateOf<String?>(null) }
     var pendingLocalVideoUri by remember { mutableStateOf<Uri?>(null) }
     var pendingShortOnly by remember { mutableStateOf(false) }
     var editingMovie by remember { mutableStateOf<ChannelMovie?>(null) }
+
+    val conflictsMap = remember(movies) {
+        ChannelRevenueCalculator.findConflictingItemsMap(movies)
+    }
 
     val videoPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri != null) {
@@ -572,6 +586,7 @@ private fun OwnerCinemaLiveTab(
     }
 
     val isLiveOverride = channel.resolvedBroadcastMode() == ChannelBroadcastMode.LIVE_OVERRIDE
+    val canUploadCloud = channel.canUploadMovies || isAdminActor
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -626,7 +641,51 @@ private fun OwnerCinemaLiveTab(
             }
         }
 
-        if (channel.canUploadMovies) {
+        // Sequential Multi-Live Links & TV Programs Scheduler
+        item {
+            Card(
+                shape = MaterialTheme.shapes.large,
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.dp, tokens.secondary.copy(alpha = 0.35f))
+            ) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Icon(Icons.Filled.CalendarMonth, contentDescription = null, tint = tokens.secondary)
+                        Text(
+                            text = vString(R.string.vyora_tv_sequential_scheduler_title),
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                    Text(
+                        text = vString(R.string.vyora_tv_sequential_scheduler_desc),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            onClick = { pendingCustomSlotType = ChannelMovieSourceType.LIVE_STREAM_LINK.key },
+                            colors = ButtonDefaults.buttonColors(containerColor = EmeraldLive, contentColor = MaterialTheme.colorScheme.onPrimary),
+                            modifier = Modifier.weight(1f).height(48.dp).testTag("owner_add_live_link_slot_btn")
+                        ) {
+                            Icon(Icons.Filled.LiveTv, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(vString(R.string.vyora_tv_add_live_link_slot_btn), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        OutlinedButton(
+                            onClick = { pendingCustomSlotType = ChannelMovieSourceType.PROGRAM.key },
+                            modifier = Modifier.weight(1f).height(48.dp).testTag("owner_add_program_slot_btn")
+                        ) {
+                            Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(vString(R.string.vyora_tv_add_program_slot_btn), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                }
+            }
+        }
+
+        if (canUploadCloud) {
             item {
                 Card(shape = MaterialTheme.shapes.large, colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
                     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -663,23 +722,44 @@ private fun OwnerCinemaLiveTab(
         } else {
             item {
                 Surface(color = CrimsonError.copy(alpha = 0.12f), shape = MaterialTheme.shapes.medium, modifier = Modifier.fillMaxWidth()) {
-                    Text("رفع الأفلام والفيديوهات غير مفعل لهذه القناة من الإدارة.", color = CrimsonError, modifier = Modifier.padding(12.dp))
+                    Text(
+                        text = vString(R.string.vyora_tv_upload_locked_admin_notice),
+                        color = CrimsonError,
+                        modifier = Modifier.padding(12.dp)
+                    )
                 }
             }
         }
 
         item {
             Text(vString(R.string.vyora_tv_free_library_title), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(top = 6.dp)) {
+                val filters = listOf(
+                    "all" to R.string.vyora_tv_library_filter_all,
+                    "movie" to R.string.vyora_tv_library_filter_movies,
+                    "series" to R.string.vyora_tv_library_filter_series
+                )
+                items(filters, key = { it.first }) { (key, labelRes) ->
+                    FilterChip(
+                        selected = libraryKindFilter == key,
+                        onClick = {
+                            libraryKindFilter = key
+                            viewModel.searchFreeCinemaLibrary(searchQuery, key)
+                        },
+                        label = { Text(vString(labelRes)) }
+                    )
+                }
+            }
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 6.dp)) {
                 OutlinedTextField(
                     value = searchQuery,
                     onValueChange = { searchQuery = it },
-                    label = { Text("ابحث في مكتبة الأفلام المجانية...") },
+                    label = { Text("ابحث في مكتبة الأفلام والمسلسلات المجانية...") },
                     singleLine = true,
                     modifier = Modifier.weight(1f).testTag("owner_cinema_search_input")
                 )
                 Button(
-                    onClick = { viewModel.searchFreeCinemaLibrary(searchQuery) },
+                    onClick = { viewModel.searchFreeCinemaLibrary(searchQuery, libraryKindFilter) },
                     modifier = Modifier.height(52.dp).testTag("owner_cinema_search_btn")
                 ) {
                     if (isSearchingCinema) CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
@@ -691,10 +771,24 @@ private fun OwnerCinemaLiveTab(
         items(cinemaCatalog, key = { "lib_${it.id}" }) { item ->
             Card(shape = MaterialTheme.shapes.medium, colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
                 Row(modifier = Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Icon(Icons.Filled.Movie, contentDescription = null, tint = tokens.secondary)
+                    AsyncImage(
+                        model = FreeCinemaCatalogService.resolveWorkingPosterUrl(item.posterUrl),
+                        contentDescription = item.title,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .size(56.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(MaterialTheme.colorScheme.surfaceVariant)
+                    )
                     Column(modifier = Modifier.weight(1f)) {
                         Text(item.title, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text("${item.durationSec / 60} د • ${item.licenseAttribution}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                        Text(
+                            text = "${if (item.mediaKind == "series") "مسلسل" else "فيلم"} • ${item.durationSec / 60} د • ${item.licenseAttribution}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
                     Button(
                         onClick = { pendingLicensedPick = item },
@@ -707,28 +801,114 @@ private fun OwnerCinemaLiveTab(
         }
 
         item {
-            Text("جدول العروض المبرمجة (${movies.size})", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = vString(R.string.vyora_tv_organized_schedule_title, movies.size),
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold
+                )
+                if (conflictsMap.isNotEmpty()) {
+                    Text(
+                        text = vString(R.string.vyora_tv_conflicts_badge, conflictsMap.size),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = CrimsonError,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
         }
 
         items(movies, key = { "mov_${it.id}" }) { mov ->
-            val fmt = remember(mov.scheduledStartAtMs) {
-                SimpleDateFormat("MM-dd HH:mm", Locale.getDefault()).format(Date(mov.scheduledStartAtMs))
+            val itemConflicts = conflictsMap[mov.id].orEmpty()
+            val hasConflict = itemConflicts.isNotEmpty()
+            val dayFmt = remember(mov.scheduledStartAtMs) {
+                SimpleDateFormat("yyyy-MM-dd", Locale.getDefault()).format(Date(mov.scheduledStartAtMs))
             }
-            Card(shape = MaterialTheme.shapes.medium, colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
-                Row(modifier = Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(mov.title, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text(
-                            text = "$fmt • ${mov.durationSec / 60} د • ${mov.resolvedStatus().label(true)}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = if (mov.resolvedStatus() == ChannelMovieStatus.STOPPED_FOR_LIVE) CrimsonError else tokens.secondary
-                        )
+            val rangeFmt = remember(mov.scheduledStartAtMs, mov.scheduledEndAtMs, mov.durationSec) {
+                val f = SimpleDateFormat("HH:mm", Locale.getDefault())
+                "${f.format(Date(mov.scheduledStartAtMs))} → ${f.format(Date(mov.effectiveEndAtMs()))}"
+            }
+            Card(
+                shape = MaterialTheme.shapes.medium,
+                colors = CardDefaults.cardColors(
+                    containerColor = if (hasConflict) CrimsonError.copy(alpha = 0.1f) else MaterialTheme.colorScheme.surface
+                ),
+                border = if (hasConflict) BorderStroke(1.4.dp, CrimsonError) else null
+            ) {
+                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        if (mov.posterUrl.startsWith("https://")) {
+                            AsyncImage(
+                                model = FreeCinemaCatalogService.resolveWorkingPosterUrl(mov.posterUrl),
+                                contentDescription = mov.title,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .size(52.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                            )
+                        } else {
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = if (hasConflict) CrimsonError.copy(alpha = 0.16f) else tokens.primary.copy(alpha = 0.15f),
+                                modifier = Modifier.size(52.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = if (mov.resolvedSourceType() == ChannelMovieSourceType.LIVE_STREAM_LINK ||
+                                            mov.resolvedSourceType() == ChannelMovieSourceType.LIVE_INAPP
+                                        ) Icons.Filled.LiveTv else Icons.Filled.Movie,
+                                        contentDescription = null,
+                                        tint = if (hasConflict) CrimsonError else tokens.secondary
+                                    )
+                                }
+                            }
+                        }
+
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(mov.title, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(
+                                text = "$dayFmt • $rangeFmt (${mov.effectiveDurationSec() / 60} د)",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = tokens.secondary,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = "${mov.resolvedSourceType().label(isArabic)} • ${mov.resolvedStatus().label(isArabic)}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (mov.resolvedStatus() == ChannelMovieStatus.STOPPED_FOR_LIVE || hasConflict) {
+                                    CrimsonError
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                }
+                            )
+                        }
+                        IconButton(onClick = { editingMovie = mov }, modifier = Modifier.size(48.dp)) {
+                            Icon(Icons.Filled.Edit, contentDescription = "Edit schedule")
+                        }
+                        IconButton(
+                            onClick = { viewModel.cancelOrDeleteChannelMovie(channel.id, mov.id, deletePermanently = true) },
+                            modifier = Modifier.size(48.dp)
+                        ) {
+                            Icon(Icons.Filled.Delete, contentDescription = vString(R.string.delete), tint = CrimsonError)
+                        }
                     }
-                    IconButton(onClick = { editingMovie = mov }) {
-                        Icon(Icons.Filled.Edit, contentDescription = "Edit schedule")
-                    }
-                    IconButton(onClick = { viewModel.cancelOrDeleteChannelMovie(channel.id, mov.id, deletePermanently = true) }) {
-                        Icon(Icons.Filled.Delete, contentDescription = vString(R.string.delete), tint = CrimsonError)
+
+                    if (hasConflict) {
+                        val firstConf = itemConflicts.first()
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Icon(Icons.Filled.Warning, contentDescription = null, tint = CrimsonError, modifier = Modifier.size(16.dp))
+                            Text(
+                                text = "تداخل مع «${firstConf.existingItem.title}» (${firstConf.overlapMinutes} د)" +
+                                    if (mov.adminConflictOverride) " • تم التجاوز إدارياً" else "",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = CrimsonError,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
                     }
                 }
             }
@@ -736,29 +916,87 @@ private fun OwnerCinemaLiveTab(
     }
 
     pendingLicensedPick?.let { pick ->
+        val suggestedStart = remember(movies) {
+            movies.maxOfOrNull { it.effectiveEndAtMs() }
+                ?.coerceAtLeast(System.currentTimeMillis() + 5_000L)
+                ?: (System.currentTimeMillis() + 5_000L)
+        }
         ChannelMovieScheduleDialog(
             initialTitle = pick.title,
             initialDescription = pick.description,
             initialDurationSec = pick.durationSec,
-            initialStartMs = System.currentTimeMillis() + 60_000L,
+            initialStartMs = suggestedStart,
+            initialSourceType = ChannelMovieSourceType.EXTERNAL_LICENSED.key,
+            initialMediaUrl = pick.mediaUrl,
+            initialMediaKind = pick.mediaKind,
+            existingSchedule = movies,
+            isAdminActor = isAdminActor,
+            allowTypeSelection = false,
             isShortVideoOnly = false,
             hasLocalVideoUri = false,
             isUploading = false,
             uploadProgress = 0,
             onDismiss = { pendingLicensedPick = null },
-            onConfirm = { t, d, startMs, _, durSec ->
+            onConfirm = { payload ->
                 viewModel.upsertChannelMovie(
                     channel = channel,
                     existingMovieId = null,
-                    title = t,
-                    description = d,
+                    title = payload.title,
+                    description = payload.description,
                     posterUrl = pick.posterUrl,
                     mediaUrl = pick.mediaUrl,
-                    sourceType = "external_licensed",
+                    backupMediaUrl = payload.backupMediaUrl,
+                    mediaKind = pick.mediaKind,
+                    sourceType = ChannelMovieSourceType.EXTERNAL_LICENSED.key,
                     licenseAttribution = pick.licenseAttribution,
-                    durationSec = durSec,
-                    scheduledStartAtMs = startMs,
+                    durationSec = payload.durationSec,
+                    scheduledStartAtMs = payload.startAtMs,
+                    scheduledEndAtMs = payload.endAtMs,
+                    allowConflictOverride = payload.allowConflictOverride,
                     onDone = { pendingLicensedPick = null }
+                )
+            }
+        )
+    }
+
+    pendingCustomSlotType?.let { slotType ->
+        val suggestedStart = remember(movies) {
+            movies.maxOfOrNull { it.effectiveEndAtMs() }
+                ?.coerceAtLeast(System.currentTimeMillis() + 10_000L)
+                ?: (System.currentTimeMillis() + 10_000L)
+        }
+        ChannelMovieScheduleDialog(
+            initialTitle = "",
+            initialDescription = "",
+            initialDurationSec = 3600L,
+            initialStartMs = suggestedStart,
+            initialSourceType = slotType,
+            initialMediaKind = if (slotType == ChannelMovieSourceType.PROGRAM.key) "program" else "live",
+            existingSchedule = movies,
+            isAdminActor = isAdminActor,
+            allowTypeSelection = true,
+            isShortVideoOnly = false,
+            hasLocalVideoUri = false,
+            isUploading = false,
+            uploadProgress = 0,
+            onDismiss = { pendingCustomSlotType = null },
+            onConfirm = { payload ->
+                viewModel.upsertChannelMovie(
+                    channel = channel,
+                    existingMovieId = null,
+                    title = payload.title,
+                    description = payload.description,
+                    posterUrl = "",
+                    mediaUrl = payload.mediaUrl,
+                    backupMediaUrl = payload.backupMediaUrl,
+                    mediaKind = payload.mediaKind,
+                    sourceType = payload.sourceType,
+                    licenseAttribution = "VYORA TV Schedule",
+                    durationSec = payload.durationSec,
+                    scheduledStartAtMs = payload.startAtMs,
+                    scheduledEndAtMs = payload.endAtMs,
+                    allowConflictOverride = payload.allowConflictOverride,
+                    onDone = { pendingCustomSlotType = null }
                 )
             }
         )
@@ -770,21 +1008,24 @@ private fun OwnerCinemaLiveTab(
             initialDescription = "",
             initialDurationSec = 300L,
             initialStartMs = System.currentTimeMillis() + 120_000L,
+            existingSchedule = movies,
+            isAdminActor = isAdminActor,
             isShortVideoOnly = pendingShortOnly,
             hasLocalVideoUri = true,
             isUploading = isUploading,
             uploadProgress = uploadProgress,
             onDismiss = { pendingLocalVideoUri = null },
-            onConfirm = { t, d, startMs, srcType, _ ->
+            onConfirm = { payload ->
                 viewModel.uploadCloudVideoAndScheduleMovie(
                     context = context,
                     channel = channel,
-                    title = t,
-                    description = d,
+                    title = payload.title,
+                    description = payload.description,
                     videoUri = localUri,
                     coverUri = null,
-                    sourceType = srcType,
-                    scheduledStartAtMs = startMs,
+                    sourceType = payload.sourceType,
+                    scheduledStartAtMs = payload.startAtMs,
+                    allowConflictOverride = payload.allowConflictOverride,
                     onDone = { pendingLocalVideoUri = null }
                 )
             }
@@ -795,25 +1036,38 @@ private fun OwnerCinemaLiveTab(
         ChannelMovieScheduleDialog(
             initialTitle = mov.title,
             initialDescription = mov.description,
-            initialDurationSec = mov.durationSec,
-            initialStartMs = mov.scheduledStartAtMs.coerceAtLeast(System.currentTimeMillis()),
-            isShortVideoOnly = mov.sourceType == "short_video",
+            initialDurationSec = mov.effectiveDurationSec(),
+            initialStartMs = mov.scheduledStartAtMs,
+            initialEndMs = mov.effectiveEndAtMs(),
+            initialSourceType = mov.sourceType,
+            initialMediaUrl = mov.mediaUrl,
+            initialBackupMediaUrl = mov.backupMediaUrl,
+            initialMediaKind = mov.mediaKind,
+            editingItemId = mov.id,
+            existingSchedule = movies,
+            isAdminActor = isAdminActor,
+            allowTypeSelection = mov.resolvedSourceType().allowsExplicitEndTime(),
+            isShortVideoOnly = mov.sourceType == ChannelMovieSourceType.SHORT_VIDEO.key,
             hasLocalVideoUri = false,
             isUploading = false,
             uploadProgress = 0,
             onDismiss = { editingMovie = null },
-            onConfirm = { t, d, startMs, _, durSec ->
+            onConfirm = { payload ->
                 viewModel.upsertChannelMovie(
                     channel = channel,
                     existingMovieId = mov.id,
-                    title = t,
-                    description = d,
+                    title = payload.title,
+                    description = payload.description,
                     posterUrl = mov.posterUrl,
-                    mediaUrl = mov.mediaUrl,
-                    sourceType = mov.sourceType,
+                    mediaUrl = payload.mediaUrl.ifBlank { mov.mediaUrl },
+                    backupMediaUrl = payload.backupMediaUrl,
+                    mediaKind = payload.mediaKind,
+                    sourceType = payload.sourceType,
                     licenseAttribution = mov.licenseAttribution,
-                    durationSec = durSec,
-                    scheduledStartAtMs = startMs,
+                    durationSec = payload.durationSec,
+                    scheduledStartAtMs = payload.startAtMs,
+                    scheduledEndAtMs = payload.endAtMs,
+                    allowConflictOverride = payload.allowConflictOverride,
                     onDone = { editingMovie = null }
                 )
             }

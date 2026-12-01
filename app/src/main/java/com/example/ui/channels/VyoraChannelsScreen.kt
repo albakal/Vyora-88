@@ -72,7 +72,12 @@ import com.example.ui.theme.VyoraTheme
 import com.example.ui.theme.VyoraThemeIconKind
 import com.example.ui.theme.vString
 
+import com.example.data.model.ChannelAdResolver
 import com.example.data.model.ExternalStreamContentType
+import com.example.data.model.ResolvedBottomBannerAd
+import com.example.data.model.VyoraNewsDefaults
+import com.example.ui.components.AdBannerCard
+import kotlinx.coroutines.delay
 
 private enum class ChannelListFilter {
     ALL, LIVE, MOVIES, SPORTS, QURAN, MINE
@@ -92,7 +97,41 @@ fun VyoraChannelsScreen(
     val channels by viewModel.channels.collectAsStateWithLifecycle()
     val verifiedUserIds by viewModel.verifiedUserIds.collectAsStateWithLifecycle()
     val settings by viewModel.adminSettings.collectAsStateWithLifecycle()
+    val activeAds by viewModel.activeAds.collectAsStateWithLifecycle()
+    val serverOffsetMs by viewModel.serverClockOffsetMs.collectAsStateWithLifecycle()
     var filter by remember { mutableStateOf(ChannelListFilter.ALL) }
+
+    androidx.compose.runtime.LaunchedEffect(Unit) {
+        viewModel.refreshServerClock()
+    }
+    var nowMs by remember(serverOffsetMs) {
+        androidx.compose.runtime.mutableLongStateOf(System.currentTimeMillis() + serverOffsetMs)
+    }
+    androidx.compose.runtime.LaunchedEffect(serverOffsetMs) {
+        while (true) {
+            nowMs = System.currentTimeMillis() + serverOffsetMs
+            delay(10_000L)
+        }
+    }
+    val platformBanners = remember(activeAds, settings.adsEnabled, nowMs / 10_000L) {
+        ChannelAdResolver.buildEligibleBottomBannerRotation(
+            channelId = "",
+            channelAds = emptyList(),
+            platformAds = activeAds,
+            allowChannelAds = false,
+            allowPlatformAds = settings.adsEnabled,
+            nowMs = nowMs
+        )
+    }
+    var bannerIndex by remember { androidx.compose.runtime.mutableIntStateOf(0) }
+    androidx.compose.runtime.LaunchedEffect(platformBanners) {
+        if (platformBanners.isEmpty()) return@LaunchedEffect
+        while (true) {
+            val current = platformBanners[bannerIndex % platformBanners.size]
+            delay(current.rotationDurationSec * 1000L)
+            bannerIndex = (bannerIndex + 1) % platformBanners.size
+        }
+    }
 
     val filteredChannels = remember(channels, filter, viewModel.currentUserId) {
         when (filter) {
@@ -106,6 +145,26 @@ fun VyoraChannelsScreen(
     }
 
     Scaffold(
+        bottomBar = {
+            if (platformBanners.isNotEmpty()) {
+                val activeBanner = platformBanners[bannerIndex % platformBanners.size]
+                if (activeBanner is ResolvedBottomBannerAd.PlatformBanner) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .navigationBarsPadding()
+                            .padding(horizontal = 12.dp, vertical = 8.dp)
+                            .testTag("vyora_channels_bottom_banner_container")
+                    ) {
+                        AdBannerCard(
+                            ad = activeBanner.ad,
+                            onImpression = { viewModel.recordAdImpression(it) },
+                            onClick = { viewModel.recordAdClick(it.id) }
+                        )
+                    }
+                }
+            }
+        },
         topBar = {
             TopAppBar(
                 title = {
@@ -332,6 +391,7 @@ private fun VyoraChannelCard(
 ) {
     val tokens = VyoraTheme.tokens
     val isQuran = channel.isQuranRadio
+    val isVyoraNews = channel.id == VyoraNewsDefaults.VYORA_NEWS_CHANNEL_ID
     val categoryLabel = channel.resolvedCategory().label(isArabic)
 
     Card(
@@ -339,12 +399,16 @@ private fun VyoraChannelCard(
         colors = CardDefaults.cardColors(
             containerColor = if (isQuran) {
                 EmeraldLive.copy(alpha = 0.14f)
+            } else if (isVyoraNews) {
+                tokens.primary.copy(alpha = 0.10f)
             } else {
                 MaterialTheme.colorScheme.surface
             }
         ),
         border = if (isQuran) {
             BorderStroke(1.2.dp, EmeraldLive.copy(alpha = 0.55f))
+        } else if (isVyoraNews) {
+            BorderStroke(1.2.dp, tokens.primary.copy(alpha = 0.6f))
         } else if (channel.isLive) {
             BorderStroke(1.dp, tokens.tertiary.copy(alpha = 0.5f))
         } else null,
@@ -452,6 +516,20 @@ private fun VyoraChannelCard(
                             )
                         }
 
+                        if (isVyoraNews) {
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = tokens.secondary.copy(alpha = 0.18f)
+                            ) {
+                                Text(
+                                    text = vString(R.string.vyora_tv_official_free_badge),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = tokens.secondary,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                )
+                            }
+                        }
                         if (!isQuran && channel.ownerUsername.isNotBlank()) {
                             Text(
                                 text = "@${channel.ownerUsername}",

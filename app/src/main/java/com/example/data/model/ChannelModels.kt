@@ -105,15 +105,34 @@ enum class ChannelMovieSourceType(
     val labelAr: String,
     val labelEn: String
 ) {
-    EXTERNAL_LICENSED("external_licensed", "مكتبة الأفلام المجانية", "Licensed Library"),
+    EXTERNAL_LICENSED("external_licensed", "مكتبة الأفلام والمسلسلات", "Free Library"),
     CLOUD_UPLOADED("cloud_uploaded", "فيلم مرفوع سحابياً", "Uploaded Movie"),
-    SHORT_VIDEO("short_video", "فيديو قصير (حتى 20 دقيقة)", "Short Video (<= 20 min)");
+    SHORT_VIDEO("short_video", "فيديو قصير (حتى 20 دقيقة)", "Short Video (<= 20 min)"),
+    LIVE_STREAM_LINK("live_stream_link", "رابط بث مباشر مجدول", "Scheduled Live Link"),
+    PROGRAM("program", "برنامج تلفزيوني مجدول", "Scheduled TV Program"),
+    LIVE_INAPP("live_inapp", "بث مباشر داخل التطبيق", "In-App Live Slot");
 
     fun label(isArabic: Boolean): String = if (isArabic) labelAr else labelEn
 
+    fun requiresMediaUrl(): Boolean = when (this) {
+        PROGRAM, LIVE_INAPP -> false
+        else -> true
+    }
+
+    fun isCloudUploadType(): Boolean =
+        this == CLOUD_UPLOADED || this == SHORT_VIDEO
+
+    fun allowsExplicitEndTime(): Boolean =
+        this == PROGRAM || this == LIVE_STREAM_LINK || this == LIVE_INAPP
+
+    fun isSeekSyncedVod(): Boolean = when (this) {
+        EXTERNAL_LICENSED, CLOUD_UPLOADED, SHORT_VIDEO -> true
+        LIVE_STREAM_LINK, PROGRAM, LIVE_INAPP -> false
+    }
+
     companion object {
         const val SHORT_VIDEO_MAX_DURATION_SEC = 20L * 60L // 1200 sec = 20 minutes
-        const val FEATURE_MOVIE_MAX_DURATION_SEC = 8L * 3600L
+        const val FEATURE_MOVIE_MAX_DURATION_SEC = 24L * 3600L // up to 24h for programs/live links
 
         fun fromKey(raw: String): ChannelMovieSourceType =
             entries.firstOrNull { it.key.equals(raw.trim(), ignoreCase = true) } ?: EXTERNAL_LICENSED
@@ -354,12 +373,15 @@ data class ChannelMovie(
     val description: String = "",
     val posterUrl: String = "",
     val mediaUrl: String = "",
+    val backupMediaUrl: String = "",
+    val mediaKind: String = "movie", // movie, series, program, live
     val sourceType: String = ChannelMovieSourceType.EXTERNAL_LICENSED.key,
     val licenseAttribution: String = "",
     val durationSec: Long = 0L,
     val scheduledStartAtMs: Long = 0L,
     val scheduledEndAtMs: Long = 0L,
     val status: String = ChannelMovieStatus.SCHEDULED.key,
+    val adminConflictOverride: Boolean = false,
     val createdBy: String = "",
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
@@ -375,6 +397,17 @@ data class ChannelMovie(
         return if (scheduledEndAtMs > scheduledStartAtMs) scheduledEndAtMs else scheduledStartAtMs + durMs
     }
 
+    fun effectiveDurationSec(): Long {
+        val endMs = effectiveEndAtMs()
+        val spanSec = if (endMs > scheduledStartAtMs) (endMs - scheduledStartAtMs) / 1000L else durationSec
+        return maxOf(durationSec, spanSec).coerceAtLeast(1L)
+    }
+
+    fun isSeekSyncedContent(): Boolean {
+        val st = resolvedSourceType()
+        return st.isSeekSyncedVod()
+    }
+
     fun computeSyncPlaybackState(nowMs: Long): MoviePlaybackSync {
         val st = resolvedStatus()
         if (st == ChannelMovieStatus.CANCELLED || st == ChannelMovieStatus.STOPPED_FOR_LIVE) {
@@ -388,17 +421,26 @@ data class ChannelMovie(
             return MoviePlaybackSync(isActive = false, positionMs = 0L, remainingMs = scheduledStartAtMs - nowMs, hasEnded = false)
         }
         if (nowMs >= endMs || st == ChannelMovieStatus.COMPLETED) {
-            return MoviePlaybackSync(isActive = false, positionMs = durationSec.coerceAtLeast(0L) * 1000L, remainingMs = 0L, hasEnded = true)
+            return MoviePlaybackSync(isActive = false, positionMs = effectiveDurationSec() * 1000L, remainingMs = 0L, hasEnded = true)
         }
         val elapsedMs = (nowMs - scheduledStartAtMs).coerceAtLeast(0L)
         val remainingMs = (endMs - nowMs).coerceAtLeast(0L)
         return MoviePlaybackSync(
             isActive = true,
-            positionMs = elapsedMs,
+            positionMs = if (isSeekSyncedContent()) elapsedMs else 0L,
             remainingMs = remainingMs,
             hasEnded = false
         )
     }
+}
+
+data class ScheduleConflict(
+    val existingItem: ChannelMovie,
+    val overlapStartMs: Long,
+    val overlapEndMs: Long,
+    val overlapMs: Long
+) {
+    val overlapMinutes: Long get() = ((overlapMs + 59_999L) / 60_000L).coerceAtLeast(1L)
 }
 
 @IgnoreExtraProperties
@@ -430,7 +472,7 @@ data class ChannelAd(
 
     fun isEligibleAt(nowMs: Long): Boolean {
         if (!isActive) return false
-        if (startAtMs > 0L && nowMs < startAtMs) return false
+        if (startAtMs > 0L && nowMs + 60_000L < startAtMs) return false
         if (endAtMs > 0L && nowMs > endAtMs) return false
         return true
     }
@@ -558,6 +600,69 @@ object ChannelRevenueCalculator {
         return active ?: (null to null)
     }
 
+    fun resolveNextScheduledMovie(
+        movies: List<ChannelMovie>,
+        nowMs: Long
+    ): ChannelMovie? = movies
+        .asSequence()
+        .filter { mov ->
+            val st = mov.resolvedStatus()
+            st != ChannelMovieStatus.CANCELLED &&
+                st != ChannelMovieStatus.COMPLETED &&
+                st != ChannelMovieStatus.STOPPED_FOR_LIVE &&
+                mov.scheduledStartAtMs > nowMs
+        }
+        .sortedBy { it.scheduledStartAtMs }
+        .firstOrNull()
+
+    fun detectScheduleConflicts(
+        candidateStartMs: Long,
+        candidateEndMs: Long,
+        excludeItemId: String? = null,
+        existingItems: List<ChannelMovie>
+    ): List<ScheduleConflict> {
+        if (candidateStartMs <= 0L || candidateEndMs <= candidateStartMs) return emptyList()
+        return existingItems.mapNotNull { item ->
+            if (!excludeItemId.isNullOrBlank() && item.id == excludeItemId) return@mapNotNull null
+            val st = item.resolvedStatus()
+            if (st == ChannelMovieStatus.CANCELLED || st == ChannelMovieStatus.COMPLETED) return@mapNotNull null
+            val itemStart = item.scheduledStartAtMs
+            val itemEnd = item.effectiveEndAtMs()
+            if (itemStart <= 0L || itemEnd <= itemStart) return@mapNotNull null
+            val overlapStart = maxOf(candidateStartMs, itemStart)
+            val overlapEnd = minOf(candidateEndMs, itemEnd)
+            val overlapMs = overlapEnd - overlapStart
+            if (overlapMs > 0L) {
+                ScheduleConflict(
+                    existingItem = item,
+                    overlapStartMs = overlapStart,
+                    overlapEndMs = overlapEnd,
+                    overlapMs = overlapMs
+                )
+            } else {
+                null
+            }
+        }.sortedBy { it.overlapStartMs }
+    }
+
+    fun findConflictingItemsMap(items: List<ChannelMovie>): Map<String, List<ScheduleConflict>> {
+        val result = mutableMapOf<String, List<ScheduleConflict>>()
+        for (item in items) {
+            val st = item.resolvedStatus()
+            if (st == ChannelMovieStatus.CANCELLED || st == ChannelMovieStatus.COMPLETED) continue
+            val conflicts = detectScheduleConflicts(
+                candidateStartMs = item.scheduledStartAtMs,
+                candidateEndMs = item.effectiveEndAtMs(),
+                excludeItemId = item.id,
+                existingItems = items
+            )
+            if (conflicts.isNotEmpty() && item.id.isNotBlank()) {
+                result[item.id] = conflicts
+            }
+        }
+        return result
+    }
+
     fun computeSubscriptionExpiry(
         existingExpiresAtMs: Long?,
         durationDays: Long,
@@ -683,11 +788,20 @@ object QuranRadioDefaults {
         val remoteQuran = remoteChannels.firstOrNull {
             it.id == QURAN_RADIO_CHANNEL_ID || it.isQuranRadio
         }
+        val remoteVyoraNews = remoteChannels.firstOrNull {
+            it.id == VyoraNewsDefaults.VYORA_NEWS_CHANNEL_ID
+        }
         val creatorChannels = remoteChannels.filterNot {
-            it.id == QURAN_RADIO_CHANNEL_ID || it.isQuranRadio
+            it.id == QURAN_RADIO_CHANNEL_ID ||
+                it.isQuranRadio ||
+                it.id == VyoraNewsDefaults.VYORA_NEWS_CHANNEL_ID
         }
         val effectiveQuran = buildChannel(settings, remoteQuran)
+        val effectiveVyoraNews = VyoraNewsDefaults.buildChannel(remoteVyoraNews)
         val combined = buildList {
+            if (includeHiddenForAdmin || (effectiveVyoraNews.isVisible && effectiveVyoraNews.isActive)) {
+                add(effectiveVyoraNews)
+            }
             if (includeHiddenForAdmin || (settings.quranRadioEnabled && effectiveQuran.isVisible)) {
                 add(effectiveQuran)
             }
@@ -722,3 +836,92 @@ object QuranRadioDefaults {
         )
     )
 }
+
+object VyoraNewsDefaults {
+    const val VYORA_NEWS_CHANNEL_ID = "vyora_news"
+    const val DEFAULT_TITLE = "VYORA NEWS"
+    const val OPERATING_HOURS_24_7 = "بث متواصل • أفلام ومسلسلات مجانية وبرامج إخبارية 24/7"
+
+    fun buildChannel(remoteOverride: VyoraChannel? = null): VyoraChannel {
+        if (remoteOverride != null) {
+            return remoteOverride.copy(
+                id = VYORA_NEWS_CHANNEL_ID,
+                isQuranRadio = false,
+                isFree = true,
+                newsTickerEnabled = remoteOverride.newsTickerEnabled
+            )
+        }
+        return VyoraChannel(
+            id = VYORA_NEWS_CHANNEL_ID,
+            name = DEFAULT_TITLE,
+            description = "القناة الرسمية لـ VYORA TV: مكتبة الأفلام والمسلسلات المجانية المرخصة، البرامج الإخبارية، والبث المباشر المجدول.",
+            category = ChannelCategory.NEWS_SPORT.key,
+            ownerUserId = "",
+            ownerUsername = "VYORA",
+            ownerDisplayName = DEFAULT_TITLE,
+            isQuranRadio = false,
+            isFree = true,
+            isEncrypted = false,
+            broadcastMode = ChannelBroadcastMode.AUTO_CINEMA.key,
+            isLive = false,
+            operatingHours = OPERATING_HOURS_24_7,
+            isActive = true,
+            isVisible = true,
+            newsTickerEnabled = true,
+            canManageNewsTicker = true,
+            canUseEncryption = false,
+            canRunAds = true,
+            canUploadMovies = true,
+            pinnedNotificationText = "مرحباً بكم في VYORA NEWS — أفلام ومسلسلات مجانية وبرامج على مدار الساعة"
+        )
+    }
+}
+
+sealed interface ResolvedBottomBannerAd {
+    val stableKey: String
+    val rotationDurationSec: Long
+
+    data class ChannelBanner(val ad: ChannelAd) : ResolvedBottomBannerAd {
+        override val stableKey: String get() = "ch_${ad.channelId}_${ad.id}"
+        override val rotationDurationSec: Long get() = ad.displayDurationSec.coerceIn(3L, 60L)
+    }
+
+    data class PlatformBanner(val ad: AdCampaign) : ResolvedBottomBannerAd {
+        override val stableKey: String get() = "app_${ad.id}"
+        override val rotationDurationSec: Long get() = 10L
+    }
+}
+
+object ChannelAdResolver {
+    fun buildEligibleBottomBannerRotation(
+        channelId: String,
+        channelAds: List<ChannelAd>,
+        platformAds: List<AdCampaign>,
+        allowChannelAds: Boolean,
+        allowPlatformAds: Boolean,
+        nowMs: Long
+    ): List<ResolvedBottomBannerAd> {
+        val perChannel = if (allowChannelAds) {
+            channelAds
+                .filter {
+                    (channelId.isBlank() || it.channelId == channelId) &&
+                        it.resolvedPlacement() == ChannelAdPlacement.BANNER &&
+                        it.isEligibleAt(nowMs)
+                }
+                .map { ResolvedBottomBannerAd.ChannelBanner(it) }
+        } else {
+            emptyList()
+        }
+
+        val globalPlatform = if (allowPlatformAds) {
+            platformAds
+                .filter { it.adType == "banner" && it.isEligibleToShow(nowMs) }
+                .map { ResolvedBottomBannerAd.PlatformBanner(it) }
+        } else {
+            emptyList()
+        }
+
+        return perChannel + globalPlatform
+    }
+}
+

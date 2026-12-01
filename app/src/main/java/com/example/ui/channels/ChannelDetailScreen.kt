@@ -28,6 +28,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CardGiftcard
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.EventAvailable
@@ -39,9 +40,11 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Radio
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -76,6 +79,8 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
@@ -88,18 +93,27 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import coil.compose.AsyncImage
 import com.example.R
 import com.example.data.model.ChannelAd
 import com.example.data.model.ChannelAdPlacement
+import com.example.data.model.ChannelAdResolver
 import com.example.data.model.ChannelBroadcastMode
 import com.example.data.model.ChannelCategory
+import com.example.data.model.ChannelMovie
+import com.example.data.model.ChannelMovieSourceType
 import com.example.data.model.ChannelMovieStatus
 import com.example.data.model.ChannelProgram
 import com.example.data.model.ChannelRevenueCalculator
 import com.example.data.model.ExternalStreamContentType
 import com.example.data.model.QuranRadioDefaults
+import com.example.data.model.ResolvedBottomBannerAd
 import com.example.data.model.VyoraChannel
+import com.example.data.model.VyoraNewsDefaults
+import com.example.data.remote.FreeCinemaCatalogService
+import com.example.data.remote.LicensedMovieItem
 import com.example.ui.VyoraAppViewModel
+import com.example.ui.components.KeepScreenOnEffect
 import com.example.ui.components.VerifiedBlueBadge
 import com.example.ui.components.VyoraAvatar
 import com.example.ui.components.VyoraEmptyState
@@ -144,6 +158,7 @@ fun ChannelDetailScreen(
     val isChannelBusy by viewModel.isChannelBusy.collectAsStateWithLifecycle()
     val isAdmin by viewModel.isAdmin.collectAsStateWithLifecycle()
     val serverOffsetMs by viewModel.serverClockOffsetMs.collectAsStateWithLifecycle()
+    val activePlatformAds by viewModel.activeAds.collectAsStateWithLifecycle()
 
     val protectedCfg by remember(channelId) { viewModel.observeChannelProtectedConfig(channelId) }
         .collectAsStateWithLifecycle(initialValue = null)
@@ -154,8 +169,14 @@ fun ChannelDetailScreen(
     val channelNews by remember(channelId) { viewModel.observeChannelNews(channelId) }
         .collectAsStateWithLifecycle(initialValue = emptyList())
     val globalNews by viewModel.globalTvNews.collectAsStateWithLifecycle()
+    val freeCatalog by viewModel.freeCinemaCatalog.collectAsStateWithLifecycle()
+    val isSearchingCinema by viewModel.isSearchingCinema.collectAsStateWithLifecycle()
     val mySub by remember(channelId) { viewModel.observeMyChannelSubscription(channelId) }
         .collectAsStateWithLifecycle(initialValue = null)
+
+    var selectedOnDemandMovie by remember(channelId) { mutableStateOf<LicensedMovieItem?>(null) }
+    var librarySearchQuery by remember(channelId) { mutableStateOf("") }
+    var libraryKindFilter by remember(channelId) { mutableStateOf("all") }
 
     LaunchedEffect(Unit) { viewModel.refreshServerClock() }
     var nowMs by remember(serverOffsetMs) { mutableLongStateOf(System.currentTimeMillis() + serverOffsetMs) }
@@ -168,9 +189,11 @@ fun ChannelDetailScreen(
 
     val channel: VyoraChannel? = remember(remoteChannel, allChannels, channelId, settings, liveStreams) {
         val base = remoteChannel ?: allChannels.firstOrNull { it.id == channelId }
-            ?: if (channelId == QuranRadioDefaults.QURAN_RADIO_CHANNEL_ID) {
-                QuranRadioDefaults.buildChannel(settings, null)
-            } else null
+            ?: when (channelId) {
+                QuranRadioDefaults.QURAN_RADIO_CHANNEL_ID -> QuranRadioDefaults.buildChannel(settings, null)
+                VyoraNewsDefaults.VYORA_NEWS_CHANNEL_ID -> VyoraNewsDefaults.buildChannel(null)
+                else -> null
+            }
         base?.let { ch ->
             val matchedLive = liveStreams.firstOrNull { it.id == ch.activeLiveStreamId && it.isActive }
             if (!ch.isQuranRadio && matchedLive != null) {
@@ -198,6 +221,12 @@ fun ChannelDetailScreen(
     val (activeMovie, activeMovieSync) = remember(movies, channel?.broadcastMode, nowMs / 1000L) {
         ChannelRevenueCalculator.resolveActiveMovie(movies, channel?.broadcastMode ?: "auto_cinema", nowMs)
     }
+    val nextScheduledMovie = remember(movies, nowMs / 10_000L) {
+        ChannelRevenueCalculator.resolveNextScheduledMovie(movies, nowMs)
+    }
+    val conflictsMap = remember(movies) {
+        ChannelRevenueCalculator.findConflictingItemsMap(movies)
+    }
     val resolvedExternalUrl = remember(channel?.streamUrl, protectedCfg?.streamUrl) {
         protectedCfg?.streamUrl?.takeIf { it.startsWith("https://") } ?: channel?.streamUrl.orEmpty()
     }
@@ -207,21 +236,57 @@ fun ChannelDetailScreen(
         resolvedExternalUrl.startsWith("https://") &&
         (channel.externalStreamEnabled || channel.isEncrypted)
 
+    val isOnDemandActive = channel != null &&
+        !channel.isQuranRadio &&
+        !isSuspended &&
+        hasAccess &&
+        selectedOnDemandMovie != null
+    val activeSourceType = activeMovie?.resolvedSourceType()
+    val hasPlayableActiveMedia = activeMovie != null && activeMovie.mediaUrl.startsWith("https://")
+    val isScheduledProgramAirCard = channel != null &&
+        !channel.isQuranRadio &&
+        !isSuspended &&
+        hasAccess &&
+        !isOnDemandActive &&
+        !isLiveOverride &&
+        activeMovie != null &&
+        activeSourceType == ChannelMovieSourceType.PROGRAM &&
+        !hasPlayableActiveMedia
     val shouldPlaySyncedMovie = channel != null &&
         !channel.isQuranRadio &&
         !isSuspended &&
         hasAccess &&
-        activeMovie != null &&
+        !isOnDemandActive &&
+        hasPlayableActiveMedia &&
         activeMovieSync != null
+    val syncVodMode = shouldPlaySyncedMovie && activeSourceType != ChannelMovieSourceType.LIVE_STREAM_LINK
     val shouldPlayExtController = channel != null &&
         !channel.isQuranRadio &&
         !isSuspended &&
         hasAccess &&
-        (shouldPlaySyncedMovie || hasAuthorizedExternalStream)
+        (isOnDemandActive || shouldPlaySyncedMovie || hasAuthorizedExternalStream)
+    val hasInAppLiveNow = channel != null && !channel.isQuranRadio && channel.isLive && channel.activeLiveStreamId.isNotBlank()
+    val showTestBroadcastStandby = channel != null &&
+        !channel.isQuranRadio &&
+        !isSuspended &&
+        hasAccess &&
+        !isOnDemandActive &&
+        !shouldPlayExtController &&
+        !isScheduledProgramAirCard &&
+        !hasInAppLiveNow &&
+        !isLiveOverride
+
     val effectivePlaybackUrl = when {
+        isOnDemandActive -> selectedOnDemandMovie!!.mediaUrl
         shouldPlaySyncedMovie -> activeMovie!!.mediaUrl
         hasAuthorizedExternalStream -> resolvedExternalUrl
         else -> ""
+    }
+    val effectiveBackupUrl = if (shouldPlaySyncedMovie) activeMovie!!.backupMediaUrl else ""
+    val effectiveTitleHint = when {
+        isOnDemandActive -> selectedOnDemandMovie!!.title
+        shouldPlaySyncedMovie -> activeMovie!!.title
+        else -> channel?.externalStreamLabel.orEmpty()
     }
 
     // Track viewer presence on creator channels when viewing the channel page
@@ -251,23 +316,42 @@ fun ChannelDetailScreen(
             radioController.startOrResume(ch.streamUrl)
         }
     }
-    LaunchedEffect(channel?.id, effectivePlaybackUrl, shouldPlayExtController, shouldPlaySyncedMovie, activeMovie?.id) {
+    LaunchedEffect(
+        channel?.id,
+        effectivePlaybackUrl,
+        effectiveBackupUrl,
+        effectiveTitleHint,
+        shouldPlayExtController,
+        syncVodMode,
+        activeMovie?.id,
+        selectedOnDemandMovie?.id
+    ) {
         if (shouldPlayExtController && effectivePlaybackUrl.startsWith("https://")) {
             extStreamController.startSyncedMedia(
                 mediaUrl = effectivePlaybackUrl,
-                startPositionMs = if (shouldPlaySyncedMovie) activeMovieSync?.positionMs ?: 0L else 0L,
-                isMovieSyncMode = shouldPlaySyncedMovie
+                startPositionMs = if (syncVodMode) activeMovieSync?.positionMs ?: 0L else 0L,
+                isMovieSyncMode = syncVodMode,
+                backupMediaUrl = effectiveBackupUrl,
+                titleHint = effectiveTitleHint
             )
         } else {
             extStreamController.pause()
         }
     }
-    LaunchedEffect(shouldPlaySyncedMovie, activeMovie?.id, nowMs / 8_000L) {
-        if (shouldPlaySyncedMovie && activeMovieSync != null) {
+    LaunchedEffect(syncVodMode, activeMovie?.id, nowMs / 8_000L) {
+        if (syncVodMode && activeMovieSync != null) {
             extStreamController.syncDriftIfNeeded(activeMovieSync.positionMs)
         }
     }
-    DisposableEffect(lifecycleOwner, channel?.id, effectivePlaybackUrl, shouldPlayExtController, shouldPlaySyncedMovie) {
+    DisposableEffect(
+        lifecycleOwner,
+        channel?.id,
+        effectivePlaybackUrl,
+        effectiveBackupUrl,
+        effectiveTitleHint,
+        shouldPlayExtController,
+        syncVodMode
+    ) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_STOP -> extStreamController.pause()
@@ -275,8 +359,10 @@ fun ChannelDetailScreen(
                     if (shouldPlayExtController && effectivePlaybackUrl.startsWith("https://")) {
                         extStreamController.startSyncedMedia(
                             mediaUrl = effectivePlaybackUrl,
-                            startPositionMs = if (shouldPlaySyncedMovie) activeMovieSync?.positionMs ?: 0L else 0L,
-                            isMovieSyncMode = shouldPlaySyncedMovie
+                            startPositionMs = if (syncVodMode) activeMovieSync?.positionMs ?: 0L else 0L,
+                            isMovieSyncMode = syncVodMode,
+                            backupMediaUrl = effectiveBackupUrl,
+                            titleHint = effectiveTitleHint
                         )
                     }
                 }
@@ -300,17 +386,43 @@ fun ChannelDetailScreen(
             .filter { it.isEligibleAt(nowMs) }
             .sortedByDescending { it.priority }
     }
-
-    val eligibleBanners = remember(ads, nowMs / 10_000L) {
-        ads.filter { it.isEligibleAt(nowMs) && it.resolvedPlacement() == ChannelAdPlacement.BANNER }
+    val effectiveTickerNews = remember(channel, eligibleNews, selectedOnDemandMovie?.title, activeMovie?.title) {
+        val ch = channel ?: return@remember eligibleNews
+        buildEffectiveChannelNewsItems(
+            channel = ch,
+            rawEligibleNews = eligibleNews,
+            nowPlayingTitle = selectedOnDemandMovie?.title ?: activeMovie?.title
+        )
     }
-    var bannerIndex by remember { mutableIntStateOf(0) }
-    var bannerCycle by remember { mutableIntStateOf(0) }
+
+    val eligibleBanners = remember(
+        channel?.id,
+        channel?.isQuranRadio,
+        channel?.canRunAds,
+        ads,
+        activePlatformAds,
+        settings.adsEnabled,
+        isSuspended,
+        nowMs / 10_000L
+    ) {
+        val ch = channel ?: return@remember emptyList()
+        if (ch.isQuranRadio || isSuspended) return@remember emptyList()
+        ChannelAdResolver.buildEligibleBottomBannerRotation(
+            channelId = ch.id,
+            channelAds = ads,
+            platformAds = activePlatformAds,
+            allowChannelAds = ch.canRunAds,
+            allowPlatformAds = settings.adsEnabled,
+            nowMs = nowMs
+        )
+    }
+    var bannerIndex by remember(channelId) { mutableIntStateOf(0) }
+    var bannerCycle by remember(channelId) { mutableIntStateOf(0) }
     LaunchedEffect(eligibleBanners) {
         if (eligibleBanners.isEmpty()) return@LaunchedEffect
         while (true) {
             val currentAd = eligibleBanners[bannerIndex % eligibleBanners.size]
-            delay(currentAd.displayDurationSec.coerceIn(3L, 60L) * 1000L)
+            delay(currentAd.rotationDurationSec * 1000L)
             bannerIndex = (bannerIndex + 1) % eligibleBanners.size
             bannerCycle += 1
         }
@@ -372,6 +484,9 @@ fun ChannelDetailScreen(
     }
 
     BackHandler(onBack = onBack)
+    BackHandler(enabled = selectedOnDemandMovie != null) {
+        selectedOnDemandMovie = null
+    }
 
     Scaffold(
         topBar = {
@@ -395,6 +510,39 @@ fun ChannelDetailScreen(
                     }
                 }
             )
+        },
+        bottomBar = {
+            if (channel != null && eligibleBanners.isNotEmpty()) {
+                val bannerItem = eligibleBanners[bannerIndex % eligibleBanners.size]
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .navigationBarsPadding()
+                        .padding(horizontal = 12.dp, vertical = 8.dp)
+                        .testTag("channel_detail_pinned_bottom_ad_bar")
+                ) {
+                    UnifiedBottomBannerAdBar(
+                        banner = bannerItem,
+                        onChannelImpression = { ad ->
+                            viewModel.recordChannelAdMetric(
+                                channelId = channel.id,
+                                adId = ad.id,
+                                isClick = false,
+                                cycleKey = bannerCycle
+                            )
+                        },
+                        onChannelClick = { ad ->
+                            viewModel.recordChannelAdMetric(
+                                channelId = channel.id,
+                                adId = ad.id,
+                                isClick = true
+                            )
+                        },
+                        onPlatformImpression = { adId -> viewModel.recordAdImpression(adId) },
+                        onPlatformClick = { ad -> viewModel.recordAdClick(ad.id) }
+                    )
+                }
+            }
         }
     ) { padding ->
         if (channel == null) {
@@ -634,27 +782,99 @@ fun ChannelDetailScreen(
                         }
                     } else if (shouldPlayExtController) {
                         item {
-                            ChannelInternetStreamPlayerCard(
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                ChannelInternetStreamPlayerCard(
+                                    channel = channel,
+                                    streamState = extStreamState,
+                                    controller = extStreamController,
+                                    onPlay = {
+                                        extStreamController.startSyncedMedia(
+                                            mediaUrl = effectivePlaybackUrl,
+                                            startPositionMs = if (syncVodMode) activeMovieSync?.positionMs ?: 0L else 0L,
+                                            isMovieSyncMode = syncVodMode,
+                                            backupMediaUrl = effectiveBackupUrl,
+                                            titleHint = effectiveTitleHint
+                                        )
+                                    },
+                                    onPause = { extStreamController.pause() },
+                                    onReconnect = { extStreamController.reconnectNow() },
+                                    onToggleMute = { extStreamController.toggleMute() },
+                                    playerTitleOverride = selectedOnDemandMovie?.title ?: activeMovie?.title,
+                                    playerSubtitleOverride = selectedOnDemandMovie?.description?.takeIf { it.isNotBlank() }
+                                        ?: activeMovie?.description?.takeIf { it.isNotBlank() }
+                                        ?: activeMovie?.resolvedSourceType()?.label(isArabic),
+                                    badgeLabelOverride = when {
+                                        isOnDemandActive -> vString(R.string.vyora_tv_ondemand_badge)
+                                        shouldPlaySyncedMovie -> vString(R.string.vyora_tv_cinema_now_playing, activeMovie!!.title).take(26)
+                                        else -> null
+                                    },
+                                    isAudioOnlyOverride = if (isOnDemandActive || shouldPlaySyncedMovie) false else null,
+                                    allowSeekControls = isOnDemandActive || !syncVodMode,
+                                    overlayContent = {
+                                        ChannelLogoWatermarkOverlay(
+                                            logoUrl = channel.logoUrl,
+                                            logoPosition = channel.resolvedLogoPosition(),
+                                            logoSize = channel.resolvedLogoSize(),
+                                            channelName = channel.name
+                                        )
+                                    },
+                                    bottomOverlayContent = {
+                                        ChannelNewsTickerBar(
+                                            items = effectiveTickerNews,
+                                            speed = channel.resolvedTickerSpeed(),
+                                            tickerEnabled = channel.newsTickerEnabled && settings.globalNewsTickerEnabled,
+                                            blockedByAdmin = channel.tickerBlockedByAdmin
+                                        )
+                                    },
+                                    fullscreenBottomBanner = {
+                                        if (eligibleBanners.isNotEmpty()) {
+                                            val fsBanner = eligibleBanners[bannerIndex % eligibleBanners.size]
+                                            UnifiedBottomBannerAdBar(
+                                                banner = fsBanner,
+                                                compact = true,
+                                                onChannelImpression = { ad ->
+                                                    viewModel.recordChannelAdMetric(
+                                                        channelId = channel.id,
+                                                        adId = ad.id,
+                                                        isClick = false,
+                                                        cycleKey = bannerCycle
+                                                    )
+                                                },
+                                                onChannelClick = { ad ->
+                                                    viewModel.recordChannelAdMetric(
+                                                        channelId = channel.id,
+                                                        adId = ad.id,
+                                                        isClick = true
+                                                    )
+                                                },
+                                                onPlatformImpression = { adId -> viewModel.recordAdImpression(adId) },
+                                                onPlatformClick = { ad -> viewModel.recordAdClick(ad.id) },
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                            )
+                                        }
+                                    }
+                                )
+                                if (isOnDemandActive) {
+                                    OutlinedButton(
+                                        onClick = { selectedOnDemandMovie = null },
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(48.dp)
+                                            .testTag("exit_ondemand_movie_btn")
+                                    ) {
+                                        Icon(Icons.Filled.Close, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text(vString(R.string.vyora_tv_exit_ondemand_btn), fontWeight = FontWeight.Bold)
+                                    }
+                                }
+                            }
+                        }
+                    } else if (isScheduledProgramAirCard && activeMovie != null) {
+                        item {
+                            ChannelScheduledProgramAirCard(
                                 channel = channel,
-                                streamState = extStreamState,
-                                controller = extStreamController,
-                                onPlay = {
-                                    extStreamController.startSyncedMedia(
-                                        mediaUrl = effectivePlaybackUrl,
-                                        startPositionMs = if (shouldPlaySyncedMovie) activeMovieSync?.positionMs ?: 0L else 0L,
-                                        isMovieSyncMode = shouldPlaySyncedMovie
-                                    )
-                                },
-                                onPause = { extStreamController.pause() },
-                                onReconnect = { extStreamController.reconnectNow() },
-                                onToggleMute = { extStreamController.toggleMute() },
-                                playerTitleOverride = activeMovie?.title,
-                                playerSubtitleOverride = activeMovie?.description?.takeIf { it.isNotBlank() }
-                                    ?: activeMovie?.resolvedSourceType()?.label(isArabic),
-                                badgeLabelOverride = if (shouldPlaySyncedMovie) {
-                                    vString(R.string.vyora_tv_cinema_now_playing, activeMovie!!.title).take(24)
-                                } else null,
-                                isAudioOnlyOverride = if (shouldPlaySyncedMovie) false else null,
+                                programItem = activeMovie,
+                                nowMs = nowMs,
                                 overlayContent = {
                                     ChannelLogoWatermarkOverlay(
                                         logoUrl = channel.logoUrl,
@@ -665,7 +885,7 @@ fun ChannelDetailScreen(
                                 },
                                 bottomOverlayContent = {
                                     ChannelNewsTickerBar(
-                                        items = eligibleNews,
+                                        items = effectiveTickerNews,
                                         speed = channel.resolvedTickerSpeed(),
                                         tickerEnabled = channel.newsTickerEnabled && settings.globalNewsTickerEnabled,
                                         blockedByAdmin = channel.tickerBlockedByAdmin
@@ -673,36 +893,65 @@ fun ChannelDetailScreen(
                                 }
                             )
                         }
-                    }
-
-                    // Per-Channel Isolated Fixed Banner Ad
-                    if (hasAccess && !isSuspended && channel.canRunAds && eligibleBanners.isNotEmpty()) {
-                        val bannerAd = eligibleBanners[bannerIndex % eligibleBanners.size]
+                    } else if (showTestBroadcastStandby) {
                         item {
-                            ChannelFixedBannerAdBar(
-                                ad = bannerAd,
-                                onImpression = {
-                                    viewModel.recordChannelAdMetric(
-                                        channelId = channel.id,
-                                        adId = bannerAd.id,
-                                        isClick = false,
-                                        cycleKey = bannerCycle
+                            ChannelTestBroadcastStandbyCard(
+                                channel = channel,
+                                nextScheduledItem = nextScheduledMovie,
+                                overlayContent = {
+                                    ChannelLogoWatermarkOverlay(
+                                        logoUrl = channel.logoUrl,
+                                        logoPosition = channel.resolvedLogoPosition(),
+                                        logoSize = channel.resolvedLogoSize(),
+                                        channelName = channel.name
                                     )
                                 },
-                                onClick = {
-                                    viewModel.recordChannelAdMetric(
-                                        channelId = channel.id,
-                                        adId = bannerAd.id,
-                                        isClick = true
+                                bottomOverlayContent = {
+                                    ChannelNewsTickerBar(
+                                        items = effectiveTickerNews,
+                                        speed = channel.resolvedTickerSpeed(),
+                                        tickerEnabled = channel.newsTickerEnabled && settings.globalNewsTickerEnabled,
+                                        blockedByAdmin = channel.tickerBlockedByAdmin
                                     )
+                                },
+                                fullscreenBottomBanner = {
+                                    if (eligibleBanners.isNotEmpty()) {
+                                        val fsBanner = eligibleBanners[bannerIndex % eligibleBanners.size]
+                                        UnifiedBottomBannerAdBar(
+                                            banner = fsBanner,
+                                            compact = true,
+                                            onChannelImpression = { ad ->
+                                                viewModel.recordChannelAdMetric(
+                                                    channelId = channel.id,
+                                                    adId = ad.id,
+                                                    isClick = false,
+                                                    cycleKey = bannerCycle
+                                                )
+                                            },
+                                            onChannelClick = { ad ->
+                                                viewModel.recordChannelAdMetric(
+                                                    channelId = channel.id,
+                                                    adId = ad.id,
+                                                    isClick = true
+                                                )
+                                            },
+                                            onPlatformImpression = { adId -> viewModel.recordAdImpression(adId) },
+                                            onPlatformClick = { ad -> viewModel.recordAdClick(ad.id) },
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                        )
+                                    }
                                 }
                             )
                         }
                     }
 
-                    // Broadcast state card: Live Watch button OR Friendly Waiting message + Working Hours
+                    // Broadcast state card: Live Watch button + Working Hours & Upcoming Notice
                     val hasInAppLive = channel.isLive && channel.activeLiveStreamId.isNotBlank()
-                    val showWaitingNotice = !hasInAppLive && !shouldPlayExtController && !isLiveOverride
+                    val showWaitingNotice = !hasInAppLive &&
+                        !shouldPlayExtController &&
+                        !isScheduledProgramAirCard &&
+                        !isLiveOverride &&
+                        !showTestBroadcastStandby
                     val showBroadcastCard = hasAccess && !isSuspended && (
                         hasInAppLive || showWaitingNotice ||
                             channel.operatingHours.isNotBlank() ||
@@ -943,40 +1192,115 @@ fun ChannelDetailScreen(
                         }
                     }
 
-                    // Scheduled Cinema & Short Videos Queue
+                    // Scheduled Cinema, TV Programs & Live Streams Queue (Organized)
                     if (hasAccess && !isSuspended && movies.isNotEmpty()) {
                         item {
-                            Text(
-                                text = vString(R.string.vyora_tv_tab_cinema),
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold
-                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = vString(R.string.vyora_tv_organized_schedule_title, movies.size),
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                if (conflictsMap.isNotEmpty()) {
+                                    Surface(
+                                        shape = RoundedCornerShape(8.dp),
+                                        color = CrimsonError.copy(alpha = 0.16f)
+                                    ) {
+                                        Text(
+                                            text = vString(R.string.vyora_tv_conflicts_badge, conflictsMap.size),
+                                            color = CrimsonError,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                        )
+                                    }
+                                }
+                            }
                         }
-                        items(movies.take(10), key = { "ch_mov_${it.id}" }) { mov ->
-                            val timeStr = remember(mov.scheduledStartAtMs) {
-                                SimpleDateFormat("MM-dd HH:mm", Locale.getDefault()).format(Date(mov.scheduledStartAtMs))
+                        val sortedSchedule = movies.sortedBy { it.scheduledStartAtMs }
+                        items(sortedSchedule.take(20), key = { "ch_mov_${it.id}" }) { mov ->
+                            val startDateStr = remember(mov.scheduledStartAtMs) {
+                                SimpleDateFormat("yyyy-MM-dd", Locale.getDefault()).format(Date(mov.scheduledStartAtMs))
+                            }
+                            val rangeStr = remember(mov.scheduledStartAtMs, mov.durationSec, mov.scheduledEndAtMs) {
+                                val fmt = SimpleDateFormat("HH:mm", Locale.getDefault())
+                                "${fmt.format(Date(mov.scheduledStartAtMs))} → ${fmt.format(Date(mov.effectiveEndAtMs()))}"
                             }
                             val isPlayingNow = activeMovie?.id == mov.id
+                            val hasConflict = conflictsMap[mov.id]?.isNotEmpty() == true
+                            val poster = remember(mov.posterUrl) {
+                                FreeCinemaCatalogService.resolveWorkingPosterUrl(mov.posterUrl)
+                            }
                             Card(
                                 shape = MaterialTheme.shapes.medium,
                                 colors = CardDefaults.cardColors(
-                                    containerColor = if (isPlayingNow) EmeraldLive.copy(alpha = 0.14f) else MaterialTheme.colorScheme.surface
+                                    containerColor = when {
+                                        hasConflict -> CrimsonError.copy(alpha = 0.10f)
+                                        isPlayingNow -> EmeraldLive.copy(alpha = 0.14f)
+                                        else -> MaterialTheme.colorScheme.surface
+                                    }
                                 ),
-                                modifier = Modifier.fillMaxWidth()
+                                border = when {
+                                    hasConflict -> BorderStroke(1.2.dp, CrimsonError)
+                                    isPlayingNow -> BorderStroke(1.dp, EmeraldLive.copy(alpha = 0.6f))
+                                    else -> null
+                                },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("ch_schedule_item_${mov.id}")
                             ) {
                                 Row(
                                     modifier = Modifier.padding(12.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                                 ) {
-                                    Icon(Icons.Filled.Movie, contentDescription = null, tint = if (isPlayingNow) EmeraldLive else tokens.secondary)
-                                    Column(modifier = Modifier.weight(1f)) {
+                                    if (poster.startsWith("https://")) {
+                                        AsyncImage(
+                                            model = poster,
+                                            contentDescription = mov.title,
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier
+                                                .size(54.dp)
+                                                .clip(RoundedCornerShape(10.dp))
+                                        )
+                                    } else {
+                                        Icon(
+                                            Icons.Filled.Movie,
+                                            contentDescription = null,
+                                            tint = if (isPlayingNow) EmeraldLive else tokens.secondary,
+                                            modifier = Modifier.size(32.dp)
+                                        )
+                                    }
+                                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                         Text(mov.title, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                         Text(
-                                            text = "$timeStr • ${mov.durationSec / 60} د • ${mov.resolvedSourceType().label(isArabic)}",
+                                            text = "$startDateStr • $rangeStr (${mov.durationSec / 60} د)",
                                             style = MaterialTheme.typography.labelSmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
+                                        Text(
+                                            text = mov.resolvedSourceType().label(isArabic),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = tokens.secondary
+                                        )
+                                        if (hasConflict) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                            ) {
+                                                Icon(Icons.Filled.Warning, contentDescription = null, tint = CrimsonError, modifier = Modifier.size(14.dp))
+                                                Text(
+                                                    text = vString(R.string.vyora_tv_schedule_conflict_short),
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = CrimsonError,
+                                                    fontWeight = FontWeight.Bold
+                                                )
+                                            }
+                                        }
                                     }
                                     if (isPlayingNow) {
                                         VyoraLiveBadge(label = vString(R.string.channels_live_badge))
@@ -984,8 +1308,137 @@ fun ChannelDetailScreen(
                                         Text(
                                             text = mov.resolvedStatus().label(isArabic),
                                             style = MaterialTheme.typography.labelSmall,
-                                            color = if (mov.resolvedStatus() == ChannelMovieStatus.STOPPED_FOR_LIVE) CrimsonError else tokens.secondary
+                                            color = if (mov.resolvedStatus() == ChannelMovieStatus.STOPPED_FOR_LIVE || hasConflict) {
+                                                CrimsonError
+                                            } else tokens.secondary,
+                                            fontWeight = FontWeight.SemiBold
                                         )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Free Public-Domain Movies & Classic Series On-Demand Player
+                    if (hasAccess && !isSuspended && !channel.isQuranRadio) {
+                        item {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text(
+                                    text = vString(R.string.vyora_tv_free_library_title),
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    val filterItems = listOf(
+                                        "all" to R.string.vyora_tv_library_filter_all,
+                                        "movie" to R.string.vyora_tv_library_filter_movies,
+                                        "series" to R.string.vyora_tv_library_filter_series
+                                    )
+                                    items(filterItems, key = { it.first }) { (key, labelRes) ->
+                                        FilterChip(
+                                            selected = libraryKindFilter == key,
+                                            onClick = {
+                                                libraryKindFilter = key
+                                                viewModel.searchFreeCinemaLibrary(
+                                                    query = librarySearchQuery,
+                                                    mediaKindFilter = key.takeIf { it != "all" }
+                                                )
+                                            },
+                                            label = { Text(vString(labelRes)) }
+                                        )
+                                    }
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    OutlinedTextField(
+                                        value = librarySearchQuery,
+                                        onValueChange = { librarySearchQuery = it },
+                                        placeholder = { Text(vString(R.string.vyora_tv_library_search_hint)) },
+                                        singleLine = true,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    IconButton(
+                                        onClick = {
+                                            viewModel.searchFreeCinemaLibrary(
+                                                query = librarySearchQuery,
+                                                mediaKindFilter = libraryKindFilter.takeIf { it != "all" }
+                                            )
+                                        },
+                                        modifier = Modifier
+                                            .size(48.dp)
+                                            .testTag("channel_free_library_search_btn")
+                                    ) {
+                                        if (isSearchingCinema) {
+                                            CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+                                        } else {
+                                            Icon(Icons.Filled.Search, contentDescription = vString(R.string.vyora_tv_library_search_hint))
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        val displayedCatalog = freeCatalog.filter {
+                            libraryKindFilter == "all" || it.mediaKind.equals(libraryKindFilter, ignoreCase = true)
+                        }
+                        items(displayedCatalog, key = { "free_lib_${it.id}" }) { item ->
+                            val isSelectedNow = selectedOnDemandMovie?.id == item.id
+                            Card(
+                                shape = MaterialTheme.shapes.medium,
+                                colors = CardDefaults.cardColors(
+                                    containerColor = if (isSelectedNow) tokens.primary.copy(alpha = 0.14f) else MaterialTheme.colorScheme.surface
+                                ),
+                                border = if (isSelectedNow) BorderStroke(1.2.dp, tokens.primary) else null,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    AsyncImage(
+                                        model = FreeCinemaCatalogService.resolveWorkingPosterUrl(item.posterUrl),
+                                        contentDescription = item.title,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier
+                                            .size(60.dp)
+                                            .clip(RoundedCornerShape(10.dp))
+                                    )
+                                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        Text(item.title, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Text(
+                                            text = "${item.year.ifBlank { "Classic" }} • ${item.durationSec / 60} د • ${item.licenseAttribution}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = tokens.secondary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        if (item.description.isNotBlank()) {
+                                            Text(
+                                                text = item.description,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                    Button(
+                                        onClick = { selectedOnDemandMovie = item },
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = if (isSelectedNow) EmeraldLive else tokens.primary,
+                                            contentColor = tokens.onPrimary
+                                        ),
+                                        modifier = Modifier
+                                            .height(48.dp)
+                                            .testTag("watch_free_movie_${item.id}")
+                                    ) {
+                                        Icon(Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text(vString(R.string.vyora_tv_watch_now_btn), fontWeight = FontWeight.Bold)
                                     }
                                 }
                             }
@@ -1166,6 +1619,8 @@ private fun QuranRadioPlayerCard(
     val isPlaying = radioState.status == QuranRadioPlaybackStatus.PLAYING
     val isBusy = radioState.status == QuranRadioPlaybackStatus.BUFFERING ||
         radioState.status == QuranRadioPlaybackStatus.RECONNECTING
+
+    KeepScreenOnEffect(enabled = isPlaying || isBusy)
 
     Card(
         shape = MaterialTheme.shapes.large,

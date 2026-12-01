@@ -15,9 +15,11 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AdminPanelSettings
+import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Lock
@@ -65,6 +67,7 @@ import com.example.data.model.ExternalStreamContentType
 import com.example.data.model.NewsTickerSpeed
 import com.example.data.model.QuranRadioDefaults
 import com.example.data.model.VyoraChannel
+import com.example.data.model.VyoraNewsDefaults
 import com.example.ui.VyoraAppViewModel
 import com.example.ui.channels.ChannelNewsEditorDialog
 import com.example.ui.theme.AmberGold
@@ -130,6 +133,7 @@ fun AdminChannelsSection(
     var editingGlobalNews by remember { mutableStateOf<ChannelNewsItem?>(null) }
     var showAddGlobalNews by remember { mutableStateOf(false) }
     var reviewingPayout by remember { mutableStateOf<Pair<ChannelPayoutRequest, Boolean>?>(null) }
+    var schedulingChannel by remember { mutableStateOf<VyoraChannel?>(null) }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -415,6 +419,53 @@ fun AdminChannelsSection(
             }
         }
 
+        // 3B. Quick Official VYORA NEWS Broadcast & Schedule Card
+        item {
+            Card(
+                shape = MaterialTheme.shapes.large,
+                colors = CardDefaults.cardColors(containerColor = tokens.primary.copy(alpha = 0.12f)),
+                border = BorderStroke(1.dp, tokens.primary.copy(alpha = 0.45f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = vString(R.string.admin_manage_vyora_news_btn),
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = vString(R.string.admin_manage_vyora_news_desc),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Button(
+                        onClick = {
+                            viewModel.adminEnsureVyoraNewsChannel()
+                            val existingNews = adminChannels.firstOrNull {
+                                it.id == VyoraNewsDefaults.VYORA_NEWS_CHANNEL_ID
+                            } ?: VyoraNewsDefaults.buildChannel(null)
+                            schedulingChannel = existingNews
+                        },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = tokens.primary,
+                            contentColor = tokens.onPrimary
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("admin_manage_vyora_news_btn")
+                    ) {
+                        Icon(Icons.Filled.CalendarMonth, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(vString(R.string.admin_manage_vyora_news_btn), fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+        }
+
         // 4. All Channels Manager (Add / Rename / Toggle Active-Visible / Delete)
         item {
             Row(
@@ -485,6 +536,16 @@ fun AdminChannelsSection(
                             }
                         }
                         if (!ch.isQuranRadio) {
+                            IconButton(
+                                onClick = { schedulingChannel = ch },
+                                modifier = Modifier.testTag("admin_channel_schedule_btn_${ch.id}")
+                            ) {
+                                Icon(
+                                    Icons.Filled.CalendarMonth,
+                                    contentDescription = vString(R.string.admin_channel_schedule_dialog_title, ch.name),
+                                    tint = EmeraldLive
+                                )
+                            }
                             IconButton(
                                 onClick = { governingChannel = ch },
                                 modifier = Modifier.testTag("admin_channel_governance_btn_${ch.id}")
@@ -665,6 +726,14 @@ fun AdminChannelsSection(
                 viewModel.adminReviewChannelPayout(pay, approve, note)
                 reviewingPayout = null
             }
+        )
+    }
+
+    schedulingChannel?.let { targetCh ->
+        AdminChannelScheduleManagerDialog(
+            channel = targetCh,
+            viewModel = viewModel,
+            onDismiss = { schedulingChannel = null }
         )
     }
 }

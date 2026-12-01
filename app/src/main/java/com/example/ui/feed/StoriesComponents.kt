@@ -87,6 +87,7 @@ import coil.compose.AsyncImage
 import com.example.R
 import com.example.data.model.UserStory
 import com.example.media.DownloadedVideoResult
+import com.example.ui.components.KeepScreenOnEffect
 import com.example.ui.components.VerifiedBlueBadge
 import com.example.ui.components.VyoraAvatar
 import com.example.ui.theme.EmeraldLive
@@ -176,6 +177,7 @@ fun StoryViewerDialog(
     val currentStory = stories.getOrNull(currentIndex) ?: return
 
     var isFirstFrameRendered by remember(currentStory.id) { mutableStateOf(false) }
+    var isStoryVideoPlaying by remember(currentStory.id) { mutableStateOf(false) }
     var elapsedProgress by remember(currentStory.id) { mutableStateOf(0f) }
 
     val exoPlayer = remember(context) {
@@ -193,6 +195,7 @@ fun StoryViewerDialog(
     LaunchedEffect(currentStory.id) {
         onMarkViewed(currentStory.id)
         isFirstFrameRendered = false
+        isStoryVideoPlaying = false
         elapsedProgress = 0f
         if (currentStory.mediaUrl.isNotBlank()) {
             exoPlayer.setMediaItem(MediaItem.fromUri(currentStory.mediaUrl))
@@ -207,6 +210,10 @@ fun StoryViewerDialog(
         val listener = object : Player.Listener {
             override fun onRenderedFirstFrame() {
                 isFirstFrameRendered = true
+            }
+
+            override fun onIsPlayingChanged(isPlaying: Boolean) {
+                isStoryVideoPlaying = isPlaying
             }
 
             override fun onPlaybackStateChanged(playbackState: Int) {
@@ -251,6 +258,7 @@ fun StoryViewerDialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
+        KeepScreenOnEffect(enabled = currentStory.mediaUrl.isBlank() || isStoryVideoPlaying)
         Box(
             modifier = Modifier
                 .fillMaxSize()

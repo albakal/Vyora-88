@@ -96,9 +96,12 @@ fun StandaloneVideoPlayer(
     val cleanUrl = videoUrl.trim()
     var reloadNonce by remember { mutableIntStateOf(0) }
     var isBuffering by remember(cleanUrl, reloadNonce) { mutableStateOf(cleanUrl.isNotBlank()) }
+    var isPlayingNow by remember(cleanUrl, reloadNonce) { mutableStateOf(false) }
     var playbackError by remember(cleanUrl, reloadNonce) {
         mutableStateOf(if (cleanUrl.isBlank()) "Video URL unavailable" else null)
     }
+
+    KeepScreenOnEffect(enabled = cleanUrl.isNotBlank() && playbackError == null && (isPlayingNow || isBuffering))
 
     val player = remember(cleanUrl, reloadNonce) {
         val httpFactory = DefaultHttpDataSource.Factory()
@@ -145,8 +148,13 @@ fun StandaloneVideoPlayer(
                 playbackError = null
             }
 
+            override fun onIsPlayingChanged(isPlaying: Boolean) {
+                isPlayingNow = isPlaying
+            }
+
             override fun onPlayerError(error: PlaybackException) {
                 isBuffering = false
+                isPlayingNow = false
                 playbackError = error.localizedMessage ?: "Playback failed"
             }
         }

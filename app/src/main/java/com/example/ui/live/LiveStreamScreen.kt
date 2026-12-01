@@ -77,6 +77,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -97,6 +99,7 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
+import com.example.data.model.ChannelAdResolver
 import com.example.data.model.LiveComment
 import com.example.data.model.LiveGift
 import com.example.data.model.LiveGiftCatalog
@@ -107,10 +110,15 @@ import com.example.live.WebRtcConnectionState
 import com.example.live.WebRtcLiveManager
 import com.example.media.FaceFilterPreset
 import com.example.ui.VyoraAppViewModel
+import com.example.ui.channels.ChannelLogoWatermarkOverlay
+import com.example.ui.channels.ChannelNewsTickerBar
+import com.example.ui.channels.UnifiedBottomBannerAdBar
+import com.example.ui.channels.buildEffectiveChannelNewsItems
 import com.example.ui.components.FaceFilterBar
 import com.example.ui.components.InteractiveGameOverlayCanvas
 import com.example.ui.components.InteractiveGameSelectorBar
 import com.example.ui.components.InteractiveGameType
+import com.example.ui.components.KeepScreenOnEffect
 import com.example.ui.components.VerifiedBlueBadge
 import com.example.ui.components.VyoraAvatar
 import com.example.ui.components.VyoraEmptyState
@@ -122,6 +130,7 @@ import com.example.ui.theme.VyoraThemeIcon
 import com.example.ui.theme.VyoraThemeIconKind
 import com.example.ui.theme.vString
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
@@ -392,9 +401,66 @@ fun LiveRoomScreen(
     val wallet by viewModel.wallet.collectAsStateWithLifecycle()
     val giftCatalog by viewModel.giftCatalog.collectAsStateWithLifecycle()
     val adminSettings by viewModel.adminSettings.collectAsStateWithLifecycle()
+    val channels by viewModel.channels.collectAsStateWithLifecycle()
+    val globalTvNews by viewModel.globalTvNews.collectAsStateWithLifecycle()
     val activeUsers by viewModel.activeUsers.collectAsStateWithLifecycle()
     val verifiedUserIds by viewModel.verifiedUserIds.collectAsStateWithLifecycle()
     val followingIds by viewModel.followingIds.collectAsStateWithLifecycle()
+    val linkedChannel = remember(channels, streamId) {
+        channels.firstOrNull { !it.isQuranRadio && it.activeLiveStreamId == streamId }
+            ?: viewModel.resolveChannelForLiveStream(streamId)
+    }
+    val channelNews by remember(linkedChannel?.id) {
+        val chId = linkedChannel?.id.orEmpty()
+        if (chId.isNotBlank()) viewModel.observeChannelNews(chId) else flowOf(emptyList())
+    }.collectAsStateWithLifecycle(initialValue = emptyList())
+    val linkedChannelAds by remember(linkedChannel?.id) {
+        val chId = linkedChannel?.id.orEmpty()
+        if (chId.isNotBlank()) viewModel.observeChannelAds(chId, includeInactive = false) else flowOf(emptyList())
+    }.collectAsStateWithLifecycle(initialValue = emptyList())
+    val activePlatformAds by viewModel.activeAds.collectAsStateWithLifecycle()
+    val serverOffsetMs by viewModel.serverClockOffsetMs.collectAsStateWithLifecycle()
+    var nowMs by remember(serverOffsetMs) { mutableLongStateOf(System.currentTimeMillis() + serverOffsetMs) }
+    LaunchedEffect(serverOffsetMs) {
+        while (true) {
+            nowMs = System.currentTimeMillis() + serverOffsetMs
+            delay(10_000L)
+        }
+    }
+    val eligibleLiveBanners = remember(linkedChannel, linkedChannelAds, activePlatformAds, adminSettings.adsEnabled, nowMs / 10_000L) {
+        val ch = linkedChannel
+        if (ch != null && ch.isQuranRadio) return@remember emptyList()
+        ChannelAdResolver.buildEligibleBottomBannerRotation(
+            channelId = ch?.id.orEmpty(),
+            channelAds = linkedChannelAds,
+            platformAds = activePlatformAds,
+            allowChannelAds = ch != null && ch.canRunAds && !ch.isSuspendedByAdmin,
+            allowPlatformAds = ch != null && !ch.isSuspendedByAdmin && adminSettings.adsEnabled,
+            nowMs = nowMs
+        )
+    }
+    var liveBannerIndex by remember(streamId) { mutableIntStateOf(0) }
+    var liveBannerCycle by remember(streamId) { mutableIntStateOf(0) }
+    LaunchedEffect(eligibleLiveBanners) {
+        if (eligibleLiveBanners.isEmpty()) return@LaunchedEffect
+        while (true) {
+            val item = eligibleLiveBanners[liveBannerIndex % eligibleLiveBanners.size]
+            delay(item.rotationDurationSec * 1000L)
+            liveBannerIndex = (liveBannerIndex + 1) % eligibleLiveBanners.size
+            liveBannerCycle += 1
+        }
+    }
+    val effectiveChannelNews = remember(linkedChannel, channelNews, globalTvNews, stream?.title) {
+        val ch = linkedChannel ?: return@remember emptyList()
+        val raw = (channelNews + globalTvNews)
+            .filter { it.isEligibleAt(nowMs) }
+            .sortedByDescending { it.priority }
+        buildEffectiveChannelNewsItems(
+            channel = ch,
+            rawEligibleNews = raw,
+            nowPlayingTitle = stream?.title
+        )
+    }
 
     var commentText by remember { mutableStateOf("") }
     var isMicMuted by remember { mutableStateOf(false) }
@@ -561,6 +627,8 @@ fun LiveRoomScreen(
 
     val handleExit: () -> Unit = { exitLiveRoom(onExit) }
 
+    KeepScreenOnEffect(enabled = !hasExited.get())
+
     LaunchedEffect(stream?.kickedUserIds, isHost) {
         if (!isHost && stream != null && myUid in stream!!.kickedUserIds) {
             viewModel.showToast(context.getString(R.string.live_you_were_kicked))
@@ -708,6 +776,22 @@ fun LiveRoomScreen(
                     .fillMaxSize()
                     .padding(top = 110.dp, bottom = 240.dp)
             )
+        }
+
+        // Channel Logo Watermark Overlay when broadcasting from a VYORA TV channel
+        if (linkedChannel != null && linkedChannel.logoUrl.startsWith("https://")) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(top = 92.dp, bottom = 270.dp)
+            ) {
+                ChannelLogoWatermarkOverlay(
+                    logoUrl = linkedChannel.logoUrl,
+                    logoPosition = linkedChannel.resolvedLogoPosition(),
+                    logoSize = linkedChannel.resolvedLogoSize(),
+                    channelName = linkedChannel.name
+                )
+            }
         }
 
         // Top Bar
@@ -1245,6 +1329,41 @@ fun LiveRoomScreen(
                         )
                     }
                 }
+            }
+
+            if (linkedChannel != null && effectiveChannelNews.isNotEmpty()) {
+                Box(modifier = Modifier.fillMaxWidth()) {
+                    ChannelNewsTickerBar(
+                        items = effectiveChannelNews,
+                        speed = linkedChannel.resolvedTickerSpeed(),
+                        tickerEnabled = linkedChannel.newsTickerEnabled && adminSettings.globalNewsTickerEnabled,
+                        blockedByAdmin = linkedChannel.tickerBlockedByAdmin
+                    )
+                }
+            }
+            if (linkedChannel != null && eligibleLiveBanners.isNotEmpty()) {
+                val activeBanner = eligibleLiveBanners[liveBannerIndex % eligibleLiveBanners.size]
+                UnifiedBottomBannerAdBar(
+                    banner = activeBanner,
+                    compact = true,
+                    onChannelImpression = { ad ->
+                        viewModel.recordChannelAdMetric(
+                            channelId = linkedChannel.id,
+                            adId = ad.id,
+                            isClick = false,
+                            cycleKey = liveBannerCycle
+                        )
+                    },
+                    onChannelClick = { ad ->
+                        viewModel.recordChannelAdMetric(
+                            channelId = linkedChannel.id,
+                            adId = ad.id,
+                            isClick = true
+                        )
+                    },
+                    onPlatformImpression = { adId -> viewModel.recordAdImpression(adId) },
+                    onPlatformClick = { ad -> viewModel.recordAdClick(ad.id) }
+                )
             }
         }
     }

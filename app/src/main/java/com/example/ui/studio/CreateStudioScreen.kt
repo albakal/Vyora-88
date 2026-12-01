@@ -132,6 +132,7 @@ import com.example.ui.components.FaceFilterOverlayCanvas
 import com.example.ui.components.InteractiveGameOverlayCanvas
 import com.example.ui.components.InteractiveGameSelectorBar
 import com.example.ui.components.InteractiveGameType
+import com.example.ui.components.KeepScreenOnEffect
 import com.example.ui.components.SoundPickerBottomSheet
 import com.example.ui.theme.AppThemeCatalog
 import com.example.ui.theme.VyoraTheme
@@ -224,6 +225,8 @@ fun CreateStudioScreen(
     var isRecording by remember { mutableStateOf(false) }
     var isStartingRecording by remember { mutableStateOf(false) }
     var isPaused by remember { mutableStateOf(false) }
+
+    KeepScreenOnEffect(enabled = isRecording && !isPaused)
     var activeRecording by remember { mutableStateOf<Recording?>(null) }
     var videoCapture by remember { mutableStateOf<VideoCapture<Recorder>?>(null) }
 
@@ -1123,6 +1126,9 @@ private fun VideoPublishEditor(
             playWhenReady = true
         }
     }
+    var isPreviewPlaying by remember(videoUri) { mutableStateOf(false) }
+
+    KeepScreenOnEffect(enabled = isPreviewPlaying)
 
     val musicPlayer = remember(context) {
         ExoPlayer.Builder(context).build().apply {
@@ -1133,6 +1139,7 @@ private fun VideoPublishEditor(
     LaunchedEffect(previewPlayer, videoUri) {
         while (true) {
             currentPlayheadMs = previewPlayer.currentPosition.coerceAtLeast(0L)
+            isPreviewPlaying = previewPlayer.isPlaying
             delay(120L)
         }
     }

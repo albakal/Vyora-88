@@ -1,9 +1,12 @@
 package com.example.ui.channels
 
+import android.app.DatePickerDialog
+import android.app.TimePickerDialog
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -11,22 +14,30 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AccessTime
+import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.UploadFile
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -38,9 +49,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.model.AdminSettings
@@ -50,11 +65,28 @@ import com.example.data.model.ChannelAdPlacement
 import com.example.data.model.ChannelMovie
 import com.example.data.model.ChannelMovieSourceType
 import com.example.data.model.ChannelNewsItem
+import com.example.data.model.ChannelRevenueCalculator
+import com.example.ui.theme.CrimsonError
+import com.example.ui.theme.EmeraldLive
 import com.example.ui.theme.VyoraTheme
 import com.example.ui.theme.vString
 import java.text.SimpleDateFormat
+import java.util.Calendar
 import java.util.Date
 import java.util.Locale
+
+data class ChannelScheduleConfirmPayload(
+    val title: String,
+    val description: String,
+    val startAtMs: Long,
+    val endAtMs: Long,
+    val sourceType: String,
+    val durationSec: Long,
+    val mediaUrl: String,
+    val backupMediaUrl: String,
+    val mediaKind: String,
+    val allowConflictOverride: Boolean
+)
 
 @Composable
 fun ChannelMovieScheduleDialog(
@@ -62,53 +94,183 @@ fun ChannelMovieScheduleDialog(
     initialDescription: String,
     initialDurationSec: Long,
     initialStartMs: Long,
+    initialEndMs: Long = 0L,
+    initialSourceType: String? = null,
+    initialMediaUrl: String = "",
+    initialBackupMediaUrl: String = "",
+    initialMediaKind: String = "movie",
+    editingItemId: String? = null,
+    existingSchedule: List<ChannelMovie> = emptyList(),
+    isAdminActor: Boolean = false,
+    allowTypeSelection: Boolean = false,
     isShortVideoOnly: Boolean,
     hasLocalVideoUri: Boolean,
     isUploading: Boolean,
     uploadProgress: Int,
     onDismiss: () -> Unit,
-    onConfirm: (title: String, description: String, startAtMs: Long, sourceType: String, durationSec: Long) -> Unit
+    onConfirm: (ChannelScheduleConfirmPayload) -> Unit
 ) {
+    val context = LocalContext.current
     val tokens = VyoraTheme.tokens
-    var title by remember { mutableStateOf(initialTitle) }
-    var description by remember { mutableStateOf(initialDescription) }
-    var durationStr by remember { mutableStateOf(initialDurationSec.coerceAtLeast(60L).toString()) }
-    var startAtMs by remember { mutableLongStateOf(initialStartMs.coerceAtLeast(System.currentTimeMillis())) }
+    val isArabic = LocalLayoutDirection.current == LayoutDirection.Rtl
+
     var sourceType by remember {
         mutableStateOf(
-            if (isShortVideoOnly) ChannelMovieSourceType.SHORT_VIDEO.key
-            else if (hasLocalVideoUri) ChannelMovieSourceType.CLOUD_UPLOADED.key
-            else ChannelMovieSourceType.EXTERNAL_LICENSED.key
+            when {
+                !initialSourceType.isNullOrBlank() -> initialSourceType
+                isShortVideoOnly -> ChannelMovieSourceType.SHORT_VIDEO.key
+                hasLocalVideoUri -> ChannelMovieSourceType.CLOUD_UPLOADED.key
+                else -> ChannelMovieSourceType.EXTERNAL_LICENSED.key
+            }
+        )
+    }
+    var title by remember { mutableStateOf(initialTitle) }
+    var description by remember { mutableStateOf(initialDescription) }
+    var mediaUrl by remember { mutableStateOf(initialMediaUrl) }
+    var backupMediaUrl by remember { mutableStateOf(initialBackupMediaUrl) }
+    var mediaKind by remember { mutableStateOf(initialMediaKind) }
+
+    val safeInitStart = initialStartMs.coerceAtLeast(System.currentTimeMillis() + 60_000L)
+    var startAtMs by remember { mutableLongStateOf(safeInitStart) }
+    val defaultDurSec = initialDurationSec.coerceAtLeast(300L)
+    var durationStr by remember { mutableStateOf(defaultDurSec.toString()) }
+    var endAtMs by remember {
+        mutableLongStateOf(
+            if (initialEndMs > safeInitStart) initialEndMs else safeInitStart + defaultDurSec * 1000L
+        )
+    }
+    var adminOverrideChecked by remember { mutableStateOf(false) }
+
+    val resolvedType = ChannelMovieSourceType.fromKey(sourceType)
+    val usesExplicitEnd = resolvedType.allowsExplicitEndTime() && !hasLocalVideoUri
+    val computedDurationSec = if (usesExplicitEnd) {
+        ((endAtMs - startAtMs) / 1000L).coerceAtLeast(0L)
+    } else {
+        durationStr.toLongOrNull()?.coerceAtLeast(1L) ?: defaultDurSec
+    }
+    val effectiveEndMs = if (usesExplicitEnd) endAtMs else startAtMs + computedDurationSec * 1000L
+
+    val conflicts = remember(startAtMs, effectiveEndMs, editingItemId, existingSchedule) {
+        ChannelRevenueCalculator.detectScheduleConflicts(
+            candidateStartMs = startAtMs,
+            candidateEndMs = effectiveEndMs,
+            excludeItemId = editingItemId,
+            existingItems = existingSchedule
         )
     }
 
-    val formattedTime = remember(startAtMs) {
-        SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault()).format(Date(startAtMs))
+    val cleanMedia = mediaUrl.trim()
+    val cleanBackup = backupMediaUrl.trim()
+    val urlNeedsHttps = resolvedType.requiresMediaUrl() || cleanMedia.isNotBlank()
+    val mediaUrlInvalid = !hasLocalVideoUri && urlNeedsHttps && !cleanMedia.startsWith("https://")
+    val backupUrlInvalid = cleanBackup.isNotBlank() && !cleanBackup.startsWith("https://")
+    val timeRangeInvalid = effectiveEndMs <= startAtMs || computedDurationSec < 60L
+
+    val dateTimeFormatter = remember { SimpleDateFormat("yyyy-MM-dd • HH:mm", Locale.getDefault()) }
+    val timeOnlyFormatter = remember { SimpleDateFormat("HH:mm", Locale.getDefault()) }
+
+    fun pickDateTime(currentMs: Long, onPicked: (Long) -> Unit) {
+        val cal = Calendar.getInstance().apply { timeInMillis = currentMs }
+        DatePickerDialog(
+            context,
+            { _, year, month, day ->
+                val pickedCal = Calendar.getInstance().apply {
+                    timeInMillis = currentMs
+                    set(Calendar.YEAR, year)
+                    set(Calendar.MONTH, month)
+                    set(Calendar.DAY_OF_MONTH, day)
+                }
+                TimePickerDialog(
+                    context,
+                    { _, hour, minute ->
+                        pickedCal.set(Calendar.HOUR_OF_DAY, hour)
+                        pickedCal.set(Calendar.MINUTE, minute)
+                        pickedCal.set(Calendar.SECOND, 0)
+                        pickedCal.set(Calendar.MILLISECOND, 0)
+                        onPicked(pickedCal.timeInMillis)
+                    },
+                    cal.get(Calendar.HOUR_OF_DAY),
+                    cal.get(Calendar.MINUTE),
+                    true
+                ).show()
+            },
+            cal.get(Calendar.YEAR),
+            cal.get(Calendar.MONTH),
+            cal.get(Calendar.DAY_OF_MONTH)
+        ).show()
     }
+
+    val canSave = !isUploading &&
+        title.isNotBlank() &&
+        !mediaUrlInvalid &&
+        !backupUrlInvalid &&
+        !timeRangeInvalid &&
+        (conflicts.isEmpty() || (isAdminActor && adminOverrideChecked))
 
     AlertDialog(
         onDismissRequest = { if (!isUploading) onDismiss() },
         title = {
             Text(
-                text = if (isShortVideoOnly) "جدولة فيديو قصير (حتى 20 دقيقة)" else "جدولة عرض في السينما",
+                text = when {
+                    isShortVideoOnly -> "جدولة فيديو قصير (حتى 20 دقيقة)"
+                    resolvedType == ChannelMovieSourceType.LIVE_STREAM_LINK -> vString(R.string.vyora_tv_schedule_live_link_title)
+                    resolvedType == ChannelMovieSourceType.PROGRAM -> vString(R.string.vyora_tv_schedule_program_title)
+                    resolvedType == ChannelMovieSourceType.LIVE_INAPP -> vString(R.string.vyora_tv_schedule_inapp_live_title)
+                    else -> "جدولة عرض في القناة"
+                },
                 fontWeight = FontWeight.Bold
             )
         },
         text = {
             LazyColumn(
-                modifier = Modifier.height(380.dp),
+                modifier = Modifier.height(440.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 item {
+                    if (allowTypeSelection && !hasLocalVideoUri) {
+                        Text("نوع المحتوى المجدول", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                        val selectableTypes = listOf(
+                            ChannelMovieSourceType.LIVE_STREAM_LINK,
+                            ChannelMovieSourceType.PROGRAM,
+                            ChannelMovieSourceType.LIVE_INAPP
+                        ) + if (cleanMedia.isNotBlank() && resolvedType == ChannelMovieSourceType.EXTERNAL_LICENSED) {
+                            listOf(ChannelMovieSourceType.EXTERNAL_LICENSED)
+                        } else emptyList()
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(top = 4.dp, bottom = 6.dp)) {
+                            items(selectableTypes, key = { it.key }) { t ->
+                                FilterChip(
+                                    selected = sourceType == t.key,
+                                    onClick = {
+                                        sourceType = t.key
+                                        mediaKind = when (t) {
+                                            ChannelMovieSourceType.PROGRAM -> "program"
+                                            ChannelMovieSourceType.LIVE_STREAM_LINK,
+                                            ChannelMovieSourceType.LIVE_INAPP -> "live"
+                                            else -> "movie"
+                                        }
+                                    },
+                                    label = { Text(t.label(isArabic)) }
+                                )
+                            }
+                        }
+                    }
+
                     OutlinedTextField(
                         value = title,
                         onValueChange = { title = it },
-                        label = { Text("عنوان الفيلم أو الفيديو") },
+                        label = {
+                            Text(
+                                if (resolvedType == ChannelMovieSourceType.PROGRAM) "اسم البرنامج التلفزيوني"
+                                else if (resolvedType == ChannelMovieSourceType.LIVE_STREAM_LINK) "اسم قناة / رابط البث المباشر"
+                                else "عنوان الفيلم أو العرض"
+                            )
+                        },
                         singleLine = true,
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag("movie_schedule_title_input")
                     )
+
                     OutlinedTextField(
                         value = description,
                         onValueChange = { description = it },
@@ -136,57 +298,247 @@ fun ChannelMovieScheduleDialog(
                                 )
                             }
                         }
-                    } else {
+                    } else if (resolvedType == ChannelMovieSourceType.LIVE_STREAM_LINK ||
+                        resolvedType == ChannelMovieSourceType.PROGRAM
+                    ) {
+                        Spacer(modifier = Modifier.height(4.dp))
                         OutlinedTextField(
-                            value = durationStr,
-                            onValueChange = { durationStr = it },
-                            label = { Text("المدة بالثواني") },
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            value = mediaUrl,
+                            onValueChange = { mediaUrl = it },
+                            label = {
+                                Text(
+                                    if (resolvedType == ChannelMovieSourceType.PROGRAM) {
+                                        "رابط فيديو/بث البرنامج (اختياري HTTPS)"
+                                    } else {
+                                        "رابط البث المباشر (HTTPS .m3u8 / .mp4)"
+                                    }
+                                )
+                            },
+                            placeholder = { Text("https://example.com/live/stream.m3u8") },
+                            isError = mediaUrlInvalid,
+                            supportingText = {
+                                if (mediaUrlInvalid) {
+                                    Text(vString(R.string.channels_ext_stream_invalid_url), color = CrimsonError)
+                                }
+                            },
+                            singleLine = true,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("schedule_dialog_media_url_input")
+                        )
+                        OutlinedTextField(
+                            value = backupMediaUrl,
+                            onValueChange = { backupMediaUrl = it },
+                            label = { Text("رابط بث احتياطي (اختياري HTTPS)") },
+                            isError = backupUrlInvalid,
+                            supportingText = {
+                                if (backupUrlInvalid) {
+                                    Text(vString(R.string.channels_ext_stream_invalid_url), color = CrimsonError)
+                                }
+                            },
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth()
                         )
+                    } else if (!usesExplicitEnd && resolvedType == ChannelMovieSourceType.EXTERNAL_LICENSED) {
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = "مدة العرض المحسوبة: ${computedDurationSec / 60} دقيقة",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = tokens.secondary
+                        )
                     }
 
-                    Spacer(modifier = Modifier.height(6.dp))
-                    Text(
-                        text = "موعد الانطلاق التلقائي: $formattedTime",
-                        style = MaterialTheme.typography.titleSmall,
-                        color = tokens.secondary,
-                        fontWeight = FontWeight.Bold
-                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text("تحديد موعد البداية", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                    OutlinedButton(
+                        onClick = {
+                            pickDateTime(startAtMs) { newStart ->
+                                val prevDur = (effectiveEndMs - startAtMs).coerceAtLeast(300_000L)
+                                startAtMs = newStart
+                                if (usesExplicitEnd) {
+                                    endAtMs = newStart + prevDur
+                                }
+                            }
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("schedule_pick_start_datetime_btn")
+                    ) {
+                        Icon(Icons.Filled.CalendarMonth, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("البداية: ${dateTimeFormatter.format(Date(startAtMs))}", fontWeight = FontWeight.SemiBold)
+                    }
+
                     LazyRow(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         modifier = Modifier.padding(top = 6.dp)
                     ) {
                         item {
                             OutlinedButton(
-                                onClick = { startAtMs = System.currentTimeMillis() + 5_000L },
-                                modifier = Modifier.height(48.dp)
+                                onClick = {
+                                    val oldDur = (effectiveEndMs - startAtMs).coerceAtLeast(600_000L)
+                                    startAtMs = System.currentTimeMillis() + 5_000L
+                                    if (usesExplicitEnd) endAtMs = startAtMs + oldDur
+                                },
+                                modifier = Modifier.height(44.dp)
                             ) { Text("الآن") }
                         }
                         item {
                             OutlinedButton(
-                                onClick = { startAtMs = System.currentTimeMillis() + 15L * 60_000L },
-                                modifier = Modifier.height(48.dp)
+                                onClick = {
+                                    val oldDur = (effectiveEndMs - startAtMs).coerceAtLeast(600_000L)
+                                    startAtMs = System.currentTimeMillis() + 15L * 60_000L
+                                    if (usesExplicitEnd) endAtMs = startAtMs + oldDur
+                                },
+                                modifier = Modifier.height(44.dp)
                             ) { Text("+15 دقيقة") }
                         }
                         item {
                             OutlinedButton(
-                                onClick = { startAtMs = System.currentTimeMillis() + 60L * 60_000L },
-                                modifier = Modifier.height(48.dp)
+                                onClick = {
+                                    val oldDur = (effectiveEndMs - startAtMs).coerceAtLeast(600_000L)
+                                    startAtMs = System.currentTimeMillis() + 60L * 60_000L
+                                    if (usesExplicitEnd) endAtMs = startAtMs + oldDur
+                                },
+                                modifier = Modifier.height(44.dp)
                             ) { Text("+1 ساعة") }
                         }
                         item {
                             OutlinedButton(
-                                onClick = { startAtMs += 30L * 60_000L },
-                                modifier = Modifier.height(48.dp)
-                            ) { Text("+30 د") }
+                                onClick = {
+                                    val nextAfterLast = existingSchedule
+                                        .filter { it.id != editingItemId }
+                                        .maxOfOrNull { it.effectiveEndAtMs() }
+                                        ?.coerceAtLeast(System.currentTimeMillis() + 10_000L)
+                                        ?: (System.currentTimeMillis() + 60_000L)
+                                    val oldDur = (effectiveEndMs - startAtMs).coerceAtLeast(600_000L)
+                                    startAtMs = nextAfterLast + 1_000L
+                                    if (usesExplicitEnd) endAtMs = startAtMs + oldDur
+                                },
+                                modifier = Modifier.height(44.dp)
+                            ) { Text("بعد آخر عرض") }
                         }
-                        item {
-                            OutlinedButton(
-                                onClick = { startAtMs += 24L * 3600_000L },
-                                modifier = Modifier.height(48.dp)
-                            ) { Text("+يوم") }
+                    }
+
+                    Spacer(modifier = Modifier.height(8.dp))
+                    if (usesExplicitEnd) {
+                        Text("تحديد موعد النهاية", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                        OutlinedButton(
+                            onClick = {
+                                pickDateTime(endAtMs.coerceAtLeast(startAtMs + 60_000L)) { pickedEnd ->
+                                    endAtMs = pickedEnd
+                                }
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("schedule_pick_end_datetime_btn")
+                        ) {
+                            Icon(Icons.Filled.AccessTime, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "النهاية: ${dateTimeFormatter.format(Date(endAtMs))} (${computedDurationSec / 60} د)",
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                        LazyRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.padding(top = 6.dp)
+                        ) {
+                            listOf(15L to "15 د", 30L to "30 د", 60L to "1 ساعة", 120L to "ساعتان", 180L to "3 ساعات").forEach { (mins, lbl) ->
+                                item {
+                                    OutlinedButton(
+                                        onClick = { endAtMs = startAtMs + mins * 60_000L },
+                                        modifier = Modifier.height(44.dp)
+                                    ) { Text(lbl) }
+                                }
+                            }
+                        }
+                    } else {
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = tokens.primary.copy(alpha = 0.12f),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = "الانتهاء المتوقع تلقائياً: ${dateTimeFormatter.format(Date(effectiveEndMs))} • المدة ${computedDurationSec / 60} د",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = tokens.secondary,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(10.dp)
+                            )
+                        }
+                    }
+
+                    if (timeRangeInvalid) {
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = "يجب أن يكون وقت النهاية بعد البداية بدقيقة واحدة على الأقل.",
+                            color = CrimsonError,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+
+                    if (conflicts.isNotEmpty()) {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Card(
+                            shape = RoundedCornerShape(12.dp),
+                            colors = CardDefaults.cardColors(containerColor = CrimsonError.copy(alpha = 0.14f)),
+                            border = BorderStroke(1.2.dp, CrimsonError),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("schedule_conflict_alert_card")
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Icon(Icons.Filled.Warning, contentDescription = null, tint = CrimsonError, modifier = Modifier.size(18.dp))
+                                    Text(
+                                        text = vString(R.string.vyora_tv_schedule_conflict_title, conflicts.size),
+                                        color = CrimsonError,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                                conflicts.forEach { conf ->
+                                    val cRange = "${timeOnlyFormatter.format(Date(conf.existingItem.scheduledStartAtMs))}→${timeOnlyFormatter.format(Date(conf.existingItem.effectiveEndAtMs()))}"
+                                    Text(
+                                        text = "• ${conf.existingItem.title} ($cRange) — تداخل ${conf.overlapMinutes} دقيقة",
+                                        color = CrimsonError,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                                if (isAdminActor) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = vString(R.string.vyora_tv_admin_override_conflict),
+                                            color = CrimsonError,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        Switch(
+                                            checked = adminOverrideChecked,
+                                            onCheckedChange = { adminOverrideChecked = it }
+                                        )
+                                    }
+                                } else {
+                                    Text(
+                                        text = vString(R.string.vyora_tv_conflict_resolve_hint),
+                                        color = CrimsonError,
+                                        style = MaterialTheme.typography.labelSmall
+                                    )
+                                }
+                            }
                         }
                     }
 
@@ -207,12 +559,27 @@ fun ChannelMovieScheduleDialog(
         },
         confirmButton = {
             Button(
-                enabled = !isUploading && title.isNotBlank(),
+                enabled = canSave,
                 onClick = {
-                    val dur = durationStr.toLongOrNull()?.coerceAtLeast(1L) ?: initialDurationSec.coerceAtLeast(60L)
-                    onConfirm(title, description, startAtMs, sourceType, dur)
+                    onConfirm(
+                        ChannelScheduleConfirmPayload(
+                            title = title.trim(),
+                            description = description.trim(),
+                            startAtMs = startAtMs,
+                            endAtMs = effectiveEndMs,
+                            sourceType = sourceType,
+                            durationSec = computedDurationSec,
+                            mediaUrl = cleanMedia,
+                            backupMediaUrl = cleanBackup,
+                            mediaKind = mediaKind,
+                            allowConflictOverride = isAdminActor && adminOverrideChecked
+                        )
+                    )
                 },
-                colors = ButtonDefaults.buttonColors(containerColor = tokens.primary, contentColor = tokens.onPrimary),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = if (conflicts.isEmpty()) EmeraldLive else CrimsonError,
+                    contentColor = Color.White
+                ),
                 modifier = Modifier.height(48.dp).testTag("movie_schedule_confirm_btn")
             ) {
                 Text(if (hasLocalVideoUri) "رفع وجدولة" else "حفظ الجدولة")

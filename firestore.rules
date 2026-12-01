@@ -944,12 +944,14 @@ service cloud.firestore {
              get(/databases/$(database)/documents/vyora_channels/$(channelId)/subscriptions/$(request.auth.uid)).data.get('expiresAtMs', 0) > request.time.toMillis();
     }
 
+    function isHttpsOrBlank(v) {
+      return v is string && v.size() <= 2000 && (v == '' || v.matches('^https://.*'));
+    }
+
     function isValidChannelProtectedConfig(data, channelId) {
       return data.channelId == channelId &&
-             data.get('streamUrl', '') is string && data.get('streamUrl', '').size() <= 1000 &&
-             (data.get('streamUrl', '') == '' || data.get('streamUrl', '').matches('^https://.*')) &&
-             data.get('backupStreamUrl', '') is string && data.get('backupStreamUrl', '').size() <= 1000 &&
-             (data.get('backupStreamUrl', '') == '' || data.get('backupStreamUrl', '').matches('^https://.*')) &&
+             isHttpsOrBlank(data.get('streamUrl', '')) &&
+             isHttpsOrBlank(data.get('backupStreamUrl', '')) &&
              data.get('updatedBy', '') is string && data.get('updatedBy', '').size() <= 128;
     }
 
@@ -958,15 +960,20 @@ service cloud.firestore {
              data.get('ownerUserId', '') is string && data.get('ownerUserId', '').size() <= 128 &&
              data.title is string && data.title.size() >= 1 && data.title.size() <= 150 &&
              data.get('description', '') is string && data.get('description', '').size() <= 1000 &&
-             data.get('posterUrl', '') is string && data.get('posterUrl', '').size() <= 2000 &&
-             (data.get('posterUrl', '') == '' || data.get('posterUrl', '').matches('^https://.*')) &&
-             data.mediaUrl is string && data.mediaUrl.size() >= 10 && data.mediaUrl.size() <= 2000 &&
-             data.mediaUrl.matches('^https://.*') &&
-             data.sourceType in ['external_licensed', 'cloud_uploaded', 'short_video'] &&
+             isHttpsOrBlank(data.get('posterUrl', '')) &&
+             data.mediaUrl is string && data.mediaUrl.size() <= 2000 &&
+             (
+               (data.sourceType in ['program', 'live_inapp'] && data.mediaUrl == '') ||
+               (data.mediaUrl.size() >= 10 && data.mediaUrl.matches('^https://.*'))
+             ) &&
+             isHttpsOrBlank(data.get('backupMediaUrl', '')) &&
+             data.get('mediaKind', '') is string && data.get('mediaKind', '').size() <= 40 &&
+             data.get('adminConflictOverride', false) is bool &&
+             data.sourceType in ['external_licensed', 'cloud_uploaded', 'short_video', 'live_stream_link', 'program', 'live_inapp'] &&
              data.get('licenseAttribution', '') is string && data.get('licenseAttribution', '').size() <= 240 &&
              data.durationSec is int && data.durationSec >= 1 &&
              (data.sourceType != 'short_video' || data.durationSec <= 1200) &&
-             data.durationSec <= 28800 &&
+             data.durationSec <= 86400 &&
              data.scheduledStartAtMs is int && data.scheduledStartAtMs > 0 &&
              data.scheduledEndAtMs is int && data.scheduledEndAtMs > data.scheduledStartAtMs &&
              data.status in ['scheduled', 'playing', 'stopped_for_live', 'completed', 'cancelled'];
@@ -2549,7 +2556,11 @@ service cloud.firestore {
                                    (
                                      isChannelOwner(channelId) &&
                                      !isChannelSuspended(channelId) &&
-                                     channelDocData(channelId).get('canUploadMovies', true) == true
+                                     incoming().get('adminConflictOverride', false) == false &&
+                                     (
+                                       !(incoming().sourceType in ['cloud_uploaded', 'short_video']) ||
+                                       channelDocData(channelId).get('canUploadMovies', true) == true
+                                     )
                                    )
                                  );
         allow delete: if isSignedIn() && isValidId(channelId) && isValidId(movieId) && (

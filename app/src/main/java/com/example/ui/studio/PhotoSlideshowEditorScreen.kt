@@ -81,6 +81,7 @@ import com.example.R
 import com.example.data.model.SoundTrack
 import com.example.media.PhotoSlideshowMaker
 import com.example.media.SlideshowTransition
+import com.example.ui.components.KeepScreenOnEffect
 import com.example.ui.theme.VyoraTheme
 import com.example.ui.theme.vString
 import kotlinx.coroutines.delay
@@ -113,6 +114,8 @@ fun PhotoSlideshowEditorScreen(
     val tokens = VyoraTheme.tokens
 
     BackHandler(enabled = !isRendering) { onCancel() }
+
+    KeepScreenOnEffect(enabled = !isRendering && photos.isNotEmpty())
 
     val totalDurationMs = remember(photos.size, secondsPerPhoto) {
         PhotoSlideshowMaker.computeTotalDurationMs(photos.size, secondsPerPhoto).coerceAtLeast(1000L)

@@ -108,6 +108,7 @@ import com.example.ui.UiState
 import com.example.ui.VyoraAppViewModel
 import com.example.ui.components.AdBannerCard
 import com.example.ui.components.InterestsPickerBottomSheet
+import com.example.ui.components.KeepScreenOnEffect
 import com.example.ui.components.ReportDialog
 import com.example.ui.components.VerifiedBlueBadge
 import com.example.ui.components.VyoraAvatar
@@ -621,8 +622,17 @@ private fun ExploreMotionSpotlight(
             volume = 0f
         }
     }
+    var isSpotlightPlaying by remember { mutableStateOf(false) }
+
+    KeepScreenOnEffect(enabled = isActive && isSpotlightPlaying)
 
     DisposableEffect(lifecycleOwner, previewPlayer) {
+        val playerListener = object : Player.Listener {
+            override fun onIsPlayingChanged(isPlaying: Boolean) {
+                isSpotlightPlaying = isPlaying
+            }
+        }
+        previewPlayer.addListener(playerListener)
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) {
                 previewPlayer.pause()
@@ -630,6 +640,7 @@ private fun ExploreMotionSpotlight(
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
+            previewPlayer.removeListener(playerListener)
             lifecycleOwner.lifecycle.removeObserver(observer)
             previewPlayer.release()
         }
@@ -1195,6 +1206,8 @@ fun SoundDetailScreen(
         }
     }
     var isPreviewPlaying by remember { mutableStateOf(false) }
+
+    KeepScreenOnEffect(enabled = isPreviewPlaying && previewAudioUrl.isNotBlank())
 
     DisposableEffect(audioPlayer) {
         onDispose {

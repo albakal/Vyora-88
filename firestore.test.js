@@ -2603,6 +2603,43 @@ test("VYORA TV enforces encrypted stream protection, paid subscriptions, owner i
     createdAt: pastTimestamp(),
   });
   await assertSucceeds(payoutBatch.commit());
+
+  // Multi-live link & TV program scheduling for owner; owner cannot set adminConflictOverride=true
+  await assertSucceeds(alice.collection("vyora_channels").doc("tv_alice_enc").collection("movies").doc("live_link_1").set({
+    channelId: "tv_alice_enc", ownerUserId: ALICE_UID, title: "Sports Live Match",
+    sourceType: "live_stream_link", mediaKind: "live", mediaUrl: "https://live.example.com/match1.m3u8",
+    durationSec: 5400, scheduledStartAtMs: nowMs + 7200000, scheduledEndAtMs: nowMs + 12600000,
+    status: "scheduled", adminConflictOverride: false, createdAt: pastTimestamp(), updatedAt: pastTimestamp(),
+  }));
+  await assertSucceeds(alice.collection("vyora_channels").doc("tv_alice_enc").collection("movies").doc("prog_1").set({
+    channelId: "tv_alice_enc", ownerUserId: ALICE_UID, title: "Evening News Bulletin",
+    sourceType: "program", mediaKind: "program", mediaUrl: "",
+    durationSec: 1800, scheduledStartAtMs: nowMs + 12600000, scheduledEndAtMs: nowMs + 14400000,
+    status: "scheduled", adminConflictOverride: false, createdAt: pastTimestamp(), updatedAt: pastTimestamp(),
+  }));
+  await assertFails(alice.collection("vyora_channels").doc("tv_alice_enc").collection("movies").doc("prog_override").set({
+    channelId: "tv_alice_enc", ownerUserId: ALICE_UID, title: "Bypass Override",
+    sourceType: "program", mediaKind: "program", mediaUrl: "",
+    durationSec: 1800, scheduledStartAtMs: nowMs + 12600000, scheduledEndAtMs: nowMs + 14400000,
+    status: "scheduled", adminConflictOverride: true, createdAt: pastTimestamp(), updatedAt: pastTimestamp(),
+  }));
+
+  // Admin disables canUploadMovies for Alice -> cloud_uploaded fails for Alice while external_licensed still works
+  await assertSucceeds(superAdmin.collection("vyora_channels").doc("tv_alice_enc").update({
+    canUploadMovies: false, updatedAt: pastTimestamp(),
+  }));
+  await assertFails(alice.collection("vyora_channels").doc("tv_alice_enc").collection("movies").doc("cloud_blocked").set({
+    channelId: "tv_alice_enc", ownerUserId: ALICE_UID, title: "Owner Cloud Upload",
+    sourceType: "cloud_uploaded", mediaKind: "movie", mediaUrl: "https://cdn.example.com/owner_mov.mp4",
+    durationSec: 3600, scheduledStartAtMs: nowMs + 20000000, scheduledEndAtMs: nowMs + 23600000,
+    status: "scheduled", createdAt: pastTimestamp(), updatedAt: pastTimestamp(),
+  }));
+  await assertSucceeds(alice.collection("vyora_channels").doc("tv_alice_enc").collection("movies").doc("lib_allowed").set({
+    channelId: "tv_alice_enc", ownerUserId: ALICE_UID, title: "Sintel",
+    sourceType: "external_licensed", mediaKind: "movie", mediaUrl: "https://archive.org/download/Sintel/sintel-2048-stereo_512kb.mp4",
+    durationSec: 888, scheduledStartAtMs: nowMs + 20000000, scheduledEndAtMs: nowMs + 20888000,
+    status: "scheduled", createdAt: pastTimestamp(), updatedAt: pastTimestamp(),
+  }));
 });
 
 test("Profile followers visibility, comment emoji reactions (like/heart/angry/support), and comment report moderation", async () => {

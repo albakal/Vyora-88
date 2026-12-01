@@ -65,6 +65,7 @@ import com.example.data.model.UserStory
 import com.example.data.model.VideoComment
 import com.example.data.model.VideoPost
 import com.example.data.model.VyoraChannel
+import com.example.data.model.VyoraNewsDefaults
 import com.example.data.model.Wallet
 import com.example.data.model.WalletTransaction
 import com.example.data.model.WithdrawalRequest
@@ -4834,7 +4835,23 @@ class VyoraAppViewModel(
                 QuranRadioDefaults.buildChannel(settings, remote)
             }
         }
+        if (channelId == VyoraNewsDefaults.VYORA_NEWS_CHANNEL_ID) {
+            return (channelRepo?.observeChannel(channelId) ?: flowOf(null))
+                .map { remote -> VyoraNewsDefaults.buildChannel(remote) }
+        }
         return channelRepo?.observeChannel(channelId) ?: flowOf(null)
+    }
+
+    fun resolveChannelForLiveStream(streamId: String): VyoraChannel? {
+        if (streamId.isBlank()) return null
+        return channels.value.firstOrNull { !it.isQuranRadio && it.activeLiveStreamId == streamId }
+    }
+
+    fun adminEnsureVyoraNewsChannel() {
+        val tv = channelRepo?.tv ?: return
+        viewModelScope.launch {
+            tv.ensureVyoraNewsChannelDocument()
+        }
     }
 
     fun observeChannelGifts(channelId: String): Flow<List<ChannelGift>> =
@@ -5193,10 +5210,10 @@ class VyoraAppViewModel(
     fun observeChannelPayoutRequests(channelId: String): Flow<List<ChannelPayoutRequest>> =
         channelRepo?.tv?.observeChannelPayoutRequests(channelId) ?: flowOf(emptyList())
 
-    fun searchFreeCinemaLibrary(query: String) {
+    fun searchFreeCinemaLibrary(query: String, mediaKindFilter: String? = null) {
         viewModelScope.launch {
             _isSearchingCinema.value = true
-            freeCinemaService.searchPublicDomainMovies(query)
+            freeCinemaService.searchPublicDomainMovies(query, mediaKindFilter)
                 .onSuccess { list -> _freeCinemaCatalog.value = list }
             _isSearchingCinema.value = false
         }
@@ -5305,6 +5322,7 @@ class VyoraAppViewModel(
         channel: VyoraChannel,
         item: LicensedMovieItem,
         scheduledStartAtMs: Long,
+        allowConflictOverride: Boolean = false,
         onDone: () -> Unit = {}
     ) {
         upsertChannelMovie(
@@ -5314,10 +5332,12 @@ class VyoraAppViewModel(
             description = item.description,
             posterUrl = item.posterUrl,
             mediaUrl = item.mediaUrl,
+            mediaKind = item.mediaKind,
             sourceType = ChannelMovieSourceType.EXTERNAL_LICENSED.key,
             licenseAttribution = item.licenseAttribution,
             durationSec = item.durationSec,
             scheduledStartAtMs = scheduledStartAtMs,
+            allowConflictOverride = allowConflictOverride,
             onDone = onDone
         )
     }
@@ -5329,10 +5349,14 @@ class VyoraAppViewModel(
         description: String,
         posterUrl: String,
         mediaUrl: String,
+        backupMediaUrl: String = "",
+        mediaKind: String = "movie",
         sourceType: String,
         licenseAttribution: String,
         durationSec: Long,
         scheduledStartAtMs: Long,
+        scheduledEndAtMs: Long = 0L,
+        allowConflictOverride: Boolean = false,
         onDone: () -> Unit = {}
     ) {
         val tv = channelRepo?.tv ?: return
@@ -5345,12 +5369,17 @@ class VyoraAppViewModel(
                 description = description,
                 posterUrl = posterUrl,
                 mediaUrl = mediaUrl,
+                backupMediaUrl = backupMediaUrl,
+                mediaKind = mediaKind,
                 sourceType = sourceType,
                 licenseAttribution = licenseAttribution,
                 durationSec = durationSec,
-                scheduledStartAtMs = scheduledStartAtMs
+                scheduledStartAtMs = scheduledStartAtMs,
+                scheduledEndAtMs = scheduledEndAtMs,
+                isAdminActor = _isAdmin.value,
+                allowConflictOverride = allowConflictOverride
             ).onSuccess {
-                _toastMessage.value = "تمت جدولة العرض في السينما بنجاح ✓"
+                _toastMessage.value = "تمت جدولة العرض في القناة بنجاح ✓"
                 onDone()
             }.onFailure { err ->
                 _toastMessage.value = err.localizedMessage ?: "تعذر جدولة العرض"
@@ -5368,9 +5397,15 @@ class VyoraAppViewModel(
         coverUri: Uri?,
         sourceType: String,
         scheduledStartAtMs: Long,
+        allowConflictOverride: Boolean = false,
         onDone: () -> Unit = {}
     ) {
         val tv = channelRepo?.tv ?: return
+        val adminActor = _isAdmin.value
+        if (!channel.canUploadMovies && !adminActor) {
+            _toastMessage.value = "رفع الأفلام والفيديوهات مقيد من الإدارة لهذه القناة"
+            return
+        }
         viewModelScope.launch {
             _isTvMediaUploading.value = true
             _channelVideoUploadProgress.value = 0
@@ -5428,10 +5463,15 @@ class VyoraAppViewModel(
                 description = description,
                 posterUrl = completed.thumbnailUrl,
                 mediaUrl = completed.downloadUrl,
+                backupMediaUrl = "",
+                mediaKind = "movie",
                 sourceType = sourceType,
                 licenseAttribution = "VYORA TV Owner Upload",
                 durationSec = measuredDurationSec,
-                scheduledStartAtMs = scheduledStartAtMs
+                scheduledStartAtMs = scheduledStartAtMs,
+                scheduledEndAtMs = 0L,
+                isAdminActor = adminActor,
+                allowConflictOverride = allowConflictOverride
             ).onSuccess {
                 _toastMessage.value = "تم رفع وجدولة الفيديو على القناة بنجاح ✓"
                 onDone()
@@ -5554,6 +5594,12 @@ class VyoraAppViewModel(
                 resolvedUrl = uploaded
             }
 
+            val effectiveStartMs = if (existingAd == null) {
+                minOf(startAtMs, serverNowMs()).coerceAtLeast(0L)
+            } else {
+                minOf(startAtMs, serverNowMs()).takeIf { startAtMs > 0L } ?: startAtMs
+            }
+
             tv.upsertChannelAd(
                 channel = channel,
                 existingAd = existingAd,
@@ -5563,7 +5609,7 @@ class VyoraAppViewModel(
                 mediaUrl = resolvedUrl,
                 placement = placement,
                 ctaUrl = ctaUrl,
-                startAtMs = startAtMs,
+                startAtMs = effectiveStartMs,
                 endAtMs = endAtMs,
                 displayDurationSec = displayDurationSec,
                 maxRepeats = maxRepeats,

@@ -139,6 +139,7 @@ import com.example.media.VyoraPlayerPool
 import com.example.media.formatCompactCount
 import com.example.ui.UiState
 import com.example.ui.VyoraAppViewModel
+import com.example.ui.components.KeepScreenOnEffect
 import com.example.ui.components.ReportDialog
 import com.example.ui.components.VerifiedBlueBadge
 import com.example.ui.components.VyoraAvatar
@@ -656,11 +657,14 @@ internal fun VideoFeedItem(
     var isManuallyPaused by remember(video.id) { mutableStateOf(false) }
     var isFirstFrameRendered by remember(video.id, video.videoUrl) { mutableStateOf(false) }
     var isBuffering by remember(video.id, video.videoUrl) { mutableStateOf(true) }
+    var isExoPlaying by remember(video.id, video.videoUrl) { mutableStateOf(false) }
     var hasPlaybackError by remember(video.id, video.videoUrl) { mutableStateOf(false) }
     var retryAttempts by remember(video.id, video.videoUrl) { mutableIntStateOf(0) }
     var showHeartBurst by remember(video.id) { mutableStateOf(false) }
     val currentIsLiked by rememberUpdatedState(isLiked)
     val currentOnToggleLike by rememberUpdatedState(onToggleLike)
+
+    KeepScreenOnEffect(enabled = isFocused && !isManuallyPaused && !hasPlaybackError && (isExoPlaying || isBuffering))
 
     LaunchedEffect(isFocused, isManuallyPaused, video.id, video.videoUrl) {
         if (isFocused) {
@@ -694,6 +698,7 @@ internal fun VideoFeedItem(
             }
 
             override fun onIsPlayingChanged(isPlaying: Boolean) {
+                isExoPlaying = isPlaying
                 if (isPlaying) {
                     isFirstFrameRendered = true
                     isBuffering = false

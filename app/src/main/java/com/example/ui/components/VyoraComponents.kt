@@ -507,6 +507,8 @@ fun SoundPickerBottomSheet(
         }
     }
 
+    KeepScreenOnEffect(enabled = previewingId != null)
+
     DisposableEffect(previewPlayer) {
         onDispose {
             previewPlayer.stop()

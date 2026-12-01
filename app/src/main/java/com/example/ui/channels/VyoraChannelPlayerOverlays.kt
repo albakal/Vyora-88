@@ -58,15 +58,19 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.zIndex
 import coil.compose.AsyncImage
 import com.example.R
+import com.example.data.model.AdCampaign
 import com.example.data.model.ChannelAd
 import com.example.data.model.ChannelAdMediaType
 import com.example.data.model.ChannelLogoPosition
 import com.example.data.model.ChannelLogoSize
 import com.example.data.model.ChannelNewsItem
 import com.example.data.model.NewsTickerSpeed
+import com.example.data.model.ResolvedBottomBannerAd
 import com.example.data.model.VyoraChannel
+import com.example.ui.components.AdBannerCard
 import com.example.ui.theme.AmberGold
 import com.example.ui.theme.CrimsonError
 import com.example.ui.theme.EmeraldLive
@@ -101,6 +105,7 @@ fun BoxScope.ChannelLogoWatermarkOverlay(
         color = Color.Black.copy(alpha = 0.42f),
         border = BorderStroke(0.8.dp, Color.White.copy(alpha = 0.35f)),
         modifier = Modifier
+            .zIndex(6f)
             .align(alignment)
             .padding(
                 start = if (logoPosition == ChannelLogoPosition.TOP_START || logoPosition == ChannelLogoPosition.BOTTOM_START) 10.dp else 0.dp,
@@ -140,6 +145,7 @@ fun BoxScope.ChannelNewsTickerBar(
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier
+            .zIndex(7f)
             .align(Alignment.BottomCenter)
             .fillMaxWidth()
             .background(
@@ -192,9 +198,68 @@ fun BoxScope.ChannelNewsTickerBar(
     }
 }
 
+fun buildEffectiveChannelNewsItems(
+    channel: VyoraChannel,
+    rawEligibleNews: List<ChannelNewsItem>,
+    nowPlayingTitle: String? = null
+): List<ChannelNewsItem> {
+    if (rawEligibleNews.isNotEmpty()) return rawEligibleNews
+    val fallbackHeadline = listOfNotNull(
+        nowPlayingTitle?.takeIf { it.isNotBlank() }?.let { "يُعرض الآن: $it" },
+        channel.pinnedNotificationText.takeIf { it.isNotBlank() },
+        channel.upcomingBroadcastNote.takeIf { it.isNotBlank() },
+        "${channel.name} — VYORA TV"
+    ).distinct().joinToString("   ✦   ")
+    return listOf(
+        ChannelNewsItem(
+            id = "fallback_${channel.id}",
+            channelId = channel.id,
+            text = fallbackHeadline,
+            isActive = true,
+            priority = 1L
+        )
+    )
+}
+
+@Composable
+fun UnifiedBottomBannerAdBar(
+    banner: ResolvedBottomBannerAd,
+    compact: Boolean = false,
+    onChannelImpression: (ChannelAd) -> Unit,
+    onChannelClick: (ChannelAd) -> Unit,
+    onPlatformImpression: (String) -> Unit,
+    onPlatformClick: (AdCampaign) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("vyora_tv_unified_bottom_banner_bar")
+    ) {
+        when (banner) {
+            is ResolvedBottomBannerAd.ChannelBanner -> {
+                ChannelFixedBannerAdBar(
+                    ad = banner.ad,
+                    compact = compact,
+                    onImpression = { onChannelImpression(banner.ad) },
+                    onClick = { onChannelClick(banner.ad) }
+                )
+            }
+            is ResolvedBottomBannerAd.PlatformBanner -> {
+                AdBannerCard(
+                    ad = banner.ad,
+                    onImpression = onPlatformImpression,
+                    onClick = onPlatformClick
+                )
+            }
+        }
+    }
+}
+
 @Composable
 fun ChannelFixedBannerAdBar(
     ad: ChannelAd,
+    compact: Boolean = false,
     onImpression: () -> Unit,
     onClick: () -> Unit
 ) {
@@ -205,7 +270,9 @@ fun ChannelFixedBannerAdBar(
     }
     Card(
         shape = MaterialTheme.shapes.medium,
-        colors = CardDefaults.cardColors(containerColor = tokens.primary.copy(alpha = 0.14f)),
+        colors = CardDefaults.cardColors(
+            containerColor = if (compact) MaterialTheme.colorScheme.surface.copy(alpha = 0.94f) else tokens.primary.copy(alpha = 0.14f)
+        ),
         border = BorderStroke(1.dp, AmberGold.copy(alpha = 0.55f)),
         modifier = Modifier
             .fillMaxWidth()
@@ -220,7 +287,7 @@ fun ChannelFixedBannerAdBar(
             .testTag("vyora_tv_banner_ad_${ad.id}")
     ) {
         Row(
-            modifier = Modifier.padding(12.dp),
+            modifier = Modifier.padding(if (compact) 8.dp else 12.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
@@ -230,14 +297,14 @@ fun ChannelFixedBannerAdBar(
                     contentDescription = ad.title,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier
-                        .size(54.dp)
+                        .size(if (compact) 40.dp else 54.dp)
                         .clip(RoundedCornerShape(10.dp))
                 )
             } else {
                 Surface(
                     shape = RoundedCornerShape(10.dp),
                     color = AmberGold.copy(alpha = 0.22f),
-                    modifier = Modifier.size(46.dp)
+                    modifier = Modifier.size(if (compact) 38.dp else 46.dp)
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         Icon(
