@@ -270,6 +270,7 @@ class ChannelRepository(
                     "operatingHours" to operatingHours.trim().ifBlank { "يومياً 8:00 م - 12:00 ص" }.take(200),
                     "upcomingBroadcastNote" to "",
                     "upcomingStartAtLabel" to "",
+                    "bumperDurationSec" to 10L,
                     "programs" to emptyList<Map<String, Any>>(),
                     "isActive" to true,
                     "isVisible" to true,
@@ -416,6 +417,38 @@ class ChannelRepository(
         FirestoreErrorHandler.handleFirestoreError(err as Exception, OperationType.UPDATE, "vyora_channels/$channelId", auth)
     }
 
+    suspend fun updateChannelProgramsSchedule(
+        channelId: String,
+        programs: List<ChannelProgram>,
+        bumperDurationSec: Long
+    ): Result<Unit> = runCatching {
+        requireUid()
+        require(channelId.isNotBlank() && channelId != QuranRadioDefaults.QURAN_RADIO_CHANNEL_ID)
+        val safeBumperSec = bumperDurationSec.coerceIn(3L, 60L)
+        val normalized = programs.take(40).mapIndexed { idx, prog ->
+            val resolvedId = prog.id.ifBlank { UUID.randomUUID().toString().replace("-", "").take(16) }
+            prog.copy(id = resolvedId, sortOrder = idx)
+        }
+        val programMaps = normalized.map { it.toFirestoreMap() }
+        val firstUpcoming = normalized.firstOrNull { it.isAutoEnabled && it.title.isNotBlank() }
+        val updates = hashMapOf<String, Any>(
+            "programs" to programMaps,
+            "bumperDurationSec" to safeBumperSec,
+            "updatedAt" to FieldValue.serverTimestamp()
+        )
+        if (firstUpcoming != null) {
+            updates["upcomingStartAtLabel"] = firstUpcoming.startTime.trim().take(100)
+            updates["upcomingBroadcastNote"] = firstUpcoming.title.trim().take(400)
+        }
+        db.collection("vyora_channels").document(channelId)
+            .update(updates)
+            .await()
+        Unit
+    }.onFailure { err ->
+        if (err is CancellationException) throw err
+        FirestoreErrorHandler.handleFirestoreError(err as Exception, OperationType.UPDATE, "vyora_channels/$channelId", auth)
+    }
+
     suspend fun clearLiveStreamFromChannels(streamId: String): Result<Unit> = runCatching {
         if (auth.currentUser == null || streamId.isBlank()) return@runCatching
         val snaps = db.collection("vyora_channels")
@@ -428,6 +461,9 @@ class ChannelRepository(
                     !doc.getString("streamUrl").isNullOrBlank()
                 doc.reference.update(
                     mapOf(
+                        "broadcastMode" to "auto_cinema",
+                        "currentMovieId" to "",
+                        "isPlayingScheduledMovie" to false,
                         "isLive" to keepExternalLive,
                         "activeLiveStreamId" to "",
                         "viewerCount" to 0L,
@@ -731,6 +767,7 @@ class ChannelRepository(
             payload["activeLiveStreamId"] = ""
             payload["viewerCount"] = 0L
             payload["programs"] = emptyList<Map<String, Any>>()
+            payload["bumperDurationSec"] = 10L
             payload["packageId"] = ""
             payload["isEncrypted"] = false
             payload["subscriptionPricePoints"] = 100L
@@ -847,6 +884,7 @@ class ChannelRepository(
             payload["viewerCount"] = 0L
             payload["upcomingBroadcastNote"] = ""
             payload["upcomingStartAtLabel"] = ""
+            payload["bumperDurationSec"] = 10L
             payload["programs"] = emptyList<Map<String, Any>>()
             payload["packageId"] = ""
             payload["giftsCount"] = 0L

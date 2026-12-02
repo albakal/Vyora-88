@@ -1,0 +1,488 @@
+package com.example.ui.channels
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.VolumeOff
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material.icons.filled.CloseFullscreen
+import androidx.compose.material.icons.filled.Fullscreen
+import androidx.compose.material.icons.filled.LiveTv
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.R
+import com.example.data.model.LiveStream
+import com.example.data.model.VyoraChannel
+import com.example.data.repository.LivePeerSignaling
+import com.example.live.WebRtcConnectionState
+import com.example.live.WebRtcLiveManager
+import com.example.ui.VyoraAppViewModel
+import com.example.ui.components.KeepScreenOnEffect
+import com.example.ui.live.LiveMultiSpeakerGrid
+import com.example.ui.theme.AmberGold
+import com.example.ui.theme.EmeraldLive
+import com.example.ui.theme.VyoraLiveBadge
+import com.example.ui.theme.VyoraTheme
+import com.example.ui.theme.vString
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import java.util.concurrent.atomic.AtomicBoolean
+
+/**
+ * Embedded WebRTC LIVE player inside the exact VYORA TV channel screen frame.
+ * Launches automatically when the channel broadcaster goes LIVE without needing
+ * a manual "Watch Live" tap or navigating away, and returns automatically to the
+ * scheduled programming when the broadcaster ends LIVE.
+ */
+@Composable
+fun ChannelEmbeddedLivePlayerCard(
+    channel: VyoraChannel,
+    streamId: String,
+    viewModel: VyoraAppViewModel,
+    verifiedUserIds: Set<String>,
+    overlayContent: @Composable BoxScope.() -> Unit = {},
+    bottomOverlayContent: @Composable BoxScope.() -> Unit = {},
+    fullscreenBottomBanner: @Composable () -> Unit = {},
+    onOpenInteractiveRoom: (streamId: String, isHost: Boolean) -> Unit
+) {
+    val context = LocalContext.current
+    val tokens = VyoraTheme.tokens
+    val scope = rememberCoroutineScope()
+    val myUid = viewModel.currentUserId
+
+    val stream by remember(streamId) { viewModel.observeLiveStream(streamId) }
+        .collectAsStateWithLifecycle(initialValue = null)
+
+    val isDisposed = remember(streamId) { AtomicBoolean(false) }
+    var isMuted by remember(streamId) { mutableStateOf(false) }
+    var isFullscreen by remember { mutableStateOf(false) }
+
+    val webRtcManager = remember(streamId) {
+        WebRtcLiveManager(
+            context = context,
+            isPrimaryHost = false,
+            onLocalAnswerReady = { peerDocId, sdp ->
+                scope.launch { viewModel.publishLiveViewerAnswer(streamId, peerDocId, sdp) }
+            },
+            onLocalIceCandidate = { peerDocId, fromBroadcaster, cand ->
+                scope.launch { viewModel.appendLiveIceCandidate(streamId, peerDocId, fromBroadcaster, cand) }
+            },
+            onPeerConnectionFailed = { failedPeerId, isOutbound ->
+                scope.launch {
+                    if (!isOutbound && !isDisposed.get()) {
+                        viewModel.removeLivePeerSlot(streamId, failedPeerId)
+                        delay(600L)
+                        val spkId = failedPeerId.substringBefore("__")
+                        if (spkId.isNotBlank() && spkId != myUid) {
+                            viewModel.ensureLiveSpeakerReceiverSlot(streamId, spkId)
+                        }
+                    }
+                }
+            }
+        )
+    }
+
+    val connState by webRtcManager.connectionState.collectAsStateWithLifecycle()
+    val remoteVideoSpeakerIds by webRtcManager.remoteVideoSpeakerIds.collectAsStateWithLifecycle()
+
+    KeepScreenOnEffect(enabled = !isFullscreen)
+
+    DisposableEffect(streamId) {
+        viewModel.joinOrLeaveLiveViewer(streamId, 1L)
+        onDispose {
+            isDisposed.set(true)
+            viewModel.joinOrLeaveLiveViewer(streamId, -1L)
+            viewModel.removeAllInboundLivePeersForMe(streamId)
+            webRtcManager.release()
+        }
+    }
+
+    val activeSpeakerIds = remember(stream, channel.ownerUserId) {
+        stream?.activeSpeakerIds(LiveStream.MAX_LIVE_SPEAKERS)
+            ?.ifEmpty {
+                listOfNotNull(stream?.hostId?.ifBlank { channel.ownerUserId.ifBlank { null } })
+            }
+            ?: listOfNotNull(channel.ownerUserId.ifBlank { null })
+    }
+
+    LaunchedEffect(streamId, activeSpeakerIds, myUid) {
+        activeSpeakerIds
+            .filter { it.isNotBlank() && it != myUid }
+            .forEach { spkId ->
+                viewModel.ensureLiveSpeakerReceiverSlot(streamId, spkId)
+            }
+    }
+
+    val latestSpeakers by rememberUpdatedState(activeSpeakerIds)
+    LaunchedEffect(streamId, myUid, stream?.hostId, channel.ownerUserId) {
+        val defaultHost = stream?.hostId?.ifBlank { channel.ownerUserId } ?: channel.ownerUserId
+        viewModel.observeInboundLivePeers(streamId, myUid).collect { inboundPeers ->
+            val currentSpeakers = latestSpeakers
+            inboundPeers.forEach { peer ->
+                val spkId = peer.resolvedBroadcasterId(defaultHost)
+                val peerDocId = peer.id.ifBlank { LivePeerSignaling.peerDocId(spkId, myUid) }
+                if (spkId.isNotBlank() && spkId != myUid) {
+                    if (currentSpeakers.isNotEmpty() && spkId !in currentSpeakers) {
+                        webRtcManager.removePeer(peerDocId)
+                        viewModel.removeLivePeerSlot(streamId, peerDocId)
+                    } else {
+                        if (peer.offerSdp.isNotBlank() && peer.answerSdp.isBlank()) {
+                            webRtcManager.applySpeakerOfferAndCreateAnswer(peerDocId, spkId, peer.offerSdp)
+                        }
+                        val hostIce = peer.parsedHostCandidates()
+                        if (hostIce.isNotEmpty()) {
+                            webRtcManager.applyRemoteIceCandidates(peerDocId, hostIce)
+                        }
+                    }
+                }
+            }
+            if (currentSpeakers.isNotEmpty()) {
+                webRtcManager.remoteVideoSpeakerIds.value
+                    .filter { it !in currentSpeakers }
+                    .forEach { departedId ->
+                        webRtcManager.removeSpeakerInboundConnections(departedId)
+                    }
+            }
+        }
+    }
+
+    var isConnectingLong by remember(streamId, connState, remoteVideoSpeakerIds.size) { mutableStateOf(false) }
+    LaunchedEffect(connState, remoteVideoSpeakerIds.size) {
+        if (remoteVideoSpeakerIds.isEmpty() && connState != WebRtcConnectionState.CONNECTED) {
+            delay(4500L)
+            isConnectingLong = remoteVideoSpeakerIds.isEmpty()
+        } else {
+            isConnectingLong = false
+        }
+    }
+
+    val reconnectEmbeddedLive: () -> Unit = {
+        scope.launch {
+            viewModel.removeAllInboundLivePeersForMe(streamId)
+            delay(350L)
+            activeSpeakerIds
+                .filter { it.isNotBlank() && it != myUid }
+                .forEach { spkId ->
+                    viewModel.ensureLiveSpeakerReceiverSlot(streamId, spkId)
+                }
+        }
+    }
+
+    val isOwnerViewingOwnChannel = channel.ownerUserId == myUid
+
+    Card(
+        shape = MaterialTheme.shapes.large,
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.3.dp, EmeraldLive.copy(alpha = 0.65f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("channel_embedded_live_player_card")
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.LiveTv,
+                        contentDescription = null,
+                        tint = EmeraldLive,
+                        modifier = Modifier.size(22.dp)
+                    )
+                    Column {
+                        Text(
+                            text = stream?.title?.ifBlank { channel.name } ?: channel.name,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Visibility,
+                                contentDescription = null,
+                                tint = tokens.secondary,
+                                modifier = Modifier.size(13.dp)
+                            )
+                            Text(
+                                text = vString(
+                                    R.string.channels_viewers_count,
+                                    (stream?.viewerCount ?: channel.viewerCount).coerceAtLeast(1L).toInt()
+                                ),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = tokens.secondary
+                            )
+                        }
+                    }
+                }
+                VyoraLiveBadge(label = vString(R.string.channels_live_badge))
+            }
+
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .aspectRatio(CHANNEL_PLAYER_INLINE_ASPECT_RATIO)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(Color.Black),
+                contentAlignment = Alignment.Center
+            ) {
+                if (!isFullscreen) {
+                    LiveMultiSpeakerGrid(
+                        stream = stream,
+                        fallbackHostId = channel.ownerUserId,
+                        currentUserId = myUid,
+                        isPrimaryHost = false,
+                        isLocalSpeakerActive = false,
+                        hasLocalPermissions = false,
+                        hasLocalVideo = false,
+                        remoteVideoSpeakerIds = remoteVideoSpeakerIds,
+                        verifiedUserIds = verifiedUserIds,
+                        webRtcManager = webRtcManager,
+                        onRemoveCoHost = {},
+                        onRequestPermissions = {},
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
+
+                if (connState == WebRtcConnectionState.FAILED || isConnectingLong) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = Color.Black.copy(alpha = 0.78f),
+                        border = BorderStroke(1.dp, AmberGold.copy(alpha = 0.5f)),
+                        modifier = Modifier.padding(16.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Warning,
+                                contentDescription = null,
+                                tint = AmberGold,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = vString(R.string.vyora_tv_stream_interrupted_notice),
+                                color = Color.White,
+                                style = MaterialTheme.typography.labelMedium,
+                                textAlign = TextAlign.Center
+                            )
+                        }
+                    }
+                } else if (remoteVideoSpeakerIds.isEmpty()) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = Color.Black.copy(alpha = 0.6f)
+                    ) {
+                        Text(
+                            text = vString(R.string.vyora_tv_embedded_live_connecting),
+                            color = Color.White,
+                            style = MaterialTheme.typography.labelMedium,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+                        )
+                    }
+                }
+
+                overlayContent()
+                bottomOverlayContent()
+            }
+
+            // All controls neatly below the video container
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Button(
+                    onClick = { onOpenInteractiveRoom(streamId, isOwnerViewingOwnChannel) },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = EmeraldLive,
+                        contentColor = MaterialTheme.colorScheme.onPrimary
+                    ),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp)
+                        .testTag("channel_embedded_live_room_btn")
+                ) {
+                    Icon(Icons.Filled.LiveTv, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = vString(R.string.vyora_tv_embedded_live_room_btn),
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                OutlinedButton(
+                    onClick = {
+                        val next = !isMuted
+                        isMuted = next
+                        webRtcManager.setRemoteAudioMuted(next)
+                    },
+                    modifier = Modifier
+                        .height(48.dp)
+                        .testTag("channel_embedded_live_mute_btn")
+                ) {
+                    Icon(
+                        imageVector = if (isMuted) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
+                        contentDescription = if (isMuted) {
+                            vString(R.string.channels_ext_stream_unmute)
+                        } else {
+                            vString(R.string.channels_ext_stream_mute)
+                        }
+                    )
+                }
+
+                OutlinedButton(
+                    onClick = reconnectEmbeddedLive,
+                    modifier = Modifier
+                        .height(48.dp)
+                        .testTag("channel_embedded_live_reconnect_btn")
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Refresh,
+                        contentDescription = vString(R.string.channels_quran_reconnect_btn)
+                    )
+                }
+
+                IconButton(
+                    onClick = { isFullscreen = true },
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("channel_embedded_live_fullscreen_btn")
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Fullscreen,
+                        contentDescription = vString(R.string.channels_ext_stream_fullscreen),
+                        tint = tokens.primary
+                    )
+                }
+            }
+        }
+    }
+
+    if (isFullscreen) {
+        Dialog(
+            onDismissRequest = { isFullscreen = false },
+            properties = DialogProperties(usePlatformDefaultWidth = false)
+        ) {
+            KeepScreenOnEffect(enabled = true)
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black),
+                contentAlignment = Alignment.Center
+            ) {
+                LiveMultiSpeakerGrid(
+                    stream = stream,
+                    fallbackHostId = channel.ownerUserId,
+                    currentUserId = myUid,
+                    isPrimaryHost = false,
+                    isLocalSpeakerActive = false,
+                    hasLocalPermissions = false,
+                    hasLocalVideo = false,
+                    remoteVideoSpeakerIds = remoteVideoSpeakerIds,
+                    verifiedUserIds = verifiedUserIds,
+                    webRtcManager = webRtcManager,
+                    onRemoveCoHost = {},
+                    onRequestPermissions = {},
+                    modifier = Modifier.fillMaxSize()
+                )
+                overlayContent()
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .navigationBarsPadding(),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Box(modifier = Modifier.fillMaxWidth()) {
+                        bottomOverlayContent()
+                    }
+                    fullscreenBottomBanner()
+                }
+                IconButton(
+                    onClick = { isFullscreen = false },
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(16.dp)
+                        .size(48.dp)
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = Color.Black.copy(alpha = 0.65f)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.CloseFullscreen,
+                            contentDescription = vString(R.string.back),
+                            tint = Color.White,
+                            modifier = Modifier.padding(8.dp)
+                        )
+                    }
+                }
+            }
+        }
+    }
+}

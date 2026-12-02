@@ -216,7 +216,14 @@ data class ChannelProgram(
     val scheduleDays: String = "",
     val startTime: String = "",
     val endTime: String = "",
-    val description: String = ""
+    val description: String = "",
+    val posterUrl: String = "",
+    val startAtMs: Long = 0L,
+    val endAtMs: Long = 0L,
+    val durationMinutes: Long = 60L,
+    val recurringDays: List<String> = emptyList(),
+    val sortOrder: Int = 0,
+    @get:PropertyName("isAutoEnabled") val isAutoEnabled: Boolean = true
 ) {
     fun toFirestoreMap(): Map<String, Any> = mapOf(
         "id" to id.trim().take(64),
@@ -224,7 +231,14 @@ data class ChannelProgram(
         "scheduleDays" to scheduleDays.trim().take(80),
         "startTime" to startTime.trim().take(20),
         "endTime" to endTime.trim().take(20),
-        "description" to description.trim().take(400)
+        "description" to description.trim().take(400),
+        "posterUrl" to posterUrl.trim().take(2000),
+        "startAtMs" to startAtMs.coerceAtLeast(0L),
+        "endAtMs" to endAtMs.coerceAtLeast(0L),
+        "durationMinutes" to durationMinutes.coerceIn(1L, 1440L),
+        "recurringDays" to recurringDays.map { it.trim().take(16) }.filter { it.isNotBlank() }.take(8),
+        "sortOrder" to sortOrder.coerceIn(0, 10_000),
+        "isAutoEnabled" to isAutoEnabled
     )
 
     fun formattedTimeRange(): String {
@@ -235,6 +249,139 @@ data class ChannelProgram(
             start.isNotBlank() -> start
             end.isNotBlank() -> end
             else -> ""
+        }
+    }
+
+    fun parseStartMinutesOfDay(): Int? = parseClockMinutesOfDay(startTime)
+
+    fun parseEndMinutesOfDay(): Int? = parseClockMinutesOfDay(endTime)
+
+    fun effectiveDurationMinutes(): Long {
+        if (endAtMs > startAtMs && startAtMs > 0L) {
+            return ((endAtMs - startAtMs) / 60_000L).coerceIn(1L, 1440L)
+        }
+        val sMin = parseStartMinutesOfDay()
+        val eMin = parseEndMinutesOfDay()
+        if (sMin != null && eMin != null) {
+            val diff = if (eMin > sMin) eMin - sMin else (1440 - sMin + eMin)
+            if (diff > 0) return diff.toLong().coerceIn(1L, 1440L)
+        }
+        return durationMinutes.coerceIn(1L, 1440L)
+    }
+
+    fun formattedBumperTimeLabel(isArabic: Boolean, fallbackNowMs: Long = 0L): String {
+        val parsedMin = parseStartMinutesOfDay()
+        if (parsedMin != null) {
+            return formatMinutesAsBroadcastTime(parsedMin, isArabic)
+        }
+        if (startAtMs > 0L) {
+            return formatTimestampAsBroadcastTime(startAtMs, isArabic)
+        }
+        if (startTime.isNotBlank()) {
+            return if (isArabic) "الساعة ${startTime.trim()}" else startTime.trim()
+        }
+        if (fallbackNowMs > 0L) {
+            return formatTimestampAsBroadcastTime(fallbackNowMs, isArabic)
+        }
+        return ""
+    }
+
+    fun appliesToCalendarDay(calendar: java.util.Calendar): Boolean {
+        if (!isAutoEnabled) return false
+        val dayKey = when (calendar.get(java.util.Calendar.DAY_OF_WEEK)) {
+            java.util.Calendar.SATURDAY -> "sat"
+            java.util.Calendar.SUNDAY -> "sun"
+            java.util.Calendar.MONDAY -> "mon"
+            java.util.Calendar.TUESDAY -> "tue"
+            java.util.Calendar.WEDNESDAY -> "wed"
+            java.util.Calendar.THURSDAY -> "thu"
+            java.util.Calendar.FRIDAY -> "fri"
+            else -> "daily"
+        }
+        if (recurringDays.isNotEmpty()) {
+            val normalized = recurringDays.map { it.lowercase(java.util.Locale.US).trim() }
+            if ("daily" in normalized || "all" in normalized) return true
+            return dayKey in normalized
+        }
+        val text = scheduleDays.trim().lowercase(java.util.Locale.getDefault())
+        if (text.isBlank() || text.contains("يوم") || text.contains("daily") || text.contains("all")) {
+            return true
+        }
+        val arabicMatches = mapOf(
+            "sat" to listOf("سبت", "sat"),
+            "sun" to listOf("أحد", "احد", "sun"),
+            "mon" to listOf("إثنين", "اثنين", "mon"),
+            "tue" to listOf("ثلاثاء", "tue"),
+            "wed" to listOf("أربعاء", "اربعاء", "wed"),
+            "thu" to listOf("خميس", "thu"),
+            "fri" to listOf("جمعة", "جمعه", "fri")
+        )[dayKey].orEmpty()
+        return arabicMatches.any { text.contains(it) }
+    }
+
+    companion object {
+        val WEEK_DAYS_AR = listOf(
+            "daily" to "يومياً",
+            "sat" to "السبت",
+            "sun" to "الأحد",
+            "mon" to "الإثنين",
+            "tue" to "الثلاثاء",
+            "wed" to "الأربعاء",
+            "thu" to "الخميس",
+            "fri" to "الجمعة"
+        )
+
+        fun normalizeArabicDigits(raw: String): String {
+            val sb = StringBuilder(raw.length)
+            for (ch in raw) {
+                sb.append(
+                    when (ch) {
+                        in '٠'..'٩' -> ('0' + (ch - '٠'))
+                        in '۰'..'۹' -> ('0' + (ch - '۰'))
+                        else -> ch
+                    }
+                )
+            }
+            return sb.toString()
+        }
+
+        fun parseClockMinutesOfDay(raw: String): Int? {
+            val clean = normalizeArabicDigits(raw).trim().lowercase(java.util.Locale.US)
+            if (clean.isBlank()) return null
+            val isPm = clean.contains("pm") || clean.contains("مساء") || Regex("""\bم\b""").containsMatchIn(clean) || clean.endsWith("م")
+            val isAm = clean.contains("am") || clean.contains("صباح") || Regex("""\bص\b""").containsMatchIn(clean) || clean.endsWith("ص")
+            val match = Regex("""(\d{1,2})(?::(\d{1,2}))?""").find(clean) ?: return null
+            var hour = match.groupValues[1].toIntOrNull() ?: return null
+            val minute = match.groupValues.getOrNull(2)?.takeIf { it.isNotBlank() }?.toIntOrNull() ?: 0
+            if (minute !in 0..59 || hour !in 0..23) return null
+            if (isPm && hour in 1..11) hour += 12
+            if (isAm && hour == 12) hour = 0
+            return (hour * 60) + minute
+        }
+
+        fun formatMinutesAsBroadcastTime(totalMinutes: Int, isArabic: Boolean): String {
+            val wrapped = ((totalMinutes % 1440) + 1440) % 1440
+            val h24 = wrapped / 60
+            val m = wrapped % 60
+            val h12 = when {
+                h24 == 0 -> 12
+                h24 > 12 -> h24 - 12
+                else -> h24
+            }
+            val mm = String.format(java.util.Locale.US, "%02d", m)
+            return if (isArabic) {
+                val period = if (h24 >= 12) "مساءً" else "صباحاً"
+                "الساعة $h12:$mm $period"
+            } else {
+                val period = if (h24 >= 12) "PM" else "AM"
+                "$h12:$mm $period"
+            }
+        }
+
+        fun formatTimestampAsBroadcastTime(epochMs: Long, isArabic: Boolean): String {
+            val cal = java.util.Calendar.getInstance().apply { timeInMillis = epochMs }
+            val mins = cal.get(java.util.Calendar.HOUR_OF_DAY) * 60 + cal.get(java.util.Calendar.MINUTE)
+            return formatMinutesAsBroadcastTime(mins, isArabic)
         }
     }
 }
@@ -268,6 +415,7 @@ data class VyoraChannel(
     val operatingHours: String = "",
     val upcomingBroadcastNote: String = "",
     val upcomingStartAtLabel: String = "",
+    val bumperDurationSec: Long = 10L,
     val programs: List<ChannelProgram> = emptyList(),
     @get:PropertyName("isActive") val isActive: Boolean = true,
     @get:PropertyName("isVisible") val isVisible: Boolean = true,
@@ -301,6 +449,9 @@ data class VyoraChannel(
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
     fun canBePurchased(): Boolean = !isQuranRadio && !isFree
+
+    fun resolvedBumperDurationSec(): Long =
+        if (bumperDurationSec <= 0L) 10L else bumperDurationSec.coerceIn(3L, 60L)
 
     fun resolvedCategory(): ChannelCategory =
         if (isQuranRadio) ChannelCategory.QURAN_RADIO else ChannelCategory.fromKey(category)
@@ -382,6 +533,12 @@ data class ChannelMovie(
     val scheduledEndAtMs: Long = 0L,
     val status: String = ChannelMovieStatus.SCHEDULED.key,
     val adminConflictOverride: Boolean = false,
+    val assetId: String = "",
+    val retainUntilMs: Long = 0L,
+    val playbackVerifiedSuccess: Boolean = false,
+    val playbackCompletedAtMs: Long = 0L,
+    val playbackRetryCount: Long = 0L,
+    val lastPlaybackError: String = "",
     val createdBy: String = "",
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
@@ -924,4 +1081,333 @@ object ChannelAdResolver {
         return perChannel + globalPlatform
     }
 }
+
+data class UpcomingBumperProgram(
+    val id: String,
+    val title: String,
+    val timeLabel: String,
+    val posterUrl: String = "",
+    val startAtMs: Long = 0L
+)
+
+enum class ChannelAirSlotKind {
+    LIVE_TAKEOVER,
+    BUMPER_INTERMISSION,
+    SYNCED_MEDIA,
+    SCHEDULED_PROGRAM,
+    EXTERNAL_STREAM,
+    STANDBY
+}
+
+data class ChannelTimelineResolution(
+    val kind: ChannelAirSlotKind,
+    val activeItem: ChannelMovie? = null,
+    val activeSync: MoviePlaybackSync? = null,
+    val upcomingForBumper: List<UpcomingBumperProgram> = emptyList(),
+    val nextScheduledItem: ChannelMovie? = null,
+    val bumperDurationSec: Long = 10L,
+    val bumperRemainingSec: Long = 0L,
+    val bumperProgress: Float = 0f
+)
+
+/**
+ * Deterministic server-clock timeline engine for VYORA TV channels.
+ * Guarantees synchronized program playback, automatic VYORA bumpers between programs,
+ * live broadcaster takeover priority, and automatic return to schedule after live ends.
+ */
+object ChannelTimelineResolver {
+
+    fun materializeProgramSlots(
+        channel: VyoraChannel,
+        nowMs: Long
+    ): List<ChannelMovie> {
+        if (channel.programs.isEmpty()) return emptyList()
+        val result = mutableListOf<ChannelMovie>()
+        val dayCal = java.util.Calendar.getInstance()
+        val baseCal = java.util.Calendar.getInstance().apply { timeInMillis = nowMs }
+        // Build slots for yesterday (in case a late-night show crosses midnight), today, and tomorrow
+        for (dayOffset in listOf(-1, 0, 1)) {
+            dayCal.timeInMillis = baseCal.timeInMillis
+            dayCal.add(java.util.Calendar.DAY_OF_YEAR, dayOffset)
+            dayCal.set(java.util.Calendar.HOUR_OF_DAY, 0)
+            dayCal.set(java.util.Calendar.MINUTE, 0)
+            dayCal.set(java.util.Calendar.SECOND, 0)
+            dayCal.set(java.util.Calendar.MILLISECOND, 0)
+
+            val dayStartMs = dayCal.timeInMillis
+            val dayKey = "${dayCal.get(java.util.Calendar.YEAR)}_${dayCal.get(java.util.Calendar.DAY_OF_YEAR)}"
+
+            channel.programs.forEachIndexed { idx, prog ->
+                if (!prog.isAutoEnabled || prog.title.isBlank()) return@forEachIndexed
+                if (prog.startAtMs > 0L && prog.recurringDays.isEmpty() && prog.scheduleDays.isBlank()) {
+                    if (dayOffset == 0) {
+                        val endMs = if (prog.endAtMs > prog.startAtMs) {
+                            prog.endAtMs
+                        } else {
+                            prog.startAtMs + prog.effectiveDurationMinutes() * 60_000L
+                        }
+                        result += ChannelMovie(
+                            id = "prog_${prog.id.ifBlank { idx.toString() }}_exact",
+                            channelId = channel.id,
+                            ownerUserId = channel.ownerUserId,
+                            title = prog.title.trim(),
+                            description = prog.description.trim(),
+                            posterUrl = prog.posterUrl.trim(),
+                            mediaUrl = "",
+                            mediaKind = "program",
+                            sourceType = ChannelMovieSourceType.PROGRAM.key,
+                            durationSec = ((endMs - prog.startAtMs) / 1000L).coerceAtLeast(60L),
+                            scheduledStartAtMs = prog.startAtMs,
+                            scheduledEndAtMs = endMs,
+                            status = ChannelMovieStatus.SCHEDULED.key
+                        )
+                    }
+                    return@forEachIndexed
+                }
+
+                if (!prog.appliesToCalendarDay(dayCal)) return@forEachIndexed
+                val startMin = prog.parseStartMinutesOfDay() ?: return@forEachIndexed
+                val durMin = prog.effectiveDurationMinutes()
+                val slotStartMs = dayStartMs + startMin * 60_000L
+                val slotEndMs = slotStartMs + durMin * 60_000L
+                result += ChannelMovie(
+                    id = "prog_${prog.id.ifBlank { idx.toString() }}_$dayKey",
+                    channelId = channel.id,
+                    ownerUserId = channel.ownerUserId,
+                    title = prog.title.trim(),
+                    description = prog.description.trim(),
+                    posterUrl = prog.posterUrl.trim(),
+                    mediaUrl = "",
+                    mediaKind = "program",
+                    sourceType = ChannelMovieSourceType.PROGRAM.key,
+                    durationSec = (durMin * 60L).coerceAtLeast(60L),
+                    scheduledStartAtMs = slotStartMs,
+                    scheduledEndAtMs = slotEndMs,
+                    status = ChannelMovieStatus.SCHEDULED.key
+                )
+            }
+        }
+        return result.sortedBy { it.scheduledStartAtMs }
+    }
+
+    fun buildUpcomingProgramsForBumper(
+        channel: VyoraChannel,
+        movies: List<ChannelMovie>,
+        nowMs: Long,
+        isArabic: Boolean,
+        excludeActiveItemId: String? = null,
+        maxItems: Int = 8
+    ): List<UpcomingBumperProgram> {
+        val scheduledMoviesUpcoming = movies
+            .asSequence()
+            .filter { mov ->
+                val st = mov.resolvedStatus()
+                st != ChannelMovieStatus.CANCELLED &&
+                    st != ChannelMovieStatus.COMPLETED &&
+                    st != ChannelMovieStatus.STOPPED_FOR_LIVE &&
+                    mov.id != excludeActiveItemId &&
+                    mov.scheduledStartAtMs > (nowMs - 60_000L) &&
+                    mov.effectiveEndAtMs() > nowMs
+            }
+            .map { mov ->
+                UpcomingBumperProgram(
+                    id = "mov_${mov.id}",
+                    title = mov.title.trim(),
+                    timeLabel = ChannelProgram.formatTimestampAsBroadcastTime(mov.scheduledStartAtMs, isArabic),
+                    posterUrl = mov.posterUrl.trim(),
+                    startAtMs = mov.scheduledStartAtMs
+                )
+            }
+
+        val materializedPrograms = materializeProgramSlots(channel, nowMs)
+            .asSequence()
+            .filter { slot ->
+                slot.id != excludeActiveItemId &&
+                    slot.scheduledStartAtMs > (nowMs - 60_000L) &&
+                    slot.effectiveEndAtMs() > nowMs
+            }
+            .map { slot ->
+                UpcomingBumperProgram(
+                    id = slot.id,
+                    title = slot.title,
+                    timeLabel = ChannelProgram.formatTimestampAsBroadcastTime(slot.scheduledStartAtMs, isArabic),
+                    posterUrl = slot.posterUrl,
+                    startAtMs = slot.scheduledStartAtMs
+                )
+            }
+
+        val combined = (scheduledMoviesUpcoming + materializedPrograms)
+            .sortedBy { it.startAtMs }
+            .distinctBy { "${it.title.lowercase(java.util.Locale.getDefault())}_${it.startAtMs / 60_000L}" }
+            .take(maxItems)
+            .toList()
+
+        if (combined.isNotEmpty()) return combined
+
+        // Fallback: if owner added programs without strict parseable clock strings yet, list them cleanly
+        return channel.programs
+            .filter { it.isAutoEnabled && it.title.isNotBlank() }
+            .sortedBy { it.sortOrder }
+            .take(maxItems)
+            .mapIndexed { idx, prog ->
+                UpcomingBumperProgram(
+                    id = "raw_${prog.id.ifBlank { idx.toString() }}",
+                    title = prog.title.trim(),
+                    timeLabel = prog.formattedBumperTimeLabel(isArabic, nowMs),
+                    posterUrl = prog.posterUrl.trim(),
+                    startAtMs = prog.startAtMs
+                )
+            }
+    }
+
+    fun resolveChannelAirState(
+        channel: VyoraChannel,
+        movies: List<ChannelMovie>,
+        nowMs: Long,
+        isArabic: Boolean,
+        ignoreOverrideForPreview: Boolean = false
+    ): ChannelTimelineResolution {
+        val bumperSec = channel.resolvedBumperDurationSec()
+        val bumperMs = bumperSec * 1000L
+
+        val hasInAppLive = !ignoreOverrideForPreview &&
+            !channel.isQuranRadio &&
+            channel.isLive &&
+            channel.activeLiveStreamId.isNotBlank()
+        if (hasInAppLive) {
+            return ChannelTimelineResolution(
+                kind = ChannelAirSlotKind.LIVE_TAKEOVER,
+                upcomingForBumper = buildUpcomingProgramsForBumper(channel, movies, nowMs, isArabic),
+                bumperDurationSec = bumperSec
+            )
+        }
+
+        val isOverrideOnly = !ignoreOverrideForPreview &&
+            channel.resolvedBroadcastMode() == ChannelBroadcastMode.LIVE_OVERRIDE
+        if (isOverrideOnly) {
+            return ChannelTimelineResolution(
+                kind = ChannelAirSlotKind.LIVE_TAKEOVER,
+                upcomingForBumper = buildUpcomingProgramsForBumper(channel, movies, nowMs, isArabic),
+                bumperDurationSec = bumperSec
+            )
+        }
+
+        val validMovies = movies.filter { mov ->
+            val st = mov.resolvedStatus()
+            st != ChannelMovieStatus.CANCELLED && st != ChannelMovieStatus.STOPPED_FOR_LIVE
+        }
+        val programSlots = materializeProgramSlots(channel, nowMs).filter { pSlot ->
+            // Do not double-schedule a synthetic program card if a real media slot already occupies that exact moment
+            validMovies.none { m ->
+                pSlot.scheduledStartAtMs < m.effectiveEndAtMs() &&
+                    pSlot.effectiveEndAtMs() > m.scheduledStartAtMs
+            }
+        }
+        val timeline = (validMovies + programSlots).sortedBy { it.scheduledStartAtMs }
+
+        val activePair = timeline
+            .asSequence()
+            .mapNotNull { item ->
+                val sync = item.computeSyncPlaybackState(nowMs)
+                if (sync.isActive) item to sync else null
+            }
+            .sortedByDescending { it.first.scheduledStartAtMs }
+            .firstOrNull()
+
+        val activeItem = activePair?.first
+        val activeSync = activePair?.second
+        val nextItem = timeline.firstOrNull { it.scheduledStartAtMs > nowMs && it.id != activeItem?.id }
+
+        // Check if an item just ended and we are inside the inter-program VYORA TV bumper window
+        val justEnded = timeline
+            .filter { item ->
+                val endMs = item.effectiveEndAtMs()
+                endMs in (nowMs - bumperMs + 1L)..nowMs
+            }
+            .maxByOrNull { it.effectiveEndAtMs() }
+
+        val inPostProgramBumperWindow = justEnded != null && (
+            activeItem == null ||
+                (
+                    kotlin.math.abs(activeItem.scheduledStartAtMs - justEnded.effectiveEndAtMs()) <= 5_000L &&
+                        (activeItem.effectiveEndAtMs() - activeItem.scheduledStartAtMs) > (bumperMs * 2L)
+                    )
+            )
+
+        if (inPostProgramBumperWindow && justEnded != null) {
+            val elapsed = (nowMs - justEnded.effectiveEndAtMs()).coerceIn(0L, bumperMs)
+            val remainingSec = (((bumperMs - elapsed) + 999L) / 1000L).coerceIn(1L, bumperSec)
+            val upcoming = buildUpcomingProgramsForBumper(
+                channel = channel,
+                movies = movies,
+                nowMs = nowMs - 5_000L,
+                isArabic = isArabic,
+                excludeActiveItemId = justEnded.id
+            )
+            return ChannelTimelineResolution(
+                kind = ChannelAirSlotKind.BUMPER_INTERMISSION,
+                upcomingForBumper = upcoming,
+                nextScheduledItem = activeItem ?: nextItem,
+                bumperDurationSec = bumperSec,
+                bumperRemainingSec = remainingSec,
+                bumperProgress = (elapsed.toFloat() / bumperMs.toFloat()).coerceIn(0f, 1f)
+            )
+        }
+
+        if (activeItem != null && activeSync != null) {
+            val isMediaPlayable = activeItem.mediaUrl.startsWith("https://")
+            val upcoming = buildUpcomingProgramsForBumper(
+                channel = channel,
+                movies = movies,
+                nowMs = nowMs,
+                isArabic = isArabic,
+                excludeActiveItemId = activeItem.id
+            )
+            return ChannelTimelineResolution(
+                kind = if (isMediaPlayable) ChannelAirSlotKind.SYNCED_MEDIA else ChannelAirSlotKind.SCHEDULED_PROGRAM,
+                activeItem = activeItem,
+                activeSync = activeSync,
+                upcomingForBumper = upcoming,
+                nextScheduledItem = nextItem,
+                bumperDurationSec = bumperSec
+            )
+        }
+
+        if (channel.hasActiveExternalStream()) {
+            return ChannelTimelineResolution(
+                kind = ChannelAirSlotKind.EXTERNAL_STREAM,
+                upcomingForBumper = buildUpcomingProgramsForBumper(channel, movies, nowMs, isArabic),
+                nextScheduledItem = nextItem,
+                bumperDurationSec = bumperSec
+            )
+        }
+
+        // Between programs or idle standby: render the animated VYORA TV upcoming-programs bumper
+        val upcoming = buildUpcomingProgramsForBumper(channel, movies, nowMs, isArabic)
+        val preShowRemainingSec = if (nextItem != null && nextItem.scheduledStartAtMs > nowMs) {
+            ((nextItem.scheduledStartAtMs - nowMs) / 1000L).coerceAtLeast(1L)
+        } else {
+            bumperSec
+        }
+        val preShowProgress = if (nextItem != null && (nextItem.scheduledStartAtMs - nowMs) in 1L..bumperMs) {
+            val elapsed = bumperMs - (nextItem.scheduledStartAtMs - nowMs)
+            (elapsed.toFloat() / bumperMs.toFloat()).coerceIn(0f, 1f)
+        } else {
+            ((nowMs % bumperMs).toFloat() / bumperMs.toFloat()).coerceIn(0f, 1f)
+        }
+        return ChannelTimelineResolution(
+            kind = if (upcoming.isNotEmpty() || channel.programs.isNotEmpty()) {
+                ChannelAirSlotKind.BUMPER_INTERMISSION
+            } else {
+                ChannelAirSlotKind.STANDBY
+            },
+            upcomingForBumper = upcoming,
+            nextScheduledItem = nextItem,
+            bumperDurationSec = bumperSec,
+            bumperRemainingSec = minOf(preShowRemainingSec, bumperSec),
+            bumperProgress = preShowProgress
+        )
+    }
+}
+
 

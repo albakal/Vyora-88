@@ -601,16 +601,25 @@ fun LiveRoomScreen(
         }
     }
 
-    val exitLiveRoom: (() -> Unit) -> Unit = { navigateAction ->
+    var showHostEndChoiceDialog by remember { mutableStateOf(false) }
+
+    val finalizeAndExitLiveRoom: (saveRecording: Boolean, () -> Unit) -> Unit = { saveRecording, navigateAction ->
         if (hasExited.compareAndSet(false, true)) {
             if (isHost) {
                 val finalized = webRtcManager.stopAndFinalizeReplay()
-                viewModel.endAndSaveLiveStream(
-                    context = context,
-                    streamId = streamId,
-                    streamTitle = stream?.title.orEmpty(),
-                    recordedFilePath = finalized?.absolutePath
-                )
+                if (saveRecording) {
+                    viewModel.endAndSaveLiveStream(
+                        context = context,
+                        streamId = streamId,
+                        streamTitle = stream?.title.orEmpty(),
+                        recordedFilePath = finalized?.absolutePath
+                    )
+                } else {
+                    viewModel.endAndDiscardLiveStream(
+                        streamId = streamId,
+                        recordedFilePath = finalized?.absolutePath ?: replayFile?.absolutePath
+                    )
+                }
             } else {
                 if (isCoHost) {
                     viewModel.removeLiveCoHost(streamId, myUid)
@@ -625,14 +634,24 @@ fun LiveRoomScreen(
         }
     }
 
-    val handleExit: () -> Unit = { exitLiveRoom(onExit) }
+    val exitLiveRoom: (() -> Unit) -> Unit = { navigateAction ->
+        finalizeAndExitLiveRoom(true, navigateAction)
+    }
+
+    val handleExit: () -> Unit = {
+        if (isHost) {
+            showHostEndChoiceDialog = true
+        } else {
+            finalizeAndExitLiveRoom(false, onExit)
+        }
+    }
 
     KeepScreenOnEffect(enabled = !hasExited.get())
 
     LaunchedEffect(stream?.kickedUserIds, isHost) {
         if (!isHost && stream != null && myUid in stream!!.kickedUserIds) {
             viewModel.showToast(context.getString(R.string.live_you_were_kicked))
-            exitLiveRoom(onExit)
+            finalizeAndExitLiveRoom(false, onExit)
         }
     }
 
@@ -1466,6 +1485,81 @@ fun LiveRoomScreen(
                     }
                 },
                 onDismiss = { if (sendingGiftId == null) showGiftSheet = false }
+            )
+        }
+
+        if (showHostEndChoiceDialog && isHost) {
+            AlertDialog(
+                onDismissRequest = { showHostEndChoiceDialog = false },
+                title = {
+                    Text(
+                        text = vString(R.string.live_end_recording_choice_title),
+                        fontWeight = FontWeight.Bold
+                    )
+                },
+                text = {
+                    Text(
+                        text = vString(R.string.live_end_recording_choice_body),
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                },
+                confirmButton = {
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Button(
+                            onClick = {
+                                showHostEndChoiceDialog = false
+                                finalizeAndExitLiveRoom(true, onExit)
+                            },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = EmeraldLive,
+                                contentColor = Color.Black
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("live_end_save_recording_btn")
+                        ) {
+                            Text(
+                                text = vString(R.string.live_end_save_7days_btn),
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                showHostEndChoiceDialog = false
+                                finalizeAndExitLiveRoom(false, onExit)
+                            },
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                contentColor = MaterialTheme.colorScheme.error
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("live_end_discard_recording_btn")
+                        ) {
+                            Text(
+                                text = vString(R.string.live_end_discard_btn),
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        TextButton(
+                            onClick = { showHostEndChoiceDialog = false },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("live_end_cancel_btn")
+                        ) {
+                            Text(vString(R.string.live_end_continue_btn))
+                        }
+                    }
+                },
+                dismissButton = {},
+                modifier = Modifier
+                    .navigationBarsPadding()
+                    .testTag("live_end_recording_choice_dialog")
             )
         }
     }

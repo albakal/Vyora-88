@@ -112,6 +112,7 @@ import com.example.data.model.VideoComment
 import com.example.earn.EarnLogic
 import com.example.media.ApkExportHelper
 import com.example.media.CloudSongCategory
+import com.example.media.VideoCompressionReport
 import com.example.media.formatCompactCount
 import com.example.ui.FeedInteractionReducer
 import com.example.ui.ReportedVideoPreviewUiState
@@ -153,6 +154,8 @@ fun AdminDashboardScreen(
     val liveStreams by viewModel.adminLiveStreams.collectAsStateWithLifecycle()
     val settings by viewModel.adminSettings.collectAsStateWithLifecycle()
     val storagePools by viewModel.storagePools.collectAsStateWithLifecycle()
+    val storageHealthSummary by viewModel.storageHealthSummary.collectAsStateWithLifecycle()
+    val isRunningSmartCleanup by viewModel.isRunningSmartCleanup.collectAsStateWithLifecycle()
     val r2Quota by viewModel.r2QuotaSummary.collectAsStateWithLifecycle()
     val r2UsageError by viewModel.r2UsageError.collectAsStateWithLifecycle()
     val isLoadingR2 by viewModel.isLoadingR2Usage.collectAsStateWithLifecycle()
@@ -2204,6 +2207,154 @@ fun AdminDashboardScreen(
                                                         onSaved = { showAddPoolDialog = false }
                                                     )
                                                 }
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
+                            item {
+                                val fmtBytes = { b: Long -> VideoCompressionReport.formatBytesCompact(b) }
+                                Card(
+                                    shape = MaterialTheme.shapes.large,
+                                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                                    modifier = Modifier.testTag("admin_smart_storage_card")
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(16.dp),
+                                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = vString(R.string.admin_smart_storage_title),
+                                                    style = MaterialTheme.typography.titleMedium,
+                                                    fontWeight = FontWeight.Bold
+                                                )
+                                                Text(
+                                                    text = vString(R.string.admin_smart_storage_desc),
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
+                                            Icon(
+                                                imageVector = Icons.Filled.CloudQueue,
+                                                contentDescription = null,
+                                                tint = EmeraldLive,
+                                                modifier = Modifier.size(24.dp)
+                                            )
+                                        }
+
+                                        if (storageHealthSummary.totalCapacityBytes > 0L) {
+                                            LinearProgressIndicator(
+                                                progress = { (storageHealthSummary.usagePercent / 100.0).toFloat().coerceIn(0f, 1f) },
+                                                color = if (storageHealthSummary.usagePercent >= 85.0) AmberGold else EmeraldLive,
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .height(7.dp)
+                                            )
+                                            Text(
+                                                text = vString(
+                                                    R.string.admin_smart_storage_quota_line,
+                                                    fmtBytes(storageHealthSummary.totalUsedBytes),
+                                                    fmtBytes(storageHealthSummary.totalCapacityBytes),
+                                                    storageHealthSummary.usagePercent,
+                                                    fmtBytes(storageHealthSummary.remainingBytes)
+                                                ),
+                                                style = MaterialTheme.typography.labelMedium,
+                                                fontWeight = FontWeight.SemiBold
+                                            )
+                                        }
+
+                                        Surface(
+                                            shape = RoundedCornerShape(10.dp),
+                                            color = EmeraldLive.copy(alpha = 0.14f),
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
+                                            Text(
+                                                text = vString(
+                                                    R.string.admin_smart_storage_saved_line,
+                                                    fmtBytes(storageHealthSummary.totalSavedBytes),
+                                                    fmtBytes(storageHealthSummary.compressionSavedBytes),
+                                                    fmtBytes(storageHealthSummary.deduplicationSavedBytes)
+                                                ),
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = EmeraldLive,
+                                                fontWeight = FontWeight.Bold,
+                                                modifier = Modifier.padding(10.dp)
+                                            )
+                                        }
+
+                                        FlowRow(
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            storageHealthSummary.breakdownByTier
+                                                .filter { it.count > 0 || it.classification.isProtectedFromAutoDeletion() }
+                                                .forEach { tier ->
+                                                    val tierColor = if (tier.classification.isProtectedFromAutoDeletion()) {
+                                                        VyoraTheme.tokens.secondary
+                                                    } else {
+                                                        AmberGold
+                                                    }
+                                                    Surface(
+                                                        shape = RoundedCornerShape(8.dp),
+                                                        color = tierColor.copy(alpha = 0.14f)
+                                                    ) {
+                                                        Text(
+                                                            text = "${tier.classification.label(isArabic)}: ${tier.count} (${fmtBytes(tier.totalBytes)})",
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            color = tierColor,
+                                                            fontWeight = FontWeight.SemiBold,
+                                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                                        )
+                                                    }
+                                                }
+                                        }
+
+                                        val lastLog = storageHealthSummary.lastCleanupLog
+                                        Text(
+                                            text = if (lastLog != null) {
+                                                vString(
+                                                    R.string.admin_smart_storage_last_cleanup,
+                                                    lastLog.triggeredBy,
+                                                    fmtBytes(lastLog.freedBytes),
+                                                    lastLog.deletedCount.toInt(),
+                                                    fmtBytes(lastLog.localCacheFreedBytes),
+                                                    lastLog.skippedProtectedCount.toInt()
+                                                )
+                                            } else {
+                                                vString(R.string.admin_smart_storage_no_cleanup_yet)
+                                            },
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+
+                                        Button(
+                                            onClick = { viewModel.adminRunSmartStorageCleanup() },
+                                            enabled = !isRunningSmartCleanup,
+                                            colors = ButtonDefaults.buttonColors(
+                                                containerColor = EmeraldLive,
+                                                contentColor = Color.Black
+                                            ),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .heightIn(min = 48.dp)
+                                                .testTag("admin_run_smart_cleanup_btn")
+                                        ) {
+                                            Icon(Icons.Filled.Delete, contentDescription = null, modifier = Modifier.size(18.dp))
+                                            Spacer(modifier = Modifier.width(8.dp))
+                                            Text(
+                                                text = if (isRunningSmartCleanup) {
+                                                    vString(R.string.admin_smart_cleanup_running_btn)
+                                                } else {
+                                                    vString(R.string.admin_run_smart_cleanup_btn)
+                                                },
+                                                fontWeight = FontWeight.Bold
                                             )
                                         }
                                     }

@@ -83,6 +83,9 @@ class WebRtcLiveManager(
     private var localRenderer: SurfaceViewRenderer? = null
     private val remoteRenderers = LinkedHashMap<String, SurfaceViewRenderer>()
     private val remoteVideoTrackMap = LinkedHashMap<String, VideoTrack>()
+    private val remoteAudioTracks = LinkedHashMap<String, AudioTrack>()
+    @Volatile
+    private var isRemoteAudioMuted: Boolean = false
 
     private val stateLock = Any()
     private val peerConnections = LinkedHashMap<String, PeerConnection>()
@@ -214,6 +217,13 @@ class WebRtcLiveManager(
         if (!enabled && activeFilter == FaceFilterPreset.NONE) {
             cachedFaces = emptyList()
             _detectedFaces.value = emptyList()
+        }
+    }
+
+    fun setRemoteAudioMuted(muted: Boolean) {
+        isRemoteAudioMuted = muted
+        remoteAudioTracks.values.forEach { track ->
+            runCatching { track.setVolume(if (muted) 0.0 else 1.0) }
         }
     }
 
@@ -698,7 +708,8 @@ class WebRtcLiveManager(
                     bindRemoteVideoTrack(speakerId, track)
                 } else if (track is AudioTrack) {
                     track.setEnabled(true)
-                    track.setVolume(1.0)
+                    remoteAudioTracks[peerDocId] = track
+                    track.setVolume(if (isRemoteAudioMuted) 0.0 else 1.0)
                 }
             }
 
@@ -709,7 +720,8 @@ class WebRtcLiveManager(
                     bindRemoteVideoTrack(speakerId, track)
                 } else if (track is AudioTrack) {
                     track.setEnabled(true)
-                    track.setVolume(1.0)
+                    remoteAudioTracks[peerDocId] = track
+                    track.setVolume(if (isRemoteAudioMuted) 0.0 else 1.0)
                 }
             }
         }
@@ -773,6 +785,7 @@ class WebRtcLiveManager(
         }
         remoteRenderers.clear()
         remoteVideoTrackMap.clear()
+        remoteAudioTracks.clear()
         runCatching { videoCapturer?.stopCapture() }
         runCatching { videoCapturer?.dispose() }
         runCatching { localVideoTrack?.dispose() }

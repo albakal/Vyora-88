@@ -298,6 +298,21 @@ fun ChannelMovieScheduleDialog(
                                 )
                             }
                         }
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = tokens.secondary.copy(alpha = 0.12f),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("channel_temp_video_retention_notice")
+                        ) {
+                            Text(
+                                text = vString(R.string.vyora_tv_temp_video_retention_note),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = tokens.secondary,
+                                modifier = Modifier.padding(10.dp)
+                            )
+                        }
                     } else if (resolvedType == ChannelMovieSourceType.LIVE_STREAM_LINK ||
                         resolvedType == ChannelMovieSourceType.PROGRAM
                     ) {

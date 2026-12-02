@@ -825,6 +825,7 @@
         "operatingHours": { "type": "string" },
         "upcomingBroadcastNote": { "type": "string" },
         "upcomingStartAtLabel": { "type": "string" },
+        "bumperDurationSec": { "type": "integer" },
         "programs": { "type": "array" },
         "isActive": { "type": "boolean" },
         "isVisible": { "type": "boolean" },
@@ -935,6 +936,12 @@
         "scheduledEndAtMs": { "type": "integer" },
         "status": { "type": "string", "enum": ["scheduled", "playing", "completed", "interrupted_by_live", "cancelled"] },
         "autoLoop": { "type": "boolean" },
+        "assetId": { "type": "string" },
+        "retainUntilMs": { "type": "integer" },
+        "playbackVerifiedSuccess": { "type": "boolean" },
+        "playbackCompletedAtMs": { "type": "integer" },
+        "playbackRetryCount": { "type": "integer" },
+        "lastPlaybackError": { "type": "string" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -1039,6 +1046,54 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["channelId", "ownerUserId", "pointsRequested", "amountUsd", "method", "accountDetails", "status", "createdAt"]
+    },
+    "CloudMediaAsset": {
+      "title": "CloudMediaAsset",
+      "description": "Tracked cloud media file governed by 6-tier retention, deduplication, and 24h cleanup.",
+      "type": "object",
+      "properties": {
+        "ownerUserId": { "type": "string" },
+        "classification": { "type": "string", "enum": ["permanent_core", "published_content", "channel_schedule_temp", "live_recording", "temporary_processing", "deletable_trash"] },
+        "status": { "type": "string", "enum": ["active", "pending_delete", "trashed", "deleted", "delete_failed"] },
+        "mediaUrl": { "type": "string" },
+        "thumbnailUrl": { "type": "string" },
+        "objectKey": { "type": "string" },
+        "poolId": { "type": "string" },
+        "provider": { "type": "string" },
+        "contentHash": { "type": "string" },
+        "originalBytes": { "type": "integer" },
+        "compressedBytes": { "type": "integer" },
+        "savedBytes": { "type": "integer" },
+        "deduplicatedHits": { "type": "integer" },
+        "linkedEntityType": { "type": "string" },
+        "linkedEntityId": { "type": "string" },
+        "linkedChannelId": { "type": "string" },
+        "playbackVerifiedSuccess": { "type": "boolean" },
+        "playbackRetryCount": { "type": "integer" },
+        "lastPlaybackError": { "type": "string" },
+        "retainUntilMs": { "type": "integer" },
+        "expiresAtMs": { "type": "integer" },
+        "isProtectedFlag": { "type": "boolean" }
+      },
+      "required": ["ownerUserId", "classification", "status", "isProtectedFlag"]
+    },
+    "StorageCleanupLog": {
+      "title": "StorageCleanupLog",
+      "description": "Immutable audit summary from 24h automated or manual Smart Cloud Storage cleanup sweeps.",
+      "type": "object",
+      "properties": {
+        "triggeredBy": { "type": "string" },
+        "triggeredByUid": { "type": "string" },
+        "startedAtMs": { "type": "integer" },
+        "completedAtMs": { "type": "integer" },
+        "scannedCount": { "type": "integer" },
+        "deletedCount": { "type": "integer" },
+        "freedBytes": { "type": "integer" },
+        "failedCount": { "type": "integer" },
+        "skippedProtectedCount": { "type": "integer" },
+        "localCacheFreedBytes": { "type": "integer" }
+      },
+      "required": ["triggeredBy", "triggeredByUid", "startedAtMs", "completedAtMs"]
     }
   },
   "firestore": {
@@ -1249,6 +1304,14 @@
     "/channel_packages/{pkgId}": {
       "schema": { "$ref": "#/entities/ChannelPackage" },
       "description": "Admin-managed channel pricing packages and feature lists."
+    },
+    "/cloud_media_assets/{assetId}": {
+      "schema": { "$ref": "#/entities/CloudMediaAsset" },
+      "description": "6-tier governed cloud media assets with compression, dedup, and expiry tracking."
+    },
+    "/storage_cleanup_logs/{logId}": {
+      "schema": { "$ref": "#/entities/StorageCleanupLog" },
+      "description": "Immutable audit logs of automated and manual storage cleanup runs."
     }
   }
 }

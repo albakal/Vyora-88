@@ -57,14 +57,15 @@ service cloud.firestore {
       );
     }
 
+    function isAdminDocPerm(d, perm) {
+      return d.role == 'super_admin' || !('permissions' in d) || perm in d.permissions;
+    }
+
     function hasAdminPermission(perm) {
-      return isSuperAdmin() || (
+      return isVerifiedAdminEmail() || (
         isSignedIn() &&
         exists(/databases/$(database)/documents/admins/$(request.auth.uid)) &&
-        (
-          !('permissions' in get(/databases/$(database)/documents/admins/$(request.auth.uid)).data) ||
-          perm in get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.permissions
-        )
+        isAdminDocPerm(get(/databases/$(database)/documents/admins/$(request.auth.uid)).data, perm)
       );
     }
 
@@ -159,40 +160,40 @@ service cloud.firestore {
     }
 
     function isValidPrivateInfo(data) {
-      return data.userId is string && isValidId(data.userId) &&
+      return data.userId is string &&
              data.email is string && data.email.size() <= 200 &&
              (!('displayName' in data) || data.displayName == null || (data.displayName is string && data.displayName.size() <= 80));
     }
 
     function isValidFollowEdge(data) {
-      return data.userId is string && isValidId(data.userId) &&
+      return data.userId is string &&
              data.username is string && data.username.size() >= 1 && data.username.size() <= 50 &&
              (!('avatarUrl' in data) || data.avatarUrl == null || (data.avatarUrl is string && data.avatarUrl.size() <= 2000)) &&
              isValidTimestamp(data.createdAt);
     }
 
     function isValidFollowRequest(data) {
-      return data.requesterId is string && isValidId(data.requesterId) &&
+      return data.requesterId is string &&
              (!('requesterUsername' in data) || data.requesterUsername == null || (data.requesterUsername is string && data.requesterUsername.size() <= 50)) &&
              (!('requesterAvatarUrl' in data) || data.requesterAvatarUrl == null || (data.requesterAvatarUrl is string && data.requesterAvatarUrl.size() <= 2000)) &&
-             data.targetId is string && isValidId(data.targetId) &&
+             data.targetId is string &&
              data.status is string && data.status in ['pending', 'accepted', 'rejected'];
     }
 
     function isValidBlocked(data) {
-      return data.userId is string && isValidId(data.userId) &&
-             data.targetId is string && isValidId(data.targetId) &&
+      return data.userId is string &&
+             data.targetId is string &&
              isValidTimestamp(data.createdAt);
     }
 
     function isValidBookmark(data) {
-      return data.userId is string && isValidId(data.userId) &&
-             data.videoId is string && isValidId(data.videoId) &&
+      return data.userId is string &&
+             data.videoId is string &&
              isValidTimestamp(data.createdAt);
     }
 
     function isValidVideo(data) {
-      return data.userId is string && isValidId(data.userId) &&
+      return data.userId is string &&
              data.creatorUsername is string && data.creatorUsername.size() >= 1 && data.creatorUsername.size() <= 50 &&
              (!('creatorAvatarUrl' in data) || data.creatorAvatarUrl == null || (data.creatorAvatarUrl is string && data.creatorAvatarUrl.size() <= 2000)) &&
              data.videoUrl is string && data.videoUrl.size() >= 1 && data.videoUrl.size() <= 2000 &&
@@ -210,18 +211,19 @@ service cloud.firestore {
              data.status is string && data.status in ['active', 'removed', 'hidden_account'] &&
              (!('contentHash' in data) || data.contentHash == null || (data.contentHash is string && data.contentHash.size() <= 128)) &&
              (!('fileSizeBytes' in data) || (data.fileSizeBytes is int && data.fileSizeBytes >= 0)) &&
-             (!('isLiveReplay' in data) || data.isLiveReplay is bool);
+             (!('isLiveReplay' in data) || data.isLiveReplay is bool) &&
+             (!('replayExpiresAtMs' in data) || (data.replayExpiresAtMs is int && data.replayExpiresAtMs >= 0));
     }
 
     function isValidVideoLike(data) {
-      return data.userId is string && isValidId(data.userId) &&
-             data.videoId is string && isValidId(data.videoId) &&
+      return data.userId is string &&
+             data.videoId is string &&
              isValidTimestamp(data.createdAt);
     }
 
     function isValidVideoComment(data) {
-      return data.videoId is string && isValidId(data.videoId) &&
-             data.userId is string && isValidId(data.userId) &&
+      return data.videoId is string &&
+             data.userId is string &&
              data.username is string && data.username.size() >= 1 && data.username.size() <= 50 &&
              (!('avatarUrl' in data) || data.avatarUrl == null || (data.avatarUrl is string && data.avatarUrl.size() <= 2000)) &&
              data.text is string && data.text.size() >= 1 && data.text.size() <= 500 &&
@@ -236,9 +238,9 @@ service cloud.firestore {
     }
 
     function isValidCommentReaction(data) {
-      return data.userId is string && isValidId(data.userId) &&
-             data.videoId is string && isValidId(data.videoId) &&
-             data.commentId is string && isValidId(data.commentId) &&
+      return data.userId is string &&
+             data.videoId is string &&
+             data.commentId is string &&
              data.type is string && data.type in ['like', 'heart', 'angry', 'support'] &&
              (!('createdAt' in data) || isValidTimestamp(data.createdAt)) &&
              isValidTimestamp(data.updatedAt);
@@ -276,7 +278,7 @@ service cloud.firestore {
              (!('sourceCreatorUsername' in data) || data.sourceCreatorUsername == null || (data.sourceCreatorUsername is string && data.sourceCreatorUsername.size() <= 50)) &&
              data.durationSec is int && data.durationSec >= 1 && data.durationSec <= 300 &&
              data.isLicensed is bool &&
-             data.creatorId is string && isValidId(data.creatorId) &&
+             data.creatorId is string &&
              data.usesCount is int && data.usesCount >= 0;
     }
 
@@ -285,11 +287,11 @@ service cloud.firestore {
              data.participantIds[0] is string && data.participantIds[1] is string &&
              (!('lastMessage' in data) || data.lastMessage == null || (data.lastMessage is string && data.lastMessage.size() <= 2000)) &&
              (!('lastMessageType' in data) || (data.lastMessageType is string && data.lastMessageType.size() <= 30)) &&
-             data.lastSenderId is string && isValidId(data.lastSenderId);
+             data.lastSenderId is string;
     }
 
     function isValidChatMessage(data) {
-      return data.senderId is string && isValidId(data.senderId) &&
+      return data.senderId is string &&
              data.participantIds is list && data.participantIds.size() == 2 &&
              data.participantIds[0] is string &&
              data.type is string && data.type in ['text', 'image', 'video', 'audio'] &&
@@ -300,8 +302,8 @@ service cloud.firestore {
     }
 
     function isValidNotification(data) {
-      return data.recipientId is string && isValidId(data.recipientId) &&
-             data.actorId is string && isValidId(data.actorId) &&
+      return data.recipientId is string &&
+             data.actorId is string &&
              (!('actorUsername' in data) || data.actorUsername == null || (data.actorUsername is string && data.actorUsername.size() <= 50)) &&
              (!('actorAvatarUrl' in data) || data.actorAvatarUrl == null || (data.actorAvatarUrl is string && data.actorAvatarUrl.size() <= 2000)) &&
              data.type is string && data.type.size() >= 1 && data.type.size() <= 40 &&
@@ -311,7 +313,7 @@ service cloud.firestore {
     }
 
     function isValidLiveStream(data) {
-      return data.hostId is string && isValidId(data.hostId) &&
+      return data.hostId is string &&
              data.hostUsername is string && data.hostUsername.size() >= 1 && data.hostUsername.size() <= 50 &&
              (!('hostAvatarUrl' in data) || data.hostAvatarUrl == null || (data.hostAvatarUrl is string && data.hostAvatarUrl.size() <= 2000)) &&
              data.channelName is string && data.channelName.size() >= 1 && data.channelName.size() <= 128 &&
@@ -330,19 +332,19 @@ service cloud.firestore {
     }
 
     function isValidLiveComment(data) {
-      return data.streamId is string && isValidId(data.streamId) &&
-             data.userId is string && isValidId(data.userId) &&
+      return data.streamId is string &&
+             data.userId is string &&
              data.username is string && data.username.size() >= 1 && data.username.size() <= 50 &&
              data.text is string && data.text.size() >= 1 && data.text.size() <= 300 &&
              isValidTimestamp(data.createdAt);
     }
 
     function isValidLiveGift(data) {
-      return data.streamId is string && isValidId(data.streamId) &&
-             data.senderId is string && isValidId(data.senderId) &&
+      return data.streamId is string &&
+             data.senderId is string &&
              (!('senderUsername' in data) || data.senderUsername == null || (data.senderUsername is string && data.senderUsername.size() <= 50)) &&
              (!('senderAvatarUrl' in data) || data.senderAvatarUrl == null || (data.senderAvatarUrl is string && data.senderAvatarUrl.size() <= 2000)) &&
-             data.hostId is string && isValidId(data.hostId) &&
+             data.hostId is string &&
              data.giftId is string && data.giftId.size() >= 1 && data.giftId.size() <= 60 &&
              data.giftName is string && data.giftName.size() >= 1 && data.giftName.size() <= 80 &&
              data.giftEmoji is string && data.giftEmoji.size() >= 1 && data.giftEmoji.size() <= 20 &&
@@ -359,8 +361,8 @@ service cloud.firestore {
     }
 
     function isValidLivePeer(data) {
-      return (!('broadcasterId' in data) || (data.broadcasterId is string && isValidId(data.broadcasterId))) &&
-             data.viewerId is string && isValidId(data.viewerId) &&
+      return (!('broadcasterId' in data) || data.broadcasterId is string) &&
+             data.viewerId is string &&
              (!('viewerUsername' in data) || data.viewerUsername == null || (data.viewerUsername is string && data.viewerUsername.size() <= 50)) &&
              data.status is string && data.status in ['waiting', 'offered', 'connected', 'closed'] &&
              (!('offerSdp' in data) || data.offerSdp == null || (data.offerSdp is string && data.offerSdp.size() <= 25000)) &&
@@ -371,7 +373,7 @@ service cloud.firestore {
     }
 
     function isValidReport(data) {
-      return data.reporterId is string && isValidId(data.reporterId) &&
+      return data.reporterId is string &&
              data.targetType is string && data.targetType.size() >= 1 && data.targetType.size() <= 40 &&
              data.targetId is string && data.targetId.size() >= 1 && data.targetId.size() <= 128 &&
              data.reason is string && data.reason.size() >= 1 && data.reason.size() <= 150 &&
@@ -385,7 +387,7 @@ service cloud.firestore {
     }
 
     function isValidWallet(data) {
-      return data.userId is string && isValidId(data.userId) &&
+      return data.userId is string &&
              data.points is int && data.points >= 0 &&
              (data.balanceUsd is float || data.balanceUsd is int) && data.balanceUsd >= 0 &&
              (data.totalEarnedUsd is float || data.totalEarnedUsd is int) && data.totalEarnedUsd >= 0 &&
@@ -398,7 +400,7 @@ service cloud.firestore {
     }
 
     function isValidWalletTransaction(data) {
-      return data.userId is string && isValidId(data.userId) &&
+      return data.userId is string &&
              data.type is string && data.type.size() >= 1 && data.type.size() <= 50 &&
              data.pointsDelta is int &&
              (data.amountDelta is float || data.amountDelta is int) &&
@@ -411,7 +413,7 @@ service cloud.firestore {
     }
 
     function isValidWithdrawal(data) {
-      return data.userId is string && isValidId(data.userId) &&
+      return data.userId is string &&
              (data.amountUsd is float || data.amountUsd is int) && data.amountUsd > 0 &&
              data.pointsSpent is int && data.pointsSpent > 0 &&
              data.method is string && data.method.size() >= 1 && data.method.size() <= 60 &&
@@ -432,11 +434,11 @@ service cloud.firestore {
              data.watchWheelDailyCapCycles is int && data.watchWheelDailyCapCycles >= 1 && data.watchWheelDailyCapCycles <= 500 &&
              data.get('hostGiftSharePercent', 75) is int &&
              data.get('verificationFeePoints', 500) is int &&
-             data.get('r2SignerBaseUrl', '').matches('^(|https://.*)$') &&
-             data.get('apkDownloadUrl', '').matches('^(|https://.*)$') &&
-             data.get('instaPayPaymentLink', '').matches('^(|https://.*)$') &&
-             data.get('autoPaymentGatewayUrl', '').matches('^(|https://.*)$') &&
-             data.get('paymentGatewayWorkerBaseUrl', '').matches('^(|https://.*)$') &&
+             (!('r2SignerBaseUrl' in data) || isHttpsOrBlank(data.r2SignerBaseUrl)) &&
+             (!('apkDownloadUrl' in data) || isHttpsOrBlank(data.apkDownloadUrl)) &&
+             (!('instaPayPaymentLink' in data) || isHttpsOrBlank(data.instaPayPaymentLink)) &&
+             (!('autoPaymentGatewayUrl' in data) || isHttpsOrBlank(data.autoPaymentGatewayUrl)) &&
+             (!('paymentGatewayWorkerBaseUrl' in data) || isHttpsOrBlank(data.paymentGatewayWorkerBaseUrl)) &&
              data.get('storageBackend', '') in ['', 'auto', 'cloudinary', 'supabase', 'worker_s3'] &&
              data.get('paymentGatewayProvider', '') in ['', 'paymob', 'kashier', 'stripe'] &&
              data.get('cloudinaryCloudName', '').matches('^[a-zA-Z0-9_\\-]{0,120}$') &&
@@ -444,70 +446,30 @@ service cloud.firestore {
     }
 
     function isValidAdminPaymentAndAdsSettings(data) {
-      return data.get('vodafoneCashNumber', '') is string &&
-             data.get('instaPayHandle', '') is string &&
-             data.get('gatewayMerchantId', '') is string &&
-             data.get('gatewayPublicKey', '') is string &&
-             data.get('gatewayCardIntegrationId', '') is string &&
-             data.get('gatewayWalletIntegrationId', '') is string &&
-             data.get('gatewaySettlementAccount', '') is string &&
-             data.get('gatewaySettlementWallet', '') is string &&
-             data.get('supportWelcomeMessage', '') is string &&
-             data.get('whatsappMaskLabel', '') is string &&
-             data.get('whatsappProtectedRouteToken', '') is string &&
-             data.get('updatedBy', '') is string &&
-             data.get('paymentGatewayEnabled', false) is bool &&
-             data.get('gatewaySecretsConfigured', false) is bool &&
-             data.get('supportEnabled', true) is bool &&
-             data.get('supportAiAutoReplyEnabled', true) is bool &&
-             data.get('whatsappHandoffEnabled', true) is bool &&
-             data.get('whatsappWorkerConfigured', false) is bool &&
-             data.get('adsEnabled', true) is bool &&
-             data.get('autoFailoverEnabled', true) is bool &&
-             data.get('agencyBonusEnabled', true) is bool &&
-             data.get('interstitialAdPricePoints', 100) is int &&
-             data.get('bannerAdPricePoints', 50) is int &&
-             data.get('bannerImpressionCostPoints', 1) is int &&
-             data.get('interstitialImpressionCostPoints', 2) is int &&
-             data.get('interstitialCooldownSec', 25) is int &&
-             data.get('interstitialMaxPerDayPerUser', 5) is int &&
-             data.get('interstitialMinVideosGap', 3) is int &&
-             data.get('interstitialMaxVideosGap', 6) is int &&
-             data.get('agencyMinMonthlyHours', 20) is int &&
-             data.get('agencyMinActiveHosts', 2) is int &&
-             data.get('agencyMinMonthlyGiftPoints', 2000) is int &&
-             data.get('agencyDefaultBonusPercent', 5) is int &&
-             data.get('agencyDefaultFlatBonusPoints', 500) is int;
+      return (!('vodafoneCashNumber' in data) || data.vodafoneCashNumber is string) &&
+             (!('instaPayHandle' in data) || data.instaPayHandle is string) &&
+             (!('updatedBy' in data) || data.updatedBy is string) &&
+             (!('paymentGatewayEnabled' in data) || data.paymentGatewayEnabled is bool) &&
+             (!('adsEnabled' in data) || data.adsEnabled is bool) &&
+             (!('autoFailoverEnabled' in data) || data.autoFailoverEnabled is bool) &&
+             (!('agencyBonusEnabled' in data) || data.agencyBonusEnabled is bool) &&
+             (!('interstitialAdPricePoints' in data) || data.interstitialAdPricePoints is int) &&
+             (!('bannerAdPricePoints' in data) || data.bannerAdPricePoints is int);
     }
 
     function isValidAdminVyoraTvSettings(data) {
       return data.get('activeThemeId', 'vyora_default').matches('^[a-z0-9_]{1,40}$') &&
-             data.get('channelPurchaseEnabled', true) is bool &&
-             data.get('defaultChannelPricePoints', 1000) is int &&
-             data.get('defaultChannelPricePoints', 1000) >= 1 &&
-             data.get('defaultChannelPricePoints', 1000) <= 10000000 &&
-             data.get('defaultChannelFeatures', []) is list &&
-             data.get('defaultChannelFeatures', []).size() <= 30 &&
-             data.get('quranRadioEnabled', true) is bool &&
-             data.get('quranRadioTitle', '') is string &&
-             data.get('quranRadioTitle', '').size() <= 120 &&
+             (!('channelPurchaseEnabled' in data) || data.channelPurchaseEnabled is bool) &&
+             (!('defaultChannelPricePoints' in data) || (data.defaultChannelPricePoints is int && data.defaultChannelPricePoints >= 1 && data.defaultChannelPricePoints <= 10000000)) &&
+             (!('defaultChannelFeatures' in data) || (data.defaultChannelFeatures is list && data.defaultChannelFeatures.size() <= 30)) &&
+             (!('quranRadioEnabled' in data) || data.quranRadioEnabled is bool) &&
+             (!('quranRadioTitle' in data) || (data.quranRadioTitle is string && data.quranRadioTitle.size() <= 120)) &&
              data.get('quranRadioStreamUrl', '').matches('^(|https://.*)$') &&
-             data.get('channelPaymentNotes', '') is string &&
-             data.get('channelPaymentNotes', '').size() <= 1000 &&
-             data.get('channelAdMinSharePercent', 50) is int &&
-             data.get('channelAdMinSharePercent', 50) >= 0 &&
-             data.get('channelAdMinSharePercent', 50) <= 100 &&
-             data.get('channelAdMaxSharePercent', 90) is int &&
-             data.get('channelAdMaxSharePercent', 90) >= data.get('channelAdMinSharePercent', 50) &&
-             data.get('channelAdMaxSharePercent', 90) <= 100 &&
-             data.get('channelAdDefaultSharePercent', 70) is int &&
-             data.get('channelAdImpressionRewardPoints', 1) is int &&
-             data.get('channelAdClickRewardPoints', 5) is int &&
-             data.get('channelSubMinPricePoints', 20) is int &&
-             data.get('channelSubMaxPricePoints', 50000) is int &&
-             data.get('channelSubPlatformPercent', 20) is int &&
-             data.get('globalNewsTickerEnabled', true) is bool &&
-             data.get('globalNewsTickerSpeed', 'medium') in ['slow', 'medium', 'fast'];
+             (!('channelPaymentNotes' in data) || (data.channelPaymentNotes is string && data.channelPaymentNotes.size() <= 1000)) &&
+             (!('channelAdMinSharePercent' in data) || (data.channelAdMinSharePercent is int && data.channelAdMinSharePercent >= 0 && data.channelAdMinSharePercent <= 100)) &&
+             (!('channelAdMaxSharePercent' in data) || (data.channelAdMaxSharePercent is int && data.channelAdMaxSharePercent <= 100)) &&
+             (!('globalNewsTickerEnabled' in data) || data.globalNewsTickerEnabled is bool) &&
+             (!('globalNewsTickerSpeed' in data) || data.globalNewsTickerSpeed in ['slow', 'medium', 'fast']);
     }
 
     function isValidAdminSettings(data) {
@@ -532,6 +494,31 @@ service cloud.firestore {
              (!('updatedAt' in data) || isValidTimestamp(data.updatedAt));
     }
 
+    function isValidCloudMediaAsset(data) {
+      return data.ownerUserId is string &&
+             data.classification in ['permanent_core', 'published_content', 'channel_schedule_temp', 'live_recording', 'temporary_processing', 'deletable_trash'] &&
+             data.status in ['active', 'pending_delete', 'trashed', 'deleted', 'delete_failed'] &&
+             (!('mediaUrl' in data) || isHttpsOrBlank(data.mediaUrl)) &&
+             (!('thumbnailUrl' in data) || isHttpsOrBlank(data.thumbnailUrl)) &&
+             (!('originalBytes' in data) || (data.originalBytes is int && data.originalBytes >= 0)) &&
+             (!('compressedBytes' in data) || (data.compressedBytes is int && data.compressedBytes >= 0)) &&
+             (!('savedBytes' in data) || (data.savedBytes is int && data.savedBytes >= 0)) &&
+             (!('deduplicatedHits' in data) || (data.deduplicatedHits is int && data.deduplicatedHits >= 0)) &&
+             (!('retainUntilMs' in data) || (data.retainUntilMs is int && data.retainUntilMs >= 0)) &&
+             (!('expiresAtMs' in data) || (data.expiresAtMs is int && data.expiresAtMs >= 0)) &&
+             (!('deletedAtMs' in data) || (data.deletedAtMs is int && data.deletedAtMs >= 0)) &&
+             (!('isProtectedFlag' in data) || data.isProtectedFlag is bool);
+    }
+
+    function isValidStorageCleanupLog(data) {
+      return data.triggeredBy is string && data.triggeredBy in ['workmanager_24h', 'manual_admin', 'post_airing', 'live_discard'] &&
+             data.triggeredByUid is string &&
+             (!('deletedCount' in data) || (data.deletedCount is int && data.deletedCount >= 0)) &&
+             (!('freedBytes' in data) || (data.freedBytes is int && data.freedBytes >= 0)) &&
+             (!('failedCount' in data) || (data.failedCount is int && data.failedCount >= 0)) &&
+             (!('errorSamples' in data) || (data.errorSamples is list && data.errorSamples.size() <= 10));
+    }
+
     function isValidEarnConfig(data) {
       return data.isEnabled is bool &&
              (data.rewardEgp is float || data.rewardEgp is int) && data.rewardEgp >= 1 &&
@@ -544,7 +531,7 @@ service cloud.firestore {
     }
 
     function isValidAdminRole(data) {
-      return data.userId is string && isValidId(data.userId) &&
+      return data.userId is string &&
              data.email is string && data.email.size() <= 200 &&
              (!('username' in data) || data.username == null || (data.username is string && data.username.size() <= 50)) &&
              (!('displayName' in data) || data.displayName == null || (data.displayName is string && data.displayName.size() <= 80)) &&
@@ -554,14 +541,14 @@ service cloud.firestore {
     }
 
     function isValidWatchWheelDaily(data) {
-      return data.userId is string && isValidId(data.userId) &&
+      return data.userId is string &&
              data.dateKey is string && data.dateKey.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$') &&
              data.cyclesUsed is int && data.cyclesUsed >= 0 && data.cyclesUsed <= 500 &&
              isValidTimestamp(data.lastClaimedAt);
     }
 
     function isValidEarnAccount(data) {
-      return data.userId is string && isValidId(data.userId) &&
+      return data.userId is string &&
              data.referralCode is string && data.referralCode.size() >= 5 && data.referralCode.size() <= 16 &&
              (!('username' in data) || data.username == null || (data.username is string && data.username.size() <= 50)) &&
              (!('displayName' in data) || data.displayName == null || (data.displayName is string && data.displayName.size() <= 80)) &&
@@ -589,17 +576,17 @@ service cloud.firestore {
 
     function isValidReferralCodeMap(data) {
       return data.code is string && data.code.size() >= 5 && data.code.size() <= 16 &&
-             data.userId is string && isValidId(data.userId) &&
+             data.userId is string &&
              (!('username' in data) || data.username == null || (data.username is string && data.username.size() <= 50)) &&
              (!('deviceFingerprint' in data) || data.deviceFingerprint == null || (data.deviceFingerprint is string && data.deviceFingerprint.size() <= 128)) &&
              isValidTimestamp(data.createdAt);
     }
 
     function isValidEarnDevice(data) {
-      return data.deviceFingerprint is string && isValidId(data.deviceFingerprint) &&
+      return data.deviceFingerprint is string &&
              (!('appSetId' in data) || data.appSetId == null || (data.appSetId is string && data.appSetId.size() <= 128)) &&
              (!('playIntegrityStatus' in data) || data.playIntegrityStatus == null || (data.playIntegrityStatus is string && data.playIntegrityStatus.size() <= 80)) &&
-             data.firstUserId is string && isValidId(data.firstUserId) &&
+             data.firstUserId is string &&
              data.linkedUserIds is list && data.linkedUserIds.size() <= 20 && (data.linkedUserIds.size() == 0 || data.linkedUserIds[0] is string) &&
              data.isFlagged is bool &&
              (!('flagReason' in data) || data.flagReason == null || (data.flagReason is string && data.flagReason.size() <= 120)) &&
@@ -608,13 +595,13 @@ service cloud.firestore {
     }
 
     function isValidEarnPayoutLog(data) {
-      return data.userId is string && isValidId(data.userId) &&
+      return data.userId is string &&
              (!('username' in data) || data.username == null || (data.username is string && data.username.size() <= 50)) &&
              (data.rewardEgp is float || data.rewardEgp is int) && data.rewardEgp >= 0 &&
              data.rewardPoints is int && data.rewardPoints >= 0 &&
              data.decision is string && data.decision in ['approved', 'rejected'] &&
              (!('note' in data) || data.note == null || (data.note is string && data.note.size() <= 300)) &&
-             data.reviewedBy is string && isValidId(data.reviewedBy) &&
+             data.reviewedBy is string &&
              isValidTimestamp(data.createdAt);
     }
 
@@ -662,13 +649,13 @@ service cloud.firestore {
     }
 
     function isValidAppRevenueEntry(data) {
-      return data.giftId is string && isValidId(data.giftId) &&
+      return data.giftId is string &&
              (
-               ('streamId' in data && data.streamId is string && isValidId(data.streamId)) ||
-               ('channelId' in data && data.channelId is string && isValidId(data.channelId))
+               ('streamId' in data && data.streamId is string) ||
+               ('channelId' in data && data.channelId is string)
              ) &&
-             data.senderId is string && isValidId(data.senderId) &&
-             data.hostId is string && isValidId(data.hostId) &&
+             data.senderId is string &&
+             data.hostId is string &&
              data.grossPoints is int && data.grossPoints >= 1 && data.grossPoints <= 10000000 &&
              data.hostPoints is int && data.hostPoints >= 0 && data.hostPoints <= data.grossPoints &&
              data.appPointsEarned is int && data.appPointsEarned == data.grossPoints - data.hostPoints &&
@@ -692,7 +679,7 @@ service cloud.firestore {
     }
 
     function isValidSupportTicket(data) {
-      return data.userId is string && isValidId(data.userId) &&
+      return data.userId is string &&
              (!('username' in data) || data.username == null || (data.username is string && data.username.size() <= 50)) &&
              (!('displayName' in data) || data.displayName == null || (data.displayName is string && data.displayName.size() <= 80)) &&
              data.subject is string && data.subject.size() >= 1 && data.subject.size() <= 150 &&
@@ -708,8 +695,8 @@ service cloud.firestore {
     }
 
     function isValidSupportMessage(data) {
-      return data.ticketId is string && isValidId(data.ticketId) &&
-             data.senderId is string && isValidId(data.senderId) &&
+      return data.ticketId is string &&
+             data.senderId is string &&
              (!('senderName' in data) || data.senderName == null || (data.senderName is string && data.senderName.size() <= 80)) &&
              data.senderRole is string && data.senderRole in ['user', 'library', 'ai', 'moderator'] &&
              data.text is string && data.text.size() >= 1 && data.text.size() <= 2000 &&
@@ -719,7 +706,7 @@ service cloud.firestore {
     }
 
     function isValidUserStory(data) {
-      return data.userId is string && isValidId(data.userId) &&
+      return data.userId is string &&
              data.username is string && data.username.size() >= 1 && data.username.size() <= 50 &&
              (!('avatarUrl' in data) || data.avatarUrl == null || (data.avatarUrl is string && data.avatarUrl.size() <= 2000)) &&
              data.mediaUrl is string && data.mediaUrl.size() >= 1 && data.mediaUrl.size() <= 4000 &&
@@ -733,7 +720,7 @@ service cloud.firestore {
     }
 
     function isValidAdCampaign(data) {
-      return data.userId is string && isValidId(data.userId) &&
+      return data.userId is string &&
              data.username is string && data.username.size() >= 1 && data.username.size() <= 50 &&
              data.title is string && data.title.size() >= 1 && data.title.size() <= 120 &&
              data.details is string && data.details.size() >= 1 && data.details.size() <= 500 &&
@@ -758,9 +745,9 @@ service cloud.firestore {
 
     function isValidAgency(data) {
       return data.name is string && data.name.size() >= 1 && data.name.size() <= 100 &&
-             data.inviteCode is string && isValidId(data.inviteCode) && data.inviteCode.size() >= 4 && data.inviteCode.size() <= 24 &&
+             data.inviteCode is string && data.inviteCode.size() >= 4 && data.inviteCode.size() <= 24 &&
              data.status in ['active', 'paused'] &&
-             data.managerUserId is string && isValidId(data.managerUserId) &&
+             data.managerUserId is string &&
              data.commissionPercent is int && data.commissionPercent >= 0 && data.commissionPercent <= 50 &&
              data.membersCount is int && data.membersCount >= 0 &&
              data.totalLiveSeconds is int && data.totalLiveSeconds >= 0 &&
@@ -774,24 +761,24 @@ service cloud.firestore {
     }
 
     function isValidAgencyCodeMap(data) {
-      return data.code is string && isValidId(data.code) && data.code.size() >= 4 && data.code.size() <= 24 &&
-             data.agencyId is string && isValidId(data.agencyId) &&
+      return data.code is string && data.code.size() >= 4 && data.code.size() <= 24 &&
+             data.agencyId is string &&
              data.agencyName is string && data.agencyName.size() >= 1 && data.agencyName.size() <= 100 &&
              data.status in ['active', 'paused'];
     }
 
     function isValidAgencyJoinRequest(data) {
-      return data.agencyId is string && isValidId(data.agencyId) &&
+      return data.agencyId is string &&
              data.agencyName is string && data.agencyName.size() >= 1 && data.agencyName.size() <= 100 &&
-             data.inviteCode is string && isValidId(data.inviteCode) &&
-             data.hostUserId is string && isValidId(data.hostUserId) &&
+             data.inviteCode is string &&
+             data.hostUserId is string &&
              data.status in ['pending', 'approved', 'rejected'];
     }
 
     function isValidAgencyMember(data) {
-      return data.agencyId is string && isValidId(data.agencyId) &&
+      return data.agencyId is string &&
              data.agencyName is string && data.agencyName.size() >= 1 && data.agencyName.size() <= 100 &&
-             data.hostUserId is string && isValidId(data.hostUserId) &&
+             data.hostUserId is string &&
              data.status in ['active', 'removed'] &&
              data.liveSecondsTotal is int && data.liveSecondsTotal >= 0 &&
              data.liveSessionsCount is int && data.liveSessionsCount >= 0 &&
@@ -802,8 +789,8 @@ service cloud.firestore {
     }
 
     function isValidAgencyLedgerEntry(data) {
-      return data.agencyId is string && isValidId(data.agencyId) &&
-             data.managerUserId is string && isValidId(data.managerUserId) &&
+      return data.agencyId is string &&
+             data.managerUserId is string &&
              data.type in ['commission', 'monthly_bonus', 'payout_debit'] &&
              data.grossPoints is int && data.grossPoints >= 0 &&
              data.ratePercent is int && data.ratePercent >= 0 && data.ratePercent <= 100 &&
@@ -814,9 +801,9 @@ service cloud.firestore {
     }
 
     function isValidAgencyPayoutRequest(data) {
-      return data.agencyId is string && isValidId(data.agencyId) &&
+      return data.agencyId is string &&
              data.agencyName is string && data.agencyName.size() >= 1 && data.agencyName.size() <= 100 &&
-             data.managerUserId is string && isValidId(data.managerUserId) &&
+             data.managerUserId is string &&
              data.pointsRequested is int && data.pointsRequested >= 1 && data.pointsRequested <= 100000000 &&
              (data.amountUsd is float || data.amountUsd is int) && data.amountUsd > 0 &&
              data.method in ['wallet_transfer', 'vodafone_cash', 'instapay', 'bank'] &&
@@ -825,14 +812,14 @@ service cloud.firestore {
     }
 
     function isValidAgencyBonusClaim(data) {
-      return data.agencyId is string && isValidId(data.agencyId) &&
+      return data.agencyId is string &&
              data.monthKey is string && data.monthKey.matches('^[0-9]{4}-[0-9]{2}$') &&
              data.activeHostsCount is int && data.activeHostsCount >= 0 &&
              data.totalLiveSeconds is int && data.totalLiveSeconds >= 0 &&
              data.totalGiftPoints is int && data.totalGiftPoints >= 0 &&
              data.bonusPoints is int && data.bonusPoints >= 1 &&
              (data.bonusUsd is float || data.bonusUsd is int) && data.bonusUsd >= 0 &&
-             data.awardedBy is string && isValidId(data.awardedBy) &&
+             data.awardedBy is string &&
              isValidTimestamp(data.createdAt);
     }
 
@@ -897,7 +884,9 @@ service cloud.firestore {
              (!('newsTickerSpeed' in data) || data.newsTickerSpeed in ['slow', 'medium', 'fast']) &&
              (!('pricePointsPaid' in data) || (data.pricePointsPaid is int && data.pricePointsPaid >= 0)) &&
              (!('giftsCount' in data) || (data.giftsCount is int && data.giftsCount >= 0)) &&
-             (!('giftsPointsTotal' in data) || (data.giftsPointsTotal is int && data.giftsPointsTotal >= 0));
+             (!('giftsPointsTotal' in data) || (data.giftsPointsTotal is int && data.giftsPointsTotal >= 0)) &&
+             (!('bumperDurationSec' in data) || (data.bumperDurationSec is int && data.bumperDurationSec >= 3 && data.bumperDurationSec <= 60)) &&
+             (!('programs' in data) || (data.programs is list && data.programs.size() <= 100));
     }
 
     function isValidVyoraChannel(data) {
@@ -976,12 +965,18 @@ service cloud.firestore {
              data.durationSec <= 86400 &&
              data.scheduledStartAtMs is int && data.scheduledStartAtMs > 0 &&
              data.scheduledEndAtMs is int && data.scheduledEndAtMs > data.scheduledStartAtMs &&
-             data.status in ['scheduled', 'playing', 'stopped_for_live', 'completed', 'cancelled'];
+             data.status in ['scheduled', 'playing', 'stopped_for_live', 'completed', 'cancelled'] &&
+             (!('assetId' in data) || (data.assetId is string && data.assetId.size() <= 128)) &&
+             (!('retainUntilMs' in data) || (data.retainUntilMs is int && data.retainUntilMs >= 0)) &&
+             (!('playbackVerifiedSuccess' in data) || data.playbackVerifiedSuccess is bool) &&
+             (!('playbackCompletedAtMs' in data) || (data.playbackCompletedAtMs is int && data.playbackCompletedAtMs >= 0)) &&
+             (!('playbackRetryCount' in data) || (data.playbackRetryCount is int && data.playbackRetryCount >= 0)) &&
+             (!('lastPlaybackError' in data) || (data.lastPlaybackError is string && data.lastPlaybackError.size() <= 300));
     }
 
     function isValidChannelAd(data, channelId) {
       return data.channelId == channelId &&
-             data.ownerUserId is string && isValidId(data.ownerUserId) &&
+             data.ownerUserId is string &&
              data.title is string && data.title.size() >= 1 && data.title.size() <= 120 &&
              data.get('bodyText', '') is string && data.get('bodyText', '').size() <= 500 &&
              data.mediaType in ['text', 'image', 'video'] &&
@@ -1003,8 +998,8 @@ service cloud.firestore {
     }
 
     function isValidChannelNewsItem(data) {
-      return data.channelId is string && isValidId(data.channelId) &&
-             data.authorId is string && isValidId(data.authorId) &&
+      return data.channelId is string &&
+             data.authorId is string &&
              data.text is string && data.text.size() >= 2 && data.text.size() <= 300 &&
              data.get('startAtMs', 0) is int && data.get('startAtMs', 0) >= 0 &&
              data.get('endAtMs', 0) is int && data.get('endAtMs', 0) >= 0 &&
@@ -1026,7 +1021,7 @@ service cloud.firestore {
 
     function isValidChannelLedgerEntry(data, channelId) {
       return data.channelId == channelId &&
-             data.ownerUserId is string && isValidId(data.ownerUserId) &&
+             data.ownerUserId is string &&
              data.type in ['subscription_income', 'ad_revenue', 'gift_income', 'payout_withdrawal'] &&
              data.grossPoints is int && data.grossPoints >= 0 &&
              data.ownerSharePercent is int && data.ownerSharePercent >= 0 && data.ownerSharePercent <= 100 &&
@@ -1086,62 +1081,64 @@ service cloud.firestore {
       allow get: if isSignedIn() && isValidId(userId);
       allow list: if isSignedIn() && (existing().isBanned == false || isAdmin());
 
-      allow create: if isSignedIn() &&
-                       isValidId(userId) &&
-                       isOwner(userId) &&
-                       incoming().userId == request.auth.uid &&
-                       incoming().isBanned == false &&
-                       (!('isVerified' in incoming()) || incoming().isVerified == false) &&
-                       (!('accountStatus' in incoming()) || incoming().accountStatus == 'active') &&
-                       (!('deactivatedAtMs' in incoming()) || incoming().deactivatedAtMs == 0) &&
-                       (!('deletionScheduledAtMs' in incoming()) || incoming().deletionScheduledAtMs == 0) &&
-                       (!('agencyId' in incoming()) || incoming().agencyId == '') &&
-                       (!('agencyName' in incoming()) || incoming().agencyName == '') &&
-                       (!('agencyRole' in incoming()) || incoming().agencyRole == '') &&
-                       incoming().followersCount == 0 &&
-                       incoming().followingCount == 0 &&
-                       incoming().likesCount == 0 &&
-                       incoming().keys().hasAll(['userId', 'username', 'isPrivate', 'isBanned', 'followersCount', 'followingCount', 'likesCount', 'createdAt']) &&
-                       incoming().keys().hasOnly(['userId', 'username', 'displayName', 'bio', 'avatarUrl', 'isPrivate', 'isBanned', 'isVerified', 'accountStatus', 'statusReason', 'deactivatedAtMs', 'deletionScheduledAtMs', 'followersCount', 'followingCount', 'likesCount', 'interests', 'language', 'themeMode', 'agencyId', 'agencyName', 'agencyRole', 'createdAt', 'updatedAt']) &&
-                       isValidTimestamp(incoming().createdAt) &&
-                       isValidUserProfile(incoming());
-
-      allow update: if isSignedIn() &&
-                       isValidId(userId) &&
-                       isValidUserProfile(incoming()) &&
-                       incoming().userId == existing().userId &&
-                       incoming().createdAt == existing().createdAt && (
-                         hasAdminPermission('users') ||
-                         (
-                           hasAgencyAdminPermission() &&
-                           incoming().diff(existing()).affectedKeys().hasOnly(['agencyId', 'agencyName', 'agencyRole', 'updatedAt'])
-                         ) ||
-                         (
-                           isOwner(userId) &&
-                           incoming().isBanned == existing().isBanned &&
-                           (!('isVerified' in incoming()) || incoming().isVerified == (('isVerified' in existing()) ? existing().isVerified : false)) &&
-                           incoming().diff(existing()).affectedKeys().hasOnly(['username', 'displayName', 'bio', 'avatarUrl', 'isPrivate', 'interests', 'language', 'themeMode', 'followingCount', 'accountStatus', 'statusReason', 'deactivatedAtMs', 'deletionScheduledAtMs', 'updatedAt'])
-                         ) ||
-                         (
-                           isOwner(userId) &&
-                           (('isVerified' in existing()) ? existing().isVerified == false : true) &&
-                           incoming().isVerified == true &&
-                           incoming().isBanned == existing().isBanned &&
-                           incoming().diff(existing()).affectedKeys().hasOnly(['isVerified', 'updatedAt']) &&
-                           exists(/databases/$(database)/documents/wallets/$(userId)) &&
-                           get(/databases/$(database)/documents/wallets/$(userId)).data.points >= getVerificationFeePoints() &&
-                           getAfter(/databases/$(database)/documents/wallets/$(userId)).data.points ==
-                             get(/databases/$(database)/documents/wallets/$(userId)).data.points - getVerificationFeePoints()
-                         ) ||
-                         (
-                           incoming().diff(existing()).affectedKeys().hasOnly(['followersCount', 'updatedAt']) &&
-                           (incoming().followersCount == existing().followersCount + 1 || incoming().followersCount == existing().followersCount - 1)
-                         ) ||
-                         (
-                           incoming().diff(existing()).affectedKeys().hasOnly(['likesCount', 'updatedAt']) &&
-                           (incoming().likesCount == existing().likesCount + 1 || incoming().likesCount == existing().likesCount - 1)
-                         )
-                       );
+      allow create, update: if isSignedIn() && isValidId(userId) &&
+                               isValidUserProfile(incoming()) && (
+                                 (
+                                   resource == null &&
+                                   isOwner(userId) &&
+                                   incoming().userId == request.auth.uid &&
+                                   incoming().isBanned == false &&
+                                   (!('isVerified' in incoming()) || incoming().isVerified == false) &&
+                                   (!('accountStatus' in incoming()) || incoming().accountStatus == 'active') &&
+                                   (!('deactivatedAtMs' in incoming()) || incoming().deactivatedAtMs == 0) &&
+                                   (!('deletionScheduledAtMs' in incoming()) || incoming().deletionScheduledAtMs == 0) &&
+                                   (!('agencyId' in incoming()) || incoming().agencyId == '') &&
+                                   (!('agencyName' in incoming()) || incoming().agencyName == '') &&
+                                   (!('agencyRole' in incoming()) || incoming().agencyRole == '') &&
+                                   incoming().followersCount == 0 &&
+                                   incoming().followingCount == 0 &&
+                                   incoming().likesCount == 0 &&
+                                   incoming().keys().hasAll(['userId', 'username', 'isPrivate', 'isBanned', 'followersCount', 'followingCount', 'likesCount', 'createdAt']) &&
+                                   incoming().keys().hasOnly(['userId', 'username', 'displayName', 'bio', 'avatarUrl', 'isPrivate', 'isBanned', 'isVerified', 'accountStatus', 'statusReason', 'deactivatedAtMs', 'deletionScheduledAtMs', 'followersCount', 'followingCount', 'likesCount', 'interests', 'language', 'themeMode', 'agencyId', 'agencyName', 'agencyRole', 'createdAt', 'updatedAt']) &&
+                                   isValidTimestamp(incoming().createdAt)
+                                 ) ||
+                                 (
+                                   resource != null &&
+                                   incoming().userId == existing().userId &&
+                                   incoming().createdAt == existing().createdAt && (
+                                     hasAdminPermission('users') ||
+                                     (
+                                       hasAgencyAdminPermission() &&
+                                       incoming().diff(existing()).affectedKeys().hasOnly(['agencyId', 'agencyName', 'agencyRole', 'updatedAt'])
+                                     ) ||
+                                     (
+                                       isOwner(userId) &&
+                                       incoming().isBanned == existing().isBanned &&
+                                       (!('isVerified' in incoming()) || incoming().isVerified == (('isVerified' in existing()) ? existing().isVerified : false)) &&
+                                       incoming().diff(existing()).affectedKeys().hasOnly(['username', 'displayName', 'bio', 'avatarUrl', 'isPrivate', 'interests', 'language', 'themeMode', 'followingCount', 'accountStatus', 'statusReason', 'deactivatedAtMs', 'deletionScheduledAtMs', 'updatedAt'])
+                                     ) ||
+                                     (
+                                       isOwner(userId) &&
+                                       (('isVerified' in existing()) ? existing().isVerified == false : true) &&
+                                       incoming().isVerified == true &&
+                                       incoming().isBanned == existing().isBanned &&
+                                       incoming().diff(existing()).affectedKeys().hasOnly(['isVerified', 'updatedAt']) &&
+                                       exists(/databases/$(database)/documents/wallets/$(userId)) &&
+                                       get(/databases/$(database)/documents/wallets/$(userId)).data.points >= getVerificationFeePoints() &&
+                                       getAfter(/databases/$(database)/documents/wallets/$(userId)).data.points ==
+                                         get(/databases/$(database)/documents/wallets/$(userId)).data.points - getVerificationFeePoints()
+                                     ) ||
+                                     (
+                                       incoming().diff(existing()).affectedKeys().hasOnly(['followersCount', 'updatedAt']) &&
+                                       (incoming().followersCount == existing().followersCount + 1 || incoming().followersCount == existing().followersCount - 1)
+                                     ) ||
+                                     (
+                                       incoming().diff(existing()).affectedKeys().hasOnly(['likesCount', 'updatedAt']) &&
+                                       (incoming().likesCount == existing().likesCount + 1 || incoming().likesCount == existing().likesCount - 1)
+                                     )
+                                   )
+                                 )
+                               );
 
       allow delete: if isSignedIn() && isValidId(userId) && (isOwner(userId) || hasAdminPermission('users'));
     }
@@ -1254,69 +1251,73 @@ service cloud.firestore {
       allow list: if isSignedIn() &&
                      (existing().status == 'active' || existing().userId == request.auth.uid || isAdmin());
 
-      allow create: if isSignedIn() && isValidId(videoId) &&
-                       incoming().userId == request.auth.uid &&
-                       incoming().status == 'active' &&
-                       incoming().viewsCount == 0 &&
-                       incoming().likesCount == 0 &&
-                       incoming().commentsCount == 0 &&
-                       incoming().sharesCount == 0 &&
-                       incoming().bookmarksCount == 0 &&
-                       incoming().keys().hasAll(['userId', 'creatorUsername', 'videoUrl', 'durationSec', 'viewsCount', 'likesCount', 'commentsCount', 'sharesCount', 'bookmarksCount', 'status', 'createdAt']) &&
-                       incoming().keys().hasOnly(['userId', 'creatorUsername', 'creatorAvatarUrl', 'videoUrl', 'thumbnailUrl', 'caption', 'hashtags', 'soundId', 'soundTitle', 'durationSec', 'viewsCount', 'likesCount', 'commentsCount', 'sharesCount', 'bookmarksCount', 'status', 'contentHash', 'fileSizeBytes', 'isLiveReplay', 'createdAt', 'updatedAt']) &&
-                       isValidTimestamp(incoming().createdAt) &&
-                       isValidVideo(incoming());
-
-      allow update: if isSignedIn() && isValidId(videoId) &&
-                       isValidVideo(incoming()) &&
-                       incoming().userId == existing().userId &&
-                       incoming().createdAt == existing().createdAt && (
-                         isAdmin() ||
-                         (
-                           existing().userId == request.auth.uid &&
-                           incoming().diff(existing()).affectedKeys().hasOnly(['caption', 'hashtags', 'creatorAvatarUrl', 'updatedAt'])
-                         ) ||
-                         (
-                           existing().userId == request.auth.uid &&
-                           existing().status in ['active', 'hidden_account'] &&
-                           incoming().status in ['active', 'hidden_account'] &&
-                           incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
-                         ) ||
-                         (
-                           existing().status == 'active' &&
-                           incoming().diff(existing()).affectedKeys().hasOnly(['likesCount', 'updatedAt']) &&
-                           (
-                             (incoming().likesCount == existing().likesCount + 1 && !exists(/databases/$(database)/documents/videos/$(videoId)/likes/$(request.auth.uid)) && existsAfter(/databases/$(database)/documents/videos/$(videoId)/likes/$(request.auth.uid))) ||
-                             (incoming().likesCount == existing().likesCount - 1 && exists(/databases/$(database)/documents/videos/$(videoId)/likes/$(request.auth.uid)) && !existsAfter(/databases/$(database)/documents/videos/$(videoId)/likes/$(request.auth.uid)))
-                           )
-                         ) ||
-                         (
-                           existing().status == 'active' &&
-                           incoming().diff(existing()).affectedKeys().hasOnly(['bookmarksCount', 'updatedAt']) &&
-                           (
-                             (incoming().bookmarksCount == existing().bookmarksCount + 1 && !exists(/databases/$(database)/documents/users/$(request.auth.uid)/bookmarks/$(videoId)) && existsAfter(/databases/$(database)/documents/users/$(request.auth.uid)/bookmarks/$(videoId))) ||
-                             (incoming().bookmarksCount == existing().bookmarksCount - 1 && exists(/databases/$(database)/documents/users/$(request.auth.uid)/bookmarks/$(videoId)) && !existsAfter(/databases/$(database)/documents/users/$(request.auth.uid)/bookmarks/$(videoId)))
-                           )
-                         ) ||
-                         (
-                           existing().status == 'active' &&
-                           incoming().diff(existing()).affectedKeys().hasOnly(['commentsCount', 'updatedAt']) &&
-                           (
-                             incoming().commentsCount == existing().commentsCount + 1 ||
-                             (hasAdminPermission('reports') && existing().commentsCount >= 1 && incoming().commentsCount == existing().commentsCount - 1)
-                           )
-                         ) ||
-                         (
-                           existing().status == 'active' &&
-                           incoming().diff(existing()).affectedKeys().hasOnly(['viewsCount', 'updatedAt']) &&
-                           incoming().viewsCount == existing().viewsCount + 1
-                         ) ||
-                         (
-                           existing().status == 'active' &&
-                           incoming().diff(existing()).affectedKeys().hasOnly(['sharesCount', 'updatedAt']) &&
-                           incoming().sharesCount == existing().sharesCount + 1
-                         )
-                       );
+      allow create, update: if isSignedIn() && isValidId(videoId) &&
+                               isValidVideo(incoming()) && (
+                                 (
+                                   resource == null &&
+                                   incoming().userId == request.auth.uid &&
+                                   incoming().status == 'active' &&
+                                   incoming().viewsCount == 0 &&
+                                   incoming().likesCount == 0 &&
+                                   incoming().commentsCount == 0 &&
+                                   incoming().sharesCount == 0 &&
+                                   incoming().bookmarksCount == 0 &&
+                                   incoming().keys().hasAll(['userId', 'creatorUsername', 'videoUrl', 'durationSec', 'viewsCount', 'likesCount', 'commentsCount', 'sharesCount', 'bookmarksCount', 'status', 'createdAt']) &&
+                                   incoming().keys().hasOnly(['userId', 'creatorUsername', 'creatorAvatarUrl', 'videoUrl', 'thumbnailUrl', 'caption', 'hashtags', 'soundId', 'soundTitle', 'durationSec', 'viewsCount', 'likesCount', 'commentsCount', 'sharesCount', 'bookmarksCount', 'status', 'contentHash', 'fileSizeBytes', 'isLiveReplay', 'replayExpiresAtMs', 'createdAt', 'updatedAt']) &&
+                                   isValidTimestamp(incoming().createdAt)
+                                 ) ||
+                                 (
+                                   resource != null &&
+                                   incoming().userId == existing().userId &&
+                                   incoming().createdAt == existing().createdAt && (
+                                     isAdmin() ||
+                                     (
+                                       existing().userId == request.auth.uid &&
+                                       incoming().diff(existing()).affectedKeys().hasOnly(['caption', 'hashtags', 'creatorAvatarUrl', 'updatedAt'])
+                                     ) ||
+                                     (
+                                       existing().userId == request.auth.uid &&
+                                       existing().status in ['active', 'hidden_account'] &&
+                                       incoming().status in ['active', 'hidden_account'] &&
+                                       incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+                                     ) ||
+                                     (
+                                       existing().status == 'active' &&
+                                       incoming().diff(existing()).affectedKeys().hasOnly(['likesCount', 'updatedAt']) &&
+                                       (
+                                         (incoming().likesCount == existing().likesCount + 1 && !exists(/databases/$(database)/documents/videos/$(videoId)/likes/$(request.auth.uid)) && existsAfter(/databases/$(database)/documents/videos/$(videoId)/likes/$(request.auth.uid))) ||
+                                         (incoming().likesCount == existing().likesCount - 1 && exists(/databases/$(database)/documents/videos/$(videoId)/likes/$(request.auth.uid)) && !existsAfter(/databases/$(database)/documents/videos/$(videoId)/likes/$(request.auth.uid)))
+                                       )
+                                     ) ||
+                                     (
+                                       existing().status == 'active' &&
+                                       incoming().diff(existing()).affectedKeys().hasOnly(['bookmarksCount', 'updatedAt']) &&
+                                       (
+                                         (incoming().bookmarksCount == existing().bookmarksCount + 1 && !exists(/databases/$(database)/documents/users/$(request.auth.uid)/bookmarks/$(videoId)) && existsAfter(/databases/$(database)/documents/users/$(request.auth.uid)/bookmarks/$(videoId))) ||
+                                         (incoming().bookmarksCount == existing().bookmarksCount - 1 && exists(/databases/$(database)/documents/users/$(request.auth.uid)/bookmarks/$(videoId)) && !existsAfter(/databases/$(database)/documents/users/$(request.auth.uid)/bookmarks/$(videoId)))
+                                       )
+                                     ) ||
+                                     (
+                                       existing().status == 'active' &&
+                                       incoming().diff(existing()).affectedKeys().hasOnly(['commentsCount', 'updatedAt']) &&
+                                       (
+                                         incoming().commentsCount == existing().commentsCount + 1 ||
+                                         (hasAdminPermission('reports') && existing().commentsCount >= 1 && incoming().commentsCount == existing().commentsCount - 1)
+                                       )
+                                     ) ||
+                                     (
+                                       existing().status == 'active' &&
+                                       incoming().diff(existing()).affectedKeys().hasOnly(['viewsCount', 'updatedAt']) &&
+                                       incoming().viewsCount == existing().viewsCount + 1
+                                     ) ||
+                                     (
+                                       existing().status == 'active' &&
+                                       incoming().diff(existing()).affectedKeys().hasOnly(['sharesCount', 'updatedAt']) &&
+                                       incoming().sharesCount == existing().sharesCount + 1
+                                     )
+                                   )
+                                 )
+                               );
 
       allow delete: if isSignedIn() && isValidId(videoId) &&
                        (existing().userId == request.auth.uid || isAdmin());
@@ -1712,18 +1713,24 @@ service cloud.firestore {
     match /withdrawals/{withdrawalId} {
       allow get: if isSignedIn() && isValidId(withdrawalId) && (existing().userId == request.auth.uid || isAdmin());
       allow list: if isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
-      allow create: if isSignedIn() && isValidId(withdrawalId) &&
-                       incoming().userId == request.auth.uid &&
-                       incoming().status == 'pending' &&
-                       isValidTimestamp(incoming().createdAt) &&
-                       isValidWithdrawal(incoming());
-      allow update: if hasAdminPermission('finance') && isValidId(withdrawalId) &&
-                       isValidWithdrawal(incoming()) &&
-                       existing().status == 'pending' &&
-                       incoming().status in ['approved', 'rejected'] &&
-                       incoming().userId == existing().userId &&
-                       incoming().createdAt == existing().createdAt &&
-                       incoming().diff(existing()).affectedKeys().hasOnly(['status', 'reviewedBy', 'updatedAt']);
+      allow create, update: if isSignedIn() && isValidId(withdrawalId) &&
+                               isValidWithdrawal(incoming()) && (
+                                 (
+                                   resource == null &&
+                                   incoming().userId == request.auth.uid &&
+                                   incoming().status == 'pending' &&
+                                   isValidTimestamp(incoming().createdAt)
+                                 ) ||
+                                 (
+                                   resource != null &&
+                                   hasAdminPermission('finance') &&
+                                   existing().status == 'pending' &&
+                                   incoming().status in ['approved', 'rejected'] &&
+                                   incoming().userId == existing().userId &&
+                                   incoming().createdAt == existing().createdAt &&
+                                   incoming().diff(existing()).affectedKeys().hasOnly(['status', 'reviewedBy', 'updatedAt'])
+                                 )
+                               );
     }
 
     match /admin_settings/{settingId} {
@@ -1778,17 +1785,22 @@ service cloud.firestore {
         (resource != null && existing().userId == request.auth.uid)
       );
       allow list: if isSignedIn() && existing().userId == request.auth.uid;
-      allow create: if isSignedIn() && isValidId(docId) &&
-                       isValidWatchWheelDaily(incoming()) &&
-                       incoming().userId == request.auth.uid &&
-                       incoming().cyclesUsed == 1;
-      allow update: if isSignedIn() && isValidId(docId) &&
-                       isValidWatchWheelDaily(incoming()) &&
-                       existing().userId == request.auth.uid &&
-                       incoming().userId == existing().userId &&
-                       incoming().dateKey == existing().dateKey &&
-                       incoming().cyclesUsed == existing().cyclesUsed + 1 &&
-                       incoming().diff(existing()).affectedKeys().hasOnly(['cyclesUsed', 'lastClaimedAt']);
+      allow create, update: if isSignedIn() && isValidId(docId) &&
+                               isValidWatchWheelDaily(incoming()) && (
+                                 (
+                                   resource == null &&
+                                   incoming().userId == request.auth.uid &&
+                                   incoming().cyclesUsed == 1
+                                 ) ||
+                                 (
+                                   resource != null &&
+                                   existing().userId == request.auth.uid &&
+                                   incoming().userId == existing().userId &&
+                                   incoming().dateKey == existing().dateKey &&
+                                   incoming().cyclesUsed == existing().cyclesUsed + 1 &&
+                                   incoming().diff(existing()).affectedKeys().hasOnly(['cyclesUsed', 'lastClaimedAt'])
+                                 )
+                               );
     }
 
     match /earn_program/{userId} {
@@ -1802,22 +1814,27 @@ service cloud.firestore {
         existing().referredByUid == request.auth.uid ||
         isAdmin()
       );
-      allow create: if isSignedIn() && isValidId(userId) &&
-                       isOwner(userId) &&
-                       incoming().userId == request.auth.uid &&
-                       incoming().status in ['in_progress', 'under_review'] &&
-                       isValidTimestamp(incoming().updatedAt) &&
-                       isValidEarnAccount(incoming());
-      allow update: if isSignedIn() && isValidId(userId) &&
-                       isValidEarnAccount(incoming()) &&
-                       incoming().userId == existing().userId && (
-                         hasAdminPermission('earn') ||
-                         (
-                           isOwner(userId) &&
-                           incoming().status != 'approved' &&
-                           (!('paidOutAt' in existing()) || incoming().paidOutAt == existing().paidOutAt)
-                         )
-                       );
+      allow create, update: if isSignedIn() && isValidId(userId) &&
+                               isValidEarnAccount(incoming()) && (
+                                 (
+                                   resource == null &&
+                                   isOwner(userId) &&
+                                   incoming().userId == request.auth.uid &&
+                                   incoming().status in ['in_progress', 'under_review'] &&
+                                   isValidTimestamp(incoming().updatedAt)
+                                 ) ||
+                                 (
+                                   resource != null &&
+                                   incoming().userId == existing().userId && (
+                                     hasAdminPermission('earn') ||
+                                     (
+                                       isOwner(userId) &&
+                                       incoming().status != 'approved' &&
+                                       (!('paidOutAt' in existing()) || incoming().paidOutAt == existing().paidOutAt)
+                                     )
+                                   )
+                                 )
+                               );
     }
 
     match /earn_referral_codes/{code} {
@@ -1832,22 +1849,26 @@ service cloud.firestore {
     match /earn_devices/{deviceFingerprint} {
       allow get: if isSignedIn() && isValidId(deviceFingerprint);
       allow list: if isSignedIn() && isAdmin();
-      allow create: if isSignedIn() && isValidId(deviceFingerprint) &&
-                       incoming().deviceFingerprint == deviceFingerprint &&
-                       incoming().firstUserId == request.auth.uid &&
-                       incoming().adminDecision == 'pending' &&
-                       isValidTimestamp(incoming().updatedAt) &&
-                       isValidEarnDevice(incoming());
-      allow update: if isSignedIn() && isValidId(deviceFingerprint) &&
-                       isValidEarnDevice(incoming()) &&
-                       incoming().deviceFingerprint == existing().deviceFingerprint &&
-                       incoming().firstUserId == existing().firstUserId && (
-                         hasAdminPermission('earn') ||
-                         (
-                           incoming().adminDecision == existing().adminDecision &&
-                           (!('adminNote' in existing()) || incoming().adminNote == existing().adminNote)
-                         )
-                       );
+      allow create, update: if isSignedIn() && isValidId(deviceFingerprint) &&
+                               isValidEarnDevice(incoming()) &&
+                               incoming().deviceFingerprint == deviceFingerprint && (
+                                 (
+                                   resource == null &&
+                                   incoming().firstUserId == request.auth.uid &&
+                                   incoming().adminDecision == 'pending' &&
+                                   isValidTimestamp(incoming().updatedAt)
+                                 ) ||
+                                 (
+                                   resource != null &&
+                                   incoming().firstUserId == existing().firstUserId && (
+                                     hasAdminPermission('earn') ||
+                                     (
+                                       incoming().adminDecision == existing().adminDecision &&
+                                       (!('adminNote' in existing()) || incoming().adminNote == existing().adminNote)
+                                     )
+                                   )
+                                 )
+                               );
     }
 
     match /earn_payout_logs/{logId} {
@@ -1860,15 +1881,20 @@ service cloud.firestore {
     match /trending_songs/{songId} {
       allow get: if isSignedIn() && isValidId(songId);
       allow list: if isSignedIn() && (existing().isActive == true || isAdmin());
-      allow create: if hasAdminPermission('trends_gifts') && isValidId(songId) && isValidTrendingSong(incoming()) && isValidTimestamp(incoming().createdAt);
-      allow update: if isSignedIn() && isValidId(songId) && isValidTrendingSong(incoming()) && (
-        hasAdminPermission('trends_gifts') ||
-        (
-          existing().isActive == true &&
-          incoming().diff(existing()).affectedKeys().hasOnly(['usesCount', 'updatedAt']) &&
-          incoming().usesCount == existing().usesCount + 1
-        )
-      );
+      allow create, update: if isSignedIn() && isValidId(songId) &&
+                               isValidTrendingSong(incoming()) && (
+                                 (resource == null && hasAdminPermission('trends_gifts') && isValidTimestamp(incoming().createdAt)) ||
+                                 (
+                                   resource != null && (
+                                     hasAdminPermission('trends_gifts') ||
+                                     (
+                                       existing().isActive == true &&
+                                       incoming().diff(existing()).affectedKeys().hasOnly(['usesCount', 'updatedAt']) &&
+                                       incoming().usesCount == existing().usesCount + 1
+                                     )
+                                   )
+                                 )
+                               );
       allow delete: if hasAdminPermission('trends_gifts') && isValidId(songId);
     }
 
@@ -1883,23 +1909,29 @@ service cloud.firestore {
       allow get: if isSignedIn() && isValidId(requestId) &&
                     (existing().userId == request.auth.uid || isAdmin());
       allow list: if isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
-      allow create: if isSignedIn() && isValidId(requestId) &&
-                       incoming().userId == request.auth.uid &&
-                       incoming().status == 'pending' &&
-                       (!('webhookVerified' in incoming()) || incoming().webhookVerified == false) &&
-                       isValidTimestamp(incoming().createdAt) &&
-                       isValidTopUpRequest(incoming());
-      allow update: if hasAdminPermission('finance') && isValidId(requestId) &&
-                       isValidTopUpRequest(incoming()) &&
-                       existing().status == 'pending' &&
-                       incoming().status in ['approved', 'rejected'] &&
-                       incoming().userId == existing().userId &&
-                       incoming().method == existing().method &&
-                       incoming().amountEgp == existing().amountEgp &&
-                       incoming().amountUsd == existing().amountUsd &&
-                       incoming().pointsRequested == existing().pointsRequested &&
-                       incoming().createdAt == existing().createdAt &&
-                       incoming().diff(existing()).affectedKeys().hasOnly(['status', 'reviewedBy', 'reviewNote', 'updatedAt']);
+      allow create, update: if isSignedIn() && isValidId(requestId) &&
+                               isValidTopUpRequest(incoming()) && (
+                                 (
+                                   resource == null &&
+                                   incoming().userId == request.auth.uid &&
+                                   incoming().status == 'pending' &&
+                                   (!('webhookVerified' in incoming()) || incoming().webhookVerified == false) &&
+                                   isValidTimestamp(incoming().createdAt)
+                                 ) ||
+                                 (
+                                   resource != null &&
+                                   hasAdminPermission('finance') &&
+                                   existing().status == 'pending' &&
+                                   incoming().status in ['approved', 'rejected'] &&
+                                   incoming().userId == existing().userId &&
+                                   incoming().method == existing().method &&
+                                   incoming().amountEgp == existing().amountEgp &&
+                                   incoming().amountUsd == existing().amountUsd &&
+                                   incoming().pointsRequested == existing().pointsRequested &&
+                                   incoming().createdAt == existing().createdAt &&
+                                   incoming().diff(existing()).affectedKeys().hasOnly(['status', 'reviewedBy', 'reviewNote', 'updatedAt'])
+                                 )
+                               );
       allow delete: if false;
     }
 
@@ -1944,24 +1976,75 @@ service cloud.firestore {
 
     match /storage_pools/{poolId} {
       allow get, list: if isSignedIn();
-      allow create: if isSignedIn() && isValidId(poolId) &&
-                       hasAdminPermission('settings') &&
-                       isValidTimestamp(incoming().createdAt) &&
-                       isValidTimestamp(incoming().updatedAt) &&
-                       isValidStoragePool(incoming());
-      allow update: if isSignedIn() && isValidId(poolId) &&
-                       isValidStoragePool(incoming()) &&
-                       isValidTimestamp(incoming().updatedAt) &&
-                       (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt) && (
-                         hasAdminPermission('settings') ||
-                         (
-                           incoming().diff(existing()).affectedKeys().hasOnly(['usedBytes', 'filesCount', 'status', 'updatedAt']) &&
-                           incoming().usedBytes >= existing().usedBytes &&
-                           incoming().filesCount >= existing().filesCount &&
-                           (incoming().status == existing().status || incoming().status == 'full')
-                         )
-                       );
+      allow create, update: if isSignedIn() && isValidId(poolId) &&
+                               isValidStoragePool(incoming()) &&
+                               isValidTimestamp(incoming().updatedAt) && (
+                                 (
+                                   resource == null &&
+                                   hasAdminPermission('settings') &&
+                                   isValidTimestamp(incoming().createdAt)
+                                 ) ||
+                                 (
+                                   resource != null &&
+                                   (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt) && (
+                                     hasAdminPermission('settings') ||
+                                     (
+                                       incoming().diff(existing()).affectedKeys().hasOnly(['usedBytes', 'filesCount', 'status', 'updatedAt']) &&
+                                       (
+                                         (
+                                           incoming().usedBytes >= existing().usedBytes &&
+                                           incoming().filesCount >= existing().filesCount &&
+                                           (incoming().status == existing().status || incoming().status == 'full')
+                                         ) ||
+                                         (
+                                           incoming().usedBytes >= 0 &&
+                                           incoming().filesCount >= 0 &&
+                                           incoming().usedBytes <= existing().usedBytes &&
+                                           incoming().filesCount == existing().filesCount - 1 &&
+                                           existing().status in ['active', 'full'] &&
+                                           incoming().status in ['active', 'full']
+                                         )
+                                       )
+                                     )
+                                   )
+                                 )
+                               );
       allow delete: if isSignedIn() && isValidId(poolId) && hasAdminPermission('settings');
+    }
+
+    match /cloud_media_assets/{assetId} {
+      allow get, list: if isSignedIn() && isValidId(assetId) &&
+                          (existing().ownerUserId == request.auth.uid || isAdmin());
+      allow create, update: if isSignedIn() && isValidId(assetId) &&
+                               isValidCloudMediaAsset(incoming()) && (
+                                 (resource == null && incoming().ownerUserId == request.auth.uid) ||
+                                 (
+                                   resource != null &&
+                                   incoming().ownerUserId == existing().ownerUserId &&
+                                   (hasAdminPermission('settings') || existing().ownerUserId == request.auth.uid) &&
+                                   (
+                                     !(incoming().status in ['deleted', 'trashed', 'delete_failed']) ||
+                                     (
+                                       existing().classification != 'permanent_core' &&
+                                       !(
+                                         existing().get('linkedEntityType', '') == 'video' &&
+                                         existing().get('linkedEntityId', '') != '' &&
+                                         exists(/databases/$(database)/documents/videos/$(existing().linkedEntityId))
+                                       )
+                                     )
+                                   )
+                                 )
+                               );
+      allow delete: if false;
+    }
+
+    match /storage_cleanup_logs/{logId} {
+      allow get, list: if isSignedIn() && isValidId(logId) &&
+                          (existing().triggeredByUid == request.auth.uid || isAdmin());
+      allow create: if isSignedIn() && isValidId(logId) &&
+                       incoming().triggeredByUid == request.auth.uid &&
+                       isValidStorageCleanupLog(incoming());
+      allow update, delete: if false;
     }
 
     match /support_faq/{faqId} {
@@ -2056,87 +2139,92 @@ service cloud.firestore {
     match /ad_campaigns/{adId} {
       allow get, list: if isSignedIn() &&
                          (existing().status == 'active' || existing().userId == request.auth.uid || isAdmin());
-      allow create: if isSignedIn() && isValidId(adId) &&
-                       isValidTimestamp(incoming().createdAt) &&
-                       isValidTimestamp(incoming().updatedAt) &&
-                       isValidAdCampaign(incoming()) && (
-                         (
-                           incoming().userId == request.auth.uid &&
-                           incoming().status == 'active' &&
-                           incoming().pointsCost >= 1 &&
-                           incoming().impressionsCount == 0 &&
-                           incoming().clicksCount == 0 &&
-                           (!('pointsSpentTotal' in incoming()) || incoming().pointsSpentTotal == 0) &&
-                           exists(/databases/$(database)/documents/wallets/$(request.auth.uid)) &&
-                           getAfter(/databases/$(database)/documents/wallets/$(request.auth.uid)).data.points ==
-                             get(/databases/$(database)/documents/wallets/$(request.auth.uid)).data.points - incoming().pointsCost &&
-                           getAfter(/databases/$(database)/documents/wallets/$(request.auth.uid)).data.points >= 0
-                         ) ||
-                         hasAdAdminPermission()
-                       );
-      allow update: if isSignedIn() && isValidId(adId) &&
-                       incoming().createdAt == existing().createdAt &&
-                       isValidAdCampaign(incoming()) && (
-                         (
-                           incoming().diff(existing()).affectedKeys().hasOnly(['clicksCount', 'updatedAt']) &&
-                           existing().status == 'active' &&
-                           incoming().clicksCount == existing().clicksCount + 1
-                         ) ||
-                         (
-                           incoming().diff(existing()).affectedKeys().hasOnly(['impressionsCount', 'updatedAt']) &&
-                           existing().status == 'active' &&
-                           existing().get('budgetMode', 'fixed_duration') == 'fixed_duration' &&
-                           incoming().impressionsCount == existing().impressionsCount + 1
-                         ) ||
-                         (
-                           incoming().diff(existing()).affectedKeys().hasOnly([
-                             'impressionsCount', 'pointsRemaining', 'pointsSpentTotal', 'status', 'updatedAt'
-                           ]) &&
-                           existing().status == 'active' &&
-                           existing().get('budgetMode', 'fixed_duration') == 'until_balance_depleted' &&
-                           isValidUntilDepletedAdSpend(
-                             existing(),
-                             incoming(),
-                             existing().get('costPerImpression', 1),
-                             existing().get('pointsRemaining', 0),
-                             existing().get('pointsSpentTotal', 0)
-                           )
-                         ) ||
-                         (
-                           existing().userId == request.auth.uid &&
-                           incoming().userId == existing().userId &&
-                           existing().status != 'rejected' &&
-                           incoming().diff(existing()).affectedKeys().hasOnly([
-                             'title', 'details', 'mediaType', 'mediaUrl', 'templateId',
-                             'adType', 'ctaUrl', 'budgetMode', 'durationDays', 'expiresAtMs',
-                             'status', 'updatedAt'
-                           ]) &&
-                           incoming().impressionsCount == existing().impressionsCount &&
-                           incoming().clicksCount == existing().clicksCount &&
-                           incoming().pointsCost == existing().pointsCost &&
-                           incoming().get('pointsRemaining', 0) == existing().get('pointsRemaining', 0) &&
-                           incoming().get('pointsSpentTotal', 0) == existing().get('pointsSpentTotal', 0) &&
-                           incoming().get('costPerImpression', 1) == existing().get('costPerImpression', 1) &&
-                           incoming().status in ['active', 'paused', 'depleted']
-                         ) ||
-                         (
-                           existing().userId == request.auth.uid &&
-                           incoming().userId == existing().userId &&
-                           existing().status != 'rejected' &&
-                           incoming().diff(existing()).affectedKeys().hasOnly([
-                             'pointsRemaining', 'pointsCost', 'amountUsd', 'status', 'updatedAt'
-                           ]) &&
-                           incoming().pointsRemaining > existing().get('pointsRemaining', 0) &&
-                           incoming().pointsCost == existing().pointsCost + (incoming().pointsRemaining - existing().get('pointsRemaining', 0)) &&
-                           exists(/databases/$(database)/documents/wallets/$(request.auth.uid)) &&
-                           getAfter(/databases/$(database)/documents/wallets/$(request.auth.uid)).data.points ==
-                             get(/databases/$(database)/documents/wallets/$(request.auth.uid)).data.points -
-                               (incoming().pointsRemaining - existing().get('pointsRemaining', 0)) &&
-                           getAfter(/databases/$(database)/documents/wallets/$(request.auth.uid)).data.points >= 0 &&
-                           incoming().status in ['active', 'paused']
-                         ) ||
-                         hasAdAdminPermission()
-                       );
+      allow create, update: if isSignedIn() && isValidId(adId) &&
+                               isValidAdCampaign(incoming()) && (
+                                 (
+                                   resource == null &&
+                                   isValidTimestamp(incoming().createdAt) &&
+                                   isValidTimestamp(incoming().updatedAt) && (
+                                     (
+                                       incoming().userId == request.auth.uid &&
+                                       incoming().status == 'active' &&
+                                       incoming().pointsCost >= 1 &&
+                                       incoming().impressionsCount == 0 &&
+                                       incoming().clicksCount == 0 &&
+                                       (!('pointsSpentTotal' in incoming()) || incoming().pointsSpentTotal == 0) &&
+                                       exists(/databases/$(database)/documents/wallets/$(request.auth.uid)) &&
+                                       getAfter(/databases/$(database)/documents/wallets/$(request.auth.uid)).data.points ==
+                                         get(/databases/$(database)/documents/wallets/$(request.auth.uid)).data.points - incoming().pointsCost &&
+                                       getAfter(/databases/$(database)/documents/wallets/$(request.auth.uid)).data.points >= 0
+                                     ) ||
+                                     hasAdAdminPermission()
+                                   )
+                                 ) ||
+                                 (
+                                   resource != null &&
+                                   incoming().createdAt == existing().createdAt && (
+                                     (
+                                       incoming().diff(existing()).affectedKeys().hasOnly(['clicksCount', 'updatedAt']) &&
+                                       existing().status == 'active' &&
+                                       incoming().clicksCount == existing().clicksCount + 1
+                                     ) ||
+                                     (
+                                       incoming().diff(existing()).affectedKeys().hasOnly(['impressionsCount', 'updatedAt']) &&
+                                       existing().status == 'active' &&
+                                       existing().get('budgetMode', 'fixed_duration') == 'fixed_duration' &&
+                                       incoming().impressionsCount == existing().impressionsCount + 1
+                                     ) ||
+                                     (
+                                       incoming().diff(existing()).affectedKeys().hasOnly([
+                                         'impressionsCount', 'pointsRemaining', 'pointsSpentTotal', 'status', 'updatedAt'
+                                       ]) &&
+                                       existing().status == 'active' &&
+                                       existing().get('budgetMode', 'fixed_duration') == 'until_balance_depleted' &&
+                                       isValidUntilDepletedAdSpend(
+                                         existing(),
+                                         incoming(),
+                                         existing().get('costPerImpression', 1),
+                                         existing().get('pointsRemaining', 0),
+                                         existing().get('pointsSpentTotal', 0)
+                                       )
+                                     ) ||
+                                     (
+                                       existing().userId == request.auth.uid &&
+                                       incoming().userId == existing().userId &&
+                                       existing().status != 'rejected' &&
+                                       incoming().diff(existing()).affectedKeys().hasOnly([
+                                         'title', 'details', 'mediaType', 'mediaUrl', 'templateId',
+                                         'adType', 'ctaUrl', 'budgetMode', 'durationDays', 'expiresAtMs',
+                                         'status', 'updatedAt'
+                                       ]) &&
+                                       incoming().impressionsCount == existing().impressionsCount &&
+                                       incoming().clicksCount == existing().clicksCount &&
+                                       incoming().pointsCost == existing().pointsCost &&
+                                       incoming().get('pointsRemaining', 0) == existing().get('pointsRemaining', 0) &&
+                                       incoming().get('pointsSpentTotal', 0) == existing().get('pointsSpentTotal', 0) &&
+                                       incoming().get('costPerImpression', 1) == existing().get('costPerImpression', 1) &&
+                                       incoming().status in ['active', 'paused', 'depleted']
+                                     ) ||
+                                     (
+                                       existing().userId == request.auth.uid &&
+                                       incoming().userId == existing().userId &&
+                                       existing().status != 'rejected' &&
+                                       incoming().diff(existing()).affectedKeys().hasOnly([
+                                         'pointsRemaining', 'pointsCost', 'amountUsd', 'status', 'updatedAt'
+                                       ]) &&
+                                       incoming().pointsRemaining > existing().get('pointsRemaining', 0) &&
+                                       incoming().pointsCost == existing().pointsCost + (incoming().pointsRemaining - existing().get('pointsRemaining', 0)) &&
+                                       exists(/databases/$(database)/documents/wallets/$(request.auth.uid)) &&
+                                       getAfter(/databases/$(database)/documents/wallets/$(request.auth.uid)).data.points ==
+                                         get(/databases/$(database)/documents/wallets/$(request.auth.uid)).data.points -
+                                           (incoming().pointsRemaining - existing().get('pointsRemaining', 0)) &&
+                                       getAfter(/databases/$(database)/documents/wallets/$(request.auth.uid)).data.points >= 0 &&
+                                       incoming().status in ['active', 'paused']
+                                     ) ||
+                                     hasAdAdminPermission()
+                                   )
+                                 )
+                               );
       allow delete: if isSignedIn() && isValidId(adId) &&
                        (existing().userId == request.auth.uid || hasAdAdminPermission());
     }
@@ -2144,52 +2232,54 @@ service cloud.firestore {
     match /agencies/{agencyId} {
       allow get: if isSignedIn() && isValidId(agencyId);
       allow list: if isSignedIn() && (existing().managerUserId == request.auth.uid || isAdmin());
-      allow create: if hasAgencyAdminPermission() && isValidId(agencyId) &&
-                       isValidTimestamp(incoming().createdAt) &&
-                       isValidAgency(incoming());
-      allow update: if isSignedIn() && isValidId(agencyId) &&
-                       isValidAgency(incoming()) &&
-                       (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt) && (
-                         (
-                           existing().status == 'active' &&
-                           'lastGiftStreamId' in incoming() && 'lastGiftId' in incoming() &&
-                           incoming().lastGiftStreamId is string && incoming().lastGiftId is string &&
-                           incoming().diff(existing()).affectedKeys().hasOnly([
-                             'monthKey', 'monthGiftPoints', 'totalGiftPoints',
-                             'totalCommissionPoints', 'totalEarnedPoints', 'availableBalancePoints',
-                             'lastGiftStreamId', 'lastGiftId', 'updatedAt'
-                           ]) &&
-                           !exists(/databases/$(database)/documents/live_streams/$(incoming().lastGiftStreamId)/gifts/$(incoming().lastGiftId)) &&
-                           existsAfter(/databases/$(database)/documents/live_streams/$(incoming().lastGiftStreamId)/gifts/$(incoming().lastGiftId)) &&
-                           isMatchingAgencyGiftUpdate(
-                             existing(),
-                             incoming(),
-                             getAfter(/databases/$(database)/documents/live_streams/$(incoming().lastGiftStreamId)/gifts/$(incoming().lastGiftId)).data
-                           )
-                         ) ||
-                         (
-                           existing().status == 'active' &&
-                           exists(/databases/$(database)/documents/agency_members/$(request.auth.uid)) &&
-                           get(/databases/$(database)/documents/agency_members/$(request.auth.uid)).data.agencyId == agencyId &&
-                           get(/databases/$(database)/documents/agency_members/$(request.auth.uid)).data.status == 'active' &&
-                           incoming().diff(existing()).affectedKeys().hasOnly([
-                             'totalLiveSeconds', 'monthKey', 'monthLiveSeconds', 'updatedAt'
-                           ]) &&
-                           incoming().totalLiveSeconds >= existing().totalLiveSeconds &&
-                           incoming().totalLiveSeconds - existing().totalLiveSeconds <= 86400
-                         ) ||
-                         (
-                           existing().managerUserId == request.auth.uid &&
-                           existing().status == 'active' &&
-                           incoming().diff(existing()).affectedKeys().hasOnly([
-                             'availableBalancePoints', 'pendingPayoutPoints', 'updatedAt'
-                           ]) &&
-                           incoming().availableBalancePoints >= 0 &&
-                           incoming().availableBalancePoints < existing().availableBalancePoints &&
-                           incoming().pendingPayoutPoints == existing().pendingPayoutPoints + (existing().availableBalancePoints - incoming().availableBalancePoints)
-                         ) ||
-                         hasAgencyAdminPermission()
-                       );
+      allow create, update: if isSignedIn() && isValidId(agencyId) &&
+                               isValidAgency(incoming()) && (
+                                 (resource == null && hasAgencyAdminPermission() && isValidTimestamp(incoming().createdAt)) ||
+                                 (
+                                   resource != null &&
+                                   (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt) && (
+                                     (
+                                       existing().status == 'active' &&
+                                       'lastGiftStreamId' in incoming() && 'lastGiftId' in incoming() &&
+                                       incoming().lastGiftStreamId is string && incoming().lastGiftId is string &&
+                                       incoming().diff(existing()).affectedKeys().hasOnly([
+                                         'monthKey', 'monthGiftPoints', 'totalGiftPoints',
+                                         'totalCommissionPoints', 'totalEarnedPoints', 'availableBalancePoints',
+                                         'lastGiftStreamId', 'lastGiftId', 'updatedAt'
+                                       ]) &&
+                                       !exists(/databases/$(database)/documents/live_streams/$(incoming().lastGiftStreamId)/gifts/$(incoming().lastGiftId)) &&
+                                       existsAfter(/databases/$(database)/documents/live_streams/$(incoming().lastGiftStreamId)/gifts/$(incoming().lastGiftId)) &&
+                                       isMatchingAgencyGiftUpdate(
+                                         existing(),
+                                         incoming(),
+                                         getAfter(/databases/$(database)/documents/live_streams/$(incoming().lastGiftStreamId)/gifts/$(incoming().lastGiftId)).data
+                                       )
+                                     ) ||
+                                     (
+                                       existing().status == 'active' &&
+                                       exists(/databases/$(database)/documents/agency_members/$(request.auth.uid)) &&
+                                       get(/databases/$(database)/documents/agency_members/$(request.auth.uid)).data.agencyId == agencyId &&
+                                       get(/databases/$(database)/documents/agency_members/$(request.auth.uid)).data.status == 'active' &&
+                                       incoming().diff(existing()).affectedKeys().hasOnly([
+                                         'totalLiveSeconds', 'monthKey', 'monthLiveSeconds', 'updatedAt'
+                                       ]) &&
+                                       incoming().totalLiveSeconds >= existing().totalLiveSeconds &&
+                                       incoming().totalLiveSeconds - existing().totalLiveSeconds <= 86400
+                                     ) ||
+                                     (
+                                       existing().managerUserId == request.auth.uid &&
+                                       existing().status == 'active' &&
+                                       incoming().diff(existing()).affectedKeys().hasOnly([
+                                         'availableBalancePoints', 'pendingPayoutPoints', 'updatedAt'
+                                       ]) &&
+                                       incoming().availableBalancePoints >= 0 &&
+                                       incoming().availableBalancePoints < existing().availableBalancePoints &&
+                                       incoming().pendingPayoutPoints == existing().pendingPayoutPoints + (existing().availableBalancePoints - incoming().availableBalancePoints)
+                                     ) ||
+                                     hasAgencyAdminPermission()
+                                   )
+                                 )
+                               );
       allow delete: if hasAgencyAdminPermission() && isValidId(agencyId);
     }
 
@@ -2214,32 +2304,37 @@ service cloud.firestore {
         existing().get('managerUserId', '') == request.auth.uid ||
         isAdmin()
       );
-      allow create: if isSignedIn() && isValidId(requestId) &&
-                       incoming().hostUserId == request.auth.uid &&
-                       incoming().status == 'pending' &&
-                       isValidTimestamp(incoming().createdAt) &&
-                       isValidAgencyJoinRequest(incoming()) &&
-                       exists(/databases/$(database)/documents/agencies/$(incoming().agencyId)) &&
-                       get(/databases/$(database)/documents/agencies/$(incoming().agencyId)).data.status == 'active' &&
-                       incoming().get('managerUserId', '') == get(/databases/$(database)/documents/agencies/$(incoming().agencyId)).data.managerUserId;
-      allow update: if isSignedIn() && isValidId(requestId) &&
-                       isValidAgencyJoinRequest(incoming()) &&
-                       incoming().hostUserId == existing().hostUserId &&
-                       incoming().createdAt == existing().createdAt && (
-                         (
-                           hasAgencyAdminPermission() &&
-                           existing().status == 'pending' &&
-                           incoming().status in ['approved', 'rejected'] &&
-                           incoming().diff(existing()).affectedKeys().hasOnly(['status', 'reviewedBy', 'reviewNote', 'updatedAt'])
-                         ) ||
-                         (
-                           existing().hostUserId == request.auth.uid &&
-                           existing().status == 'rejected' &&
-                           incoming().status == 'pending' &&
-                           incoming().agencyId == existing().agencyId &&
-                           incoming().diff(existing()).affectedKeys().hasOnly(['status', 'note', 'reviewedBy', 'reviewNote', 'updatedAt'])
-                         )
-                       );
+      allow create, update: if isSignedIn() && isValidId(requestId) &&
+                               isValidAgencyJoinRequest(incoming()) && (
+                                 (
+                                   resource == null &&
+                                   incoming().hostUserId == request.auth.uid &&
+                                   incoming().status == 'pending' &&
+                                   isValidTimestamp(incoming().createdAt) &&
+                                   exists(/databases/$(database)/documents/agencies/$(incoming().agencyId)) &&
+                                   get(/databases/$(database)/documents/agencies/$(incoming().agencyId)).data.status == 'active' &&
+                                   incoming().get('managerUserId', '') == get(/databases/$(database)/documents/agencies/$(incoming().agencyId)).data.managerUserId
+                                 ) ||
+                                 (
+                                   resource != null &&
+                                   incoming().hostUserId == existing().hostUserId &&
+                                   incoming().createdAt == existing().createdAt && (
+                                     (
+                                       hasAgencyAdminPermission() &&
+                                       existing().status == 'pending' &&
+                                       incoming().status in ['approved', 'rejected'] &&
+                                       incoming().diff(existing()).affectedKeys().hasOnly(['status', 'reviewedBy', 'reviewNote', 'updatedAt'])
+                                     ) ||
+                                     (
+                                       existing().hostUserId == request.auth.uid &&
+                                       existing().status == 'rejected' &&
+                                       incoming().status == 'pending' &&
+                                       incoming().agencyId == existing().agencyId &&
+                                       incoming().diff(existing()).affectedKeys().hasOnly(['status', 'note', 'reviewedBy', 'reviewNote', 'updatedAt'])
+                                     )
+                                   )
+                                 )
+                               );
       allow delete: if hasAgencyAdminPermission() && isValidId(requestId);
     }
 
@@ -2250,42 +2345,44 @@ service cloud.firestore {
         existing().get('managerUserId', '') == request.auth.uid ||
         isAdmin()
       );
-      allow create: if hasAgencyAdminPermission() && isValidId(memberId) &&
-                       incoming().hostUserId == memberId &&
-                       isValidAgencyMember(incoming());
-      allow update: if isSignedIn() && isValidId(memberId) &&
-                       isValidAgencyMember(incoming()) && (
-                         (
-                           existing().status == 'active' &&
-                           'lastGiftStreamId' in incoming() && 'lastGiftId' in incoming() &&
-                           incoming().lastGiftStreamId is string && incoming().lastGiftId is string &&
-                           incoming().diff(existing()).affectedKeys().hasOnly([
-                             'monthKey', 'monthGiftPoints', 'totalGiftsCount', 'totalGiftPoints',
-                             'hostEarningsPoints', 'agencyCommissionPoints',
-                             'lastGiftStreamId', 'lastGiftId', 'updatedAt'
-                           ]) &&
-                           !exists(/databases/$(database)/documents/live_streams/$(incoming().lastGiftStreamId)/gifts/$(incoming().lastGiftId)) &&
-                           existsAfter(/databases/$(database)/documents/live_streams/$(incoming().lastGiftStreamId)/gifts/$(incoming().lastGiftId)) &&
-                           isMatchingMemberGiftUpdate(
-                             existing(),
-                             incoming(),
-                             getAfter(/databases/$(database)/documents/live_streams/$(incoming().lastGiftStreamId)/gifts/$(incoming().lastGiftId)).data
-                           )
-                         ) ||
-                         (
-                           existing().hostUserId == request.auth.uid &&
-                           existing().status == 'active' &&
-                           incoming().agencyId == existing().agencyId &&
-                           incoming().hostUserId == existing().hostUserId &&
-                           incoming().diff(existing()).affectedKeys().hasOnly([
-                             'liveSecondsTotal', 'liveSessionsCount', 'monthKey', 'monthLiveSeconds', 'lastLiveAtMs', 'updatedAt'
-                           ]) &&
-                           incoming().liveSecondsTotal >= existing().liveSecondsTotal &&
-                           incoming().liveSecondsTotal - existing().liveSecondsTotal <= 86400 &&
-                           incoming().liveSessionsCount == existing().liveSessionsCount + 1
-                         ) ||
-                         hasAgencyAdminPermission()
-                       );
+      allow create, update: if isSignedIn() && isValidId(memberId) &&
+                               isValidAgencyMember(incoming()) && (
+                                 (resource == null && hasAgencyAdminPermission() && incoming().hostUserId == memberId) ||
+                                 (
+                                   resource != null && (
+                                     (
+                                       existing().status == 'active' &&
+                                       'lastGiftStreamId' in incoming() && 'lastGiftId' in incoming() &&
+                                       incoming().lastGiftStreamId is string && incoming().lastGiftId is string &&
+                                       incoming().diff(existing()).affectedKeys().hasOnly([
+                                         'monthKey', 'monthGiftPoints', 'totalGiftsCount', 'totalGiftPoints',
+                                         'hostEarningsPoints', 'agencyCommissionPoints',
+                                         'lastGiftStreamId', 'lastGiftId', 'updatedAt'
+                                       ]) &&
+                                       !exists(/databases/$(database)/documents/live_streams/$(incoming().lastGiftStreamId)/gifts/$(incoming().lastGiftId)) &&
+                                       existsAfter(/databases/$(database)/documents/live_streams/$(incoming().lastGiftStreamId)/gifts/$(incoming().lastGiftId)) &&
+                                       isMatchingMemberGiftUpdate(
+                                         existing(),
+                                         incoming(),
+                                         getAfter(/databases/$(database)/documents/live_streams/$(incoming().lastGiftStreamId)/gifts/$(incoming().lastGiftId)).data
+                                       )
+                                     ) ||
+                                     (
+                                       existing().hostUserId == request.auth.uid &&
+                                       existing().status == 'active' &&
+                                       incoming().agencyId == existing().agencyId &&
+                                       incoming().hostUserId == existing().hostUserId &&
+                                       incoming().diff(existing()).affectedKeys().hasOnly([
+                                         'liveSecondsTotal', 'liveSessionsCount', 'monthKey', 'monthLiveSeconds', 'lastLiveAtMs', 'updatedAt'
+                                       ]) &&
+                                       incoming().liveSecondsTotal >= existing().liveSecondsTotal &&
+                                       incoming().liveSecondsTotal - existing().liveSecondsTotal <= 86400 &&
+                                       incoming().liveSessionsCount == existing().liveSessionsCount + 1
+                                     ) ||
+                                     hasAgencyAdminPermission()
+                                   )
+                                 )
+                               );
       allow delete: if hasAgencyAdminPermission() && isValidId(memberId);
     }
 
@@ -2483,7 +2580,7 @@ service cloud.firestore {
                                existing().ownerUserId == request.auth.uid &&
                                incoming().diff(existing()).affectedKeys().hasOnly([
                                  'name', 'description', 'category', 'operatingHours',
-                                 'upcomingBroadcastNote', 'upcomingStartAtLabel', 'programs',
+                                 'upcomingBroadcastNote', 'upcomingStartAtLabel', 'programs', 'bumperDurationSec',
                                  'streamUrl', 'externalStreamEnabled', 'externalStreamType', 'externalStreamLabel',
                                  'logoUrl', 'logoPosition', 'logoSize',
                                  'broadcastMode', 'currentMovieId', 'isPlayingScheduledMovie',

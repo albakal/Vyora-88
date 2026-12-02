@@ -38,10 +38,33 @@ sealed interface UploadStatus {
         val downloadUrl: String,
         val thumbnailUrl: String = "",
         val contentHash: String = "",
-        val fileSizeBytes: Long = 0L
+        val fileSizeBytes: Long = 0L,
+        val objectKey: String = "",
+        val thumbnailObjectKey: String = "",
+        val poolId: String = "",
+        val provider: String = "",
+        val wasDeduplicated: Boolean = false
     ) : UploadStatus
     data class Failed(val message: String) : UploadStatus
 }
+
+data class ReusableCloudAsset(
+    val assetId: String,
+    val mediaUrl: String,
+    val thumbnailUrl: String = "",
+    val objectKey: String = "",
+    val thumbnailObjectKey: String = "",
+    val poolId: String = "",
+    val provider: String = "",
+    val fileSizeBytes: Long = 0L
+)
+
+data class CloudDeleteResult(
+    val deleted: Boolean,
+    val alreadyGone: Boolean = false,
+    val httpCode: Int = 0,
+    val errorMessage: String = ""
+)
 
 data class R2SignedUploadTicket(
     val uploadUrl: String,
@@ -112,8 +135,22 @@ class StorageMediaRepository(
     @Volatile
     private var poolTelemetryCallback: ((poolId: String, bytesAdded: Long, markFull: Boolean) -> Unit)? = null
 
+    @Volatile
+    private var assetLookupHandler: (suspend (contentHash: String, fileSizeBytes: Long, ownerUid: String) -> ReusableCloudAsset?)? = null
+
+    @Volatile
+    private var assetDedupHitCallback: (suspend (assetId: String) -> Unit)? = null
+
     fun setPoolTelemetryCallback(callback: (poolId: String, bytesAdded: Long, markFull: Boolean) -> Unit) {
         poolTelemetryCallback = callback
+    }
+
+    fun setAssetDeduplicationHooks(
+        lookup: suspend (contentHash: String, fileSizeBytes: Long, ownerUid: String) -> ReusableCloudAsset?,
+        onDedupHit: suspend (assetId: String) -> Unit
+    ) {
+        assetLookupHandler = lookup
+        assetDedupHitCallback = onDedupHit
     }
 
     fun updateStoragePools(pools: List<CloudStoragePool>, autoFailover: Boolean = true) {
@@ -211,6 +248,34 @@ class StorageMediaRepository(
             if (measuredSize <= 0L) {
                 send(UploadStatus.Failed("تعذر قراءة ملف الفيديو المختار"))
                 return@channelFlow
+            }
+
+            // Smart deduplication: avoid re-uploading identical video content hash + size
+            if (contentHash.isNotBlank()) {
+                val matchedExisting = runCatching {
+                    assetLookupHandler?.invoke(contentHash, measuredSize, ownerUid)
+                }.getOrNull()
+                if (matchedExisting != null && matchedExisting.mediaUrl.startsWith("https://")) {
+                    val reachable = runCatching { verifyRemoteUrlExists(matchedExisting.mediaUrl) }.getOrDefault(false)
+                    if (reachable) {
+                        runCatching { assetDedupHitCallback?.invoke(matchedExisting.assetId) }
+                        send(UploadStatus.Progress(100))
+                        send(
+                            UploadStatus.Completed(
+                                downloadUrl = matchedExisting.mediaUrl,
+                                thumbnailUrl = matchedExisting.thumbnailUrl,
+                                contentHash = contentHash,
+                                fileSizeBytes = measuredSize,
+                                objectKey = matchedExisting.objectKey,
+                                thumbnailObjectKey = matchedExisting.thumbnailObjectKey,
+                                poolId = matchedExisting.poolId,
+                                provider = matchedExisting.provider,
+                                wasDeduplicated = true
+                            )
+                        )
+                        return@channelFlow
+                    }
+                }
             }
 
             val contentType = context.contentResolver.getType(videoUri) ?: "video/mp4"
@@ -343,7 +408,10 @@ class StorageMediaRepository(
                     downloadUrl = videoRes.secureUrl,
                     thumbnailUrl = thumbUrl,
                     contentHash = contentHash,
-                    fileSizeBytes = measuredSize.coerceAtLeast(0L)
+                    fileSizeBytes = measuredSize.coerceAtLeast(0L),
+                    objectKey = videoRes.publicId,
+                    poolId = pool.id,
+                    provider = pool.provider
                 )
             }
 
@@ -352,6 +420,7 @@ class StorageMediaRepository(
                 var lastSentPct = 10
                 val stamp = System.currentTimeMillis()
                 val videoPath = "videos/$ownerUid/video_$stamp.$ext"
+                val thumbPath = "thumbnails/$ownerUid/thumb_$stamp.jpg"
                 val videoUrl = uploadUriToSupabase(
                     context = context,
                     uri = videoUri,
@@ -370,23 +439,30 @@ class StorageMediaRepository(
                     }
                 )
                 onProgress(85)
+                var uploadedThumbKey = ""
                 val thumbUrl = if (thumbBytes != null && thumbBytes.isNotEmpty()) {
                     runCatching {
-                        uploadBytesToSupabase(
+                        val url = uploadBytesToSupabase(
                             bytes = thumbBytes,
                             endpointUrl = pool.endpointUrl,
                             anonKey = pool.anonKey,
                             bucketName = pool.bucketName,
-                            objectPath = "thumbnails/$ownerUid/thumb_$stamp.jpg",
+                            objectPath = thumbPath,
                             contentType = "image/jpeg"
                         )
+                        uploadedThumbKey = thumbPath
+                        url
                     }.getOrDefault("")
                 } else ""
                 UploadStatus.Completed(
                     downloadUrl = videoUrl,
                     thumbnailUrl = thumbUrl,
                     contentHash = contentHash,
-                    fileSizeBytes = measuredSize.coerceAtLeast(0L)
+                    fileSizeBytes = measuredSize.coerceAtLeast(0L),
+                    objectKey = videoPath,
+                    thumbnailObjectKey = uploadedThumbKey,
+                    poolId = pool.id,
+                    provider = pool.provider
                 )
             }
 
@@ -421,6 +497,7 @@ class StorageMediaRepository(
                 onProgress(82)
                 confirmUpload(baseUrl, idToken, videoTicket.objectKey, measuredSize)
                 onProgress(86)
+                var thumbKey = ""
                 val thumbCdnUrl = if (thumbBytes != null && thumbBytes.isNotEmpty()) {
                     runCatching {
                         val thumbTicket = requestSignedUpload(
@@ -433,6 +510,7 @@ class StorageMediaRepository(
                         )
                         putBytesToPresignedUrl(thumbBytes, thumbTicket.uploadUrl, "image/jpeg")
                         confirmUpload(baseUrl, idToken, thumbTicket.objectKey, thumbBytes.size.toLong())
+                        thumbKey = thumbTicket.objectKey
                         thumbTicket.cdnUrl
                     }.getOrDefault("")
                 } else ""
@@ -440,7 +518,11 @@ class StorageMediaRepository(
                     downloadUrl = videoTicket.cdnUrl,
                     thumbnailUrl = thumbCdnUrl,
                     contentHash = contentHash,
-                    fileSizeBytes = measuredSize.coerceAtLeast(0L)
+                    fileSizeBytes = measuredSize.coerceAtLeast(0L),
+                    objectKey = videoTicket.objectKey,
+                    thumbnailObjectKey = thumbKey,
+                    poolId = pool.id,
+                    provider = pool.provider
                 )
             }
         }
@@ -651,6 +733,176 @@ class StorageMediaRepository(
                 }
             }
             Unit
+        }
+    }
+
+    suspend fun verifyRemoteUrlExists(url: String): Boolean = withContext(Dispatchers.IO) {
+        val cleanUrl = url.trim()
+        if (!cleanUrl.startsWith("https://")) return@withContext false
+        runCatching {
+            val headReq = Request.Builder().url(cleanUrl).head().build()
+            httpClient.newCall(headReq).execute().use { resp ->
+                if (resp.isSuccessful) return@runCatching true
+                if (resp.code == 405 || resp.code == 501) {
+                    val rangeReq = Request.Builder()
+                        .url(cleanUrl)
+                        .addHeader("Range", "bytes=0-0")
+                        .get()
+                        .build()
+                    httpClient.newCall(rangeReq).execute().use { rangeResp ->
+                        rangeResp.isSuccessful || rangeResp.code == 206
+                    }
+                } else {
+                    false
+                }
+            }
+        }.getOrDefault(false)
+    }
+
+    /**
+     * Executes physical remote deletion against the backing storage pool (Worker S3 or Supabase).
+     * Never returns synthetic success when deletion could not be verified.
+     */
+    suspend fun deleteCloudObject(
+        url: String,
+        objectKey: String = "",
+        providerHint: String = "",
+        poolId: String = ""
+    ): CloudDeleteResult = withContext(Dispatchers.IO) {
+        val cleanUrl = url.trim()
+        val matchedPool = dynamicStoragePools.firstOrNull { poolId.isNotBlank() && it.id == poolId }
+            ?: dynamicStoragePools.firstOrNull { pool ->
+                pool.endpointUrl.isNotBlank() && cleanUrl.startsWith(pool.endpointUrl.trimEnd('/'))
+            }
+
+        val resolvedProvider = when {
+            matchedPool != null -> matchedPool.provider
+            providerHint.isNotBlank() -> providerHint.trim().lowercase()
+            cleanUrl.contains("/storage/v1/object/") -> "supabase"
+            cleanUrl.contains("res.cloudinary.com") -> "cloudinary"
+            else -> "worker_s3"
+        }
+
+        when (resolvedProvider) {
+            "supabase" -> {
+                val baseEndpoint = matchedPool?.endpointUrl?.trimEnd('/').orEmpty().ifBlank {
+                    extractSupabaseBaseEndpoint(cleanUrl)
+                }
+                val anonKey = matchedPool?.anonKey.orEmpty()
+                val extracted = extractSupabaseBucketAndPath(
+                    url = cleanUrl,
+                    fallbackBucket = matchedPool?.bucketName.orEmpty(),
+                    fallbackPath = objectKey
+                )
+                if (baseEndpoint.startsWith("https://") && anonKey.isNotBlank() && extracted != null) {
+                    val (bucket, path) = extracted
+                    val delUrl = "$baseEndpoint/storage/v1/object/$bucket/${path.trimStart('/')}"
+                    val req = Request.Builder()
+                        .url(delUrl)
+                        .addHeader("apikey", anonKey)
+                        .addHeader("Authorization", "Bearer $anonKey")
+                        .delete()
+                        .build()
+                    runCatching {
+                        httpClient.newCall(req).execute().use { resp ->
+                            val raw = resp.body?.string().orEmpty()
+                            if (resp.isSuccessful) {
+                                CloudDeleteResult(deleted = true, httpCode = resp.code)
+                            } else if (resp.code == 404 || resp.code == 410 || raw.contains("not_found", ignoreCase = true)) {
+                                CloudDeleteResult(deleted = true, alreadyGone = true, httpCode = resp.code)
+                            } else {
+                                CloudDeleteResult(
+                                    deleted = false,
+                                    httpCode = resp.code,
+                                    errorMessage = parseSupabaseErrorMessage(resp.code, raw)
+                                )
+                            }
+                        }
+                    }.getOrElse { err ->
+                        CloudDeleteResult(deleted = false, errorMessage = err.localizedMessage ?: "Supabase delete failed")
+                    }
+                } else {
+                    CloudDeleteResult(deleted = false, errorMessage = "Missing Supabase pool credentials for object deletion")
+                }
+            }
+
+            "worker_s3" -> {
+                val baseEndpoint = matchedPool?.endpointUrl?.trimEnd('/').orEmpty().ifBlank {
+                    runCatching { resolveSignerBaseUrl() }.getOrDefault("")
+                }
+                val resolvedKey = objectKey.trim().ifBlank { extractObjectKeyFromUrl(cleanUrl) }
+                if (!baseEndpoint.startsWith("https://") || resolvedKey.isBlank()) {
+                    return@withContext CloudDeleteResult(
+                        deleted = false,
+                        errorMessage = "Worker S3 endpoint or objectKey unavailable"
+                    )
+                }
+                val tokenResult = runCatching { requireFirebaseIdToken() }
+                val idToken = tokenResult.getOrNull()
+                    ?: return@withContext CloudDeleteResult(
+                        deleted = false,
+                        errorMessage = "Authentication required to delete S3 object"
+                    )
+                val payload = JSONObject().apply {
+                    put("objectKey", resolvedKey)
+                    if (cleanUrl.isNotBlank()) put("mediaUrl", cleanUrl)
+                }
+                val postReq = Request.Builder()
+                    .url("$baseEndpoint/v1/objects/delete")
+                    .addHeader("Authorization", "Bearer $idToken")
+                    .post(payload.toString().toRequestBody(JSON_MEDIA_TYPE))
+                    .build()
+                runCatching {
+                    httpClient.newCall(postReq).execute().use { resp ->
+                        val raw = resp.body?.string().orEmpty()
+                        if (resp.isSuccessful) {
+                            CloudDeleteResult(deleted = true, httpCode = resp.code)
+                        } else if (resp.code == 404 || resp.code == 410) {
+                            // Try legacy query endpoint if /v1/objects/delete isn't mapped, else verify HEAD
+                            val delReq = Request.Builder()
+                                .url("$baseEndpoint/v1/objects?objectKey=${java.net.URLEncoder.encode(resolvedKey, "UTF-8")}")
+                                .addHeader("Authorization", "Bearer $idToken")
+                                .delete()
+                                .build()
+                            httpClient.newCall(delReq).execute().use { delResp ->
+                                if (delResp.isSuccessful) {
+                                    CloudDeleteResult(deleted = true, httpCode = delResp.code)
+                                } else if ((delResp.code == 404 || delResp.code == 410) && !verifyRemoteUrlExists(cleanUrl)) {
+                                    CloudDeleteResult(deleted = true, alreadyGone = true, httpCode = delResp.code)
+                                } else {
+                                    CloudDeleteResult(
+                                        deleted = false,
+                                        httpCode = delResp.code,
+                                        errorMessage = parseWorkerErrorMessage(delResp.code, delResp.body?.string().orEmpty())
+                                    )
+                                }
+                            }
+                        } else {
+                            CloudDeleteResult(
+                                deleted = false,
+                                httpCode = resp.code,
+                                errorMessage = parseWorkerErrorMessage(resp.code, raw)
+                            )
+                        }
+                    }
+                }.getOrElse { err ->
+                    CloudDeleteResult(deleted = false, errorMessage = err.localizedMessage ?: "Worker delete failed")
+                }
+            }
+
+            else -> {
+                // Cloudinary unsigned preset does not permit unauthenticated remote destroy without signed API secret.
+                // Check if already removed remotely; otherwise surface accurate non-destructive status for retry/server hook.
+                val stillExists = if (cleanUrl.startsWith("https://")) verifyRemoteUrlExists(cleanUrl) else false
+                if (!stillExists) {
+                    CloudDeleteResult(deleted = true, alreadyGone = true, httpCode = 404)
+                } else {
+                    CloudDeleteResult(
+                        deleted = false,
+                        errorMessage = "Cloudinary remote asset requires signed server destroy API"
+                    )
+                }
+            }
         }
     }
 
@@ -1227,6 +1479,41 @@ class StorageMediaRepository(
             } catch (_: Exception) {
                 null
             }
+        }
+
+        fun extractSupabaseBaseEndpoint(url: String): String {
+            val idx = url.indexOf("/storage/v1/object/")
+            return if (idx > 0) url.substring(0, idx).trimEnd('/') else ""
+        }
+
+        fun extractSupabaseBucketAndPath(
+            url: String,
+            fallbackBucket: String = "",
+            fallbackPath: String = ""
+        ): Pair<String, String>? {
+            val marker = "/storage/v1/object/public/"
+            val idx = url.indexOf(marker)
+            if (idx >= 0) {
+                val tail = url.substring(idx + marker.length).trimStart('/')
+                val slash = tail.indexOf('/')
+                if (slash > 0 && slash < tail.length - 1) {
+                    return tail.substring(0, slash) to tail.substring(slash + 1)
+                }
+            }
+            if (fallbackBucket.isNotBlank() && fallbackPath.isNotBlank()) {
+                return fallbackBucket.trim() to fallbackPath.trimStart('/')
+            }
+            return null
+        }
+
+        fun extractObjectKeyFromUrl(url: String): String {
+            val clean = url.trim().substringBefore('?').substringBefore('#')
+            if (!clean.startsWith("https://")) return ""
+            val afterScheme = clean.removePrefix("https://")
+            val slashIdx = afterScheme.indexOf('/')
+            return if (slashIdx in 1 until afterScheme.length - 1) {
+                afterScheme.substring(slashIdx + 1)
+            } else ""
         }
 
         private fun applyExifOrientation(bitmap: Bitmap, orientation: Int): Bitmap {

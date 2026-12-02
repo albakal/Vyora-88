@@ -48,9 +48,12 @@ class VideoRepository(
             .limit(60)
             .snapshots()
             .map { snap ->
+                val nowMs = System.currentTimeMillis()
                 val list = snap.documents.mapNotNull { doc ->
                     doc.toObject(VideoPost::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-                }.sortedByDescending { it.createdAt ?: Timestamp(0, 0) }
+                }
+                    .filter { !it.isReplayExpired(nowMs) }
+                    .sortedByDescending { it.createdAt ?: Timestamp(0, 0) }
                 UiState.Success(list) as UiState<List<VideoPost>>
             }
             .catch { err ->
@@ -65,9 +68,12 @@ class VideoRepository(
             .limit(60)
             .snapshots()
             .map { snap ->
+                val nowMs = System.currentTimeMillis()
                 snap.documents.mapNotNull { doc ->
                     doc.toObject(VideoPost::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-                }.sortedByDescending { it.createdAt ?: Timestamp(0, 0) }
+                }
+                    .filter { !it.isReplayExpired(nowMs) }
+                    .sortedByDescending { it.createdAt ?: Timestamp(0, 0) }
             }
             .catch { err ->
                 if (err is CancellationException) throw err
@@ -81,9 +87,12 @@ class VideoRepository(
             .whereEqualTo("userId", userId)
             .snapshots()
             .map { snap ->
+                val nowMs = System.currentTimeMillis()
                 snap.documents.mapNotNull { doc ->
                     doc.toObject(VideoPost::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-                }.sortedByDescending { it.createdAt ?: Timestamp(0, 0) }
+                }
+                    .filter { !it.isReplayExpired(nowMs) }
+                    .sortedByDescending { it.createdAt ?: Timestamp(0, 0) }
             }
             .catch { err ->
                 if (err is CancellationException) throw err
@@ -259,12 +268,13 @@ class VideoRepository(
 
     suspend fun fetchVideosByIds(ids: Set<String>): List<VideoPost> {
         if (ids.isEmpty()) return emptyList()
+        val nowMs = System.currentTimeMillis()
         return ids.take(60).mapNotNull { id ->
             runCatching {
                 val snap = db.collection("videos").document(id).get().await()
                 if (!snap.exists()) null
                 else snap.toObject(VideoPost::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-                    ?.takeIf { it.status == "active" }
+                    ?.takeIf { it.status == "active" && !it.isReplayExpired(nowMs) }
             }.getOrNull()
         }.sortedByDescending { it.createdAt ?: Timestamp(0, 0) }
     }
@@ -289,7 +299,8 @@ class VideoRepository(
         durationSec: Long,
         contentHash: String = "",
         fileSizeBytes: Long = 0L,
-        isLiveReplay: Boolean = false
+        isLiveReplay: Boolean = false,
+        replayExpiresAtMs: Long = 0L
     ): Result<String> = runCatching {
         val uid = requireUid()
         val videoId = UUID.randomUUID().toString().replace("-", "")
@@ -300,29 +311,32 @@ class VideoRepository(
             .take(15)
             .toList()
 
-        val payload = mapOf(
-            "userId" to uid,
-            "creatorUsername" to creator.username.ifBlank { "creator_${uid.take(6)}" }.take(50),
-            "creatorAvatarUrl" to creator.avatarUrl.take(2000),
-            "videoUrl" to videoUrl.trim().take(2000),
-            "thumbnailUrl" to thumbnailUrl.trim().take(2000),
-            "caption" to caption.trim().take(500),
-            "hashtags" to hashtags,
-            "soundId" to soundId.trim().take(128),
-            "soundTitle" to soundTitle.ifBlank { "Original Sound - ${creator.username}" }.take(150),
-            "durationSec" to durationSec.coerceIn(1L, 300L),
-            "viewsCount" to 0L,
-            "likesCount" to 0L,
-            "commentsCount" to 0L,
-            "sharesCount" to 0L,
-            "bookmarksCount" to 0L,
-            "status" to "active",
-            "contentHash" to contentHash.take(128),
-            "fileSizeBytes" to fileSizeBytes.coerceAtLeast(0L),
-            "isLiveReplay" to isLiveReplay,
-            "createdAt" to FieldValue.serverTimestamp(),
-            "updatedAt" to FieldValue.serverTimestamp()
-        )
+        val payload = buildMap<String, Any> {
+            put("userId", uid)
+            put("creatorUsername", creator.username.ifBlank { "creator_${uid.take(6)}" }.take(50))
+            put("creatorAvatarUrl", creator.avatarUrl.take(2000))
+            put("videoUrl", videoUrl.trim().take(2000))
+            put("thumbnailUrl", thumbnailUrl.trim().take(2000))
+            put("caption", caption.trim().take(500))
+            put("hashtags", hashtags)
+            put("soundId", soundId.trim().take(128))
+            put("soundTitle", soundTitle.ifBlank { "Original Sound - ${creator.username}" }.take(150))
+            put("durationSec", durationSec.coerceIn(1L, 300L))
+            put("viewsCount", 0L)
+            put("likesCount", 0L)
+            put("commentsCount", 0L)
+            put("sharesCount", 0L)
+            put("bookmarksCount", 0L)
+            put("status", "active")
+            put("contentHash", contentHash.take(128))
+            put("fileSizeBytes", fileSizeBytes.coerceAtLeast(0L))
+            put("isLiveReplay", isLiveReplay)
+            if (replayExpiresAtMs > 0L) {
+                put("replayExpiresAtMs", replayExpiresAtMs)
+            }
+            put("createdAt", FieldValue.serverTimestamp())
+            put("updatedAt", FieldValue.serverTimestamp())
+        }
 
         val videoRef = db.collection("videos").document(videoId)
         videoRef.set(payload).await()

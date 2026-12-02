@@ -138,9 +138,21 @@ data class VideoPost(
     val contentHash: String = "",
     val fileSizeBytes: Long = 0L,
     @get:PropertyName("isLiveReplay") val isLiveReplay: Boolean = false,
+    val replayExpiresAtMs: Long = 0L,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
-)
+) {
+    @Exclude
+    fun isReplayExpired(nowMs: Long = System.currentTimeMillis()): Boolean =
+        isLiveReplay && replayExpiresAtMs > 0L && nowMs >= replayExpiresAtMs
+
+    @Exclude
+    fun replayRemainingDaysCeil(nowMs: Long = System.currentTimeMillis()): Int {
+        if (!isLiveReplay || replayExpiresAtMs <= nowMs) return 0
+        val remainingMs = replayExpiresAtMs - nowMs
+        return (((remainingMs + 86_399_999L) / 86_400_000L)).toInt().coerceIn(1, 7)
+    }
+}
 
 enum class CommentReactionType(
     val key: String,

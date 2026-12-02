@@ -46,7 +46,6 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -157,6 +156,12 @@ class ChannelInternetStreamController(
     private var pendingSeekPositionMs: Long = -1L
     private var currentIsMovieSync: Boolean = false
 
+    @Volatile
+    var onSyncedMovieEnded: (() -> Unit)? = null
+
+    @Volatile
+    var onSyncedMovieError: ((String) -> Unit)? = null
+
     private val _state = MutableStateFlow(InternetStreamUiState())
     val state: StateFlow<InternetStreamUiState> = _state.asStateFlow()
 
@@ -223,8 +228,12 @@ class ChannelInternetStreamController(
                                 if (wantsPlayback && !currentIsMovieSync) {
                                     scheduleAutoReconnect("Stream ended")
                                 } else {
+                                    val shouldReportSyncedEnd = wantsPlayback && currentIsMovieSync
                                     wantsPlayback = false
                                     _state.value = _state.value.copy(status = InternetStreamStatus.PAUSED)
+                                    if (shouldReportSyncedEnd) {
+                                        onSyncedMovieEnded?.invoke()
+                                    }
                                 }
                             }
                             Player.STATE_IDLE -> Unit
@@ -262,6 +271,9 @@ class ChannelInternetStreamController(
                             exo.prepare()
                             exo.playWhenReady = true
                             return
+                        }
+                        if (currentIsMovieSync) {
+                            onSyncedMovieError?.invoke(error.localizedMessage ?: "Playback exception")
                         }
                         if (wantsPlayback) {
                             scheduleAutoReconnect(error.localizedMessage ?: "Network drop")
@@ -359,6 +371,27 @@ class ChannelInternetStreamController(
         _state.value = _state.value.copy(status = InternetStreamStatus.PAUSED)
     }
 
+    fun stopPlaybackCleanly() {
+        wantsPlayback = false
+        reconnectJob?.cancel()
+        currentStreamUrl = ""
+        backupStreamUrl = ""
+        triedBackupForCurrent = false
+        reconnectAttempts = 0
+        pendingSeekPositionMs = -1L
+        player?.let { exo ->
+            exo.playWhenReady = false
+            exo.stop()
+            exo.clearMediaItems()
+        }
+        _state.value = _state.value.copy(
+            status = InternetStreamStatus.IDLE,
+            streamUrl = "",
+            reconnectAttempt = 0,
+            errorDetail = ""
+        )
+    }
+
     fun toggleMute() {
         val exo = player ?: ensurePlayer()
         val nextMuted = !_state.value.isMuted
@@ -387,15 +420,8 @@ class ChannelInternetStreamController(
 
     private fun scheduleAutoReconnect(reason: String) {
         if (!wantsPlayback || currentStreamUrl.isBlank()) return
-        if (reconnectAttempts >= 5) {
-            _state.value = _state.value.copy(
-                status = InternetStreamStatus.ERROR,
-                errorDetail = reason
-            )
-            return
-        }
         reconnectJob?.cancel()
-        reconnectAttempts += 1
+        reconnectAttempts = (reconnectAttempts + 1).coerceAtMost(100)
         val attemptNow = reconnectAttempts
         _state.value = _state.value.copy(
             status = InternetStreamStatus.RECONNECTING,
@@ -544,11 +570,26 @@ fun ChannelInternetStreamPlayerCard(
                 VyoraLiveBadge(label = badgeLabelOverride ?: vString(R.string.channels_live_badge))
             }
 
+            var isBufferingLong by remember(streamState.streamUrl, streamState.status) { mutableStateOf(false) }
+            LaunchedEffect(streamState.status, streamState.streamUrl) {
+                if (streamState.status == InternetStreamStatus.BUFFERING ||
+                    streamState.status == InternetStreamStatus.IDLE
+                ) {
+                    delay(2600L)
+                    isBufferingLong = true
+                } else {
+                    isBufferingLong = false
+                }
+            }
+            val showInterruptionBanner = streamState.status == InternetStreamStatus.RECONNECTING ||
+                streamState.status == InternetStreamStatus.ERROR ||
+                isBufferingLong
+
             if (!isAudioOnly) {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .aspectRatio(16f / 9f)
+                        .aspectRatio(CHANNEL_PLAYER_INLINE_ASPECT_RATIO)
                         .clip(RoundedCornerShape(14.dp))
                         .background(Color.Black),
                     contentAlignment = Alignment.Center
@@ -569,31 +610,22 @@ fun ChannelInternetStreamPlayerCard(
 
                     overlayContent()
 
-                    if (isBusy) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(34.dp),
-                            color = EmeraldLive,
-                            strokeWidth = 3.dp
-                        )
-                    }
-
-                    IconButton(
-                        onClick = { isFullscreen = true },
-                        modifier = Modifier
-                            .align(Alignment.TopEnd)
-                            .padding(6.dp)
-                            .size(48.dp)
-                            .testTag("channel_ext_stream_fullscreen_btn")
-                    ) {
+                    if (showInterruptionBanner) {
                         Surface(
-                            shape = RoundedCornerShape(10.dp),
-                            color = Color.Black.copy(alpha = 0.55f)
+                            shape = RoundedCornerShape(12.dp),
+                            color = Color.Black.copy(alpha = 0.78f),
+                            border = BorderStroke(1.dp, AmberGold.copy(alpha = 0.55f)),
+                            modifier = Modifier
+                                .padding(horizontal = 20.dp)
+                                .testTag("channel_stream_interrupted_banner")
                         ) {
-                            Icon(
-                                imageVector = Icons.Filled.Fullscreen,
-                                contentDescription = vString(R.string.channels_ext_stream_fullscreen),
-                                tint = Color.White,
-                                modifier = Modifier.padding(6.dp)
+                            Text(
+                                text = vString(R.string.vyora_tv_stream_interrupted_notice),
+                                color = Color.White,
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.SemiBold,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
                             )
                         }
                     }
@@ -715,6 +747,21 @@ fun ChannelInternetStreamPlayerCard(
                         imageVector = Icons.Filled.Refresh,
                         contentDescription = vString(R.string.channels_quran_reconnect_btn)
                     )
+                }
+
+                if (!isAudioOnly) {
+                    IconButton(
+                        onClick = { isFullscreen = true },
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("channel_ext_stream_fullscreen_btn")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Fullscreen,
+                            contentDescription = vString(R.string.channels_ext_stream_fullscreen),
+                            tint = tokens.primary
+                        )
+                    }
                 }
             }
         }
@@ -906,45 +953,46 @@ fun ChannelTestBroadcastStandbyCard(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .aspectRatio(16f / 9f)
+                    .aspectRatio(CHANNEL_PLAYER_INLINE_ASPECT_RATIO)
                     .clip(RoundedCornerShape(14.dp))
                     .background(Color.Black),
                 contentAlignment = Alignment.Center
             ) {
                 VyoraFiveSecondStandbyStage(isFullscreen = false)
                 overlayContent()
-                IconButton(
-                    onClick = { isFullscreen = true },
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .padding(6.dp)
-                        .size(48.dp)
-                        .testTag("channel_standby_fullscreen_btn")
-                ) {
-                    Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = Color.Black.copy(alpha = 0.55f)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.Fullscreen,
-                            contentDescription = vString(R.string.channels_ext_stream_fullscreen),
-                            tint = Color.White,
-                            modifier = Modifier.padding(6.dp)
-                        )
-                    }
-                }
                 bottomOverlayContent()
             }
 
-            if (nextLabel.isNotBlank()) {
-                Text(
-                    text = vString(R.string.vyora_tv_cinema_next_up, nextLabel),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = tokens.secondary,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (nextLabel.isNotBlank()) {
+                    Text(
+                        text = vString(R.string.vyora_tv_cinema_next_up, nextLabel),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = tokens.secondary,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                } else {
+                    Spacer(modifier = Modifier.weight(1f))
+                }
+                IconButton(
+                    onClick = { isFullscreen = true },
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("channel_standby_fullscreen_btn")
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Fullscreen,
+                        contentDescription = vString(R.string.channels_ext_stream_fullscreen),
+                        tint = tokens.primary
+                    )
+                }
             }
         }
     }
@@ -1131,11 +1179,14 @@ fun ChannelScheduledProgramAirCard(
     channel: VyoraChannel,
     programItem: ChannelMovie,
     nowMs: Long,
+    nextLabel: String = "",
     overlayContent: @Composable BoxScope.() -> Unit = {},
-    bottomOverlayContent: @Composable BoxScope.() -> Unit = {}
+    bottomOverlayContent: @Composable BoxScope.() -> Unit = {},
+    fullscreenBottomBanner: @Composable () -> Unit = {}
 ) {
-    KeepScreenOnEffect(enabled = true)
     val tokens = VyoraTheme.tokens
+    var isFullscreen by remember { mutableStateOf(false) }
+    KeepScreenOnEffect(enabled = !isFullscreen)
     val startMs = programItem.scheduledStartAtMs
     val endMs = programItem.effectiveEndAtMs().coerceAtLeast(startMs + 60_000L)
     val total = (endMs - startMs).coerceAtLeast(1L)
@@ -1182,7 +1233,7 @@ fun ChannelScheduledProgramAirCard(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .aspectRatio(16f / 9f)
+                    .aspectRatio(CHANNEL_PLAYER_INLINE_ASPECT_RATIO)
                     .clip(RoundedCornerShape(14.dp))
                     .background(
                         Brush.verticalGradient(listOf(Color(0xFF14213D), Color(0xFF0B0F1A)))
@@ -1245,6 +1296,137 @@ fun ChannelScheduledProgramAirCard(
                 }
                 overlayContent()
                 bottomOverlayContent()
+            }
+
+            // Controls and next-program status below the video box
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = if (nextLabel.isNotBlank()) {
+                        vString(R.string.vyora_tv_cinema_next_up, nextLabel)
+                    } else {
+                        timeFmt
+                    },
+                    style = MaterialTheme.typography.labelMedium,
+                    color = tokens.secondary,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                IconButton(
+                    onClick = { isFullscreen = true },
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("channel_program_fullscreen_btn")
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Fullscreen,
+                        contentDescription = vString(R.string.channels_ext_stream_fullscreen),
+                        tint = tokens.primary
+                    )
+                }
+            }
+        }
+    }
+
+    if (isFullscreen) {
+        Dialog(
+            onDismissRequest = { isFullscreen = false },
+            properties = DialogProperties(usePlatformDefaultWidth = false)
+        ) {
+            KeepScreenOnEffect(enabled = true)
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Brush.verticalGradient(listOf(Color(0xFF14213D), Color(0xFF03050C)))),
+                contentAlignment = Alignment.Center
+            ) {
+                if (programItem.posterUrl.startsWith("https://")) {
+                    AsyncImage(
+                        model = FreeCinemaCatalogService.resolveWorkingPosterUrl(programItem.posterUrl),
+                        contentDescription = programItem.title,
+                        contentScale = ContentScale.Crop,
+                        alpha = 0.36f,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.padding(horizontal = 28.dp)
+                ) {
+                    Text(
+                        text = channel.name,
+                        style = MaterialTheme.typography.titleSmall,
+                        color = EmeraldLive,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = programItem.title,
+                        style = MaterialTheme.typography.headlineMedium,
+                        color = Color.White,
+                        fontWeight = FontWeight.ExtraBold,
+                        textAlign = TextAlign.Center
+                    )
+                    if (programItem.description.isNotBlank()) {
+                        Text(
+                            text = programItem.description,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = Color.White.copy(alpha = 0.85f),
+                            textAlign = TextAlign.Center
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .width(220.dp)
+                            .height(5.dp)
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(Color.White.copy(alpha = 0.2f))
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth(progress.coerceAtLeast(0.04f))
+                                .height(5.dp)
+                                .background(EmeraldLive)
+                        )
+                    }
+                }
+                overlayContent()
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .navigationBarsPadding(),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Box(modifier = Modifier.fillMaxWidth()) {
+                        bottomOverlayContent()
+                    }
+                    fullscreenBottomBanner()
+                }
+                IconButton(
+                    onClick = { isFullscreen = false },
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(16.dp)
+                        .size(48.dp)
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = Color.Black.copy(alpha = 0.65f)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.CloseFullscreen,
+                            contentDescription = vString(R.string.back),
+                            tint = Color.White,
+                            modifier = Modifier.padding(8.dp)
+                        )
+                    }
+                }
             }
         }
     }

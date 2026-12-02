@@ -98,6 +98,7 @@ import com.example.R
 import com.example.data.model.ChannelAd
 import com.example.data.model.ChannelAdPlacement
 import com.example.data.model.ChannelAdResolver
+import com.example.data.model.ChannelAirSlotKind
 import com.example.data.model.ChannelBroadcastMode
 import com.example.data.model.ChannelCategory
 import com.example.data.model.ChannelMovie
@@ -105,6 +106,7 @@ import com.example.data.model.ChannelMovieSourceType
 import com.example.data.model.ChannelMovieStatus
 import com.example.data.model.ChannelProgram
 import com.example.data.model.ChannelRevenueCalculator
+import com.example.data.model.ChannelTimelineResolver
 import com.example.data.model.ExternalStreamContentType
 import com.example.data.model.QuranRadioDefaults
 import com.example.data.model.ResolvedBottomBannerAd
@@ -208,6 +210,7 @@ fun ChannelDetailScreen(
     }
 
     val isOwner = channel != null && !channel.isQuranRadio && channel.ownerUserId == viewModel.currentUserId
+    val canManageContentLibrary = isOwner || isAdmin
     val isSuspended = channel != null && !channel.isQuranRadio && channel.isSuspendedByAdmin
     val hasAccess = channel != null && (
         channel.isQuranRadio ||
@@ -218,12 +221,19 @@ fun ChannelDetailScreen(
         )
     val isLiveOverride = channel != null && !channel.isQuranRadio &&
         channel.resolvedBroadcastMode() == ChannelBroadcastMode.LIVE_OVERRIDE
-    val (activeMovie, activeMovieSync) = remember(movies, channel?.broadcastMode, nowMs / 1000L) {
-        ChannelRevenueCalculator.resolveActiveMovie(movies, channel?.broadcastMode ?: "auto_cinema", nowMs)
+    val timelineResolution = remember(channel, movies, nowMs / 1000L, isArabic) {
+        channel?.let { ch ->
+            ChannelTimelineResolver.resolveChannelAirState(
+                channel = ch,
+                movies = movies,
+                nowMs = nowMs,
+                isArabic = isArabic
+            )
+        }
     }
-    val nextScheduledMovie = remember(movies, nowMs / 10_000L) {
-        ChannelRevenueCalculator.resolveNextScheduledMovie(movies, nowMs)
-    }
+    val activeMovie = timelineResolution?.activeItem
+    val activeMovieSync = timelineResolution?.activeSync
+    val nextScheduledMovie = timelineResolution?.nextScheduledItem
     val conflictsMap = remember(movies) {
         ChannelRevenueCalculator.findConflictingItemsMap(movies)
     }
@@ -236,50 +246,77 @@ fun ChannelDetailScreen(
         resolvedExternalUrl.startsWith("https://") &&
         (channel.externalStreamEnabled || channel.isEncrypted)
 
+    val hasInAppLiveNow = channel != null &&
+        !channel.isQuranRadio &&
+        !isSuspended &&
+        hasAccess &&
+        channel.isLive &&
+        channel.activeLiveStreamId.isNotBlank()
+
     val isOnDemandActive = channel != null &&
         !channel.isQuranRadio &&
         !isSuspended &&
         hasAccess &&
+        canManageContentLibrary &&
+        !hasInAppLiveNow &&
         selectedOnDemandMovie != null
+
     val activeSourceType = activeMovie?.resolvedSourceType()
     val hasPlayableActiveMedia = activeMovie != null && activeMovie.mediaUrl.startsWith("https://")
     val isScheduledProgramAirCard = channel != null &&
         !channel.isQuranRadio &&
         !isSuspended &&
         hasAccess &&
+        !hasInAppLiveNow &&
         !isOnDemandActive &&
         !isLiveOverride &&
+        timelineResolution?.kind == ChannelAirSlotKind.SCHEDULED_PROGRAM &&
         activeMovie != null &&
-        activeSourceType == ChannelMovieSourceType.PROGRAM &&
         !hasPlayableActiveMedia
     val shouldPlaySyncedMovie = channel != null &&
         !channel.isQuranRadio &&
         !isSuspended &&
         hasAccess &&
+        !hasInAppLiveNow &&
         !isOnDemandActive &&
+        !isLiveOverride &&
+        timelineResolution?.kind == ChannelAirSlotKind.SYNCED_MEDIA &&
         hasPlayableActiveMedia &&
         activeMovieSync != null
+    val isBumperAirCard = channel != null &&
+        !channel.isQuranRadio &&
+        !isSuspended &&
+        hasAccess &&
+        !hasInAppLiveNow &&
+        !isOnDemandActive &&
+        !isLiveOverride &&
+        !shouldPlaySyncedMovie &&
+        !isScheduledProgramAirCard &&
+        !hasAuthorizedExternalStream &&
+        timelineResolution?.kind == ChannelAirSlotKind.BUMPER_INTERMISSION
     val syncVodMode = shouldPlaySyncedMovie && activeSourceType != ChannelMovieSourceType.LIVE_STREAM_LINK
     val shouldPlayExtController = channel != null &&
         !channel.isQuranRadio &&
         !isSuspended &&
         hasAccess &&
-        (isOnDemandActive || shouldPlaySyncedMovie || hasAuthorizedExternalStream)
-    val hasInAppLiveNow = channel != null && !channel.isQuranRadio && channel.isLive && channel.activeLiveStreamId.isNotBlank()
+        !hasInAppLiveNow &&
+        (isOnDemandActive || shouldPlaySyncedMovie || (!isBumperAirCard && !isScheduledProgramAirCard && hasAuthorizedExternalStream))
     val showTestBroadcastStandby = channel != null &&
         !channel.isQuranRadio &&
         !isSuspended &&
         hasAccess &&
+        !hasInAppLiveNow &&
         !isOnDemandActive &&
         !shouldPlayExtController &&
         !isScheduledProgramAirCard &&
-        !hasInAppLiveNow &&
+        !isBumperAirCard &&
         !isLiveOverride
 
     val effectivePlaybackUrl = when {
+        hasInAppLiveNow -> ""
         isOnDemandActive -> selectedOnDemandMovie!!.mediaUrl
         shouldPlaySyncedMovie -> activeMovie!!.mediaUrl
-        hasAuthorizedExternalStream -> resolvedExternalUrl
+        shouldPlayExtController && hasAuthorizedExternalStream -> resolvedExternalUrl
         else -> ""
     }
     val effectiveBackupUrl = if (shouldPlaySyncedMovie) activeMovie!!.backupMediaUrl else ""
@@ -322,11 +359,13 @@ fun ChannelDetailScreen(
         effectiveBackupUrl,
         effectiveTitleHint,
         shouldPlayExtController,
+        hasInAppLiveNow,
+        isBumperAirCard,
         syncVodMode,
         activeMovie?.id,
         selectedOnDemandMovie?.id
     ) {
-        if (shouldPlayExtController && effectivePlaybackUrl.startsWith("https://")) {
+        if (!hasInAppLiveNow && shouldPlayExtController && effectivePlaybackUrl.startsWith("https://")) {
             extStreamController.startSyncedMedia(
                 mediaUrl = effectivePlaybackUrl,
                 startPositionMs = if (syncVodMode) activeMovieSync?.positionMs ?: 0L else 0L,
@@ -335,7 +374,22 @@ fun ChannelDetailScreen(
                 titleHint = effectiveTitleHint
             )
         } else {
-            extStreamController.pause()
+            extStreamController.stopPlaybackCleanly()
+        }
+    }
+    LaunchedEffect(syncVodMode, activeMovie?.id, channel?.id) {
+        val chId = channel?.id.orEmpty()
+        val mov = activeMovie
+        if (syncVodMode && mov != null && chId.isNotBlank()) {
+            extStreamController.onSyncedMovieEnded = {
+                viewModel.reportChannelMoviePlaybackCompleted(chId, mov.id)
+            }
+            extStreamController.onSyncedMovieError = { err ->
+                viewModel.reportChannelMoviePlaybackFailed(chId, mov.id, err)
+            }
+        } else {
+            extStreamController.onSyncedMovieEnded = null
+            extStreamController.onSyncedMovieError = null
         }
     }
     LaunchedEffect(syncVodMode, activeMovie?.id, nowMs / 8_000L) {
@@ -753,17 +807,17 @@ fun ChannelDetailScreen(
                         }
                     }
 
-                    // Instant Live Override Banner
-                    if (isLiveOverride) {
+                    // Instant Live Override Banner (only while waiting for WebRTC live handshake)
+                    if (isLiveOverride && !hasInAppLiveNow) {
                         item {
                             ChannelLiveOverrideBanner(
                                 isLiveOverride = true,
-                                isLiveStreamConnected = channel.isLive && channel.activeLiveStreamId.isNotBlank()
+                                isLiveStreamConnected = false
                             )
                         }
                     }
 
-                    // Encrypted Channel Subscription Paywall OR Authorized Video Player + Logo + Ticker
+                    // Encrypted Channel Subscription Paywall OR Embedded Live / Media Player / Bumper + Logo + Ticker
                     if (!isSuspended && !hasAccess) {
                         item {
                             ChannelEncryptionPaywallCard(
@@ -778,6 +832,59 @@ fun ChannelDetailScreen(
                                     )
                                 },
                                 onTopUp = onNavigateToWalletTopUp
+                            )
+                        }
+                    } else if (hasInAppLiveNow) {
+                        item {
+                            ChannelEmbeddedLivePlayerCard(
+                                channel = channel,
+                                streamId = channel.activeLiveStreamId,
+                                viewModel = viewModel,
+                                verifiedUserIds = verifiedUserIds,
+                                overlayContent = {
+                                    ChannelLogoWatermarkOverlay(
+                                        logoUrl = channel.logoUrl,
+                                        logoPosition = channel.resolvedLogoPosition(),
+                                        logoSize = channel.resolvedLogoSize(),
+                                        channelName = channel.name
+                                    )
+                                },
+                                bottomOverlayContent = {
+                                    ChannelNewsTickerBar(
+                                        items = effectiveTickerNews,
+                                        speed = channel.resolvedTickerSpeed(),
+                                        tickerEnabled = channel.newsTickerEnabled && settings.globalNewsTickerEnabled,
+                                        blockedByAdmin = channel.tickerBlockedByAdmin
+                                    )
+                                },
+                                fullscreenBottomBanner = {
+                                    if (eligibleBanners.isNotEmpty()) {
+                                        val fsBanner = eligibleBanners[bannerIndex % eligibleBanners.size]
+                                        UnifiedBottomBannerAdBar(
+                                            banner = fsBanner,
+                                            compact = true,
+                                            onChannelImpression = { ad ->
+                                                viewModel.recordChannelAdMetric(
+                                                    channelId = channel.id,
+                                                    adId = ad.id,
+                                                    isClick = false,
+                                                    cycleKey = bannerCycle
+                                                )
+                                            },
+                                            onChannelClick = { ad ->
+                                                viewModel.recordChannelAdMetric(
+                                                    channelId = channel.id,
+                                                    adId = ad.id,
+                                                    isClick = true
+                                                )
+                                            },
+                                            onPlatformImpression = { adId -> viewModel.recordAdImpression(adId) },
+                                            onPlatformClick = { ad -> viewModel.recordAdClick(ad.id) },
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                        )
+                                    }
+                                },
+                                onOpenInteractiveRoom = onEnterLiveStream
                             )
                         }
                     } else if (shouldPlayExtController) {
@@ -871,10 +978,15 @@ fun ChannelDetailScreen(
                         }
                     } else if (isScheduledProgramAirCard && activeMovie != null) {
                         item {
+                            val nextProgramStr = nextScheduledMovie?.let {
+                                val t = ChannelProgram.formatTimestampAsBroadcastTime(it.scheduledStartAtMs, isArabic)
+                                if (t.isNotBlank()) "${it.title} — $t" else it.title
+                            }.orEmpty()
                             ChannelScheduledProgramAirCard(
                                 channel = channel,
                                 programItem = activeMovie,
                                 nowMs = nowMs,
+                                nextLabel = nextProgramStr,
                                 overlayContent = {
                                     ChannelLogoWatermarkOverlay(
                                         logoUrl = channel.logoUrl,
@@ -890,6 +1002,88 @@ fun ChannelDetailScreen(
                                         tickerEnabled = channel.newsTickerEnabled && settings.globalNewsTickerEnabled,
                                         blockedByAdmin = channel.tickerBlockedByAdmin
                                     )
+                                },
+                                fullscreenBottomBanner = {
+                                    if (eligibleBanners.isNotEmpty()) {
+                                        val fsBanner = eligibleBanners[bannerIndex % eligibleBanners.size]
+                                        UnifiedBottomBannerAdBar(
+                                            banner = fsBanner,
+                                            compact = true,
+                                            onChannelImpression = { ad ->
+                                                viewModel.recordChannelAdMetric(
+                                                    channelId = channel.id,
+                                                    adId = ad.id,
+                                                    isClick = false,
+                                                    cycleKey = bannerCycle
+                                                )
+                                            },
+                                            onChannelClick = { ad ->
+                                                viewModel.recordChannelAdMetric(
+                                                    channelId = channel.id,
+                                                    adId = ad.id,
+                                                    isClick = true
+                                                )
+                                            },
+                                            onPlatformImpression = { adId -> viewModel.recordAdImpression(adId) },
+                                            onPlatformClick = { ad -> viewModel.recordAdClick(ad.id) },
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                        )
+                                    }
+                                }
+                            )
+                        }
+                    } else if (isBumperAirCard && timelineResolution != null) {
+                        item {
+                            ChannelBumperAirCard(
+                                channel = channel,
+                                upcomingPrograms = timelineResolution.upcomingForBumper,
+                                nextScheduledItem = timelineResolution.nextScheduledItem,
+                                durationSec = timelineResolution.bumperDurationSec,
+                                remainingSec = timelineResolution.bumperRemainingSec,
+                                progress = timelineResolution.bumperProgress,
+                                isArabic = isArabic,
+                                overlayContent = {
+                                    ChannelLogoWatermarkOverlay(
+                                        logoUrl = channel.logoUrl,
+                                        logoPosition = channel.resolvedLogoPosition(),
+                                        logoSize = channel.resolvedLogoSize(),
+                                        channelName = channel.name
+                                    )
+                                },
+                                bottomOverlayContent = {
+                                    ChannelNewsTickerBar(
+                                        items = effectiveTickerNews,
+                                        speed = channel.resolvedTickerSpeed(),
+                                        tickerEnabled = channel.newsTickerEnabled && settings.globalNewsTickerEnabled,
+                                        blockedByAdmin = channel.tickerBlockedByAdmin
+                                    )
+                                },
+                                fullscreenBottomBanner = {
+                                    if (eligibleBanners.isNotEmpty()) {
+                                        val fsBanner = eligibleBanners[bannerIndex % eligibleBanners.size]
+                                        UnifiedBottomBannerAdBar(
+                                            banner = fsBanner,
+                                            compact = true,
+                                            onChannelImpression = { ad ->
+                                                viewModel.recordChannelAdMetric(
+                                                    channelId = channel.id,
+                                                    adId = ad.id,
+                                                    isClick = false,
+                                                    cycleKey = bannerCycle
+                                                )
+                                            },
+                                            onChannelClick = { ad ->
+                                                viewModel.recordChannelAdMetric(
+                                                    channelId = channel.id,
+                                                    adId = ad.id,
+                                                    isClick = true
+                                                )
+                                            },
+                                            onPlatformImpression = { adId -> viewModel.recordAdImpression(adId) },
+                                            onPlatformClick = { ad -> viewModel.recordAdClick(ad.id) },
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                        )
+                                    }
                                 }
                             )
                         }
@@ -945,15 +1139,15 @@ fun ChannelDetailScreen(
                         }
                     }
 
-                    // Broadcast state card: Live Watch button + Working Hours & Upcoming Notice
-                    val hasInAppLive = channel.isLive && channel.activeLiveStreamId.isNotBlank()
-                    val showWaitingNotice = !hasInAppLive &&
+                    // Broadcast metadata card: Working Hours & Upcoming Notice (live already embedded above)
+                    val showWaitingNotice = !hasInAppLiveNow &&
                         !shouldPlayExtController &&
                         !isScheduledProgramAirCard &&
+                        !isBumperAirCard &&
                         !isLiveOverride &&
                         !showTestBroadcastStandby
                     val showBroadcastCard = hasAccess && !isSuspended && (
-                        hasInAppLive || showWaitingNotice ||
+                        showWaitingNotice ||
                             channel.operatingHours.isNotBlank() ||
                             channel.upcomingStartAtLabel.isNotBlank() ||
                             channel.upcomingBroadcastNote.isNotBlank()
@@ -964,58 +1158,16 @@ fun ChannelDetailScreen(
                             Card(
                                 shape = MaterialTheme.shapes.large,
                                 colors = CardDefaults.cardColors(
-                                    containerColor = if (hasInAppLive) {
-                                        EmeraldLive.copy(alpha = 0.12f)
-                                    } else {
-                                        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
-                                    }
+                                    containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
                                 ),
-                                border = BorderStroke(
-                                    1.dp,
-                                    if (hasInAppLive) EmeraldLive.copy(alpha = 0.5f) else MaterialTheme.colorScheme.outlineVariant
-                                ),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 Column(
                                     modifier = Modifier.padding(16.dp),
                                     verticalArrangement = Arrangement.spacedBy(10.dp)
                                 ) {
-                                    if (hasInAppLive) {
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Filled.LiveTv,
-                                                contentDescription = null,
-                                                tint = EmeraldLive
-                                            )
-                                            Text(
-                                                text = vString(R.string.channels_live_badge),
-                                                style = MaterialTheme.typography.titleMedium,
-                                                fontWeight = FontWeight.Bold,
-                                                color = EmeraldLive
-                                            )
-                                        }
-                                        Button(
-                                            onClick = { onEnterLiveStream(channel.activeLiveStreamId, isOwner) },
-                                            colors = ButtonDefaults.buttonColors(
-                                                containerColor = EmeraldLive,
-                                                contentColor = MaterialTheme.colorScheme.onPrimary
-                                            ),
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .height(50.dp)
-                                                .testTag("channel_watch_live_btn")
-                                        ) {
-                                            Icon(Icons.Filled.PlayArrow, contentDescription = null)
-                                            Spacer(modifier = Modifier.width(6.dp))
-                                            Text(
-                                                text = vString(R.string.channels_watch_live_btn),
-                                                fontWeight = FontWeight.Bold
-                                            )
-                                        }
-                                    } else if (showWaitingNotice) {
+                                    if (showWaitingNotice) {
                                         Text(
                                             text = vString(R.string.channels_waiting_title),
                                             style = MaterialTheme.typography.titleMedium,
@@ -1192,8 +1344,8 @@ fun ChannelDetailScreen(
                         }
                     }
 
-                    // Scheduled Cinema, TV Programs & Live Streams Queue (Organized)
-                    if (hasAccess && !isSuspended && movies.isNotEmpty()) {
+                    // Scheduled Cinema, TV Programs & Live Streams Queue (Owner & Admin Only — hidden from regular viewers)
+                    if (canManageContentLibrary && hasAccess && !isSuspended && movies.isNotEmpty()) {
                         item {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -1319,8 +1471,8 @@ fun ChannelDetailScreen(
                         }
                     }
 
-                    // Free Public-Domain Movies & Classic Series On-Demand Player
-                    if (hasAccess && !isSuspended && !channel.isQuranRadio) {
+                    // Free Public-Domain Movies & Classic Series On-Demand Library (Owner & Admin Only — hidden from regular viewers)
+                    if (canManageContentLibrary && hasAccess && !isSuspended && !channel.isQuranRadio) {
                         item {
                             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Text(

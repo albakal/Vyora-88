@@ -277,6 +277,7 @@ class VyoraBootReceiver : BroadcastReceiver() {
             LocalNotificationHelper.ensureChannel(ctx)
             BackgroundNotificationScheduler.ensurePeriodicSync(ctx)
             BackgroundNotificationScheduler.scheduleCatchUpOnInternet(ctx, delaySeconds = 5L)
+            VyoraStorageCleanupScheduler.ensurePeriodicCleanup(ctx)
         }
     }
 }

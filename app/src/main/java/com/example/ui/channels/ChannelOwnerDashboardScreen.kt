@@ -116,6 +116,7 @@ import java.util.Locale
 
 private enum class OwnerDashboardTab(val labelRes: Int) {
     OVERVIEW(R.string.vyora_tv_tab_overview),
+    PROGRAMS(R.string.vyora_tv_tab_programs),
     CINEMA(R.string.vyora_tv_tab_cinema),
     ADS(R.string.vyora_tv_tab_ads),
     TICKER(R.string.vyora_tv_tab_ticker),
@@ -253,6 +254,14 @@ fun ChannelOwnerDashboardScreen(
                         protectedStreamUrl = protectedCfg?.streamUrl?.ifBlank { ch.streamUrl } ?: ch.streamUrl,
                         backupStreamUrl = protectedCfg?.backupStreamUrl.orEmpty(),
                         settings = settings,
+                        isArabic = isArabic,
+                        isBusy = isChannelBusy,
+                        isUploading = isUploading,
+                        viewModel = viewModel
+                    )
+                    OwnerDashboardTab.PROGRAMS -> OwnerProgramsScheduleTab(
+                        channel = ch,
+                        movies = movies,
                         isArabic = isArabic,
                         isBusy = isChannelBusy,
                         isUploading = isUploading,

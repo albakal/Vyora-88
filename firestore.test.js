@@ -2640,6 +2640,35 @@ test("VYORA TV enforces encrypted stream protection, paid subscriptions, owner i
     durationSec: 888, scheduledStartAtMs: nowMs + 20000000, scheduledEndAtMs: nowMs + 20888000,
     status: "scheduled", createdAt: pastTimestamp(), updatedAt: pastTimestamp(),
   }));
+
+  // Owner can configure VYORA TV bumper duration (3..60s) and daily/weekly programs list, while invalid range fails
+  await assertSucceeds(alice.collection("vyora_channels").doc("tv_alice_enc").update({
+    bumperDurationSec: 15,
+    programs: [
+      {
+        id: "prog_1",
+        title: "برنامج أفلام الرعب",
+        description: "سهرة سينمائية",
+        posterUrl: "https://cdn.example.com/posters/horror.jpg",
+        startTimeLabel: "20:00",
+        endTimeLabel: "21:30",
+        scheduleDays: "يومياً",
+        recurringDays: [1, 2, 3, 4, 5, 6, 7],
+        durationMinutes: 90,
+        sortOrder: 0,
+        isAutoEnabled: true,
+      },
+    ],
+    updatedAt: pastTimestamp(),
+  }));
+  await assertFails(alice.collection("vyora_channels").doc("tv_alice_enc").update({
+    bumperDurationSec: 120,
+    updatedAt: pastTimestamp(),
+  }));
+  await assertFails(bob.collection("vyora_channels").doc("tv_alice_enc").update({
+    bumperDurationSec: 10,
+    updatedAt: pastTimestamp(),
+  }));
 });
 
 test("Profile followers visibility, comment emoji reactions (like/heart/angry/support), and comment report moderation", async () => {
@@ -2856,6 +2885,225 @@ test("Profile followers visibility, comment emoji reactions (like/heart/angry/su
     })
   );
 });
+
+test("Smart Cloud Storage Governance: 7d live replays, 48h channel movies, core asset immunity, pool reclaim, and audit logs", async () => {
+  const alice = dbFor(testEnv.authenticatedContext(ALICE_UID, { email: "alice@example.com", email_verified: true }));
+  const bob = dbFor(testEnv.authenticatedContext(BOB_UID, { email: "bob@example.com", email_verified: true }));
+  const superAdmin = dbFor(testEnv.authenticatedContext("admin_1", { email: ADMIN_EMAIL, email_verified: true }));
+
+  const nowMs = Date.now();
+  const sevenDaysMs = 7 * 24 * 60 * 60 * 1000;
+  const twoDaysMs = 2 * 24 * 60 * 60 * 1000;
+
+  // 1. Live replay video with explicit 7-day replayExpiresAtMs + regular permanent video
+  await assertSucceeds(
+    alice.collection("videos").doc("vid_live_7d").set({
+      userId: ALICE_UID,
+      creatorUsername: "alice",
+      videoUrl: "https://cdn.vyora.example/live_7d.mp4",
+      thumbnailUrl: "https://cdn.vyora.example/live_7d.jpg",
+      caption: "Live stream replay #live",
+      durationSec: 45,
+      viewsCount: 0,
+      likesCount: 0,
+      commentsCount: 0,
+      sharesCount: 0,
+      bookmarksCount: 0,
+      status: "active",
+      isLiveReplay: true,
+      replayExpiresAtMs: nowMs + sevenDaysMs,
+      createdAt: pastTimestamp(),
+      updatedAt: pastTimestamp(),
+    })
+  );
+
+  await assertSucceeds(
+    alice.collection("videos").doc("vid_perm_1").set({
+      userId: ALICE_UID,
+      creatorUsername: "alice",
+      videoUrl: "https://cdn.vyora.example/perm_video.mp4",
+      durationSec: 20,
+      viewsCount: 0,
+      likesCount: 0,
+      commentsCount: 0,
+      sharesCount: 0,
+      bookmarksCount: 0,
+      status: "active",
+      isLiveReplay: false,
+      createdAt: pastTimestamp(),
+      updatedAt: pastTimestamp(),
+    })
+  );
+
+  // 2. CloudMediaAsset tracking for protected published video vs temp channel video
+  await assertSucceeds(
+    alice.collection("cloud_media_assets").doc("ast_perm_1").set({
+      ownerUserId: ALICE_UID,
+      classification: "published_content",
+      status: "active",
+      mediaUrl: "https://cdn.vyora.example/perm_video.mp4",
+      objectKey: "videos/perm_video.mp4",
+      provider: "worker_s3",
+      poolId: "pool_smart_1",
+      contentHash: "hash_perm_1",
+      originalBytes: 12000000,
+      compressedBytes: 4000000,
+      savedBytes: 8000000,
+      deduplicatedHits: 0,
+      linkedEntityType: "video",
+      linkedEntityId: "vid_perm_1",
+      isProtectedFlag: true,
+      createdAtMs: nowMs,
+      updatedAtMs: nowMs,
+    })
+  );
+
+  await assertSucceeds(
+    alice.collection("cloud_media_assets").doc("ast_core_logo").set({
+      ownerUserId: ALICE_UID,
+      classification: "permanent_core",
+      status: "active",
+      mediaUrl: "https://cdn.vyora.example/logo.png",
+      objectKey: "logos/logo.png",
+      provider: "worker_s3",
+      poolId: "pool_smart_1",
+      contentHash: "hash_logo_1",
+      originalBytes: 300000,
+      compressedBytes: 120000,
+      savedBytes: 180000,
+      linkedEntityType: "channel_logo",
+      linkedEntityId: "ch_smart_1",
+      isProtectedFlag: true,
+      createdAtMs: nowMs,
+      updatedAtMs: nowMs,
+    })
+  );
+
+  // IMMUNITY CHECK: Even owner or admin CANNOT mark published video asset as deleted while videos/vid_perm_1 exists,
+  // and CANNOT delete or trash permanent_core assets!
+  await assertFails(
+    alice.collection("cloud_media_assets").doc("ast_perm_1").update({
+      status: "deleted",
+      updatedAtMs: nowMs + 1000,
+    })
+  );
+  await assertFails(
+    superAdmin.collection("cloud_media_assets").doc("ast_core_logo").update({
+      status: "deleted",
+      updatedAtMs: nowMs + 1000,
+    })
+  );
+  await assertFails(
+    superAdmin.collection("cloud_media_assets").doc("ast_core_logo").delete()
+  );
+
+  // Once user explicitly removes videos/vid_perm_1, marking ast_perm_1 deleted succeeds cleanly
+  await assertSucceeds(alice.collection("videos").doc("vid_perm_1").delete());
+  await assertSucceeds(
+    alice.collection("cloud_media_assets").doc("ast_perm_1").update({
+      status: "deleted",
+      deletedAtMs: nowMs + 2000,
+      updatedAtMs: nowMs + 2000,
+    })
+  );
+
+  // Non-owner Bob cannot read or mutate Alice's cloud assets
+  await assertFails(bob.collection("cloud_media_assets").doc("ast_core_logo").get());
+  await assertFails(
+    bob.collection("cloud_media_assets").doc("ast_core_logo").update({
+      deduplicatedHits: 99,
+    })
+  );
+
+  // 3. Channel movie with retainUntilMs + playback telemetry & 48h cap
+  await assertSucceeds(
+    superAdmin.collection("vyora_channels").doc("ch_smart_1").set({
+      name: "Smart TV",
+      category: "foreign_movies",
+      ownerUserId: ALICE_UID,
+      isLive: false,
+      viewerCount: 0,
+      isActive: true,
+      isVisible: true,
+      canUploadMovies: true,
+      createdAt: pastTimestamp(),
+      updatedAt: pastTimestamp(),
+    })
+  );
+  await assertSucceeds(
+    alice.collection("vyora_channels").doc("ch_smart_1").collection("movies").doc("mov_smart_1").set({
+      channelId: "ch_smart_1",
+      ownerUserId: ALICE_UID,
+      title: "Short Broadcast Clip",
+      sourceType: "short_video",
+      mediaUrl: "https://cdn.vyora.example/ch_clip.mp4",
+      durationSec: 600,
+      scheduledStartAtMs: nowMs + 60000,
+      scheduledEndAtMs: nowMs + 660000,
+      status: "scheduled",
+      assetId: "ast_ch_1",
+      retainUntilMs: nowMs + twoDaysMs,
+      playbackVerifiedSuccess: false,
+      playbackCompletedAtMs: 0,
+      playbackRetryCount: 0,
+      lastPlaybackError: "",
+      createdAt: pastTimestamp(),
+      updatedAt: pastTimestamp(),
+    })
+  );
+
+  // 4. Storage pool increment & reclaim decrement + full -> active recovery
+  await assertSucceeds(
+    superAdmin.collection("storage_pools").doc("pool_smart_1").set({
+      label: "Smart Pool 1",
+      provider: "worker_s3",
+      endpointUrl: "https://worker.vyora.example",
+      usedBytes: 9000000000,
+      capacityBytes: 10000000000,
+      filesCount: 25,
+      status: "full",
+      priority: 1,
+      createdAt: pastTimestamp(),
+      updatedAt: pastTimestamp(),
+    })
+  );
+  await assertSucceeds(
+    alice.collection("storage_pools").doc("pool_smart_1").update({
+      usedBytes: 8500000000,
+      filesCount: 24,
+      status: "active",
+      updatedAt: pastTimestamp(),
+    })
+  );
+
+  // 5. Storage cleanup audit log create (owner-only read, immutable after create)
+  await assertSucceeds(
+    alice.collection("storage_cleanup_logs").doc("cln_smart_1").set({
+      triggeredBy: "workmanager_24h",
+      triggeredByUid: ALICE_UID,
+      startedAtMs: nowMs,
+      completedAtMs: nowMs + 1200,
+      scannedCount: 10,
+      deletedCount: 3,
+      freedBytes: 5000000,
+      failedCount: 0,
+      skippedProtectedCount: 7,
+      trashPurgedCount: 1,
+      channelTempPurgedCount: 1,
+      liveExpiredPurgedCount: 1,
+      tempOrphansPurgedCount: 0,
+      localCacheFreedBytes: 240000,
+      errorSamples: [],
+      createdAt: pastTimestamp(),
+    })
+  );
+  await assertFails(bob.collection("storage_cleanup_logs").doc("cln_smart_1").get());
+  await assertFails(
+    alice.collection("storage_cleanup_logs").doc("cln_smart_1").update({ deletedCount: 99 })
+  );
+  await assertFails(alice.collection("storage_cleanup_logs").doc("cln_smart_1").delete());
+});
+
 
 
 

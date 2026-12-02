@@ -98,6 +98,7 @@ import com.example.data.repository.WalletAdminRepository
 import com.example.earn.EarnLogic
 import com.example.media.BackgroundNotificationScheduler
 import com.example.media.LocalNotificationHelper
+import com.example.media.VyoraStorageCleanupScheduler
 import com.example.security.DeviceIntegrityHelper
 import com.example.security.configureAppCheck
 import android.app.Activity
@@ -203,6 +204,7 @@ class MainActivity : ComponentActivity() {
         AdMobManager.initialize(this)
         LocalNotificationHelper.ensureChannel(this)
         BackgroundNotificationScheduler.ensurePeriodicSync(this)
+        VyoraStorageCleanupScheduler.ensurePeriodicCleanup(this)
         captureInviteReferralIntent(intent)
         captureNotificationIntent(intent)
         captureWalletReturnIntent(intent)

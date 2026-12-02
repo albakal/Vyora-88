@@ -189,9 +189,11 @@ fun DiscoverSearchScreen(
     }
 
     val filteredVideos = remember(allVideos, query, selectedCategory, userInterests) {
+        val nowMs = System.currentTimeMillis()
+        val nonExpired = allVideos.filter { !it.isReplayExpired(nowMs) }
         val q = query.trim().lowercase()
-        val matching = if (q.isEmpty()) allVideos else {
-            allVideos.filter {
+        val matching = if (q.isEmpty()) nonExpired else {
+            nonExpired.filter {
                 it.caption.lowercase().contains(q) ||
                     it.creatorUsername.lowercase().contains(q) ||
                     it.soundTitle.lowercase().contains(q) ||
@@ -1089,6 +1091,12 @@ fun DiscoverVideoTile(video: VideoPost, onClick: () -> Unit, modifier: Modifier 
                 .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.78f))))
         )
         if (video.isLiveReplay) {
+            val replayBadge = if (video.replayExpiresAtMs > 0L) {
+                val remDays = video.replayRemainingDaysCeil()
+                "${vString(R.string.live_replay_badge)} • ${vString(R.string.live_replay_days_left_suffix, remDays)}"
+            } else {
+                vString(R.string.live_replay_badge)
+            }
             Surface(
                 shape = RoundedCornerShape(8.dp),
                 color = VyoraTheme.tokens.tertiary.copy(alpha = 0.9f),
@@ -1097,7 +1105,7 @@ fun DiscoverVideoTile(video: VideoPost, onClick: () -> Unit, modifier: Modifier 
                     .padding(8.dp)
             ) {
                 Text(
-                    text = vString(R.string.live_replay_badge),
+                    text = replayBadge,
                     style = MaterialTheme.typography.labelSmall,
                     color = VyoraTheme.tokens.onTertiary,
                     fontWeight = FontWeight.Bold,

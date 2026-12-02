@@ -1425,6 +1425,43 @@ class WalletAdminRepository(
         if (err is CancellationException) throw err
     }
 
+    suspend fun reportPoolStorageReclaimed(
+        poolId: String,
+        bytesFreed: Long,
+        filesFreed: Long = 1L
+    ): Result<Unit> = runCatching {
+        requireUid()
+        if (poolId.isBlank() || poolId.startsWith("virtual_")) return@runCatching
+        val poolRef = db.collection("storage_pools").document(poolId)
+        db.runTransaction { tx ->
+            val snap = tx.get(poolRef)
+            if (!snap.exists()) return@runTransaction
+            val curUsed = (snap.getLong("usedBytes") ?: 0L).coerceAtLeast(0L)
+            val curFiles = (snap.getLong("filesCount") ?: 0L).coerceAtLeast(0L)
+            val capacity = (snap.getLong("capacityBytes") ?: 0L).coerceAtLeast(0L)
+            val curStatus = snap.getString("status") ?: "active"
+            val nextUsed = (curUsed - bytesFreed.coerceAtLeast(0L)).coerceAtLeast(0L)
+            val nextFiles = (curFiles - filesFreed.coerceAtLeast(0L)).coerceAtLeast(0L)
+            val nextStatus = if (curStatus == "full" && (capacity <= 0L || nextUsed < (capacity * 0.95).toLong())) {
+                "active"
+            } else {
+                curStatus
+            }
+            tx.update(
+                poolRef,
+                mapOf(
+                    "usedBytes" to nextUsed,
+                    "filesCount" to nextFiles,
+                    "status" to nextStatus,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            )
+        }.await()
+        Unit
+    }.onFailure { err ->
+        if (err is CancellationException) throw err
+    }
+
     fun observeActiveAds(): Flow<List<AdCampaign>> =
         db.collection("ad_campaigns")
             .whereEqualTo("status", "active")

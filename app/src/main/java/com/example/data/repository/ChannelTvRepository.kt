@@ -435,6 +435,7 @@ class ChannelTvRepository(
                 "operatingHours" to com.example.data.model.VyoraNewsDefaults.OPERATING_HOURS_24_7,
                 "upcomingBroadcastNote" to "",
                 "upcomingStartAtLabel" to "",
+                "bumperDurationSec" to 10L,
                 "programs" to emptyList<Map<String, Any>>(),
                 "isActive" to true,
                 "isVisible" to true,
@@ -487,7 +488,9 @@ class ChannelTvRepository(
         scheduledStartAtMs: Long,
         scheduledEndAtMs: Long = 0L,
         isAdminActor: Boolean = false,
-        allowConflictOverride: Boolean = false
+        allowConflictOverride: Boolean = false,
+        assetId: String = "",
+        retainUntilMs: Long = 0L
     ): Result<String> = runCatching {
         val uid = requireUid()
         require(!channel.isQuranRadio)
@@ -576,6 +579,12 @@ class ChannelTvRepository(
             "scheduledEndAtMs" to safeEnd,
             "status" to ChannelMovieStatus.SCHEDULED.key,
             "adminConflictOverride" to effectiveOverride,
+            "assetId" to assetId.trim().take(128),
+            "retainUntilMs" to retainUntilMs.coerceAtLeast(0L),
+            "playbackVerifiedSuccess" to false,
+            "playbackCompletedAtMs" to 0L,
+            "playbackRetryCount" to 0L,
+            "lastPlaybackError" to "",
             "createdBy" to uid,
             "updatedAt" to FieldValue.serverTimestamp()
         )

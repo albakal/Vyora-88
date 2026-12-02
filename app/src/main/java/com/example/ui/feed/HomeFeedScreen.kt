@@ -1045,8 +1045,14 @@ internal fun VideoFeedItem(
                     }
                 }
                 if (video.isLiveReplay) {
+                    val badgeText = if (video.replayExpiresAtMs > 0L) {
+                        val remDays = video.replayRemainingDaysCeil()
+                        "${vString(R.string.live_replay_badge)} • ${vString(R.string.live_replay_days_left_suffix, remDays)}"
+                    } else {
+                        vString(R.string.live_replay_badge)
+                    }
                     VyoraLiveBadge(
-                        label = vString(R.string.live_replay_badge),
+                        label = badgeText,
                         containerColor = tokens.tertiary.copy(alpha = 0.85f),
                         contentColor = tokens.onTertiary
                     )

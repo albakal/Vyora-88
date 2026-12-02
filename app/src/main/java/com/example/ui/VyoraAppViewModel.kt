@@ -36,6 +36,8 @@ import com.example.data.model.ChannelProtectedStreamConfig
 import com.example.data.model.ChannelRevenueCalculator
 import com.example.data.model.ChannelSubscription
 import com.example.data.model.ChatMessage
+import com.example.data.model.CloudFileClassification
+import com.example.data.model.CloudMediaAsset
 import com.example.data.model.CloudStoragePool
 import com.example.data.model.CommentReactionType
 import com.example.data.model.Conversation
@@ -55,6 +57,9 @@ import com.example.data.model.ModerationReport
 import com.example.data.model.PendingChannelPurchaseDraft
 import com.example.data.model.QuranRadioDefaults
 import com.example.data.model.SoundTrack
+import com.example.data.model.StorageCleanupLog
+import com.example.data.model.StorageGovernancePolicy
+import com.example.data.model.StorageHealthSummary
 import com.example.data.model.SupportFaqEntry
 import com.example.data.model.SupportMessage
 import com.example.data.model.SupportTicket
@@ -93,6 +98,7 @@ import com.example.data.repository.InsufficientWalletBalanceException
 import com.example.data.repository.LivePeerSignaling
 import com.example.data.repository.LiveRepository
 import com.example.data.repository.NotificationRepository
+import com.example.data.repository.SmartCloudStorageRepository
 import com.example.data.repository.UserRepository
 import com.example.data.repository.VideoRepository
 import com.example.data.repository.WalletAdminRepository
@@ -584,6 +590,38 @@ class VyoraAppViewModel(
         .catch { e -> if (e is CancellationException) throw e }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
 
+    private val smartStorageRepo: SmartCloudStorageRepository? =
+        appContext?.let { SmartCloudStorageRepository(it.applicationContext, storageRepo, walletAdminRepo) }
+
+    val smartStorageAssets: StateFlow<List<CloudMediaAsset>> = _isAdmin
+        .flatMapLatest { admin ->
+            smartStorageRepo?.observeAssets(isAdmin = admin, ownerUid = currentUserId) ?: flowOf(emptyList())
+        }
+        .catch { e -> if (e is CancellationException) throw e }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    val smartStorageCleanupLogs: StateFlow<List<StorageCleanupLog>> = _isAdmin
+        .flatMapLatest { admin ->
+            smartStorageRepo?.observeCleanupLogs(isAdmin = admin, ownerUid = currentUserId) ?: flowOf(emptyList())
+        }
+        .catch { e -> if (e is CancellationException) throw e }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    val storageHealthSummary: StateFlow<StorageHealthSummary> = combine(
+        storagePools,
+        smartStorageAssets,
+        smartStorageCleanupLogs
+    ) { pools, assets, logs ->
+        StorageGovernancePolicy.computeStorageHealthSummary(
+            pools = pools,
+            assets = assets,
+            logs = logs
+        )
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), StorageHealthSummary())
+
+    private val _isRunningSmartCleanup = MutableStateFlow(false)
+    val isRunningSmartCleanup: StateFlow<Boolean> = _isRunningSmartCleanup.asStateFlow()
+
     // --- Agencies System Flows ---
     val myManagedAgencies: StateFlow<List<Agency>> =
         (agencyRepo?.observeManagedAgencies(currentUserId) ?: flowOf(emptyList()))
@@ -764,6 +802,19 @@ class VyoraAppViewModel(
                     bytesAdded = bytesAdded,
                     markFull = markFull
                 )
+            }
+        }
+        storageRepo.setAssetDeduplicationHooks(
+            lookup = { hash, size, uid ->
+                smartStorageRepo?.findReusableAssetByHash(hash, size, uid)
+            },
+            onDedupHit = { assetId ->
+                smartStorageRepo?.incrementDedupHit(assetId)
+            }
+        )
+        appContext?.let { ctx ->
+            viewModelScope.launch(Dispatchers.IO) {
+                VyoraVideoCompressor.purgeStaleLocalTempFiles(ctx)
             }
         }
         refreshDrafts()
@@ -2091,6 +2142,7 @@ class VyoraAppViewModel(
 
         viewModelScope.launch {
             val tempFilesToClean = mutableListOf<File>()
+            val originalVideoBytes = withContext(Dispatchers.IO) { readUriByteSize(appCtx, videoUri) }
             try {
                 val authUser = auth.currentUser
                 if (currentUserProfile.value == null && authUser != null) {
@@ -2208,7 +2260,23 @@ class VyoraAppViewModel(
                                     contentHash = status.contentHash,
                                     fileSizeBytes = status.fileSizeBytes,
                                     isLiveReplay = false
-                                ).onSuccess {
+                                ).onSuccess { newVideoId ->
+                                    if (!status.wasDeduplicated) {
+                                        smartStorageRepo?.registerUploadedAsset(
+                                            classification = CloudFileClassification.PUBLISHED_CONTENT,
+                                            mediaUrl = status.downloadUrl,
+                                            thumbnailUrl = status.thumbnailUrl,
+                                            objectKey = status.objectKey,
+                                            thumbnailObjectKey = status.thumbnailObjectKey,
+                                            provider = status.provider,
+                                            poolId = status.poolId,
+                                            contentHash = status.contentHash,
+                                            originalBytes = maxOf(originalVideoBytes, status.fileSizeBytes),
+                                            compressedBytes = status.fileSizeBytes,
+                                            linkedEntityType = "video",
+                                            linkedEntityId = newVideoId
+                                        )
+                                    }
                                     if (!sourceDraftId.isNullOrBlank()) {
                                         val store = draftStore ?: VideoDraftStore(appCtx)
                                         store.deleteDraft(sourceDraftId)
@@ -2250,7 +2318,13 @@ class VyoraAppViewModel(
 
     fun deleteVideo(videoId: String) {
         viewModelScope.launch {
+            val targetVideo = (rawFeedVideos.value as? UiState.Success)?.data
+                ?.firstOrNull { it.id == videoId }
+                ?: videoRepo.fetchVideoByIdAnyStatus(videoId).getOrNull()
             videoRepo.deleteVideo(videoId).onSuccess {
+                if (targetVideo != null) {
+                    smartStorageRepo?.trashOrDeleteRemovedVideo(targetVideo)
+                }
                 _toastMessage.value = "Deleted"
                 refreshEarnDashboard()
             }.onFailure {
@@ -2425,6 +2499,22 @@ class VyoraAppViewModel(
         }
     }
 
+    fun endAndDiscardLiveStream(
+        streamId: String,
+        recordedFilePath: String?
+    ) {
+        viewModelScope.launch {
+            liveRepo.endStream(streamId)
+            channelRepo?.clearLiveStreamFromChannels(streamId)
+            smartStorageRepo?.discardLiveStreamRecording(
+                streamId = streamId,
+                localReplayFile = recordedFilePath?.let { File(it) }
+            )
+            _toastMessage.value = appContext?.getString(R.string.live_recording_discarded_toast)
+                ?: "تم حذف البث المباشر وملفاته نهائياً من المنصة والتخزين السحابي."
+        }
+    }
+
     fun endAndSaveLiveStream(
         context: Context,
         streamId: String,
@@ -2441,6 +2531,7 @@ class VyoraAppViewModel(
                 runCatching { replayFile?.delete() }
                 return@launch
             }
+            val rawOriginalBytes = replayFile.length()
             _toastMessage.value = appCtx.getString(R.string.live_saving_replay_toast)
             try {
                 val durationSec = runCatching {
@@ -2460,6 +2551,8 @@ class VyoraAppViewModel(
                 val tempCompressedFile = compressedReport?.tempFile
                 val cleanTitle = streamTitle.trim().ifBlank { appCtx.getString(R.string.live_replay_default_caption) }
                 val caption = "$cleanTitle #live"
+                val nowMs = System.currentTimeMillis()
+                val replayExpiresAtMs = StorageGovernancePolicy.resolveLiveRecordingExpiresAtMs(nowMs)
 
                 try {
                     storageRepo.uploadVideoWithThumbnail(appCtx, currentUserId, uploadReplayUri, null)
@@ -2475,9 +2568,28 @@ class VyoraAppViewModel(
                                     durationSec = durationSec,
                                     contentHash = status.contentHash,
                                     fileSizeBytes = status.fileSizeBytes,
-                                    isLiveReplay = true
-                                ).onSuccess {
-                                    _toastMessage.value = appCtx.getString(R.string.live_replay_published_toast)
+                                    isLiveReplay = true,
+                                    replayExpiresAtMs = replayExpiresAtMs
+                                ).onSuccess { newVideoId ->
+                                    if (!status.wasDeduplicated) {
+                                        smartStorageRepo?.registerUploadedAsset(
+                                            classification = CloudFileClassification.LIVE_RECORDING,
+                                            mediaUrl = status.downloadUrl,
+                                            thumbnailUrl = status.thumbnailUrl,
+                                            objectKey = status.objectKey,
+                                            thumbnailObjectKey = status.thumbnailObjectKey,
+                                            provider = status.provider,
+                                            poolId = status.poolId,
+                                            contentHash = status.contentHash,
+                                            originalBytes = maxOf(rawOriginalBytes, status.fileSizeBytes),
+                                            compressedBytes = status.fileSizeBytes,
+                                            linkedEntityType = "live_replay",
+                                            linkedEntityId = newVideoId,
+                                            retainUntilMs = replayExpiresAtMs,
+                                            expiresAtMs = replayExpiresAtMs
+                                        )
+                                    }
+                                    _toastMessage.value = appCtx.getString(R.string.live_replay_saved_7_days_toast)
                                     retryFeed()
                                     refreshEarnDashboard()
                                 }.onFailure { err ->
@@ -3483,6 +3595,31 @@ class VyoraAppViewModel(
                 .onFailure { err ->
                     _toastMessage.value = err.localizedMessage ?: "Invalid Cloudinary configuration"
                 }
+        }
+    }
+
+    fun adminRunSmartStorageCleanup() {
+        val repo = smartStorageRepo ?: return
+        val ctx = appContext ?: return
+        if (_isRunningSmartCleanup.value) return
+        viewModelScope.launch {
+            _isRunningSmartCleanup.value = true
+            try {
+                val log = repo.executeCleanupCycle(
+                    context = ctx,
+                    triggeredBy = "manual_admin",
+                    isAdminScan = _isAdmin.value
+                )
+                refreshR2Usage()
+                val freedLabel = VideoCompressionReport.formatBytesCompact(log.freedBytes + log.localCacheFreedBytes)
+                _toastMessage.value = ctx.getString(
+                    R.string.admin_smart_cleanup_done_toast,
+                    log.deletedCount.toInt(),
+                    freedLabel
+                )
+            } finally {
+                _isRunningSmartCleanup.value = false
+            }
         }
     }
 
@@ -4972,6 +5109,39 @@ class VyoraAppViewModel(
         }
     }
 
+    fun saveChannelProgramsSchedule(
+        channelId: String,
+        programs: List<ChannelProgram>,
+        bumperDurationSec: Long,
+        onDone: () -> Unit = {}
+    ) {
+        val repo = channelRepo ?: return
+        viewModelScope.launch {
+            _isChannelBusy.value = true
+            repo.updateChannelProgramsSchedule(
+                channelId = channelId,
+                programs = programs,
+                bumperDurationSec = bumperDurationSec
+            ).onSuccess {
+                _toastMessage.value = appContext?.getString(R.string.vyora_tv_program_saved_toast)
+                    ?: "تم حفظ جدول البرامج ومدة الفاصل التلقائي ✓"
+                onDone()
+            }.onFailure { err ->
+                _toastMessage.value = err.localizedMessage ?: "تعذر حفظ جدول البرامج"
+            }
+            _isChannelBusy.value = false
+        }
+    }
+
+    suspend fun uploadProgramPosterImage(uri: Uri): Result<String> {
+        _isTvMediaUploading.value = true
+        return try {
+            storageRepo.uploadImage(currentUserId, "channel_program_posters", uri)
+        } finally {
+            _isTvMediaUploading.value = false
+        }
+    }
+
     fun updateChannelViewerPresence(channelId: String, delta: Long) {
         val repo = channelRepo ?: return
         viewModelScope.launch {
@@ -5406,6 +5576,7 @@ class VyoraAppViewModel(
             _toastMessage.value = "رفع الأفلام والفيديوهات مقيد من الإدارة لهذه القناة"
             return
         }
+        val appCtx = context.applicationContext
         viewModelScope.launch {
             _isTvMediaUploading.value = true
             _channelVideoUploadProgress.value = 0
@@ -5414,7 +5585,7 @@ class VyoraAppViewModel(
                 runCatching {
                     val retriever = MediaMetadataRetriever()
                     try {
-                        retriever.setDataSource(context, videoUri)
+                        retriever.setDataSource(appCtx, videoUri)
                         val ms = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
                         (ms / 1000L).coerceAtLeast(1L)
                     } finally {
@@ -5438,48 +5609,126 @@ class VyoraAppViewModel(
                 return@launch
             }
 
-            var uploadedResult: UploadStatus.Completed? = null
-            var failMsg: String? = null
-            storageRepo.uploadVideoWithThumbnail(context, currentUserId, videoUri, coverUri)
-                .collect { st ->
-                    when (st) {
-                        is UploadStatus.Progress -> _channelVideoUploadProgress.value = st.percent
-                        is UploadStatus.Completed -> uploadedResult = st
-                        is UploadStatus.Failed -> failMsg = st.message
+            val rawOriginalBytes = withContext(Dispatchers.IO) { readUriByteSize(appCtx, videoUri) }
+            var compressedTempFile: File? = null
+            try {
+                val compressedReport = VyoraVideoCompressor.compressForUpload(
+                    context = appCtx,
+                    inputUri = videoUri,
+                    targetShortSide = VyoraVideoCompressor.CHANNEL_SHORT_SIDE_PX,
+                    targetBitrateBps = VyoraVideoCompressor.CHANNEL_TARGET_BITRATE_BPS,
+                    onProgress = { pct ->
+                        _channelVideoUploadProgress.value = (pct * 0.25).toInt().coerceIn(0, 25)
                     }
+                ).getOrNull()
+                compressedTempFile = compressedReport?.tempFile
+                val uploadUri = compressedReport?.outputUri ?: videoUri
+
+                var uploadedResult: UploadStatus.Completed? = null
+                var failMsg: String? = null
+                storageRepo.uploadVideoWithThumbnail(appCtx, currentUserId, uploadUri, coverUri)
+                    .collect { st ->
+                        when (st) {
+                            is UploadStatus.Progress -> {
+                                _channelVideoUploadProgress.value = (25 + st.percent * 0.75).toInt().coerceIn(25, 99)
+                            }
+                            is UploadStatus.Completed -> uploadedResult = st
+                            is UploadStatus.Failed -> failMsg = st.message
+                        }
+                    }
+
+                val completed = uploadedResult
+                if (completed == null) {
+                    _toastMessage.value = failMsg ?: "تعذر رفع الفيديو السحابي"
+                    return@launch
                 }
 
-            val completed = uploadedResult
-            if (completed == null) {
-                _isTvMediaUploading.value = false
-                _toastMessage.value = failMsg ?: "تعذر رفع الفيديو السحابي"
-                return@launch
-            }
+                val nowMs = System.currentTimeMillis()
+                val predictedEndMs = scheduledStartAtMs + measuredDurationSec * 1000L
+                val retainUntilMs = StorageGovernancePolicy.resolveChannelTempRetainUntilMs(nowMs, predictedEndMs)
+                val registeredAssetId = if (!completed.wasDeduplicated) {
+                    smartStorageRepo?.registerUploadedAsset(
+                        classification = CloudFileClassification.CHANNEL_SCHEDULE_TEMP,
+                        mediaUrl = completed.downloadUrl,
+                        thumbnailUrl = completed.thumbnailUrl,
+                        objectKey = completed.objectKey,
+                        thumbnailObjectKey = completed.thumbnailObjectKey,
+                        provider = completed.provider,
+                        poolId = completed.poolId,
+                        contentHash = completed.contentHash,
+                        originalBytes = maxOf(rawOriginalBytes, completed.fileSizeBytes),
+                        compressedBytes = completed.fileSizeBytes,
+                        linkedEntityType = "channel_movie",
+                        linkedChannelId = channel.id,
+                        retainUntilMs = retainUntilMs,
+                        expiresAtMs = nowMs + StorageGovernancePolicy.CHANNEL_SCHEDULE_MAX_RETENTION_MS
+                    )?.getOrNull().orEmpty()
+                } else {
+                    ""
+                }
 
-            tv.upsertChannelMovie(
-                channel = channel,
-                existingMovieId = null,
-                title = title,
-                description = description,
-                posterUrl = completed.thumbnailUrl,
-                mediaUrl = completed.downloadUrl,
-                backupMediaUrl = "",
-                mediaKind = "movie",
-                sourceType = sourceType,
-                licenseAttribution = "VYORA TV Owner Upload",
-                durationSec = measuredDurationSec,
-                scheduledStartAtMs = scheduledStartAtMs,
-                scheduledEndAtMs = 0L,
-                isAdminActor = adminActor,
-                allowConflictOverride = allowConflictOverride
-            ).onSuccess {
-                _toastMessage.value = "تم رفع وجدولة الفيديو على القناة بنجاح ✓"
-                onDone()
-            }.onFailure { err ->
-                _toastMessage.value = err.localizedMessage ?: "تعذر حفظ العرض بعد الرفع"
+                tv.upsertChannelMovie(
+                    channel = channel,
+                    existingMovieId = null,
+                    title = title,
+                    description = description,
+                    posterUrl = completed.thumbnailUrl,
+                    mediaUrl = completed.downloadUrl,
+                    backupMediaUrl = "",
+                    mediaKind = "movie",
+                    sourceType = sourceType,
+                    licenseAttribution = "VYORA TV Owner Upload",
+                    durationSec = measuredDurationSec,
+                    scheduledStartAtMs = scheduledStartAtMs,
+                    scheduledEndAtMs = 0L,
+                    isAdminActor = adminActor,
+                    allowConflictOverride = allowConflictOverride,
+                    assetId = registeredAssetId,
+                    retainUntilMs = retainUntilMs
+                ).onSuccess { newMovieId ->
+                    if (registeredAssetId.isNotBlank()) {
+                        smartStorageRepo?.let { repo ->
+                            runCatching {
+                                com.google.firebase.firestore.FirebaseFirestore
+                                    .getInstance(appCtx.getString(R.string.firestore_database_id))
+                                    .collection("cloud_media_assets")
+                                    .document(registeredAssetId)
+                                    .update("linkedEntityId", newMovieId)
+                            }
+                        }
+                    }
+                    _toastMessage.value = "تم رفع وجدولة الفيديو على القناة بنجاح ✓"
+                    onDone()
+                }.onFailure { err ->
+                    if (!completed.wasDeduplicated) {
+                        runCatching {
+                            storageRepo.deleteCloudObject(
+                                url = completed.downloadUrl,
+                                objectKey = completed.objectKey,
+                                providerHint = completed.provider,
+                                poolId = completed.poolId
+                            )
+                        }
+                    }
+                    _toastMessage.value = err.localizedMessage ?: "تعذر حفظ العرض بعد الرفع"
+                }
+            } finally {
+                runCatching { compressedTempFile?.delete() }
+                _isTvMediaUploading.value = false
+                _channelVideoUploadProgress.value = 0
             }
-            _isTvMediaUploading.value = false
-            _channelVideoUploadProgress.value = 0
+        }
+    }
+
+    fun reportChannelMoviePlaybackCompleted(channelId: String, movieId: String) {
+        viewModelScope.launch {
+            smartStorageRepo?.markChannelMoviePlaybackCompleted(channelId, movieId)
+        }
+    }
+
+    fun reportChannelMoviePlaybackFailed(channelId: String, movieId: String, errorDetail: String) {
+        viewModelScope.launch {
+            smartStorageRepo?.recordChannelMoviePlaybackFailure(channelId, movieId, errorDetail)
         }
     }
 
@@ -5487,8 +5736,14 @@ class VyoraAppViewModel(
         val tv = channelRepo?.tv ?: return
         viewModelScope.launch {
             _isChannelBusy.value = true
+            val movieSnapshot = if (deletePermanently) {
+                runCatching { tv.observeChannelMovies(channelId).first().firstOrNull { it.id == movieId } }.getOrNull()
+            } else null
             tv.cancelOrDeleteMovie(channelId, movieId, deletePermanently)
                 .onSuccess {
+                    if (deletePermanently && movieSnapshot != null) {
+                        smartStorageRepo?.trashOrDeleteRemovedChannelMovie(movieSnapshot)
+                    }
                     _toastMessage.value = if (deletePermanently) "تم حذف العرض" else "تم إلغاء العرض المجدول"
                 }
                 .onFailure { _toastMessage.value = it.localizedMessage ?: "تعذر تعديل العرض" }
@@ -5787,6 +6042,19 @@ class VyoraAppViewModel(
                 .onFailure { _toastMessage.value = it.localizedMessage ?: "تعذر مراجعة الطلب" }
             _isChannelBusy.value = false
         }
+    }
+
+    private fun readUriByteSize(context: Context, uri: Uri): Long {
+        if (uri.scheme == "file") {
+            return uri.path?.let { File(it).takeIf(File::exists)?.length() } ?: 0L
+        }
+        return runCatching {
+            context.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.SIZE), null, null, null)?.use { c ->
+                val idx = c.getColumnIndex(android.provider.OpenableColumns.SIZE)
+                if (idx >= 0 && c.moveToFirst()) c.getLong(idx) else null
+            } ?: context.contentResolver.openAssetFileDescriptor(uri, "r")?.use { it.length }
+            ?: 0L
+        }.getOrDefault(0L).coerceAtLeast(0L)
     }
 
     private companion object {
