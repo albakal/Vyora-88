@@ -512,7 +512,8 @@ data class MoviePlaybackSync(
     val isActive: Boolean,
     val positionMs: Long,
     val remainingMs: Long,
-    val hasEnded: Boolean
+    val hasEnded: Boolean,
+    val isContinuousRolling: Boolean = false
 )
 
 @IgnoreExtraProperties
@@ -539,6 +540,7 @@ data class ChannelMovie(
     val playbackCompletedAtMs: Long = 0L,
     val playbackRetryCount: Long = 0L,
     val lastPlaybackError: String = "",
+    val sortOrder: Long = 0L,
     val createdBy: String = "",
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
@@ -1371,6 +1373,93 @@ object ChannelTimelineResolver {
                 nextScheduledItem = nextItem,
                 bumperDurationSec = bumperSec
             )
+        }
+
+        // Fallback 1: check eligible rolling schedule queue when channel operates in continuous 24/7 loop
+        val rollingCandidates = timeline.filter { mov ->
+            val st = mov.resolvedStatus()
+            val isCompletedCloudTemp = mov.resolvedSourceType().isCloudUploadType() &&
+                st == ChannelMovieStatus.COMPLETED
+            !isCompletedCloudTemp &&
+                st != ChannelMovieStatus.CANCELLED &&
+                st != ChannelMovieStatus.STOPPED_FOR_LIVE &&
+                (mov.mediaUrl.startsWith("https://") || mov.resolvedSourceType() == ChannelMovieSourceType.PROGRAM) &&
+                mov.effectiveDurationSec() > 0L
+        }.sortedWith(
+            compareBy<ChannelMovie> { if (it.sortOrder > 0L) it.sortOrder else Long.MAX_VALUE }
+                .thenBy { it.scheduledStartAtMs }
+                .thenBy { it.id }
+        )
+
+        if (rollingCandidates.isNotEmpty() && !channel.hasActiveExternalStream()) {
+            val anchorMs = rollingCandidates
+                .mapNotNull { it.scheduledStartAtMs.takeIf { s -> s > 0L } }
+                .minOrNull() ?: 0L
+            if (anchorMs > 0L && nowMs >= anchorMs) {
+                val slotSpansMs = rollingCandidates.map { mov ->
+                    val durMs = (mov.effectiveDurationSec().coerceAtLeast(30L)) * 1000L
+                    durMs to (durMs + bumperMs)
+                }
+                val totalCycleMs = slotSpansMs.sumOf { it.second }.coerceAtLeast(1000L)
+                var offset = (nowMs - anchorMs) % totalCycleMs
+                var chosenIndex = 0
+                for (i in rollingCandidates.indices) {
+                    val (_, fullSpan) = slotSpansMs[i]
+                    if (offset < fullSpan) {
+                        chosenIndex = i
+                        break
+                    }
+                    offset -= fullSpan
+                }
+                val chosenItem = rollingCandidates[chosenIndex]
+                val chosenDurMs = slotSpansMs[chosenIndex].first
+                val nextRollingItem = rollingCandidates[(chosenIndex + 1) % rollingCandidates.size]
+                val rollingUpcoming = buildList {
+                    var cursor = nowMs + (chosenDurMs - offset).coerceAtLeast(0L) + bumperMs
+                    for (step in 1..minOf(rollingCandidates.size, 8)) {
+                        val cand = rollingCandidates[(chosenIndex + step) % rollingCandidates.size]
+                        if (cand.id == chosenItem.id && rollingCandidates.size > 1) continue
+                        add(
+                            UpcomingBumperProgram(
+                                id = "roll_${cand.id}_$step",
+                                title = cand.title.trim(),
+                                timeLabel = ChannelProgram.formatTimestampAsBroadcastTime(cursor, isArabic),
+                                posterUrl = cand.posterUrl.trim(),
+                                startAtMs = cursor
+                            )
+                        )
+                        cursor += (cand.effectiveDurationSec().coerceAtLeast(30L) * 1000L) + bumperMs
+                    }
+                }
+                if (offset < chosenDurMs) {
+                    val isPlayable = chosenItem.mediaUrl.startsWith("https://")
+                    return ChannelTimelineResolution(
+                        kind = if (isPlayable) ChannelAirSlotKind.SYNCED_MEDIA else ChannelAirSlotKind.SCHEDULED_PROGRAM,
+                        activeItem = chosenItem,
+                        activeSync = MoviePlaybackSync(
+                            isActive = true,
+                            positionMs = if (chosenItem.isSeekSyncedContent()) offset else 0L,
+                            remainingMs = (chosenDurMs - offset).coerceAtLeast(0L),
+                            hasEnded = false,
+                            isContinuousRolling = true
+                        ),
+                        upcomingForBumper = rollingUpcoming,
+                        nextScheduledItem = nextRollingItem,
+                        bumperDurationSec = bumperSec
+                    )
+                } else {
+                    val bumperElapsed = (offset - chosenDurMs).coerceIn(0L, bumperMs)
+                    val remainingSec = (((bumperMs - bumperElapsed) + 999L) / 1000L).coerceIn(1L, bumperSec)
+                    return ChannelTimelineResolution(
+                        kind = ChannelAirSlotKind.BUMPER_INTERMISSION,
+                        upcomingForBumper = rollingUpcoming,
+                        nextScheduledItem = nextRollingItem,
+                        bumperDurationSec = bumperSec,
+                        bumperRemainingSec = remainingSec,
+                        bumperProgress = (bumperElapsed.toFloat() / bumperMs.toFloat()).coerceIn(0f, 1f)
+                    )
+                }
+            }
         }
 
         if (channel.hasActiveExternalStream()) {

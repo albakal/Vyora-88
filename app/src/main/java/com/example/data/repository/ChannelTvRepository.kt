@@ -12,6 +12,7 @@ import com.example.data.model.ChannelMovieSourceType
 import com.example.data.model.ChannelMovieStatus
 import com.example.data.model.ChannelNewsItem
 import com.example.data.model.ChannelPayoutRequest
+import com.example.data.model.ChannelProgram
 import com.example.data.model.ChannelProtectedStreamConfig
 import com.example.data.model.ChannelRevenueCalculator
 import com.example.data.model.ChannelSubscription
@@ -113,7 +114,11 @@ class ChannelTvRepository(
                 }
                 val list = snap?.documents?.mapNotNull {
                     it.toObject(ChannelMovie::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-                }.orEmpty()
+                }?.sortedWith(
+                    compareBy<ChannelMovie> { if (it.sortOrder > 0L) it.sortOrder else Long.MAX_VALUE }
+                        .thenBy { it.scheduledStartAtMs }
+                        .thenBy { it.id }
+                ).orEmpty()
                 trySend(list)
             }
         awaitClose { listener.remove() }
@@ -490,7 +495,8 @@ class ChannelTvRepository(
         isAdminActor: Boolean = false,
         allowConflictOverride: Boolean = false,
         assetId: String = "",
-        retainUntilMs: Long = 0L
+        retainUntilMs: Long = 0L,
+        sortOrder: Long = 0L
     ): Result<String> = runCatching {
         val uid = requireUid()
         require(!channel.isQuranRadio)
@@ -518,7 +524,7 @@ class ChannelTvRepository(
             "رابط البوستر يجب أن يبدأ بـ https://"
         }
 
-        val safeStart = scheduledStartAtMs.coerceAtLeast(System.currentTimeMillis() - 120_000L)
+        val safeStart = scheduledStartAtMs.coerceAtLeast(1_000L)
         val computedDurationSec = if (scheduledEndAtMs > safeStart) {
             ((scheduledEndAtMs - safeStart) / 1000L).coerceAtLeast(1L)
         } else {
@@ -562,6 +568,12 @@ class ChannelTvRepository(
 
         val movieId = existingMovieId?.takeIf { it.isNotBlank() }
             ?: ("mov_" + UUID.randomUUID().toString().replace("-", "").take(16))
+        val resolvedSortOrder = if (sortOrder > 0L) {
+            sortOrder
+        } else {
+            existingItems.firstOrNull { it.id == movieId }?.sortOrder?.takeIf { it > 0L }
+                ?: ((existingItems.maxOfOrNull { it.sortOrder } ?: 0L) + 1L)
+        }
 
         val payload = hashMapOf<String, Any>(
             "channelId" to channel.id,
@@ -585,6 +597,7 @@ class ChannelTvRepository(
             "playbackCompletedAtMs" to 0L,
             "playbackRetryCount" to 0L,
             "lastPlaybackError" to "",
+            "sortOrder" to resolvedSortOrder,
             "createdBy" to uid,
             "updatedAt" to FieldValue.serverTimestamp()
         )
@@ -602,25 +615,206 @@ class ChannelTvRepository(
         }
     }
 
-    suspend fun cancelOrDeleteMovie(channelId: String, movieId: String, deletePermanently: Boolean): Result<Unit> = runCatching {
+    suspend fun reorderAndRescheduleChannelMovies(
+        channel: VyoraChannel,
+        orderedMovies: List<ChannelMovie>,
+        bumperDurationSec: Long,
+        recalculateSequentialTimes: Boolean,
+        anchorStartAtMs: Long = System.currentTimeMillis()
+    ): Result<Unit> = runCatching {
+        val uid = requireUid()
+        require(!channel.isQuranRadio && channel.id.isNotBlank())
+        val safeBumperSec = bumperDurationSec.coerceIn(3L, 60L)
+        val chRef = db.collection("vyora_channels").document(channel.id)
+        val moviesCol = chRef.collection("movies")
+
+        val safeItems = orderedMovies.take(60)
+        var cursorMs = anchorStartAtMs.coerceAtLeast(1_000L)
+        val finalList = mutableListOf<ChannelMovie>()
+
+        db.runBatch { batch ->
+            safeItems.forEachIndexed { idx, mov ->
+                val newOrder = (idx + 1).toLong()
+                val rawDurSec = mov.effectiveDurationSec().coerceIn(30L, ChannelMovieSourceType.FEATURE_MOVIE_MAX_DURATION_SEC)
+                val newStartMs = if (recalculateSequentialTimes || mov.scheduledStartAtMs <= 0L) {
+                    cursorMs
+                } else {
+                    mov.scheduledStartAtMs
+                }
+                val newEndMs = if (recalculateSequentialTimes || mov.scheduledEndAtMs <= newStartMs) {
+                    newStartMs + (rawDurSec * 1000L)
+                } else {
+                    mov.scheduledEndAtMs
+                }
+                if (recalculateSequentialTimes || mov.scheduledStartAtMs <= 0L) {
+                    cursorMs = newEndMs + (safeBumperSec * 1000L)
+                }
+                val nextStatus = when {
+                    mov.resolvedStatus() == ChannelMovieStatus.CANCELLED -> ChannelMovieStatus.CANCELLED.key
+                    recalculateSequentialTimes && (
+                        mov.resolvedStatus() == ChannelMovieStatus.COMPLETED ||
+                            mov.resolvedStatus() == ChannelMovieStatus.STOPPED_FOR_LIVE
+                        ) -> ChannelMovieStatus.SCHEDULED.key
+                    else -> mov.status.ifBlank { ChannelMovieStatus.SCHEDULED.key }
+                }
+
+                val isSyntheticLegacyProgram = mov.id.startsWith("prog_") && mov.createdBy.isBlank()
+                val docId = if (isSyntheticLegacyProgram) {
+                    "mov_" + UUID.randomUUID().toString().replace("-", "").take(16)
+                } else {
+                    mov.id.ifBlank { "mov_" + UUID.randomUUID().toString().replace("-", "").take(16) }
+                }
+                val updated = mov.copy(
+                    id = docId,
+                    channelId = channel.id,
+                    ownerUserId = channel.ownerUserId,
+                    durationSec = rawDurSec,
+                    scheduledStartAtMs = newStartMs,
+                    scheduledEndAtMs = newEndMs,
+                    status = nextStatus,
+                    sortOrder = newOrder
+                )
+                finalList += updated
+
+                if (isSyntheticLegacyProgram || mov.id.isBlank()) {
+                    val fullPayload = hashMapOf<String, Any>(
+                        "channelId" to channel.id,
+                        "ownerUserId" to channel.ownerUserId,
+                        "title" to updated.title.trim().take(150),
+                        "description" to updated.description.trim().take(1000),
+                        "posterUrl" to updated.posterUrl.trim().take(2000),
+                        "mediaUrl" to updated.mediaUrl.trim().take(2000),
+                        "backupMediaUrl" to updated.backupMediaUrl.trim().take(2000),
+                        "mediaKind" to updated.mediaKind.ifBlank { "program" }.take(40),
+                        "sourceType" to updated.sourceType.ifBlank { ChannelMovieSourceType.PROGRAM.key },
+                        "licenseAttribution" to updated.licenseAttribution.trim().take(240),
+                        "durationSec" to rawDurSec,
+                        "scheduledStartAtMs" to newStartMs,
+                        "scheduledEndAtMs" to newEndMs,
+                        "status" to nextStatus,
+                        "adminConflictOverride" to false,
+                        "assetId" to updated.assetId,
+                        "retainUntilMs" to updated.retainUntilMs,
+                        "playbackVerifiedSuccess" to false,
+                        "playbackCompletedAtMs" to 0L,
+                        "playbackRetryCount" to 0L,
+                        "lastPlaybackError" to "",
+                        "sortOrder" to newOrder,
+                        "createdBy" to uid,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                    batch.set(moviesCol.document(docId), fullPayload)
+                } else {
+                    batch.update(
+                        moviesCol.document(docId),
+                        mapOf(
+                            "title" to updated.title.trim().take(150),
+                            "description" to updated.description.trim().take(1000),
+                            "posterUrl" to updated.posterUrl.trim().take(2000),
+                            "mediaUrl" to updated.mediaUrl.trim().take(2000),
+                            "durationSec" to rawDurSec,
+                            "scheduledStartAtMs" to newStartMs,
+                            "scheduledEndAtMs" to newEndMs,
+                            "status" to nextStatus,
+                            "sortOrder" to newOrder,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                }
+            }
+
+            val summaryPrograms = finalList
+                .filter { it.resolvedStatus() != ChannelMovieStatus.CANCELLED }
+                .take(40)
+                .mapIndexed { idx, mov ->
+                    val timeFmt = java.text.SimpleDateFormat("HH:mm", java.util.Locale.US)
+                    ChannelProgram(
+                        id = mov.id,
+                        title = mov.title,
+                        scheduleDays = "يومياً",
+                        startTime = timeFmt.format(java.util.Date(mov.scheduledStartAtMs)),
+                        endTime = timeFmt.format(java.util.Date(mov.scheduledEndAtMs)),
+                        description = mov.description,
+                        posterUrl = mov.posterUrl,
+                        startAtMs = mov.scheduledStartAtMs,
+                        endAtMs = mov.scheduledEndAtMs,
+                        durationMinutes = (mov.durationSec / 60L).coerceIn(1L, 1440L),
+                        recurringDays = listOf("daily"),
+                        sortOrder = idx,
+                        isAutoEnabled = true
+                    ).toFirestoreMap()
+                }
+            val firstUpcoming = finalList.firstOrNull { it.resolvedStatus() != ChannelMovieStatus.CANCELLED }
+            val chUpdates = hashMapOf<String, Any>(
+                "programs" to summaryPrograms,
+                "bumperDurationSec" to safeBumperSec,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            if (firstUpcoming != null) {
+                val timeFmt = java.text.SimpleDateFormat("HH:mm", java.util.Locale.US)
+                chUpdates["upcomingStartAtLabel"] = timeFmt.format(java.util.Date(firstUpcoming.scheduledStartAtMs))
+                chUpdates["upcomingBroadcastNote"] = firstUpcoming.title.trim().take(400)
+            }
+            batch.update(chRef, chUpdates)
+        }.await()
+        Unit
+    }.onFailure { err ->
+        if (err is CancellationException) throw err
+        FirestoreErrorHandler.handleFirestoreError(err as Exception, OperationType.WRITE, "vyora_channels/${channel.id}/movies", auth)
+    }
+
+    suspend fun cancelOrDeleteMovieAndSnapshot(
+        channelId: String,
+        movieId: String,
+        deletePermanently: Boolean
+    ): Result<ChannelMovie?> = runCatching {
         requireUid()
-        val ref = db.collection("vyora_channels").document(channelId)
-            .collection("movies").document(movieId)
+        val cleanCh = channelId.trim()
+        val cleanMov = movieId.trim()
+        val chRef = db.collection("vyora_channels").document(cleanCh)
+        val movRef = chRef.collection("movies").document(cleanMov)
+        val movieSnapshot = runCatching { movRef.get().await() }.getOrNull()
+            ?.toObject(ChannelMovie::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+
         if (deletePermanently) {
-            ref.delete().await()
+            val chSnap = runCatching { chRef.get().await() }.getOrNull()
+            val channel = chSnap?.toObject(VyoraChannel::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+            db.runBatch { batch ->
+                batch.delete(movRef)
+                if (channel != null) {
+                    val remainingPrograms = channel.programs.filterNot { it.id == cleanMov }
+                    val nextFirst = remainingPrograms.firstOrNull()
+                    val updates = hashMapOf<String, Any>(
+                        "programs" to remainingPrograms.map { it.toFirestoreMap() },
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                    if (nextFirst != null) {
+                        updates["upcomingStartAtLabel"] = nextFirst.startTime
+                        updates["upcomingBroadcastNote"] = nextFirst.title.trim().take(400)
+                    } else if (channel.programs.any { it.id == cleanMov }) {
+                        updates["upcomingStartAtLabel"] = ""
+                        updates["upcomingBroadcastNote"] = ""
+                    }
+                    batch.update(chRef, updates)
+                }
+            }.await()
         } else {
-            ref.update(
+            movRef.update(
                 mapOf(
                     "status" to ChannelMovieStatus.CANCELLED.key,
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
             ).await()
         }
-        Unit
+        movieSnapshot
     }.onFailure { err ->
         if (err is CancellationException) throw err
         FirestoreErrorHandler.handleFirestoreError(err as Exception, OperationType.WRITE, "vyora_channels/$channelId/movies/$movieId", auth)
     }
+
+    suspend fun cancelOrDeleteMovie(channelId: String, movieId: String, deletePermanently: Boolean): Result<Unit> =
+        cancelOrDeleteMovieAndSnapshot(channelId, movieId, deletePermanently).map { }
 
     suspend fun triggerInstantLiveOverride(channel: VyoraChannel, liveStreamId: String = ""): Result<Unit> = runCatching {
         requireUid()
@@ -797,17 +991,21 @@ class ChannelTvRepository(
         FirestoreErrorHandler.handleFirestoreError(err as Exception, OperationType.WRITE, "vyora_channels/${channel.id}/ads", auth)
     }
 
-    suspend fun deleteChannelAd(channelId: String, adId: String): Result<Unit> = runCatching {
+    suspend fun deleteChannelAdAndSnapshot(channelId: String, adId: String): Result<ChannelAd?> = runCatching {
         requireUid()
-        db.collection("vyora_channels").document(channelId)
-            .collection("ads").document(adId)
-            .delete()
-            .await()
-        Unit
+        val ref = db.collection("vyora_channels").document(channelId.trim())
+            .collection("ads").document(adId.trim())
+        val existing = runCatching { ref.get().await() }.getOrNull()
+            ?.toObject(ChannelAd::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+        ref.delete().await()
+        existing
     }.onFailure { err ->
         if (err is CancellationException) throw err
         FirestoreErrorHandler.handleFirestoreError(err as Exception, OperationType.DELETE, "vyora_channels/$channelId/ads/$adId", auth)
     }
+
+    suspend fun deleteChannelAd(channelId: String, adId: String): Result<Unit> =
+        deleteChannelAdAndSnapshot(channelId, adId).map { }
 
     suspend fun recordChannelAdMetric(
         channelId: String,

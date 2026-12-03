@@ -194,12 +194,33 @@ class ChatRepository(
         FirestoreErrorHandler.handleFirestoreError(err as Exception, OperationType.UPDATE, "conversations/$conversationId/messages/${message.id}", auth)
     }
 
-    suspend fun deleteConversation(conversationId: String): Result<Unit> = runCatching {
-        requireUid()
-        db.collection("conversations").document(conversationId).delete().await()
-        Unit
+    suspend fun deleteConversationAndCollectMediaUrls(conversationId: String): Result<List<String>> = runCatching {
+        val uid = requireUid()
+        val cleanId = conversationId.trim()
+        val convRef = db.collection("conversations").document(cleanId)
+        val collectedMediaUrls = mutableListOf<String>()
+        runCatching {
+            val msgSnap = convRef.collection("messages")
+                .whereArrayContains("participantIds", uid)
+                .limit(500)
+                .get()
+                .await()
+            msgSnap.documents.forEach { d ->
+                d.getString("mediaUrl")?.trim()?.takeIf { it.startsWith("https://") }?.let { collectedMediaUrls.add(it) }
+            }
+            msgSnap.documents.chunked(400).forEach { chunk ->
+                val batch = db.batch()
+                chunk.forEach { batch.delete(it.reference) }
+                batch.commit().await()
+            }
+        }
+        convRef.delete().await()
+        collectedMediaUrls.distinct()
     }.onFailure { err ->
         if (err is CancellationException) throw err
         FirestoreErrorHandler.handleFirestoreError(err as Exception, OperationType.DELETE, "conversations/$conversationId", auth)
     }
+
+    suspend fun deleteConversation(conversationId: String): Result<Unit> =
+        deleteConversationAndCollectMediaUrls(conversationId).map { }
 }

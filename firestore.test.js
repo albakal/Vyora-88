@@ -3104,6 +3104,332 @@ test("Smart Cloud Storage Governance: 7d live replays, 48h channel movies, core 
   await assertFails(alice.collection("storage_cleanup_logs").doc("cln_smart_1").delete());
 });
 
+test("Channel-isolated live broadcast supports gifts, clean broadcaster close, and schedule sortOrder batch", async () => {
+  const firebaseCompat = require("/usr/local/lib/node_modules/@firebase/rules-unit-testing/node_modules/firebase/compat/app").default;
+  require("/usr/local/lib/node_modules/@firebase/rules-unit-testing/node_modules/firebase/compat/firestore");
+  const increment = (n) => firebaseCompat.firestore.FieldValue.increment(n);
+
+  const superAdmin = dbFor(testEnv.authenticatedContext("admin_1", { email: ADMIN_EMAIL, email_verified: true }));
+  const alice = dbFor(testEnv.authenticatedContext(ALICE_UID, { email: "alice@example.com", email_verified: true }));
+  const bob = dbFor(testEnv.authenticatedContext(BOB_UID, { email: "bob@example.com", email_verified: true }));
+  const nowMs = Date.now();
+
+  await assertSucceeds(
+    alice.collection("wallets").doc(ALICE_UID).set({
+      userId: ALICE_UID,
+      points: 0,
+      balanceUsd: 0.0,
+      totalEarnedUsd: 0.0,
+      updatedAt: pastTimestamp(),
+    })
+  );
+  await assertSucceeds(
+    bob.collection("wallets").doc(BOB_UID).set({
+      userId: BOB_UID,
+      points: 300,
+      balanceUsd: 3.0,
+      totalEarnedUsd: 3.0,
+      updatedAt: pastTimestamp(),
+    })
+  );
+  await assertSucceeds(
+    superAdmin.collection("vyora_channels").doc("ch_tv_live_1").set({
+      name: "VYORA Prime",
+      category: "entertainment",
+      ownerUserId: ALICE_UID,
+      isLive: false,
+      broadcastMode: "auto_cinema",
+      viewerCount: 0,
+      bumperDurationSec: 10,
+      programs: [],
+      isActive: true,
+      isVisible: true,
+      canUploadMovies: true,
+      createdAt: pastTimestamp(),
+      updatedAt: pastTimestamp(),
+    })
+  );
+
+  // 1. Owner starts an isolated channel live broadcast
+  const streamRef = alice.collection("live_streams").doc("stream_ch_only_1");
+  await assertSucceeds(
+    streamRef.set({
+      hostId: ALICE_UID,
+      hostUsername: "alice",
+      hostAvatarUrl: "",
+      channelName: "vyora_ch_only_1",
+      title: "VYORA Prime Live",
+      isActive: true,
+      viewerCount: 1,
+      likesCount: 0,
+      giftsCount: 0,
+      giftsPointsTotal: 0,
+      kickedUserIds: [],
+      coHostIds: [],
+      coHostNames: {},
+      coHostAvatars: {},
+      speakerRequestIds: [],
+      speakerRequestNames: {},
+      channelId: "ch_tv_live_1",
+      isChannelLive: true,
+      startedAt: pastTimestamp(),
+    })
+  );
+  await assertSucceeds(
+    alice.collection("vyora_channels").doc("ch_tv_live_1").update({
+      isLive: true,
+      activeLiveStreamId: "stream_ch_only_1",
+      broadcastMode: "live_override",
+      updatedAt: pastTimestamp(),
+    })
+  );
+
+  // 2. Viewer sends paid gift inside isolated channel live stream
+  const giftId = "ch_live_gift_1";
+  const bobStreamRef = bob.collection("live_streams").doc("stream_ch_only_1");
+  const giftBatch = bob.batch();
+  giftBatch.set(bobStreamRef.collection("gifts").doc(giftId), {
+    streamId: "stream_ch_only_1",
+    giftId: "rocket",
+    giftName: "Rocket",
+    giftEmoji: "🚀",
+    pointsCost: 100,
+    amountUsd: 1.0,
+    grossAmountUsd: 1.0,
+    hostSharePercent: 75,
+    hostPointsEarned: 75,
+    hostAmountUsd: 0.75,
+    appSharePercent: 25,
+    appPointsEarned: 25,
+    appAmountUsd: 0.25,
+    senderId: BOB_UID,
+    senderUsername: "bob",
+    hostId: ALICE_UID,
+    createdAt: pastTimestamp(),
+  });
+  giftBatch.update(bob.collection("wallets").doc(BOB_UID), {
+    points: 200,
+    balanceUsd: 2.0,
+    updatedAt: pastTimestamp(),
+  });
+  giftBatch.update(bob.collection("wallets").doc(ALICE_UID), {
+    points: increment(75),
+    balanceUsd: increment(0.75),
+    totalEarnedUsd: increment(0.75),
+    lastGiftStreamId: "stream_ch_only_1",
+    lastGiftId: giftId,
+    updatedAt: pastTimestamp(),
+  });
+  giftBatch.set(bob.collection("app_revenue").doc(giftId), {
+    giftId,
+    streamId: "stream_ch_only_1",
+    senderId: BOB_UID,
+    hostId: ALICE_UID,
+    grossPoints: 100,
+    hostPoints: 75,
+    appPointsEarned: 25,
+    appSharePercent: 25,
+    amountUsd: 0.25,
+    createdAt: pastTimestamp(),
+  });
+  giftBatch.update(bobStreamRef, {
+    giftsCount: 1,
+    giftsPointsTotal: 100,
+  });
+  await assertSucceeds(giftBatch.commit());
+
+  // 3. Broadcaster closes channel live stream cleanly and returns channel to auto_cinema
+  await assertSucceeds(
+    streamRef.update({
+      isActive: false,
+      endedAt: pastTimestamp(),
+    })
+  );
+  await assertSucceeds(
+    alice.collection("vyora_channels").doc("ch_tv_live_1").update({
+      isLive: false,
+      activeLiveStreamId: "",
+      broadcastMode: "auto_cinema",
+      updatedAt: pastTimestamp(),
+    })
+  );
+
+  // 4. Unified schedule batch with sortOrder + synced programs & bumperDurationSec
+  await assertSucceeds(
+    alice.collection("vyora_channels").doc("ch_tv_live_1").collection("movies").doc("mov_ord_1").set({
+      channelId: "ch_tv_live_1",
+      ownerUserId: ALICE_UID,
+      title: "Classic Opening Film",
+      description: "Rolling TV item",
+      posterUrl: "https://archive.org/services/img/BigBuckBunny_124",
+      mediaUrl: "https://archive.org/download/BigBuckBunny_124/Content/big_buck_bunny_720p_surround.mp4",
+      backupMediaUrl: "",
+      mediaKind: "movie",
+      sourceType: "external_licensed",
+      licenseAttribution: "CC-BY",
+      durationSec: 600,
+      scheduledStartAtMs: nowMs,
+      scheduledEndAtMs: nowMs + 600000,
+      status: "scheduled",
+      adminConflictOverride: false,
+      sortOrder: 1,
+      createdAt: pastTimestamp(),
+      updatedAt: pastTimestamp(),
+    })
+  );
+
+  const schedBatch = alice.batch();
+  schedBatch.update(alice.collection("vyora_channels").doc("ch_tv_live_1").collection("movies").doc("mov_ord_1"), {
+    title: "Classic Opening Film HD",
+    description: "Reordered first",
+    posterUrl: "https://archive.org/services/img/BigBuckBunny_124",
+    mediaUrl: "https://archive.org/download/BigBuckBunny_124/Content/big_buck_bunny_720p_surround.mp4",
+    durationSec: 600,
+    scheduledStartAtMs: nowMs + 1000,
+    scheduledEndAtMs: nowMs + 601000,
+    status: "scheduled",
+    sortOrder: 2,
+    updatedAt: pastTimestamp(),
+  });
+  schedBatch.update(alice.collection("vyora_channels").doc("ch_tv_live_1"), {
+    programs: [
+      {
+        id: "mov_ord_1",
+        title: "Classic Opening Film HD",
+        scheduleDays: "يومياً",
+        startTime: "12:00",
+        endTime: "12:10",
+        description: "Reordered first",
+        posterUrl: "https://archive.org/services/img/BigBuckBunny_124",
+        startAtMs: nowMs + 1000,
+        endAtMs: nowMs + 601000,
+        durationMinutes: 10,
+        recurringDays: ["daily"],
+        sortOrder: 0,
+        isAutoEnabled: true,
+      },
+    ],
+    bumperDurationSec: 12,
+    upcomingStartAtLabel: "12:00",
+    upcomingBroadcastNote: "Classic Opening Film HD",
+    updatedAt: pastTimestamp(),
+  });
+  await assertSucceeds(schedBatch.commit());
+});
+
+test("Permanent Cascade Deletion: video subcollections, chat messages, and cloud_media_assets cleanup", async () => {
+  const alice = dbFor(testEnv.authenticatedContext(ALICE_UID, { email: "alice@example.com", email_verified: true }));
+  const charlie = dbFor(testEnv.authenticatedContext("charlie_789", { email: "charlie@example.com", email_verified: true }));
+  const superAdmin = dbFor(testEnv.authenticatedContext("admin_1", { email: ADMIN_EMAIL, email_verified: true }));
+  const nowMs = Date.now();
+
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    await db.collection("vyora_admins").doc("admin_1").set({
+      uid: "admin_1",
+      email: ADMIN_EMAIL,
+      role: "super_admin",
+      permissions: ["users", "videos", "reports", "settings"],
+      isActive: true,
+    });
+    await db.collection("videos").doc("vid_cascade_1").set({
+      id: "vid_cascade_1",
+      userId: ALICE_UID,
+      creatorUsername: "alice",
+      videoUrl: "https://res.cloudinary.com/demo/video/upload/v1/vyora/videos/alice/v1.mp4",
+      thumbnailUrl: "https://res.cloudinary.com/demo/image/upload/v1/vyora/thumbnails/alice/t1.jpg",
+      caption: "Cascade test",
+      durationSec: 12,
+      status: "active",
+      likesCount: 1,
+      commentsCount: 1,
+      sharesCount: 0,
+      viewsCount: 1,
+      createdAt: pastTimestamp(),
+      updatedAt: pastTimestamp(),
+    });
+    await db.collection("videos").doc("vid_cascade_1").collection("likes").doc(BOB_UID).set({
+      userId: BOB_UID,
+      videoId: "vid_cascade_1",
+      createdAt: pastTimestamp(),
+    });
+    await db.collection("videos").doc("vid_cascade_1").collection("comments").doc("c_cascade_1").set({
+      id: "c_cascade_1",
+      videoId: "vid_cascade_1",
+      userId: BOB_UID,
+      username: "bob",
+      text: "Nice",
+      likeCount: 1,
+      heartCount: 0,
+      angryCount: 0,
+      supportCount: 0,
+      createdAt: pastTimestamp(),
+      updatedAt: pastTimestamp(),
+    });
+    await db.collection("videos").doc("vid_cascade_1").collection("comments").doc("c_cascade_1").collection("reactions").doc(BOB_UID).set({
+      userId: BOB_UID,
+      videoId: "vid_cascade_1",
+      commentId: "c_cascade_1",
+      type: "like",
+      createdAt: pastTimestamp(),
+    });
+    await db.collection("cloud_media_assets").doc("ast_cascade_1").set({
+      id: "ast_cascade_1",
+      ownerUserId: ALICE_UID,
+      classification: "published_content",
+      status: "active",
+      mediaUrl: "https://res.cloudinary.com/demo/video/upload/v1/vyora/videos/alice/v1.mp4",
+      objectKey: "vyora/videos/alice/v1",
+      provider: "cloudinary",
+      linkedEntityType: "video",
+      linkedEntityId: "vid_cascade_1",
+      isProtectedFlag: true,
+      createdAtMs: nowMs,
+      updatedAtMs: nowMs,
+    });
+    await db.collection("conversations").doc(`${ALICE_UID}_${BOB_UID}`).set({
+      participantIds: [ALICE_UID, BOB_UID],
+      lastSenderId: ALICE_UID,
+      lastMessage: "Photo",
+      lastMessageType: "image",
+      createdAt: pastTimestamp(),
+      updatedAt: pastTimestamp(),
+    });
+    await db.collection("conversations").doc(`${ALICE_UID}_${BOB_UID}`).collection("messages").doc("msg_del_1").set({
+      senderId: ALICE_UID,
+      participantIds: [ALICE_UID, BOB_UID],
+      type: "image",
+      text: "",
+      mediaUrl: "https://res.cloudinary.com/demo/image/upload/v1/vyora/chat_media/alice/img1.jpg",
+      audioDurationMs: 0,
+      readBy: [ALICE_UID],
+      createdAt: pastTimestamp(),
+    });
+  });
+
+  // Non-owner Charlie cannot delete Alice's video subcollections, chat messages, or cloud assets
+  await assertFails(charlie.collection("videos").doc("vid_cascade_1").collection("likes").doc(BOB_UID).delete());
+  await assertFails(charlie.collection("conversations").doc(`${ALICE_UID}_${BOB_UID}`).collection("messages").doc("msg_del_1").delete());
+  await assertFails(charlie.collection("cloud_media_assets").doc("ast_cascade_1").delete());
+
+  // While video still exists, even Alice cannot delete its linked cloud_media_assets doc
+  await assertFails(alice.collection("cloud_media_assets").doc("ast_cascade_1").delete());
+
+  // Alice cascade-deletes reactions, comment, like, then video, then permanently deletes cloud_media_assets doc
+  await assertSucceeds(
+    alice.collection("videos").doc("vid_cascade_1").collection("comments").doc("c_cascade_1").collection("reactions").doc(BOB_UID).delete()
+  );
+  await assertSucceeds(alice.collection("videos").doc("vid_cascade_1").collection("comments").doc("c_cascade_1").delete());
+  await assertSucceeds(alice.collection("videos").doc("vid_cascade_1").collection("likes").doc(BOB_UID).delete());
+  await assertSucceeds(alice.collection("videos").doc("vid_cascade_1").delete());
+  await assertSucceeds(alice.collection("cloud_media_assets").doc("ast_cascade_1").delete());
+
+  // Conversation owner deletes messages + parent conversation cleanly
+  await assertSucceeds(alice.collection("conversations").doc(`${ALICE_UID}_${BOB_UID}`).collection("messages").doc("msg_del_1").delete());
+  await assertSucceeds(alice.collection("conversations").doc(`${ALICE_UID}_${BOB_UID}`).delete());
+  await assertSucceeds(superAdmin.collection("videos").doc("nonexistent_admin_check").get());
+});
+
 
 
 

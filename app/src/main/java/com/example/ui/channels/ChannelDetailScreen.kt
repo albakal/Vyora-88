@@ -128,6 +128,7 @@ import com.example.ui.theme.VyoraTheme
 import com.example.ui.theme.VyoraThemeIconKind
 import com.example.ui.theme.vString
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -152,7 +153,12 @@ fun ChannelDetailScreen(
     val channelFlow = remember(channelId) { viewModel.observeChannel(channelId) }
     val remoteChannel by channelFlow.collectAsStateWithLifecycle(initialValue = null)
     val allChannels by viewModel.channels.collectAsStateWithLifecycle()
-    val liveStreams by viewModel.activeLiveStreams.collectAsStateWithLifecycle()
+    val observedChannelStreamId = (remoteChannel ?: allChannels.firstOrNull { it.id == channelId })
+        ?.activeLiveStreamId.orEmpty()
+    val activeChannelStream by remember(observedChannelStreamId) {
+        if (observedChannelStreamId.isNotBlank()) viewModel.observeLiveStream(observedChannelStreamId)
+        else flowOf(null)
+    }.collectAsStateWithLifecycle(initialValue = null)
     val giftCatalog by viewModel.giftCatalog.collectAsStateWithLifecycle()
     val wallet by viewModel.wallet.collectAsStateWithLifecycle()
     val settings by viewModel.adminSettings.collectAsStateWithLifecycle()
@@ -189,7 +195,7 @@ fun ChannelDetailScreen(
         }
     }
 
-    val channel: VyoraChannel? = remember(remoteChannel, allChannels, channelId, settings, liveStreams) {
+    val channel: VyoraChannel? = remember(remoteChannel, allChannels, channelId, settings, activeChannelStream) {
         val base = remoteChannel ?: allChannels.firstOrNull { it.id == channelId }
             ?: when (channelId) {
                 QuranRadioDefaults.QURAN_RADIO_CHANNEL_ID -> QuranRadioDefaults.buildChannel(settings, null)
@@ -197,7 +203,7 @@ fun ChannelDetailScreen(
                 else -> null
             }
         base?.let { ch ->
-            val matchedLive = liveStreams.firstOrNull { it.id == ch.activeLiveStreamId && it.isActive }
+            val matchedLive = activeChannelStream?.takeIf { it.id == ch.activeLiveStreamId && it.isActive }
             if (!ch.isQuranRadio && matchedLive != null) {
                 ch.copy(
                     isLive = true,
@@ -353,6 +359,23 @@ fun ChannelDetailScreen(
             radioController.startOrResume(ch.streamUrl)
         }
     }
+    val liveTargetPositionProvider: (() -> Long)? = remember(syncVodMode, channel, movies, serverOffsetMs, isArabic) {
+        if (!syncVodMode || channel == null) {
+            null
+        } else {
+            {
+                val freshNowMs = System.currentTimeMillis() + serverOffsetMs
+                val freshResolution = ChannelTimelineResolver.resolveChannelAirState(
+                    channel = channel,
+                    movies = movies,
+                    nowMs = freshNowMs,
+                    isArabic = isArabic
+                )
+                freshResolution.activeSync?.positionMs ?: 0L
+            }
+        }
+    }
+
     LaunchedEffect(
         channel?.id,
         effectivePlaybackUrl,
@@ -368,10 +391,11 @@ fun ChannelDetailScreen(
         if (!hasInAppLiveNow && shouldPlayExtController && effectivePlaybackUrl.startsWith("https://")) {
             extStreamController.startSyncedMedia(
                 mediaUrl = effectivePlaybackUrl,
-                startPositionMs = if (syncVodMode) activeMovieSync?.positionMs ?: 0L else 0L,
+                startPositionMs = if (syncVodMode) liveTargetPositionProvider?.invoke() ?: activeMovieSync?.positionMs ?: 0L else 0L,
                 isMovieSyncMode = syncVodMode,
                 backupMediaUrl = effectiveBackupUrl,
-                titleHint = effectiveTitleHint
+                titleHint = effectiveTitleHint,
+                targetPositionProvider = liveTargetPositionProvider
             )
         } else {
             extStreamController.stopPlaybackCleanly()
@@ -413,10 +437,11 @@ fun ChannelDetailScreen(
                     if (shouldPlayExtController && effectivePlaybackUrl.startsWith("https://")) {
                         extStreamController.startSyncedMedia(
                             mediaUrl = effectivePlaybackUrl,
-                            startPositionMs = if (syncVodMode) activeMovieSync?.positionMs ?: 0L else 0L,
+                            startPositionMs = if (syncVodMode) liveTargetPositionProvider?.invoke() ?: activeMovieSync?.positionMs ?: 0L else 0L,
                             isMovieSyncMode = syncVodMode,
                             backupMediaUrl = effectiveBackupUrl,
-                            titleHint = effectiveTitleHint
+                            titleHint = effectiveTitleHint,
+                            targetPositionProvider = liveTargetPositionProvider
                         )
                     }
                 }
@@ -611,6 +636,39 @@ fun ChannelDetailScreen(
             return@Scaffold
         }
 
+        val unifiedViewerSchedule = remember(movies, channel.programs) {
+            val activeMovies = movies
+                .filter { it.resolvedStatus() != ChannelMovieStatus.CANCELLED }
+                .sortedWith(
+                    compareBy<ChannelMovie> { if (it.sortOrder > 0L) it.sortOrder else Long.MAX_VALUE }
+                        .thenBy { it.scheduledStartAtMs }
+                        .thenBy { it.id }
+                )
+            val seenIds = activeMovies.map { it.id }.toSet()
+            val seenTitles = activeMovies.map { it.title.trim().lowercase() }.toSet()
+            val legacyOnly = channel.programs
+                .filter { p ->
+                    p.isAutoEnabled &&
+                        p.title.isNotBlank() &&
+                        p.id !in seenIds &&
+                        p.title.trim().lowercase() !in seenTitles
+                }
+                .sortedBy { it.sortOrder }
+                .mapIndexed { idx, p ->
+                    ChannelMovie(
+                        id = p.id.ifBlank { "prog_$idx" },
+                        title = p.title,
+                        description = p.description,
+                        posterUrl = p.posterUrl,
+                        sourceType = ChannelMovieSourceType.PROGRAM.key,
+                        durationSec = p.effectiveDurationMinutes() * 60L,
+                        scheduledStartAtMs = p.startAtMs,
+                        scheduledEndAtMs = p.endAtMs
+                    )
+                }
+            activeMovies + legacyOnly
+        }
+
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -728,7 +786,7 @@ fun ChannelDetailScreen(
                                             Text(
                                                 text = vString(
                                                     R.string.channels_viewers_count,
-                                                    channel.effectiveViewerCount(liveStreams).toInt()
+                                                    channel.effectiveViewerCount(listOfNotNull(activeChannelStream)).toInt()
                                                 ),
                                                 style = MaterialTheme.typography.labelMedium,
                                                 color = tokens.secondary,
@@ -841,6 +899,9 @@ fun ChannelDetailScreen(
                                 streamId = channel.activeLiveStreamId,
                                 viewModel = viewModel,
                                 verifiedUserIds = verifiedUserIds,
+                                isOwnerOrAdmin = canManageContentLibrary,
+                                onEndBroadcast = { viewModel.endChannelLiveBroadcast(channel) },
+                                onOpenGiftSheet = { showGiftSheet = true },
                                 overlayContent = {
                                     ChannelLogoWatermarkOverlay(
                                         logoUrl = channel.logoUrl,
@@ -897,10 +958,11 @@ fun ChannelDetailScreen(
                                     onPlay = {
                                         extStreamController.startSyncedMedia(
                                             mediaUrl = effectivePlaybackUrl,
-                                            startPositionMs = if (syncVodMode) activeMovieSync?.positionMs ?: 0L else 0L,
+                                            startPositionMs = if (syncVodMode) liveTargetPositionProvider?.invoke() ?: activeMovieSync?.positionMs ?: 0L else 0L,
                                             isMovieSyncMode = syncVodMode,
                                             backupMediaUrl = effectiveBackupUrl,
-                                            titleHint = effectiveTitleHint
+                                            titleHint = effectiveTitleHint,
+                                            targetPositionProvider = liveTargetPositionProvider
                                         )
                                     },
                                     onPause = { extStreamController.pause() },
@@ -916,7 +978,8 @@ fun ChannelDetailScreen(
                                         else -> null
                                     },
                                     isAudioOnlyOverride = if (isOnDemandActive || shouldPlaySyncedMovie) false else null,
-                                    allowSeekControls = isOnDemandActive || !syncVodMode,
+                                    allowSeekControls = false,
+                                    allowPauseControl = false,
                                     overlayContent = {
                                         ChannelLogoWatermarkOverlay(
                                             logoUrl = channel.logoUrl,
@@ -1483,8 +1546,10 @@ fun ChannelDetailScreen(
                                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     val filterItems = listOf(
                                         "all" to R.string.vyora_tv_library_filter_all,
-                                        "movie" to R.string.vyora_tv_library_filter_movies,
-                                        "series" to R.string.vyora_tv_library_filter_series
+                                        "arabic_movie" to R.string.vyora_tv_library_filter_ar_movies,
+                                        "foreign_movie" to R.string.vyora_tv_library_filter_en_movies,
+                                        "arabic_series" to R.string.vyora_tv_library_filter_ar_series,
+                                        "foreign_series" to R.string.vyora_tv_library_filter_en_series
                                     )
                                     items(filterItems, key = { it.first }) { (key, labelRes) ->
                                         FilterChip(
@@ -1534,7 +1599,7 @@ fun ChannelDetailScreen(
                         }
 
                         val displayedCatalog = freeCatalog.filter {
-                            libraryKindFilter == "all" || it.mediaKind.equals(libraryKindFilter, ignoreCase = true)
+                            FreeCinemaCatalogService.matchesCategoryOrKindFilter(it, libraryKindFilter)
                         }
                         items(displayedCatalog, key = { "free_lib_${it.id}" }) { item ->
                             val isSelectedNow = selectedOnDemandMovie?.id == item.id
@@ -1597,7 +1662,7 @@ fun ChannelDetailScreen(
                         }
                     }
 
-                    // Channel Programs Schedule
+                    // Unified Channel Programs Schedule (shows both Cinema/Media slots & legacy Programs with posters)
                     item {
                         Text(
                             text = vString(R.string.channels_programs_title),
@@ -1606,7 +1671,7 @@ fun ChannelDetailScreen(
                         )
                     }
 
-                    if (channel.programs.isEmpty()) {
+                    if (unifiedViewerSchedule.isEmpty()) {
                         item {
                             Surface(
                                 shape = MaterialTheme.shapes.medium,
@@ -1622,37 +1687,82 @@ fun ChannelDetailScreen(
                             }
                         }
                     } else {
-                        items(channel.programs, key = { it.id.ifBlank { it.title } }) { prog ->
+                        items(unifiedViewerSchedule, key = { "viewer_sched_${it.id}_${it.title}" }) { item ->
+                            val posterUrl = remember(item.posterUrl) {
+                                FreeCinemaCatalogService.resolveWorkingPosterUrl(item.posterUrl)
+                            }
+                            val timeFmt = remember { SimpleDateFormat("HH:mm", Locale.getDefault()) }
+                            val isNow = activeMovie?.id == item.id
+                            val timeInfo = if (item.scheduledStartAtMs > 0L) {
+                                "${timeFmt.format(Date(item.scheduledStartAtMs))} → ${timeFmt.format(Date(item.effectiveEndAtMs()))}"
+                            } else {
+                                "${item.effectiveDurationSec() / 60} د"
+                            }
                             Card(
                                 shape = MaterialTheme.shapes.medium,
-                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                                colors = CardDefaults.cardColors(
+                                    containerColor = if (isNow) EmeraldLive.copy(alpha = 0.12f) else MaterialTheme.colorScheme.surface
+                                ),
+                                border = if (isNow) BorderStroke(1.dp, EmeraldLive.copy(alpha = 0.55f)) else null,
                                 modifier = Modifier.fillMaxWidth()
                             ) {
-                                Column(
-                                    modifier = Modifier.padding(14.dp),
-                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                Row(
+                                    modifier = Modifier.padding(12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                                 ) {
-                                    Text(
-                                        text = prog.title,
-                                        style = MaterialTheme.typography.titleSmall,
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                    val timeInfo = listOf(prog.scheduleDays, prog.formattedTimeRange())
-                                        .filter { it.isNotBlank() }
-                                        .joinToString(" • ")
-                                    if (timeInfo.isNotBlank()) {
-                                        Text(
-                                            text = timeInfo,
-                                            style = MaterialTheme.typography.labelMedium,
-                                            color = tokens.secondary
+                                    if (posterUrl.startsWith("https://")) {
+                                        AsyncImage(
+                                            model = posterUrl,
+                                            contentDescription = item.title,
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier
+                                                .size(56.dp)
+                                                .clip(RoundedCornerShape(10.dp))
                                         )
+                                    } else {
+                                        Surface(
+                                            shape = RoundedCornerShape(10.dp),
+                                            color = tokens.primary.copy(alpha = 0.14f),
+                                            modifier = Modifier.size(56.dp)
+                                        ) {
+                                            Box(contentAlignment = Alignment.Center) {
+                                                Icon(
+                                                    imageVector = Icons.Filled.Schedule,
+                                                    contentDescription = null,
+                                                    tint = tokens.secondary
+                                                )
+                                            }
+                                        }
                                     }
-                                    if (prog.description.isNotBlank()) {
+                                    Column(
+                                        modifier = Modifier.weight(1f),
+                                        verticalArrangement = Arrangement.spacedBy(3.dp)
+                                    ) {
                                         Text(
-                                            text = prog.description,
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            text = item.title,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
                                         )
+                                        Text(
+                                            text = "$timeInfo • ${item.resolvedSourceType().label(isArabic)}",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = if (isNow) EmeraldLive else tokens.secondary
+                                        )
+                                        if (item.description.isNotBlank()) {
+                                            Text(
+                                                text = item.description,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                    if (isNow) {
+                                        VyoraLiveBadge(label = vString(R.string.channels_live_badge))
                                     }
                                 }
                             }
@@ -1717,12 +1827,19 @@ fun ChannelDetailScreen(
                 }
                 sendingGiftId = giftItem.id
                 scope.launch {
-                    val result = viewModel.sendChannelGift(channel, giftItem)
+                    val liveTarget = activeChannelStream?.takeIf {
+                        hasInAppLiveNow && it.isActive && it.hostId != viewModel.currentUserId
+                    }
+                    val failureErr: Throwable? = if (liveTarget != null) {
+                        viewModel.sendLiveGift(liveTarget, giftItem).exceptionOrNull()
+                    } else {
+                        viewModel.sendChannelGift(channel, giftItem).exceptionOrNull()
+                    }
                     sendingGiftId = null
-                    result.onSuccess {
+                    if (failureErr == null) {
                         showGiftSheet = false
-                    }.onFailure { err ->
-                        val msg = err.localizedMessage.orEmpty()
+                    } else {
+                        val msg = failureErr.localizedMessage.orEmpty()
                         if (msg.startsWith("INSUFFICIENT_BALANCE")) {
                             showGiftSheet = false
                             onNavigateToWalletTopUp()

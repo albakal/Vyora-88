@@ -154,6 +154,7 @@ class ChannelInternetStreamController(
     private var triedBackupForCurrent = false
     private var reconnectAttempts = 0
     private var pendingSeekPositionMs: Long = -1L
+    private var liveTargetPositionProvider: (() -> Long)? = null
     private var currentIsMovieSync: Boolean = false
 
     @Volatile
@@ -203,9 +204,14 @@ class ChannelInternetStreamController(
                                 }
                             }
                             Player.STATE_READY -> {
-                                if (pendingSeekPositionMs > 0L) {
-                                    val seekTarget = pendingSeekPositionMs
-                                    pendingSeekPositionMs = -1L
+                                val dynamicTarget = if (currentIsMovieSync) liveTargetPositionProvider?.invoke() else null
+                                val seekTarget = when {
+                                    dynamicTarget != null && dynamicTarget > 0L -> dynamicTarget
+                                    pendingSeekPositionMs > 0L -> pendingSeekPositionMs
+                                    else -> -1L
+                                }
+                                pendingSeekPositionMs = -1L
+                                if (seekTarget > 0L) {
                                     val dur = exo.duration
                                     val clamped = if (dur > 0L) seekTarget.coerceIn(0L, (dur - 2_000L).coerceAtLeast(0L)) else seekTarget
                                     if (abs(exo.currentPosition - clamped) > 3_500L) {
@@ -298,7 +304,8 @@ class ChannelInternetStreamController(
         startPositionMs: Long = 0L,
         isMovieSyncMode: Boolean = false,
         backupMediaUrl: String = "",
-        titleHint: String = ""
+        titleHint: String = "",
+        targetPositionProvider: (() -> Long)? = null
     ) {
         val cleanUrl = FreeCinemaCatalogService.resolveWorkingMediaUrl(mediaUrl, titleHint)
         val cleanBackup = FreeCinemaCatalogService.resolveWorkingMediaUrl(backupMediaUrl, titleHint)
@@ -311,6 +318,7 @@ class ChannelInternetStreamController(
         }
         wantsPlayback = true
         currentIsMovieSync = isMovieSyncMode
+        liveTargetPositionProvider = targetPositionProvider
         val urlChanged = cleanUrl != currentStreamUrl
         currentStreamUrl = cleanUrl
         backupStreamUrl = cleanBackup
@@ -450,13 +458,17 @@ class ChannelInternetStreamController(
 }
 
 @OptIn(UnstableApi::class)
-private fun createTexturePlayerView(ctx: Context): PlayerView {
+private fun createTexturePlayerView(ctx: Context, fillChannelFrame: Boolean = true): PlayerView {
     val inflated = runCatching {
         LayoutInflater.from(ctx).inflate(R.layout.view_texture_player, null, false) as? PlayerView
     }.getOrNull()
     return (inflated ?: PlayerView(ctx)).apply {
         useController = false
-        resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+        resizeMode = if (fillChannelFrame) {
+            AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+        } else {
+            AspectRatioFrameLayout.RESIZE_MODE_FIT
+        }
         setShowBuffering(PlayerView.SHOW_BUFFERING_NEVER)
         layoutParams = ViewGroup.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
@@ -480,6 +492,7 @@ fun ChannelInternetStreamPlayerCard(
     badgeLabelOverride: String? = null,
     isAudioOnlyOverride: Boolean? = null,
     allowSeekControls: Boolean = !streamState.isMovieSyncMode,
+    allowPauseControl: Boolean = false,
     overlayContent: @Composable BoxScope.() -> Unit = {},
     bottomOverlayContent: @Composable BoxScope.() -> Unit = {},
     fullscreenBottomBanner: @Composable () -> Unit = {}
@@ -596,9 +609,10 @@ fun ChannelInternetStreamPlayerCard(
                 ) {
                     if (!isFullscreen) {
                         AndroidView(
-                            factory = { ctx -> createTexturePlayerView(ctx) },
+                            factory = { ctx -> createTexturePlayerView(ctx, fillChannelFrame = true) },
                             update = { pv ->
                                 pv.useController = false
+                                pv.resizeMode = AspectRatioFrameLayout.RESIZE_MODE_ZOOM
                                 val target = controller.playerOrNull()
                                 if (pv.player !== target) {
                                     pv.player = target
@@ -698,43 +712,72 @@ fun ChannelInternetStreamPlayerCard(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Button(
-                    onClick = { if (isPlaying) onPause() else onPlay() },
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = EmeraldLive,
-                        contentColor = MaterialTheme.colorScheme.onPrimary
-                    ),
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(48.dp)
-                        .testTag("channel_ext_stream_play_pause_btn")
-                ) {
-                    Icon(
-                        imageVector = if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                        contentDescription = null
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = if (isPlaying) vString(R.string.channels_quran_pause_btn)
-                        else vString(R.string.channels_quran_play_btn),
-                        fontWeight = FontWeight.Bold
-                    )
+                if (allowPauseControl) {
+                    Button(
+                        onClick = { if (isPlaying) onPause() else onPlay() },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = EmeraldLive,
+                            contentColor = MaterialTheme.colorScheme.onPrimary
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .testTag("channel_ext_stream_play_pause_btn")
+                    ) {
+                        Icon(
+                            imageVector = if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                            contentDescription = null
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = if (isPlaying) vString(R.string.channels_quran_pause_btn)
+                            else vString(R.string.channels_quran_play_btn),
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                } else {
+                    // Continuous linear TV channel: show live mute toggle as primary button and never show Pause
+                    OutlinedButton(
+                        onClick = onToggleMute,
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .testTag("channel_ext_stream_mute_btn")
+                    ) {
+                        Icon(
+                            imageVector = if (streamState.isMuted) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
+                            contentDescription = null
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = if (streamState.isMuted) {
+                                vString(R.string.channels_ext_stream_unmute)
+                            } else {
+                                vString(R.string.channels_ext_stream_mute)
+                            },
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
 
-                OutlinedButton(
-                    onClick = onToggleMute,
-                    modifier = Modifier
-                        .height(48.dp)
-                        .testTag("channel_ext_stream_mute_btn")
-                ) {
-                    Icon(
-                        imageVector = if (streamState.isMuted) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
-                        contentDescription = if (streamState.isMuted) {
-                            vString(R.string.channels_ext_stream_unmute)
-                        } else {
-                            vString(R.string.channels_ext_stream_mute)
-                        }
-                    )
+                if (allowPauseControl) {
+                    OutlinedButton(
+                        onClick = onToggleMute,
+                        modifier = Modifier
+                            .height(48.dp)
+                            .testTag("channel_ext_stream_mute_btn")
+                    ) {
+                        Icon(
+                            imageVector = if (streamState.isMuted) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
+                            contentDescription = if (streamState.isMuted) {
+                                vString(R.string.channels_ext_stream_unmute)
+                            } else {
+                                vString(R.string.channels_ext_stream_mute)
+                            }
+                        )
+                    }
                 }
 
                 OutlinedButton(
@@ -780,7 +823,7 @@ fun ChannelInternetStreamPlayerCard(
                 contentAlignment = Alignment.Center
             ) {
                 AndroidView(
-                    factory = { ctx -> createTexturePlayerView(ctx) },
+                    factory = { ctx -> createTexturePlayerView(ctx, fillChannelFrame = false) },
                     update = { pv ->
                         pv.useController = false
                         val target = controller.playerOrNull()
@@ -813,12 +856,14 @@ fun ChannelInternetStreamPlayerCard(
                                 .background(Color.Black.copy(alpha = 0.55f), RoundedCornerShape(12.dp))
                                 .padding(horizontal = 10.dp, vertical = 4.dp)
                         ) {
-                            IconButton(onClick = { if (isPlaying) onPause() else onPlay() }, modifier = Modifier.size(40.dp)) {
-                                Icon(
-                                    imageVector = if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                                    contentDescription = null,
-                                    tint = Color.White
-                                )
+                            if (allowPauseControl) {
+                                IconButton(onClick = { if (isPlaying) onPause() else onPlay() }, modifier = Modifier.size(40.dp)) {
+                                    Icon(
+                                        imageVector = if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                                        contentDescription = null,
+                                        tint = Color.White
+                                    )
+                                }
                             }
                             Slider(
                                 value = sliderVal,

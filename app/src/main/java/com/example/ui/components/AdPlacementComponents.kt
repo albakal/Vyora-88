@@ -183,13 +183,14 @@ fun StandaloneVideoPlayer(
                         )
                         this.player = player
                         this.useController = useController
-                        resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+                        resizeMode = AspectRatioFrameLayout.RESIZE_MODE_ZOOM
                         controllerShowTimeoutMs = 2500
                     }
                 },
                 update = { view ->
                     if (view.player !== player) view.player = player
                     view.useController = useController
+                    view.resizeMode = AspectRatioFrameLayout.RESIZE_MODE_ZOOM
                 },
                 modifier = Modifier.fillMaxSize()
             )

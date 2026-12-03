@@ -303,21 +303,20 @@ class WalletAdminRepository(
         FirestoreErrorHandler.handleFirestoreError(err as Exception, OperationType.UPDATE, "profiles/$targetUid", auth)
     }
 
-    suspend fun removeVideoAdmin(videoId: String): Result<Unit> = runCatching {
-        requireUid()
-        db.collection("videos").document(videoId)
-            .update(
-                mapOf(
-                    "status" to "removed",
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
-            )
-            .await()
-        Unit
+    suspend fun removeVideoAdminAndSnapshot(videoId: String): Result<VideoPost?> = runCatching {
+        val adminUid = requireUid()
+        VideoRepository.cascadeDeleteVideoDocument(
+            db = db,
+            videoId = videoId.trim(),
+            actorUid = adminUid
+        )
     }.onFailure { err ->
         if (err is CancellationException) throw err
-        FirestoreErrorHandler.handleFirestoreError(err as Exception, OperationType.UPDATE, "videos/$videoId", auth)
+        FirestoreErrorHandler.handleFirestoreError(err as Exception, OperationType.DELETE, "videos/$videoId", auth)
     }
+
+    suspend fun removeVideoAdmin(videoId: String): Result<Unit> =
+        removeVideoAdminAndSnapshot(videoId).map { }
 
     suspend fun updateReportStatus(reportId: String, status: String): Result<Unit> = runCatching {
         val adminUid = requireUid()
@@ -1926,14 +1925,20 @@ class WalletAdminRepository(
         FirestoreErrorHandler.handleFirestoreError(err as Exception, OperationType.UPDATE, "ad_campaigns/$adId", auth)
     }
 
-    suspend fun deleteAdCampaign(adId: String): Result<Unit> = runCatching {
+    suspend fun deleteAdCampaignAndSnapshot(adId: String): Result<AdCampaign?> = runCatching {
         requireUid()
-        db.collection("ad_campaigns").document(adId).delete().await()
-        Unit
+        val ref = db.collection("ad_campaigns").document(adId.trim())
+        val existing = runCatching { ref.get().await() }.getOrNull()
+            ?.toObject(AdCampaign::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+        ref.delete().await()
+        existing
     }.onFailure { err ->
         if (err is CancellationException) throw err
         FirestoreErrorHandler.handleFirestoreError(err as Exception, OperationType.DELETE, "ad_campaigns/$adId", auth)
     }
+
+    suspend fun deleteAdCampaign(adId: String): Result<Unit> =
+        deleteAdCampaignAndSnapshot(adId).map { }
 
     suspend fun updateAdStatus(adId: String, nextStatus: String): Result<Unit> = runCatching {
         requireUid()

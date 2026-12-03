@@ -376,8 +376,10 @@ fun AdminChannelScheduleManagerDialog(
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(top = 4.dp)) {
                         val filters = listOf(
                             "all" to R.string.vyora_tv_library_filter_all,
-                            "movie" to R.string.vyora_tv_library_filter_movies,
-                            "series" to R.string.vyora_tv_library_filter_series
+                            "arabic_movie" to R.string.vyora_tv_library_filter_ar_movies,
+                            "foreign_movie" to R.string.vyora_tv_library_filter_en_movies,
+                            "arabic_series" to R.string.vyora_tv_library_filter_ar_series,
+                            "foreign_series" to R.string.vyora_tv_library_filter_en_series
                         )
                         items(filters, key = { it.first }) { (key, labelRes) ->
                             FilterChip(
@@ -408,7 +410,10 @@ fun AdminChannelScheduleManagerDialog(
                     }
                 }
 
-                items(cinemaCatalog.take(14), key = { "adm_lib_${it.id}" }) { item ->
+                val filteredCatalog = cinemaCatalog.filter {
+                    FreeCinemaCatalogService.matchesCategoryOrKindFilter(it, kindFilter)
+                }
+                items(filteredCatalog.take(14), key = { "adm_lib_${it.id}" }) { item ->
                     Card(shape = MaterialTheme.shapes.medium, colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f))) {
                         Row(modifier = Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             AsyncImage(

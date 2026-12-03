@@ -745,8 +745,10 @@ private fun OwnerCinemaLiveTab(
             LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(top = 6.dp)) {
                 val filters = listOf(
                     "all" to R.string.vyora_tv_library_filter_all,
-                    "movie" to R.string.vyora_tv_library_filter_movies,
-                    "series" to R.string.vyora_tv_library_filter_series
+                    "arabic_movie" to R.string.vyora_tv_library_filter_ar_movies,
+                    "foreign_movie" to R.string.vyora_tv_library_filter_en_movies,
+                    "arabic_series" to R.string.vyora_tv_library_filter_ar_series,
+                    "foreign_series" to R.string.vyora_tv_library_filter_en_series
                 )
                 items(filters, key = { it.first }) { (key, labelRes) ->
                     FilterChip(
@@ -777,7 +779,10 @@ private fun OwnerCinemaLiveTab(
             }
         }
 
-        items(cinemaCatalog, key = { "lib_${it.id}" }) { item ->
+        val filteredCinemaCatalog = cinemaCatalog.filter {
+            FreeCinemaCatalogService.matchesCategoryOrKindFilter(it, libraryKindFilter)
+        }
+        items(filteredCinemaCatalog, key = { "lib_${it.id}" }) { item ->
             Card(shape = MaterialTheme.shapes.medium, colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
                 Row(modifier = Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     AsyncImage(

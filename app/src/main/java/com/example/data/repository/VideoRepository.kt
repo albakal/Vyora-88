@@ -210,14 +210,20 @@ class VideoRepository(
         FirestoreErrorHandler.handleFirestoreError(err as Exception, OperationType.WRITE, "trending_songs", auth)
     }
 
-    suspend fun deleteTrendingSong(songId: String): Result<Unit> = runCatching {
+    suspend fun deleteTrendingSongAndSnapshot(songId: String): Result<TrendingSong?> = runCatching {
         requireUid()
-        db.collection("trending_songs").document(songId).delete().await()
-        Unit
+        val ref = db.collection("trending_songs").document(songId.trim())
+        val snap = runCatching { ref.get().await() }.getOrNull()
+        val existing = snap?.toObject(TrendingSong::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+        ref.delete().await()
+        existing
     }.onFailure { err ->
         if (err is CancellationException) throw err
         FirestoreErrorHandler.handleFirestoreError(err as Exception, OperationType.DELETE, "trending_songs/$songId", auth)
     }
+
+    suspend fun deleteTrendingSong(songId: String): Result<Unit> =
+        deleteTrendingSongAndSnapshot(songId).map { }
 
     fun observeHashtags(): Flow<List<HashtagItem>> =
         db.collection("hashtags")
@@ -436,8 +442,8 @@ class VideoRepository(
     }
 
     suspend fun deleteVideo(videoId: String): Result<Unit> = runCatching {
-        requireUid()
-        db.collection("videos").document(videoId).delete().await()
+        val uid = requireUid()
+        cascadeDeleteVideoDocument(db = db, videoId = videoId.trim(), actorUid = uid)
         Unit
     }.onFailure { err ->
         if (err is CancellationException) throw err
@@ -966,6 +972,100 @@ class VideoRepository(
     }.onFailure { err ->
         if (err is CancellationException) throw err
         FirestoreErrorHandler.handleFirestoreError(err as Exception, OperationType.UPDATE, "stories/$storyId", auth)
+    }
+
+    suspend fun deleteStory(storyId: String): Result<UserStory?> = runCatching {
+        requireUid()
+        val cleanId = storyId.trim()
+        val ref = db.collection("stories").document(cleanId)
+        val existing = runCatching { ref.get().await() }.getOrNull()
+            ?.toObject(UserStory::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+        ref.delete().await()
+        existing
+    }.onFailure { err ->
+        if (err is CancellationException) throw err
+        FirestoreErrorHandler.handleFirestoreError(err as Exception, OperationType.DELETE, "stories/$storyId", auth)
+    }
+
+    companion object {
+        suspend fun cascadeDeleteVideoDocument(
+            db: FirebaseFirestore,
+            videoId: String,
+            actorUid: String
+        ): VideoPost? {
+            val cleanId = videoId.trim()
+            if (cleanId.isEmpty()) return null
+            val videoRef = db.collection("videos").document(cleanId)
+            val snap = runCatching { videoRef.get().await() }.getOrNull()
+            val snapshotObj = snap?.toObject(VideoPost::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+
+            // 1. Cascade delete comments + nested reactions before removing parent video doc
+            runCatching {
+                val commentsSnap = videoRef.collection("comments").limit(500).get().await()
+                for (commentDoc in commentsSnap.documents) {
+                    runCatching {
+                        val reactionsSnap = commentDoc.reference.collection("reactions").limit(500).get().await()
+                        reactionsSnap.documents.chunked(400).forEach { chunk ->
+                            val batch = db.batch()
+                            chunk.forEach { batch.delete(it.reference) }
+                            batch.commit().await()
+                        }
+                    }
+                }
+                commentsSnap.documents.chunked(400).forEach { chunk ->
+                    val batch = db.batch()
+                    chunk.forEach { batch.delete(it.reference) }
+                    batch.commit().await()
+                }
+            }
+
+            // 2. Cascade delete likes subcollection before removing parent video doc
+            runCatching {
+                val likesSnap = videoRef.collection("likes").limit(500).get().await()
+                likesSnap.documents.chunked(400).forEach { chunk ->
+                    val batch = db.batch()
+                    chunk.forEach { batch.delete(it.reference) }
+                    batch.commit().await()
+                }
+            }
+
+            // 3. Remove actor's bookmark for this video if present
+            if (actorUid.isNotBlank()) {
+                runCatching {
+                    db.collection("users").document(actorUid)
+                        .collection("bookmarks").document(cleanId)
+                        .delete().await()
+                }
+            }
+
+            // 4. Delete any stories sourced from this deleted video
+            runCatching {
+                val ownerUid = snapshotObj?.userId?.takeIf { it.isNotBlank() } ?: actorUid
+                val storiesSnap = if (ownerUid.isNotBlank()) {
+                    db.collection("stories")
+                        .whereEqualTo("userId", ownerUid)
+                        .whereEqualTo("sourceVideoId", cleanId)
+                        .limit(20)
+                        .get()
+                        .await()
+                } else {
+                    db.collection("stories")
+                        .whereEqualTo("sourceVideoId", cleanId)
+                        .limit(20)
+                        .get()
+                        .await()
+                }
+                storiesSnap.documents.forEach { storyDoc ->
+                    runCatching { storyDoc.reference.delete().await() }
+                }
+            }
+
+            // 5. Permanently delete parent video document
+            if (snap == null || snap.exists()) {
+                videoRef.delete().await()
+            }
+            return snapshotObj
+        }
     }
 }
 

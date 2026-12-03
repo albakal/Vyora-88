@@ -1459,6 +1459,8 @@ fun ProfileScreen(
             initialIndex = 0,
             verifiedUserIds = verifiedUserIds,
             onMarkViewed = { storyId -> viewModel.markStoryViewed(storyId) },
+            canDeleteStory = { story -> story.userId == viewModel.currentUserId || isAdmin },
+            onDeleteStory = { story -> viewModel.deleteStory(story.id) },
             onDismiss = { activeProfileStories = emptyList() }
         )
     }

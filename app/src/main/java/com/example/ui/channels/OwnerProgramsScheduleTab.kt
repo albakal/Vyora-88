@@ -23,8 +23,10 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowDownward
@@ -69,7 +71,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -80,16 +81,22 @@ import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
 import com.example.R
 import com.example.data.model.ChannelMovie
+import com.example.data.model.ChannelMovieSourceType
+import com.example.data.model.ChannelMovieStatus
 import com.example.data.model.ChannelProgram
 import com.example.data.model.ChannelTimelineResolver
 import com.example.data.model.VyoraChannel
 import com.example.data.remote.FreeCinemaCatalogService
 import com.example.ui.VyoraAppViewModel
+import com.example.ui.theme.CrimsonError
 import com.example.ui.theme.EmeraldLive
 import com.example.ui.theme.VyoraTheme
 import com.example.ui.theme.vString
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import java.util.UUID
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -102,20 +109,52 @@ fun OwnerProgramsScheduleTab(
     isUploading: Boolean,
     viewModel: VyoraAppViewModel
 ) {
-    val context = LocalContext.current
     val tokens = VyoraTheme.tokens
 
-    var editablePrograms by remember(channel.id, channel.programs) {
-        mutableStateOf(
-            channel.programs
-                .sortedBy { it.sortOrder }
-                .mapIndexed { idx, p ->
-                    p.copy(
-                        id = p.id.ifBlank { "prog_${idx}_${UUID.randomUUID().toString().take(6)}" },
-                        sortOrder = idx
-                    )
-                }
+    val unifiedBaseItems = remember(channel.id, channel.programs, movies) {
+        val persistedSorted = movies.sortedWith(
+            compareBy<ChannelMovie> { if (it.sortOrder > 0L) it.sortOrder else Long.MAX_VALUE }
+                .thenBy { it.scheduledStartAtMs }
+                .thenBy { it.id }
         )
+        val now = System.currentTimeMillis()
+        val persistedIds = persistedSorted.map { it.id }.toSet()
+        val persistedTitles = persistedSorted.map { it.title.trim().lowercase() }.toSet()
+        val legacyPrograms = channel.programs
+            .filter { p ->
+                p.title.isNotBlank() &&
+                    p.id !in persistedIds &&
+                    p.title.trim().lowercase() !in persistedTitles
+            }
+            .sortedBy { it.sortOrder }
+            .mapIndexed { idx, p ->
+                val resolvedStart = p.startAtMs.takeIf { it > 0L } ?: (now + idx * 3_600_000L)
+                val durSec = p.effectiveDurationMinutes() * 60L
+                val resolvedEnd = p.endAtMs.takeIf { it > resolvedStart } ?: (resolvedStart + durSec * 1000L)
+                ChannelMovie(
+                    id = if (p.id.startsWith("prog_")) p.id else "prog_${p.id.ifBlank { idx.toString() }}",
+                    channelId = channel.id,
+                    ownerUserId = channel.ownerUserId,
+                    title = p.title,
+                    description = p.description,
+                    posterUrl = p.posterUrl,
+                    mediaUrl = "",
+                    mediaKind = "program",
+                    sourceType = ChannelMovieSourceType.PROGRAM.key,
+                    durationSec = durSec,
+                    scheduledStartAtMs = resolvedStart,
+                    scheduledEndAtMs = resolvedEnd,
+                    status = if (p.isAutoEnabled) ChannelMovieStatus.SCHEDULED.key else ChannelMovieStatus.CANCELLED.key,
+                    sortOrder = (persistedSorted.size + idx + 1).toLong()
+                )
+            }
+        (persistedSorted + legacyPrograms).mapIndexed { idx, item ->
+            item.copy(sortOrder = (idx + 1).toLong())
+        }
+    }
+
+    var editableItems by remember(channel.id, unifiedBaseItems) {
+        mutableStateOf(unifiedBaseItems)
     }
     var bumperDurationSec by remember(channel.id, channel.bumperDurationSec) {
         mutableLongStateOf(channel.resolvedBumperDurationSec())
@@ -123,20 +162,25 @@ fun OwnerProgramsScheduleTab(
     var customBumperText by remember(channel.id, channel.bumperDurationSec) {
         mutableStateOf(channel.resolvedBumperDurationSec().toString())
     }
+    var autoRecalculateSequential by remember(channel.id) { mutableStateOf(true) }
 
-    var editingProgram by remember { mutableStateOf<ChannelProgram?>(null) }
+    var editingItem by remember { mutableStateOf<ChannelMovie?>(null) }
     var isAddingNew by remember { mutableStateOf(false) }
     var showPreviewDialog by remember { mutableStateOf(false) }
 
-    val persistChanges: (List<ChannelProgram>, Long) -> Unit = { updatedList, bumperSec ->
-        val normalized = updatedList.mapIndexed { idx, p -> p.copy(sortOrder = idx) }
-        editablePrograms = normalized
+    val persistUnified: (List<ChannelMovie>, Long, Boolean) -> Unit = { updatedList, bumperSec, recalc ->
+        val normalized = updatedList.mapIndexed { idx, m -> m.copy(sortOrder = (idx + 1).toLong()) }
+        editableItems = normalized
         val safeBumper = bumperSec.coerceIn(3L, 60L)
         bumperDurationSec = safeBumper
-        viewModel.saveChannelProgramsSchedule(
-            channelId = channel.id,
-            programs = normalized,
-            bumperDurationSec = safeBumper
+        val anchor = normalized.firstOrNull()?.scheduledStartAtMs?.takeIf { it > 0L }
+            ?: System.currentTimeMillis()
+        viewModel.saveUnifiedChannelSchedule(
+            channel = channel,
+            orderedMovies = normalized,
+            bumperDurationSec = safeBumper,
+            recalculateSequentialTimes = recalc,
+            anchorStartAtMs = anchor
         )
     }
 
@@ -147,7 +191,7 @@ fun OwnerProgramsScheduleTab(
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        // Bumper Duration Card (5s / 10s / 15s / Custom)
+        // Bumper Duration Card (5s / 10s / 15s / 20s / Custom)
         item {
             Card(
                 shape = MaterialTheme.shapes.large,
@@ -215,7 +259,7 @@ fun OwnerProgramsScheduleTab(
             }
         }
 
-        // Schedule Toolbar Card (+ Add Program, Sort by Time, Preview Schedule, Save)
+        // Unified Schedule Toolbar Card
         item {
             Card(
                 shape = MaterialTheme.shapes.large,
@@ -243,15 +287,25 @@ fun OwnerProgramsScheduleTab(
                         Button(
                             onClick = {
                                 isAddingNew = true
-                                editingProgram = ChannelProgram(
-                                    id = "prog_${UUID.randomUUID().toString().take(8)}",
-                                    startTime = "20:00",
-                                    endTime = "21:00",
-                                    scheduleDays = "يومياً",
-                                    recurringDays = listOf("daily"),
-                                    durationMinutes = 60L,
-                                    sortOrder = editablePrograms.size,
-                                    isAutoEnabled = true
+                                val lastEnd = editableItems.maxOfOrNull { it.effectiveEndAtMs() }
+                                    ?.takeIf { it > 0L }
+                                    ?: System.currentTimeMillis()
+                                val nextStart = lastEnd + (bumperDurationSec * 1000L)
+                                editingItem = ChannelMovie(
+                                    id = "",
+                                    channelId = channel.id,
+                                    ownerUserId = channel.ownerUserId,
+                                    title = "",
+                                    description = "",
+                                    posterUrl = "",
+                                    mediaUrl = "",
+                                    mediaKind = "program",
+                                    sourceType = ChannelMovieSourceType.PROGRAM.key,
+                                    durationSec = 3600L,
+                                    scheduledStartAtMs = nextStart,
+                                    scheduledEndAtMs = nextStart + 3_600_000L,
+                                    status = ChannelMovieStatus.SCHEDULED.key,
+                                    sortOrder = (editableItems.size + 1).toLong()
                                 )
                             },
                             colors = ButtonDefaults.buttonColors(
@@ -293,15 +347,33 @@ fun OwnerProgramsScheduleTab(
 
                     Row(
                         modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = vString(R.string.vyora_tv_recalculate_sequential_toggle),
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Switch(
+                            checked = autoRecalculateSequential,
+                            onCheckedChange = { autoRecalculateSequential = it },
+                            modifier = Modifier.testTag("owner_recalc_sequential_switch")
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         OutlinedButton(
-                            enabled = editablePrograms.size > 1,
+                            enabled = editableItems.size > 1,
                             onClick = {
-                                val sorted = editablePrograms
-                                    .sortedBy { it.parseStartMinutesOfDay() ?: Int.MAX_VALUE }
-                                    .mapIndexed { idx, item -> item.copy(sortOrder = idx) }
-                                editablePrograms = sorted
+                                val sorted = editableItems
+                                    .sortedBy { it.scheduledStartAtMs }
+                                    .mapIndexed { idx, item -> item.copy(sortOrder = (idx + 1).toLong()) }
+                                editableItems = sorted
                             },
                             modifier = Modifier
                                 .weight(1f)
@@ -321,7 +393,7 @@ fun OwnerProgramsScheduleTab(
                             enabled = !isBusy,
                             onClick = {
                                 val custom = customBumperText.toLongOrNull() ?: bumperDurationSec
-                                persistChanges(editablePrograms, custom)
+                                persistUnified(editableItems, custom, autoRecalculateSequential)
                             },
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = tokens.primary,
@@ -346,7 +418,7 @@ fun OwnerProgramsScheduleTab(
             }
         }
 
-        if (editablePrograms.isEmpty()) {
+        if (editableItems.isEmpty()) {
             item {
                 Surface(
                     shape = MaterialTheme.shapes.medium,
@@ -362,22 +434,27 @@ fun OwnerProgramsScheduleTab(
                 }
             }
         } else {
-            itemsIndexed(editablePrograms, key = { idx, p -> "${p.id}_$idx" }) { index, program ->
-                val posterUrl = remember(program.posterUrl) {
-                    FreeCinemaCatalogService.resolveWorkingPosterUrl(program.posterUrl)
+            itemsIndexed(editableItems, key = { idx, m -> "${m.id.ifBlank { "new" }}_$idx" }) { index, item ->
+                val posterUrl = remember(item.posterUrl) {
+                    FreeCinemaCatalogService.resolveWorkingPosterUrl(item.posterUrl)
                 }
-                val bumperTime = remember(program.startTime, program.startAtMs, isArabic) {
-                    program.formattedBumperTimeLabel(isArabic)
+                val isEnabled = item.resolvedStatus() != ChannelMovieStatus.CANCELLED
+                val dateFmt = remember(item.scheduledStartAtMs) {
+                    SimpleDateFormat("yyyy-MM-dd", Locale.getDefault()).format(Date(item.scheduledStartAtMs))
+                }
+                val timeRange = remember(item.scheduledStartAtMs, item.scheduledEndAtMs, item.durationSec) {
+                    val fmt = SimpleDateFormat("HH:mm", Locale.getDefault())
+                    "${fmt.format(Date(item.scheduledStartAtMs))} → ${fmt.format(Date(item.effectiveEndAtMs()))}"
                 }
                 Card(
                     shape = MaterialTheme.shapes.medium,
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                    border = if (program.isAutoEnabled) {
+                    border = if (isEnabled) {
                         BorderStroke(1.dp, EmeraldLive.copy(alpha = 0.35f))
                     } else null,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .testTag("owner_program_card_${program.id}")
+                        .testTag("owner_program_card_${item.id}")
                 ) {
                     Row(
                         modifier = Modifier.padding(12.dp),
@@ -387,16 +464,16 @@ fun OwnerProgramsScheduleTab(
                         if (posterUrl.startsWith("https://")) {
                             AsyncImage(
                                 model = posterUrl,
-                                contentDescription = program.title,
+                                contentDescription = item.title,
                                 contentScale = ContentScale.Crop,
                                 modifier = Modifier
-                                    .size(56.dp)
+                                    .size(58.dp)
                                     .clip(RoundedCornerShape(10.dp))
                             )
                         } else {
                             Box(
                                 modifier = Modifier
-                                    .size(56.dp)
+                                    .size(58.dp)
                                     .clip(RoundedCornerShape(10.dp))
                                     .background(tokens.primary.copy(alpha = 0.14f)),
                                 contentAlignment = Alignment.Center
@@ -414,27 +491,29 @@ fun OwnerProgramsScheduleTab(
                             verticalArrangement = Arrangement.spacedBy(3.dp)
                         ) {
                             Text(
-                                text = program.title,
+                                text = "${index + 1}. ${item.title}",
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.Bold,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
-                            val timeSummary = listOfNotNull(
-                                bumperTime.takeIf { it.isNotBlank() },
-                                "${program.effectiveDurationMinutes()} د",
-                                program.scheduleDays.ifBlank { null }
-                            ).joinToString(" • ")
                             Text(
-                                text = timeSummary,
+                                text = "$dateFmt • $timeRange (${item.effectiveDurationSec() / 60} د)",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = tokens.secondary,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
-                            if (program.description.isNotBlank()) {
+                            Text(
+                                text = "${item.resolvedSourceType().label(isArabic)} • ${item.resolvedStatus().label(isArabic)}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (!isEnabled) CrimsonError else MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            if (item.description.isNotBlank()) {
                                 Text(
-                                    text = program.description,
+                                    text = item.description,
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     maxLines = 2,
@@ -448,11 +527,11 @@ fun OwnerProgramsScheduleTab(
                                 IconButton(
                                     enabled = index > 0,
                                     onClick = {
-                                        val mutable = editablePrograms.toMutableList()
+                                        val mutable = editableItems.toMutableList()
                                         val tmp = mutable[index - 1]
                                         mutable[index - 1] = mutable[index]
                                         mutable[index] = tmp
-                                        editablePrograms = mutable.mapIndexed { idx, p -> p.copy(sortOrder = idx) }
+                                        editableItems = mutable.mapIndexed { idx, m -> m.copy(sortOrder = (idx + 1).toLong()) }
                                     },
                                     modifier = Modifier.size(36.dp)
                                 ) {
@@ -463,13 +542,13 @@ fun OwnerProgramsScheduleTab(
                                     )
                                 }
                                 IconButton(
-                                    enabled = index < editablePrograms.lastIndex,
+                                    enabled = index < editableItems.lastIndex,
                                     onClick = {
-                                        val mutable = editablePrograms.toMutableList()
+                                        val mutable = editableItems.toMutableList()
                                         val tmp = mutable[index + 1]
                                         mutable[index + 1] = mutable[index]
                                         mutable[index] = tmp
-                                        editablePrograms = mutable.mapIndexed { idx, p -> p.copy(sortOrder = idx) }
+                                        editableItems = mutable.mapIndexed { idx, m -> m.copy(sortOrder = (idx + 1).toLong()) }
                                     },
                                     modifier = Modifier.size(36.dp)
                                 ) {
@@ -484,28 +563,31 @@ fun OwnerProgramsScheduleTab(
                                 IconButton(
                                     onClick = {
                                         isAddingNew = false
-                                        editingProgram = program
+                                        editingItem = item
                                     },
                                     modifier = Modifier.size(36.dp)
                                 ) {
                                     Icon(
                                         Icons.Filled.Edit,
-                                        contentDescription = null,
+                                        contentDescription = vString(R.string.vyora_tv_program_edit_title),
                                         tint = tokens.primary,
                                         modifier = Modifier.size(18.dp)
                                     )
                                 }
                                 IconButton(
                                     onClick = {
-                                        val updated = editablePrograms.filterIndexed { i, _ -> i != index }
-                                        persistChanges(updated, bumperDurationSec)
+                                        if (item.id.isNotBlank() && !item.id.startsWith("prog_")) {
+                                            viewModel.cancelOrDeleteChannelMovie(channel.id, item.id, deletePermanently = true)
+                                        }
+                                        val remaining = editableItems.filterIndexed { i, _ -> i != index }
+                                        editableItems = remaining.mapIndexed { idx, m -> m.copy(sortOrder = (idx + 1).toLong()) }
                                     },
                                     modifier = Modifier.size(36.dp)
                                 ) {
                                     Icon(
                                         Icons.Filled.Delete,
                                         contentDescription = vString(R.string.delete),
-                                        tint = MaterialTheme.colorScheme.error,
+                                        tint = CrimsonError,
                                         modifier = Modifier.size(18.dp)
                                     )
                                 }
@@ -517,37 +599,36 @@ fun OwnerProgramsScheduleTab(
         }
     }
 
-    // Program Add / Edit Dialog
-    editingProgram?.let { draft ->
-        ProgramScheduleItemEditorDialog(
-            initialProgram = draft,
+    editingItem?.let { draft ->
+        UnifiedScheduleItemEditorDialog(
+            initialItem = draft,
+            isAddingNew = isAddingNew,
             isUploading = isUploading,
             viewModel = viewModel,
-            onDismiss = { editingProgram = null },
+            onDismiss = { editingItem = null },
             onSave = { saved ->
-                val updated = if (isAddingNew) {
-                    editablePrograms + saved
+                editingItem = null
+                if (isAddingNew) {
+                    val assignedId = "mov_" + UUID.randomUUID().toString().replace("-", "").take(16)
+                    val newList = editableItems + saved.copy(id = assignedId)
+                    persistUnified(newList, bumperDurationSec, autoRecalculateSequential)
                 } else {
-                    editablePrograms.map { if (it.id == saved.id) saved else it }
+                    val updatedList = editableItems.map { if (it.id == saved.id) saved else it }
+                    persistUnified(updatedList, bumperDurationSec, autoRecalculateSequential)
                 }
-                editingProgram = null
-                persistChanges(updated, bumperDurationSec)
             }
         )
     }
 
-    // Live Animated Schedule & VYORA Bumper Preview Dialog ("معاينة الجدول")
+    // Live Animated Schedule & VYORA Bumper Preview Dialog
     if (showPreviewDialog) {
-        val previewChannel = remember(channel, editablePrograms, bumperDurationSec) {
-            channel.copy(
-                programs = editablePrograms,
-                bumperDurationSec = bumperDurationSec
-            )
+        val previewChannel = remember(channel, bumperDurationSec) {
+            channel.copy(bumperDurationSec = bumperDurationSec)
         }
-        val upcomingPreview = remember(previewChannel, movies, isArabic) {
+        val upcomingPreview = remember(previewChannel, editableItems, isArabic) {
             ChannelTimelineResolver.buildUpcomingProgramsForBumper(
                 channel = previewChannel,
-                movies = movies,
+                movies = editableItems,
                 nowMs = System.currentTimeMillis(),
                 isArabic = isArabic,
                 maxItems = 8
@@ -635,29 +716,42 @@ fun OwnerProgramsScheduleTab(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun ProgramScheduleItemEditorDialog(
-    initialProgram: ChannelProgram,
+private fun UnifiedScheduleItemEditorDialog(
+    initialItem: ChannelMovie,
+    isAddingNew: Boolean,
     isUploading: Boolean,
     viewModel: VyoraAppViewModel,
     onDismiss: () -> Unit,
-    onSave: (ChannelProgram) -> Unit
+    onSave: (ChannelMovie) -> Unit
 ) {
     val scope = rememberCoroutineScope()
-    var title by remember(initialProgram.id) { mutableStateOf(initialProgram.title) }
-    var description by remember(initialProgram.id) { mutableStateOf(initialProgram.description) }
-    var posterUrl by remember(initialProgram.id) { mutableStateOf(initialProgram.posterUrl) }
-    var startTime by remember(initialProgram.id) { mutableStateOf(initialProgram.startTime.ifBlank { "20:00" }) }
-    var endTime by remember(initialProgram.id) { mutableStateOf(initialProgram.endTime.ifBlank { "21:00" }) }
-    var durationStr by remember(initialProgram.id) { mutableStateOf(initialProgram.effectiveDurationMinutes().toString()) }
-    var selectedDays by remember(initialProgram.id) {
+    val fullFmt = remember { SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US) }
+
+    var title by remember(initialItem.id) { mutableStateOf(initialItem.title) }
+    var description by remember(initialItem.id) { mutableStateOf(initialItem.description) }
+    var posterUrl by remember(initialItem.id) { mutableStateOf(initialItem.posterUrl) }
+    var mediaUrl by remember(initialItem.id) { mutableStateOf(initialItem.mediaUrl) }
+    var startDateTimeStr by remember(initialItem.id) {
         mutableStateOf(
-            if (initialProgram.recurringDays.isNotEmpty()) initialProgram.recurringDays.toSet()
-            else setOf("daily")
+            fullFmt.format(
+                Date(initialItem.scheduledStartAtMs.takeIf { it > 0L } ?: System.currentTimeMillis())
+            )
         )
     }
-    var isAutoEnabled by remember(initialProgram.id) { mutableStateOf(initialProgram.isAutoEnabled) }
+    var endDateTimeStr by remember(initialItem.id) {
+        mutableStateOf(
+            fullFmt.format(
+                Date(initialItem.effectiveEndAtMs().takeIf { it > 0L } ?: (System.currentTimeMillis() + 3_600_000L))
+            )
+        )
+    }
+    var durationMinStr by remember(initialItem.id) {
+        mutableStateOf(((initialItem.effectiveDurationSec() / 60L).coerceAtLeast(1L)).toString())
+    }
+    var isEnabled by remember(initialItem.id) {
+        mutableStateOf(initialItem.resolvedStatus() != ChannelMovieStatus.CANCELLED)
+    }
 
     val posterPicker = rememberLauncherForActivityResult(
         ActivityResultContracts.PickVisualMedia()
@@ -674,12 +768,17 @@ private fun ProgramScheduleItemEditorDialog(
         onDismissRequest = onDismiss,
         title = {
             Text(
-                text = vString(R.string.vyora_tv_add_program_btn),
+                text = vString(
+                    if (isAddingNew) R.string.vyora_tv_add_program_btn else R.string.vyora_tv_program_edit_title
+                ),
                 fontWeight = FontWeight.Bold
             )
         },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
                 OutlinedTextField(
                     value = title,
                     onValueChange = { title = it },
@@ -694,32 +793,35 @@ private fun ProgramScheduleItemEditorDialog(
                     maxLines = 2,
                     modifier = Modifier.fillMaxWidth()
                 )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    OutlinedTextField(
-                        value = startTime,
-                        onValueChange = { startTime = it },
-                        label = { Text(vString(R.string.vyora_tv_program_start_time_label)) },
-                        singleLine = true,
-                        modifier = Modifier.weight(1f).testTag("program_editor_start_input")
-                    )
-                    OutlinedTextField(
-                        value = endTime,
-                        onValueChange = { endTime = it },
-                        label = { Text(vString(R.string.vyora_tv_program_end_time_label)) },
-                        singleLine = true,
-                        modifier = Modifier.weight(1f).testTag("program_editor_end_input")
-                    )
-                }
                 OutlinedTextField(
-                    value = durationStr,
-                    onValueChange = { durationStr = it.filter { ch -> ch.isDigit() } },
+                    value = startDateTimeStr,
+                    onValueChange = { startDateTimeStr = it },
+                    label = { Text(vString(R.string.vyora_tv_program_start_time_label)) },
+                    placeholder = { Text("yyyy-MM-dd HH:mm") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().testTag("program_editor_start_input")
+                )
+                OutlinedTextField(
+                    value = endDateTimeStr,
+                    onValueChange = { endDateTimeStr = it },
+                    label = { Text(vString(R.string.vyora_tv_program_end_time_label)) },
+                    placeholder = { Text("yyyy-MM-dd HH:mm") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().testTag("program_editor_end_input")
+                )
+                OutlinedTextField(
+                    value = durationMinStr,
+                    onValueChange = { durationMinStr = it.filter { ch -> ch.isDigit() } },
                     label = { Text(vString(R.string.vyora_tv_program_duration_min_label)) },
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = mediaUrl,
+                    onValueChange = { mediaUrl = it },
+                    label = { Text(vString(R.string.vyora_tv_program_media_url_label)) },
+                    singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
 
@@ -764,33 +866,6 @@ private fun ProgramScheduleItemEditorDialog(
                     modifier = Modifier.fillMaxWidth()
                 )
 
-                Text(
-                    text = vString(R.string.vyora_tv_program_days_label),
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.Bold
-                )
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    ChannelProgram.WEEK_DAYS_AR.forEach { (key, label) ->
-                        val isSelected = key in selectedDays
-                        FilterChip(
-                            selected = isSelected,
-                            onClick = {
-                                selectedDays = if (key == "daily") {
-                                    setOf("daily")
-                                } else {
-                                    val withoutDaily = selectedDays - "daily"
-                                    val next = if (key in withoutDaily) withoutDaily - key else withoutDaily + key
-                                    if (next.isEmpty()) setOf("daily") else next
-                                }
-                            },
-                            label = { Text(label) }
-                        )
-                    }
-                }
-
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -803,8 +878,8 @@ private fun ProgramScheduleItemEditorDialog(
                         modifier = Modifier.weight(1f)
                     )
                     Switch(
-                        checked = isAutoEnabled,
-                        onCheckedChange = { isAutoEnabled = it }
+                        checked = isEnabled,
+                        onCheckedChange = { isEnabled = it }
                     )
                 }
             }
@@ -813,24 +888,36 @@ private fun ProgramScheduleItemEditorDialog(
             Button(
                 enabled = title.isNotBlank(),
                 onClick = {
-                    val daysList = selectedDays.toList()
-                    val daysLabel = ChannelProgram.WEEK_DAYS_AR
-                        .filter { it.first in daysList }
-                        .joinToString("، ") { it.second }
-                        .ifBlank { "يومياً" }
-                    val candidate = initialProgram.copy(
-                        title = title.trim(),
-                        description = description.trim(),
-                        posterUrl = posterUrl.trim(),
-                        startTime = startTime.trim(),
-                        endTime = endTime.trim(),
-                        durationMinutes = (durationStr.toLongOrNull() ?: 60L).coerceIn(1L, 1440L),
-                        scheduleDays = daysLabel,
-                        recurringDays = daysList,
-                        isAutoEnabled = isAutoEnabled
+                    val parsedStart = runCatching { fullFmt.parse(startDateTimeStr.trim())?.time }.getOrNull()
+                        ?: initialItem.scheduledStartAtMs.takeIf { it > 0L }
+                        ?: System.currentTimeMillis()
+                    val parsedEndRaw = runCatching { fullFmt.parse(endDateTimeStr.trim())?.time }.getOrNull()
+                    val fallbackDurSec = ((durationMinStr.toLongOrNull() ?: 60L).coerceIn(1L, 1440L)) * 60L
+                    val finalEnd = if (parsedEndRaw != null && parsedEndRaw > parsedStart) {
+                        parsedEndRaw
+                    } else {
+                        parsedStart + (fallbackDurSec * 1000L)
+                    }
+                    val finalDurSec = ((finalEnd - parsedStart) / 1000L).coerceAtLeast(60L)
+                    val cleanMedia = mediaUrl.trim()
+                    val resolvedSource = when {
+                        cleanMedia.isNotBlank() && initialItem.sourceType == ChannelMovieSourceType.PROGRAM.key ->
+                            ChannelMovieSourceType.LIVE_STREAM_LINK.key
+                        else -> initialItem.sourceType.ifBlank { ChannelMovieSourceType.PROGRAM.key }
+                    }
+                    onSave(
+                        initialItem.copy(
+                            title = title.trim(),
+                            description = description.trim(),
+                            posterUrl = posterUrl.trim(),
+                            mediaUrl = cleanMedia,
+                            sourceType = resolvedSource,
+                            durationSec = finalDurSec,
+                            scheduledStartAtMs = parsedStart,
+                            scheduledEndAtMs = finalEnd,
+                            status = if (isEnabled) ChannelMovieStatus.SCHEDULED.key else ChannelMovieStatus.CANCELLED.key
+                        )
                     )
-                    val computedDuration = candidate.effectiveDurationMinutes()
-                    onSave(candidate.copy(durationMinutes = computedDuration))
                 },
                 modifier = Modifier.testTag("program_editor_save_btn")
             ) {

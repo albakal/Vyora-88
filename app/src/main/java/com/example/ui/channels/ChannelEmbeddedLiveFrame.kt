@@ -1,7 +1,13 @@
 package com.example.ui.channels
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -20,6 +26,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material.icons.filled.CardGiftcard
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloseFullscreen
 import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.LiveTv
@@ -55,10 +63,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
+import com.example.data.model.LiveGift
 import com.example.data.model.LiveStream
 import com.example.data.model.VyoraChannel
 import com.example.data.repository.LivePeerSignaling
@@ -68,6 +78,7 @@ import com.example.ui.VyoraAppViewModel
 import com.example.ui.components.KeepScreenOnEffect
 import com.example.ui.live.LiveMultiSpeakerGrid
 import com.example.ui.theme.AmberGold
+import com.example.ui.theme.CrimsonError
 import com.example.ui.theme.EmeraldLive
 import com.example.ui.theme.VyoraLiveBadge
 import com.example.ui.theme.VyoraTheme
@@ -88,6 +99,9 @@ fun ChannelEmbeddedLivePlayerCard(
     streamId: String,
     viewModel: VyoraAppViewModel,
     verifiedUserIds: Set<String>,
+    isOwnerOrAdmin: Boolean = false,
+    onEndBroadcast: () -> Unit = {},
+    onOpenGiftSheet: () -> Unit = {},
     overlayContent: @Composable BoxScope.() -> Unit = {},
     bottomOverlayContent: @Composable BoxScope.() -> Unit = {},
     fullscreenBottomBanner: @Composable () -> Unit = {},
@@ -100,10 +114,36 @@ fun ChannelEmbeddedLivePlayerCard(
 
     val stream by remember(streamId) { viewModel.observeLiveStream(streamId) }
         .collectAsStateWithLifecycle(initialValue = null)
+    val liveGifts by remember(streamId) { viewModel.observeLiveGifts(streamId) }
+        .collectAsStateWithLifecycle(initialValue = emptyList())
 
     val isDisposed = remember(streamId) { AtomicBoolean(false) }
     var isMuted by remember(streamId) { mutableStateOf(false) }
     var isFullscreen by remember { mutableStateOf(false) }
+    var bannerGift by remember(streamId) { mutableStateOf<LiveGift?>(null) }
+    var lastGiftId by remember(streamId) { mutableStateOf<String?>(null) }
+    var giftBaselineCaptured by remember(streamId) { mutableStateOf(false) }
+
+    LaunchedEffect(liveGifts) {
+        val latest = liveGifts.firstOrNull() ?: return@LaunchedEffect
+        if (!giftBaselineCaptured) {
+            giftBaselineCaptured = true
+            lastGiftId = latest.id
+            val ageSec = (System.currentTimeMillis() / 1000L) - (latest.createdAt?.seconds ?: 0L)
+            if (ageSec <= 12L) {
+                bannerGift = latest
+                delay(3800L)
+                if (bannerGift?.id == latest.id) bannerGift = null
+            }
+            return@LaunchedEffect
+        }
+        if (latest.id != lastGiftId) {
+            lastGiftId = latest.id
+            bannerGift = latest
+            delay(3800L)
+            if (bannerGift?.id == latest.id) bannerGift = null
+        }
+    }
 
     val webRtcManager = remember(streamId) {
         WebRtcLiveManager(
@@ -275,7 +315,33 @@ fun ChannelEmbeddedLivePlayerCard(
                         }
                     }
                 }
-                VyoraLiveBadge(label = vString(R.string.channels_live_badge))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    VyoraLiveBadge(label = vString(R.string.channels_live_badge))
+                    if (isOwnerOrAdmin) {
+                        IconButton(
+                            onClick = onEndBroadcast,
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("channel_embedded_live_end_btn")
+                        ) {
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = CrimsonError.copy(alpha = 0.16f),
+                                border = BorderStroke(1.dp, CrimsonError.copy(alpha = 0.55f))
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Close,
+                                    contentDescription = vString(R.string.end_live_btn),
+                                    tint = CrimsonError,
+                                    modifier = Modifier.padding(6.dp)
+                                )
+                            }
+                        }
+                    }
+                }
             }
 
             Box(
@@ -344,6 +410,45 @@ fun ChannelEmbeddedLivePlayerCard(
                     }
                 }
 
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = bannerGift != null,
+                    enter = slideInVertically { -it } + fadeIn(),
+                    exit = slideOutVertically { -it } + fadeOut(),
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(10.dp)
+                ) {
+                    bannerGift?.let { g ->
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = tokens.primary.copy(alpha = 0.92f),
+                            border = BorderStroke(1.2.dp, AmberGold)
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(text = g.giftEmoji, fontSize = 18.sp)
+                                Text(
+                                    text = vString(
+                                        R.string.live_gift_received_banner,
+                                        g.senderUsername,
+                                        g.giftName,
+                                        g.giftEmoji,
+                                        g.pointsCost.toInt()
+                                    ),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = tokens.onPrimary,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                }
+
                 overlayContent()
                 bottomOverlayContent()
             }
@@ -351,7 +456,7 @@ fun ChannelEmbeddedLivePlayerCard(
             // All controls neatly below the video container
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Button(
@@ -373,6 +478,25 @@ fun ChannelEmbeddedLivePlayerCard(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
+                }
+
+                if (!isOwnerViewingOwnChannel) {
+                    Button(
+                        onClick = onOpenGiftSheet,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = AmberGold,
+                            contentColor = Color.Black
+                        ),
+                        modifier = Modifier
+                            .height(48.dp)
+                            .testTag("channel_embedded_live_gift_btn")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.CardGiftcard,
+                            contentDescription = vString(R.string.channels_send_gift_btn),
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
                 }
 
                 OutlinedButton(

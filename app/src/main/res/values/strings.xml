@@ -896,6 +896,9 @@
     <string name="story_facebook_not_installed">Facebook is not installed on this device.</string>
     <string name="stories_section_title">Stories</string>
     <string name="story_views_count">%1$d views</string>
+    <string name="story_delete">Delete Story</string>
+    <string name="story_delete_confirm">Permanently delete this story and its media file from the cloud?</string>
+    <string name="story_deleted_toast">Story permanently deleted ✓</string>
 
     <!-- Ad Download Now CTA & Admin Global Themes -->
     <string name="ad_download_now_btn">Download Now</string>
@@ -1170,4 +1173,13 @@
     <string name="admin_run_smart_cleanup_btn">Run Smart Cleanup Cycle Now</string>
     <string name="admin_smart_cleanup_running_btn">Running Smart Cleanup…</string>
     <string name="admin_smart_cleanup_done_toast">Cleanup complete: deleted %1$d items, freed %2$s.</string>
+    <string name="vyora_tv_channel_live_closed_toast">Channel live ended. Resuming scheduled broadcast ✓</string>
+    <string name="vyora_tv_library_filter_ar_movies">Arabic Movies</string>
+    <string name="vyora_tv_library_filter_en_movies">Foreign Movies</string>
+    <string name="vyora_tv_library_filter_ar_series">Arabic Series</string>
+    <string name="vyora_tv_library_filter_en_series">Foreign Series</string>
+    <string name="vyora_tv_recalculate_sequential_toggle">Auto-recalculate sequential broadcast times without conflicts</string>
+    <string name="vyora_tv_unified_schedule_saved_toast">Unified schedule &amp; playback order saved ✓</string>
+    <string name="vyora_tv_program_media_url_label">Stream / Video HTTPS URL (optional)</string>
+    <string name="vyora_tv_program_edit_title">Edit Schedule Item</string>
 </resources>

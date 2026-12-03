@@ -1487,81 +1487,81 @@ fun LiveRoomScreen(
                 onDismiss = { if (sendingGiftId == null) showGiftSheet = false }
             )
         }
+    }
 
-        if (showHostEndChoiceDialog && isHost) {
-            AlertDialog(
-                onDismissRequest = { showHostEndChoiceDialog = false },
-                title = {
-                    Text(
-                        text = vString(R.string.live_end_recording_choice_title),
-                        fontWeight = FontWeight.Bold
-                    )
-                },
-                text = {
-                    Text(
-                        text = vString(R.string.live_end_recording_choice_body),
-                        style = MaterialTheme.typography.bodyMedium
-                    )
-                },
-                confirmButton = {
-                    Column(
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier.fillMaxWidth()
+    if (showHostEndChoiceDialog && isHost) {
+        AlertDialog(
+            onDismissRequest = { showHostEndChoiceDialog = false },
+            title = {
+                Text(
+                    text = vString(R.string.live_end_recording_choice_title),
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Text(
+                    text = vString(R.string.live_end_recording_choice_body),
+                    style = MaterialTheme.typography.bodyMedium
+                )
+            },
+            confirmButton = {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Button(
+                        onClick = {
+                            showHostEndChoiceDialog = false
+                            finalizeAndExitLiveRoom(true, onExit)
+                        },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = EmeraldLive,
+                            contentColor = Color.Black
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("live_end_save_recording_btn")
                     ) {
-                        Button(
-                            onClick = {
-                                showHostEndChoiceDialog = false
-                                finalizeAndExitLiveRoom(true, onExit)
-                            },
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = EmeraldLive,
-                                contentColor = Color.Black
-                            ),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = 48.dp)
-                                .testTag("live_end_save_recording_btn")
-                        ) {
-                            Text(
-                                text = vString(R.string.live_end_save_7days_btn),
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
-                        OutlinedButton(
-                            onClick = {
-                                showHostEndChoiceDialog = false
-                                finalizeAndExitLiveRoom(false, onExit)
-                            },
-                            colors = ButtonDefaults.outlinedButtonColors(
-                                contentColor = MaterialTheme.colorScheme.error
-                            ),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = 48.dp)
-                                .testTag("live_end_discard_recording_btn")
-                        ) {
-                            Text(
-                                text = vString(R.string.live_end_discard_btn),
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
-                        TextButton(
-                            onClick = { showHostEndChoiceDialog = false },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = 48.dp)
-                                .testTag("live_end_cancel_btn")
-                        ) {
-                            Text(vString(R.string.live_end_continue_btn))
-                        }
+                        Text(
+                            text = vString(R.string.live_end_save_7days_btn),
+                            fontWeight = FontWeight.Bold
+                        )
                     }
-                },
-                dismissButton = {},
-                modifier = Modifier
-                    .navigationBarsPadding()
-                    .testTag("live_end_recording_choice_dialog")
-            )
-        }
+                    OutlinedButton(
+                        onClick = {
+                            showHostEndChoiceDialog = false
+                            finalizeAndExitLiveRoom(false, onExit)
+                        },
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            contentColor = MaterialTheme.colorScheme.error
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("live_end_discard_recording_btn")
+                    ) {
+                        Text(
+                            text = vString(R.string.live_end_discard_btn),
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                    TextButton(
+                        onClick = { showHostEndChoiceDialog = false },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("live_end_cancel_btn")
+                    ) {
+                        Text(vString(R.string.live_end_continue_btn))
+                    }
+                }
+            },
+            dismissButton = {},
+            modifier = Modifier
+                .navigationBarsPadding()
+                .testTag("live_end_recording_choice_dialog")
+        )
     }
 }
 

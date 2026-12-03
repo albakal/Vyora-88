@@ -647,6 +647,8 @@ fun FriendsScreen(
             initialIndex = 0,
             verifiedUserIds = verifiedUserIds,
             onMarkViewed = { storyId -> viewModel.markStoryViewed(storyId) },
+            canDeleteStory = { story -> story.userId == viewModel.currentUserId || viewModel.isAdmin.value },
+            onDeleteStory = { story -> viewModel.deleteStory(story.id) },
             onDismiss = { activeUserStories = emptyList() }
         )
     }

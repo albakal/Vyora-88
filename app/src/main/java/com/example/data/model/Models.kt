@@ -275,6 +275,8 @@ data class LiveStream(
     val hostUsername: String = "",
     val hostAvatarUrl: String = "",
     val channelName: String = "",
+    val channelId: String = "",
+    @get:PropertyName("isChannelLive") val isChannelLive: Boolean = false,
     val title: String = "",
     @get:PropertyName("isActive") val isActive: Boolean = true,
     val viewerCount: Long = 1L,
@@ -290,6 +292,7 @@ data class LiveStream(
     @ServerTimestamp val startedAt: Timestamp? = null,
     val endedAt: Timestamp? = null
 ) {
+    fun isPublicPlatformLive(): Boolean = !isChannelLive && channelId.isBlank()
     fun activeSpeakerIds(maxSpeakers: Int = MAX_LIVE_SPEAKERS): List<String> {
         val result = ArrayList<String>(maxSpeakers)
         if (hostId.isNotBlank()) result.add(hostId)

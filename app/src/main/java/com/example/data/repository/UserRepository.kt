@@ -28,6 +28,13 @@ class UserRepository(
     private val db: FirebaseFirestore,
     private val auth: FirebaseAuth = FirebaseAuth.getInstance()
 ) {
+    @Volatile
+    private var mediaPurgeHandler: (suspend (ownerUid: String, urls: List<String>) -> Unit)? = null
+
+    fun setMediaPurgeHandler(handler: suspend (ownerUid: String, urls: List<String>) -> Unit) {
+        mediaPurgeHandler = handler
+    }
+
     constructor(context: Context) : this(
         db = FirebaseFirestore.getInstance(context.applicationContext.getString(R.string.firestore_database_id)),
         auth = FirebaseAuth.getInstance()
@@ -756,19 +763,47 @@ class UserRepository(
     }
 
     private suspend fun permanentlyDeleteUserData(uid: String) {
+        val collectedMediaUrls = mutableListOf<String>()
+        runCatching {
+            val profileSnap = db.collection("profiles").document(uid).get().await()
+            profileSnap.getString("avatarUrl")?.trim()?.takeIf { it.startsWith("https://") }?.let {
+                collectedMediaUrls.add(it)
+            }
+        }
         runCatching {
             val myVideos = db.collection("videos")
                 .whereEqualTo("userId", uid)
                 .get()
                 .await()
-            myVideos.documents.chunked(400).forEach { chunk ->
-                val batch = db.batch()
-                chunk.forEach { batch.delete(it.reference) }
-                batch.commit().await()
+            for (doc in myVideos.documents) {
+                doc.getString("videoUrl")?.trim()?.takeIf { it.startsWith("https://") }?.let { collectedMediaUrls.add(it) }
+                doc.getString("thumbnailUrl")?.trim()?.takeIf { it.startsWith("https://") }?.let { collectedMediaUrls.add(it) }
+                runCatching {
+                    VideoRepository.cascadeDeleteVideoDocument(db = db, videoId = doc.id, actorUid = uid)
+                }
+            }
+        }
+        runCatching {
+            val myStories = db.collection("stories").whereEqualTo("userId", uid).limit(100).get().await()
+            myStories.documents.forEach { d ->
+                d.getString("mediaUrl")?.trim()?.takeIf { it.startsWith("https://") }?.let { collectedMediaUrls.add(it) }
+                d.getString("thumbnailUrl")?.trim()?.takeIf { it.startsWith("https://") }?.let { collectedMediaUrls.add(it) }
+                runCatching { d.reference.delete().await() }
+            }
+        }
+        runCatching {
+            val myAds = db.collection("ad_campaigns").whereEqualTo("userId", uid).limit(100).get().await()
+            myAds.documents.forEach { d ->
+                d.getString("mediaUrl")?.trim()?.takeIf { it.startsWith("https://") }?.let { collectedMediaUrls.add(it) }
+                runCatching { d.reference.delete().await() }
             }
         }
         runCatching { db.collection("wallets").document(uid).delete().await() }
         runCatching { db.collection("users").document(uid).collection("private").document("info").delete().await() }
         runCatching { db.collection("profiles").document(uid).delete().await() }
+        val distinctUrls = collectedMediaUrls.distinct()
+        if (distinctUrls.isNotEmpty()) {
+            runCatching { mediaPurgeHandler?.invoke(uid, distinctUrls) }
+        }
     }
 }

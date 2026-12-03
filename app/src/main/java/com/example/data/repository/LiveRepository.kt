@@ -85,7 +85,9 @@ class LiveRepository(
             .map { snap ->
                 snap.documents.mapNotNull { doc ->
                     doc.toObject(LiveStream::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-                }.sortedByDescending { it.viewerCount }
+                }
+                    .filter { it.isPublicPlatformLive() }
+                    .sortedByDescending { it.viewerCount }
             }
             .catch { err ->
                 if (err is CancellationException) throw err
@@ -497,10 +499,16 @@ class LiveRepository(
         FirestoreErrorHandler.handleFirestoreError(err as Exception, OperationType.UPDATE, "live_streams/$streamId", auth)
     }
 
-    suspend fun startStream(host: UserProfile, title: String): Result<LiveStream> = runCatching {
+    suspend fun startStream(
+        host: UserProfile,
+        title: String,
+        channelId: String = ""
+    ): Result<LiveStream> = runCatching {
         val uid = requireUid()
         val streamId = UUID.randomUUID().toString().replace("-", "")
         val channelName = "vyora_${uid.take(8)}_${streamId.take(8)}"
+        val cleanChannelId = channelId.trim().take(128)
+        val isChannelStream = cleanChannelId.isNotBlank()
         val resolvedUsername = host.username.ifBlank { "creator_${uid.take(6)}" }.take(50)
         val resolvedTitle = title.trim().ifBlank { "${host.displayName.ifBlank { resolvedUsername }} LIVE" }.take(150)
 
@@ -528,6 +536,8 @@ class LiveRepository(
                 "hostUsername" to resolvedUsername,
                 "hostAvatarUrl" to host.avatarUrl.take(2000),
                 "channelName" to channelName,
+                "channelId" to cleanChannelId,
+                "isChannelLive" to isChannelStream,
                 "title" to resolvedTitle,
                 "isActive" to true,
                 "viewerCount" to 1L,
@@ -544,13 +554,16 @@ class LiveRepository(
             )
         ).await()
 
-        NotificationRepository.fanOutToFollowers(
-            db = db,
-            actor = host,
-            type = "live",
-            targetId = streamId,
-            message = resolvedTitle
-        )
+        // Channel live broadcasts belong strictly inside that channel and never ping public platform Live followers
+        if (!isChannelStream) {
+            NotificationRepository.fanOutToFollowers(
+                db = db,
+                actor = host,
+                type = "live",
+                targetId = streamId,
+                message = resolvedTitle
+            )
+        }
 
         val snap = streamRef.get().await()
         snap.toObject(LiveStream::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
@@ -560,6 +573,8 @@ class LiveRepository(
                 hostUsername = resolvedUsername,
                 hostAvatarUrl = host.avatarUrl,
                 channelName = channelName,
+                channelId = cleanChannelId,
+                isChannelLive = isChannelStream,
                 title = resolvedTitle,
                 isActive = true,
                 viewerCount = 1L,

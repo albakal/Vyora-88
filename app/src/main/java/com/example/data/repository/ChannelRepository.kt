@@ -833,17 +833,80 @@ class ChannelRepository(
         FirestoreErrorHandler.handleFirestoreError(err as Exception, OperationType.UPDATE, "vyora_channels/$channelId", auth)
     }
 
-    suspend fun adminDeleteChannel(channelId: String): Result<Unit> = runCatching {
+    suspend fun adminDeleteChannelAndCollectMediaUrls(channelId: String): Result<List<String>> = runCatching {
         requireUid()
-        require(channelId != QuranRadioDefaults.QURAN_RADIO_CHANNEL_ID) {
+        val cleanId = channelId.trim()
+        require(cleanId != QuranRadioDefaults.QURAN_RADIO_CHANNEL_ID) {
             "لا يمكن حذف إذاعة القرآن الكريم؛ يمكنك إيقافها مؤقتاً من الإعدادات."
         }
-        db.collection("vyora_channels").document(channelId).delete().await()
-        Unit
+        val chRef = db.collection("vyora_channels").document(cleanId)
+        val collectedUrls = mutableListOf<String>()
+
+        val chSnap = runCatching { chRef.get().await() }.getOrNull()
+        if (chSnap != null && chSnap.exists()) {
+            listOf("avatarUrl", "coverUrl", "logoUrl").forEach { key ->
+                chSnap.getString(key)?.trim()?.takeIf { it.startsWith("https://") }?.let { collectedUrls.add(it) }
+            }
+        }
+
+        // Delete movies subcollection & collect uploaded media/posters
+        runCatching {
+            val movSnap = chRef.collection("movies").limit(500).get().await()
+            movSnap.documents.forEach { d ->
+                d.getString("mediaUrl")?.trim()?.takeIf { it.startsWith("https://") }?.let { collectedUrls.add(it) }
+                d.getString("posterUrl")?.trim()?.takeIf { it.startsWith("https://") }?.let { collectedUrls.add(it) }
+            }
+            movSnap.documents.chunked(400).forEach { chunk ->
+                val batch = db.batch()
+                chunk.forEach { batch.delete(it.reference) }
+                batch.commit().await()
+            }
+        }
+
+        // Delete ads subcollection & collect media
+        runCatching {
+            val adsSnap = chRef.collection("ads").limit(500).get().await()
+            adsSnap.documents.forEach { d ->
+                d.getString("mediaUrl")?.trim()?.takeIf { it.startsWith("https://") }?.let { collectedUrls.add(it) }
+            }
+            adsSnap.documents.chunked(400).forEach { chunk ->
+                val batch = db.batch()
+                chunk.forEach { batch.delete(it.reference) }
+                batch.commit().await()
+            }
+        }
+
+        // Delete protected & subscriptions subcollections
+        listOf("protected", "subscriptions").forEach { subCol ->
+            runCatching {
+                val snap = chRef.collection(subCol).limit(500).get().await()
+                snap.documents.chunked(400).forEach { chunk ->
+                    val batch = db.batch()
+                    chunk.forEach { batch.delete(it.reference) }
+                    batch.commit().await()
+                }
+            }
+        }
+
+        // Delete channel news ticker items
+        runCatching {
+            val newsSnap = db.collection("vyora_tv_news").whereEqualTo("channelId", cleanId).limit(200).get().await()
+            newsSnap.documents.chunked(400).forEach { chunk ->
+                val batch = db.batch()
+                chunk.forEach { batch.delete(it.reference) }
+                batch.commit().await()
+            }
+        }
+
+        chRef.delete().await()
+        collectedUrls.distinct()
     }.onFailure { err ->
         if (err is CancellationException) throw err
         FirestoreErrorHandler.handleFirestoreError(err as Exception, OperationType.DELETE, "vyora_channels/$channelId", auth)
     }
+
+    suspend fun adminDeleteChannel(channelId: String): Result<Unit> =
+        adminDeleteChannelAndCollectMediaUrls(channelId).map { }
 
     suspend fun adminSaveQuranRadioChannel(
         enabled: Boolean,

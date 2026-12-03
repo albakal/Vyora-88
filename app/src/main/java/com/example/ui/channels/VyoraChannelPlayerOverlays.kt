@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -71,6 +72,7 @@ import com.example.data.model.NewsTickerSpeed
 import com.example.data.model.ResolvedBottomBannerAd
 import com.example.data.model.VyoraChannel
 import com.example.ui.components.AdBannerCard
+import com.example.ui.components.StandaloneVideoPlayer
 import com.example.ui.theme.AmberGold
 import com.example.ui.theme.CrimsonError
 import com.example.ui.theme.EmeraldLive
@@ -431,6 +433,16 @@ fun ChannelInterstitialAdDialog(
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(180.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                    )
+                } else if (ad.mediaUrl.startsWith("https://") && ad.resolvedMediaType() == ChannelAdMediaType.VIDEO) {
+                    StandaloneVideoPlayer(
+                        videoUrl = ad.mediaUrl,
+                        useController = false,
+                        loop = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .aspectRatio(CHANNEL_PLAYER_INLINE_ASPECT_RATIO)
                             .clip(RoundedCornerShape(14.dp))
                     )
                 }

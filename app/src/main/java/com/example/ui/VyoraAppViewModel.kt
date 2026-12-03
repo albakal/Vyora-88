@@ -728,22 +728,12 @@ class VyoraAppViewModel(
 
     val channels: StateFlow<List<VyoraChannel>> = combine(
         rawVisibleChannels,
-        adminSettings,
-        activeLiveStreams
-    ) { remote, settings, streams ->
+        adminSettings
+    ) { remote, settings ->
         QuranRadioDefaults.resolveEffectiveChannels(remote, settings, includeHiddenForAdmin = false)
             .filter { ch -> ch.isQuranRadio || (ch.isVisible && ch.isActive) }
             .map { ch ->
-                if (!ch.isQuranRadio && ch.activeLiveStreamId.isNotBlank()) {
-                    val liveMatch = streams.firstOrNull { it.id == ch.activeLiveStreamId && it.isActive }
-                    if (liveMatch != null) {
-                        ch.copy(isLive = true, viewerCount = maxOf(ch.viewerCount, liveMatch.viewerCount))
-                    } else if (ch.hasActiveExternalStream()) {
-                        ch.copy(isLive = true)
-                    } else {
-                        ch
-                    }
-                } else if (ch.hasActiveExternalStream() && !ch.isLive) {
+                if (!ch.isQuranRadio && ch.hasActiveExternalStream() && !ch.isLive) {
                     ch.copy(isLive = true)
                 } else {
                     ch
@@ -812,6 +802,15 @@ class VyoraAppViewModel(
                 smartStorageRepo?.incrementDedupHit(assetId)
             }
         )
+        userRepo.setMediaPurgeHandler { ownerUid, urls ->
+            viewModelScope.launch {
+                smartStorageRepo?.purgeMediaUrlsImmediately(
+                    urls = urls,
+                    ownerUid = ownerUid,
+                    isAdminActor = _isAdmin.value
+                )
+            }
+        }
         appContext?.let { ctx ->
             viewModelScope.launch(Dispatchers.IO) {
                 VyoraVideoCompressor.purgeStaleLocalTempFiles(ctx)
@@ -1289,6 +1288,13 @@ class VyoraAppViewModel(
                         _toastMessage.value = appCtx.getString(R.string.sound_extracted_ready_toast)
                         onReady(createdTrack)
                     }.onFailure { err ->
+                        viewModelScope.launch {
+                            smartStorageRepo?.purgeMediaUrlsImmediately(
+                                urls = listOf(uploadedAudioUrl),
+                                ownerUid = currentUserId,
+                                isAdminActor = _isAdmin.value
+                            )
+                        }
                         val reason = err.localizedMessage ?: "Firestore error"
                         _toastMessage.value = appCtx.getString(R.string.sound_extract_failed_toast, reason)
                     }
@@ -1602,6 +1608,27 @@ class VyoraAppViewModel(
     fun markStoryViewed(storyId: String) {
         viewModelScope.launch {
             videoRepo.markStoryViewed(storyId)
+        }
+    }
+
+    fun deleteStory(storyId: String, onDeleted: () -> Unit = {}) {
+        viewModelScope.launch {
+            videoRepo.deleteStory(storyId)
+                .onSuccess { deletedStory ->
+                    if (deletedStory != null) {
+                        smartStorageRepo?.purgeMediaUrlsImmediately(
+                            urls = listOf(deletedStory.mediaUrl, deletedStory.thumbnailUrl),
+                            ownerUid = deletedStory.userId.ifBlank { currentUserId },
+                            isAdminActor = _isAdmin.value
+                        )
+                    }
+                    _toastMessage.value = appContext?.getString(R.string.story_deleted_toast)
+                        ?: "تم حذف القصة نهائياً ✓"
+                    onDeleted()
+                }
+                .onFailure { err ->
+                    _toastMessage.value = err.localizedMessage ?: "تعذر حذف القصة"
+                }
         }
     }
 
@@ -2288,6 +2315,30 @@ class VyoraAppViewModel(
                                     refreshEarnDashboard()
                                     onPublished()
                                 }.onFailure { e ->
+                                    if (!status.wasDeduplicated) {
+                                        viewModelScope.launch {
+                                            runCatching {
+                                                storageRepo.deleteCloudObject(
+                                                    url = status.downloadUrl,
+                                                    objectKey = status.objectKey,
+                                                    providerHint = status.provider,
+                                                    poolId = status.poolId,
+                                                    deleteToken = status.deleteToken
+                                                )
+                                            }
+                                            if (status.thumbnailUrl.isNotBlank() && status.thumbnailUrl != status.downloadUrl) {
+                                                runCatching {
+                                                    storageRepo.deleteCloudObject(
+                                                        url = status.thumbnailUrl,
+                                                        objectKey = status.thumbnailObjectKey,
+                                                        providerHint = status.provider,
+                                                        poolId = status.poolId,
+                                                        deleteToken = status.thumbnailDeleteToken
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
                                     val msg = e.localizedMessage ?: "Failed to save video"
                                     _toastMessage.value = msg
                                     _videoPrepLabel.value = null
@@ -2323,7 +2374,10 @@ class VyoraAppViewModel(
                 ?: videoRepo.fetchVideoByIdAnyStatus(videoId).getOrNull()
             videoRepo.deleteVideo(videoId).onSuccess {
                 if (targetVideo != null) {
-                    smartStorageRepo?.trashOrDeleteRemovedVideo(targetVideo)
+                    smartStorageRepo?.trashOrDeleteRemovedVideo(
+                        video = targetVideo,
+                        isAdminActor = _isAdmin.value
+                    )
                 }
                 _toastMessage.value = "Deleted"
                 refreshEarnDashboard()
@@ -2336,6 +2390,7 @@ class VyoraAppViewModel(
     fun updateProfileAvatar(avatarUri: Uri) {
         viewModelScope.launch {
             _isUpdatingAvatar.value = true
+            val previousAvatarUrl = currentUserProfile.value?.avatarUrl.orEmpty().trim()
             val uploaded = storageRepo.uploadImage(currentUserId, "avatars", avatarUri)
             if (uploaded.isFailure) {
                 _isUpdatingAvatar.value = false
@@ -2345,8 +2400,24 @@ class VyoraAppViewModel(
             }
             val avatarUrl = uploaded.getOrThrow()
             userRepo.updateAvatar(avatarUrl)
-                .onSuccess { _toastMessage.value = "Profile photo updated" }
-                .onFailure { _toastMessage.value = it.localizedMessage ?: "Failed to save profile photo" }
+                .onSuccess {
+                    if (previousAvatarUrl.isNotBlank() && previousAvatarUrl != avatarUrl) {
+                        smartStorageRepo?.purgeMediaUrlsImmediately(
+                            urls = listOf(previousAvatarUrl),
+                            ownerUid = currentUserId,
+                            isAdminActor = _isAdmin.value
+                        )
+                    }
+                    _toastMessage.value = "Profile photo updated"
+                }
+                .onFailure {
+                    smartStorageRepo?.purgeMediaUrlsImmediately(
+                        urls = listOf(avatarUrl),
+                        ownerUid = currentUserId,
+                        isAdminActor = _isAdmin.value
+                    )
+                    _toastMessage.value = it.localizedMessage ?: "Failed to save profile photo"
+                }
             _isUpdatingAvatar.value = false
         }
     }
@@ -2362,7 +2433,10 @@ class VyoraAppViewModel(
     ) {
         viewModelScope.launch {
             _isUpdatingAvatar.value = avatarUri != null
-            val finalAvatar = if (avatarUri != null) {
+            val previousAvatarUrl = currentAvatarUrl.trim().ifBlank {
+                currentUserProfile.value?.avatarUrl.orEmpty().trim()
+            }
+            val uploadedAvatarUrl = if (avatarUri != null) {
                 val uploaded = storageRepo.uploadImage(currentUserId, "avatars", avatarUri)
                 if (uploaded.isFailure) {
                     _isUpdatingAvatar.value = false
@@ -2372,11 +2446,33 @@ class VyoraAppViewModel(
                 }
                 uploaded.getOrThrow()
             } else {
-                currentAvatarUrl
+                null
             }
+            val finalAvatar = uploadedAvatarUrl ?: currentAvatarUrl
             userRepo.updateProfile(username, displayName, bio, finalAvatar, isPrivate, interests)
-                .onSuccess { _toastMessage.value = "Profile saved" }
-                .onFailure { _toastMessage.value = it.localizedMessage ?: "Failed to save profile" }
+                .onSuccess {
+                    if (uploadedAvatarUrl != null &&
+                        previousAvatarUrl.isNotBlank() &&
+                        previousAvatarUrl != uploadedAvatarUrl
+                    ) {
+                        smartStorageRepo?.purgeMediaUrlsImmediately(
+                            urls = listOf(previousAvatarUrl),
+                            ownerUid = currentUserId,
+                            isAdminActor = _isAdmin.value
+                        )
+                    }
+                    _toastMessage.value = "Profile saved"
+                }
+                .onFailure {
+                    if (uploadedAvatarUrl != null) {
+                        smartStorageRepo?.purgeMediaUrlsImmediately(
+                            urls = listOf(uploadedAvatarUrl),
+                            ownerUid = currentUserId,
+                            isAdminActor = _isAdmin.value
+                        )
+                    }
+                    _toastMessage.value = it.localizedMessage ?: "Failed to save profile"
+                }
             _isUpdatingAvatar.value = false
         }
     }
@@ -2452,7 +2548,16 @@ class VyoraAppViewModel(
                     mediaUrl = uploaded.getOrThrow()
                 }
                 chatRepo.sendMessage(conversationId, participantIds, actor, type, text, mediaUrl, audioDurationMs)
-                    .onFailure { _toastMessage.value = it.localizedMessage }
+                    .onFailure { err ->
+                        if (mediaUrl.isNotBlank()) {
+                            smartStorageRepo?.purgeMediaUrlsImmediately(
+                                urls = listOf(mediaUrl),
+                                ownerUid = currentUserId,
+                                isAdminActor = _isAdmin.value
+                            )
+                        }
+                        _toastMessage.value = err.localizedMessage
+                    }
             } finally {
                 runCatching { tempChatVideoFile?.delete() }
             }
@@ -2467,9 +2572,19 @@ class VyoraAppViewModel(
 
     fun deleteConversation(conversationId: String) {
         viewModelScope.launch {
-            chatRepo.deleteConversation(conversationId).onFailure {
-                _toastMessage.value = it.localizedMessage
-            }
+            chatRepo.deleteConversationAndCollectMediaUrls(conversationId)
+                .onSuccess { mediaUrls ->
+                    if (mediaUrls.isNotEmpty()) {
+                        smartStorageRepo?.purgeMediaUrlsImmediately(
+                            urls = mediaUrls,
+                            ownerUid = currentUserId,
+                            isAdminActor = _isAdmin.value
+                        )
+                    }
+                }
+                .onFailure {
+                    _toastMessage.value = it.localizedMessage
+                }
         }
     }
 
@@ -2593,6 +2708,28 @@ class VyoraAppViewModel(
                                     retryFeed()
                                     refreshEarnDashboard()
                                 }.onFailure { err ->
+                                    if (!status.wasDeduplicated) {
+                                        runCatching {
+                                            storageRepo.deleteCloudObject(
+                                                url = status.downloadUrl,
+                                                objectKey = status.objectKey,
+                                                providerHint = status.provider,
+                                                poolId = status.poolId,
+                                                deleteToken = status.deleteToken
+                                            )
+                                        }
+                                        if (status.thumbnailUrl.isNotBlank() && status.thumbnailUrl != status.downloadUrl) {
+                                            runCatching {
+                                                storageRepo.deleteCloudObject(
+                                                    url = status.thumbnailUrl,
+                                                    objectKey = status.thumbnailObjectKey,
+                                                    providerHint = status.provider,
+                                                    poolId = status.poolId,
+                                                    deleteToken = status.thumbnailDeleteToken
+                                                )
+                                            }
+                                        }
+                                    }
                                     _toastMessage.value = err.localizedMessage
                                 }
                             } else if (status is UploadStatus.Failed) {
@@ -2711,7 +2848,16 @@ class VyoraAppViewModel(
                         )
                     )
                 }
-                .onFailure { _toastMessage.value = it.localizedMessage }
+                .onFailure { err ->
+                    if (url.isNotBlank()) {
+                        smartStorageRepo?.purgeMediaUrlsImmediately(
+                            urls = listOf(url),
+                            ownerUid = currentUserId,
+                            isAdminActor = _isAdmin.value
+                        )
+                    }
+                    _toastMessage.value = err.localizedMessage
+                }
         }
     }
 
@@ -2790,7 +2936,17 @@ class VyoraAppViewModel(
 
     fun adminRemoveVideo(videoId: String) {
         viewModelScope.launch {
-            walletAdminRepo.removeVideoAdmin(videoId).onFailure { _toastMessage.value = it.localizedMessage }
+            walletAdminRepo.removeVideoAdminAndSnapshot(videoId)
+                .onSuccess { removedVideo ->
+                    if (removedVideo != null) {
+                        smartStorageRepo?.trashOrDeleteRemovedVideo(
+                            video = removedVideo,
+                            isAdminActor = true
+                        )
+                    }
+                    _toastMessage.value = "تم حذف الفيديو نهائياً"
+                }
+                .onFailure { _toastMessage.value = it.localizedMessage }
         }
     }
 
@@ -3361,8 +3517,17 @@ class VyoraAppViewModel(
 
     fun adminDeleteTrendingSong(songId: String) {
         viewModelScope.launch {
-            videoRepo.deleteTrendingSong(songId)
-                .onSuccess { _toastMessage.value = "تم حذف الأغنية من الترند" }
+            videoRepo.deleteTrendingSongAndSnapshot(songId)
+                .onSuccess { song ->
+                    if (song != null) {
+                        smartStorageRepo?.purgeMediaUrlsImmediately(
+                            urls = listOf(song.audioUrl, song.coverUrl),
+                            ownerUid = song.addedBy.ifBlank { currentUserId },
+                            isAdminActor = true
+                        )
+                    }
+                    _toastMessage.value = "تم حذف الأغنية من الترند"
+                }
                 .onFailure { _toastMessage.value = it.localizedMessage }
         }
     }
@@ -4297,6 +4462,13 @@ class VyoraAppViewModel(
                     refreshAccountingSync()
                     onSuccess()
                 }.onFailure { err ->
+                    if (videoUri != null || imageUri != null) {
+                        smartStorageRepo?.purgeMediaUrlsImmediately(
+                            urls = listOf(resolvedMediaUrl),
+                            ownerUid = currentUserId,
+                            isAdminActor = _isAdmin.value
+                        )
+                    }
                     if (err is InsufficientWalletBalanceException) {
                         _toastMessage.value = appContext?.getString(
                             R.string.ad_insufficient_balance_toast,
@@ -4367,11 +4539,25 @@ class VyoraAppViewModel(
                     expiresAtMs = updatedExpiresAt,
                     status = status
                 ).onSuccess {
+                    if (existingMediaUrl.isNotBlank() && existingMediaUrl != resolvedMediaUrl) {
+                        smartStorageRepo?.purgeMediaUrlsImmediately(
+                            urls = listOf(existingMediaUrl),
+                            ownerUid = ad.userId.ifBlank { currentUserId },
+                            isAdminActor = _isAdmin.value
+                        )
+                    }
                     _adUploadState.value = null
                     _toastMessage.value = appContext?.getString(R.string.ad_updated_toast)
                         ?: "تم تعديل الإعلان بنجاح"
                     onSuccess()
                 }.onFailure { err ->
+                    if ((videoUri != null || imageUri != null) && resolvedMediaUrl != existingMediaUrl) {
+                        smartStorageRepo?.purgeMediaUrlsImmediately(
+                            urls = listOf(resolvedMediaUrl),
+                            ownerUid = currentUserId,
+                            isAdminActor = _isAdmin.value
+                        )
+                    }
                     _toastMessage.value = err.localizedMessage ?: "تعذر تعديل الإعلان"
                 }
             } finally {
@@ -4419,8 +4605,15 @@ class VyoraAppViewModel(
 
     fun deleteAdCampaign(adId: String, onSuccess: () -> Unit = {}) {
         viewModelScope.launch {
-            walletAdminRepo.deleteAdCampaign(adId)
-                .onSuccess {
+            walletAdminRepo.deleteAdCampaignAndSnapshot(adId)
+                .onSuccess { ad ->
+                    if (ad != null && ad.mediaType != "template_image") {
+                        smartStorageRepo?.purgeMediaUrlsImmediately(
+                            urls = listOf(ad.mediaUrl),
+                            ownerUid = ad.userId.ifBlank { currentUserId },
+                            isAdminActor = _isAdmin.value
+                        )
+                    }
                     _toastMessage.value = appContext?.getString(R.string.ad_deleted_toast)
                         ?: "تم حذف الإعلان بنجاح"
                     onSuccess()
@@ -4478,6 +4671,13 @@ class VyoraAppViewModel(
                         ?: "تم إنشاء وتفعيل الإعلان من الإدارة!"
                     onSuccess()
                 }.onFailure { err ->
+                    if (videoUri != null || imageUri != null) {
+                        smartStorageRepo?.purgeMediaUrlsImmediately(
+                            urls = listOf(resolvedMediaUrl),
+                            ownerUid = currentUserId,
+                            isAdminActor = true
+                        )
+                    }
                     _toastMessage.value = err.localizedMessage ?: "تعذر إنشاء الإعلان"
                 }
             } finally {
@@ -4542,11 +4742,25 @@ class VyoraAppViewModel(
                     status = status,
                     pointValueUsd = adminSettings.value.pointValueUsd
                 ).onSuccess {
+                    if (existingMediaUrl.isNotBlank() && existingMediaUrl != resolvedMediaUrl) {
+                        smartStorageRepo?.purgeMediaUrlsImmediately(
+                            urls = listOf(existingMediaUrl),
+                            ownerUid = ad.userId.ifBlank { currentUserId },
+                            isAdminActor = true
+                        )
+                    }
                     _adUploadState.value = null
                     _toastMessage.value = appContext?.getString(R.string.ad_updated_toast)
                         ?: "تم تعديل الإعلان بنجاح"
                     onSuccess()
                 }.onFailure { err ->
+                    if ((videoUri != null || imageUri != null) && resolvedMediaUrl != existingMediaUrl) {
+                        smartStorageRepo?.purgeMediaUrlsImmediately(
+                            urls = listOf(resolvedMediaUrl),
+                            ownerUid = currentUserId,
+                            isAdminActor = true
+                        )
+                    }
                     _toastMessage.value = err.localizedMessage ?: "تعذر حفظ التعديلات"
                 }
             } finally {
@@ -5060,7 +5274,7 @@ class VyoraAppViewModel(
             return null
         }
         val title = "${channel.name} — بث مباشر"
-        val created = liveRepo.startStream(host, title).onFailure {
+        val created = liveRepo.startStream(host, title, channelId = channel.id).onFailure {
             _toastMessage.value = it.localizedMessage ?: "تعذر بدء البث المباشر"
         }.getOrNull() ?: return null
         channelRepo?.linkLiveStreamToChannel(channel.id, created.id)
@@ -5128,6 +5342,34 @@ class VyoraAppViewModel(
                 onDone()
             }.onFailure { err ->
                 _toastMessage.value = err.localizedMessage ?: "تعذر حفظ جدول البرامج"
+            }
+            _isChannelBusy.value = false
+        }
+    }
+
+    fun saveUnifiedChannelSchedule(
+        channel: VyoraChannel,
+        orderedMovies: List<ChannelMovie>,
+        bumperDurationSec: Long,
+        recalculateSequentialTimes: Boolean,
+        anchorStartAtMs: Long = System.currentTimeMillis() + serverClockOffsetMs.value,
+        onDone: () -> Unit = {}
+    ) {
+        val tv = channelRepo?.tv ?: return
+        viewModelScope.launch {
+            _isChannelBusy.value = true
+            tv.reorderAndRescheduleChannelMovies(
+                channel = channel,
+                orderedMovies = orderedMovies,
+                bumperDurationSec = bumperDurationSec,
+                recalculateSequentialTimes = recalculateSequentialTimes,
+                anchorStartAtMs = anchorStartAtMs
+            ).onSuccess {
+                _toastMessage.value = appContext?.getString(R.string.vyora_tv_unified_schedule_saved_toast)
+                    ?: "تم حفظ ترتيب الجدول والمواعيد الموحدة بنجاح ✓"
+                onDone()
+            }.onFailure { err ->
+                _toastMessage.value = err.localizedMessage ?: "تعذر حفظ الجدول الموحد"
             }
             _isChannelBusy.value = false
         }
@@ -5292,8 +5534,17 @@ class VyoraAppViewModel(
     fun adminDeleteChannel(channelId: String) {
         val repo = channelRepo ?: return
         viewModelScope.launch {
-            repo.adminDeleteChannel(channelId)
-                .onSuccess { _toastMessage.value = "تم حذف القناة" }
+            repo.adminDeleteChannelAndCollectMediaUrls(channelId)
+                .onSuccess { mediaUrls ->
+                    if (mediaUrls.isNotEmpty()) {
+                        smartStorageRepo?.purgeMediaUrlsImmediately(
+                            urls = mediaUrls,
+                            ownerUid = currentUserId,
+                            isAdminActor = true
+                        )
+                    }
+                    _toastMessage.value = "تم حذف القناة وجميع ملفاتها السحابية"
+                }
                 .onFailure { _toastMessage.value = it.localizedMessage }
         }
     }
@@ -5398,11 +5649,30 @@ class VyoraAppViewModel(
         val tv = channelRepo?.tv ?: return
         viewModelScope.launch {
             _isTvMediaUploading.value = true
+            val existingChannel = (channels.value + adminChannels.value).firstOrNull { it.id == channelId }
+            val previousLogoUrl = existingChannel?.logoUrl.orEmpty().trim()
+            val ownerUid = existingChannel?.ownerUserId.orEmpty().ifBlank { currentUserId }
             storageRepo.uploadImage(currentUserId, "channel_logos", uri)
                 .onSuccess { uploadedUrl ->
                     tv.updateChannelLogo(channelId, uploadedUrl, logoPosition, logoSize)
-                        .onSuccess { _toastMessage.value = "تم تحديث شعار القناة بنجاح ✓" }
-                        .onFailure { _toastMessage.value = it.localizedMessage ?: "تعذر حفظ الشعار" }
+                        .onSuccess {
+                            if (previousLogoUrl.isNotBlank() && previousLogoUrl != uploadedUrl) {
+                                smartStorageRepo?.purgeMediaUrlsImmediately(
+                                    urls = listOf(previousLogoUrl),
+                                    ownerUid = ownerUid,
+                                    isAdminActor = _isAdmin.value
+                                )
+                            }
+                            _toastMessage.value = "تم تحديث شعار القناة بنجاح ✓"
+                        }
+                        .onFailure {
+                            smartStorageRepo?.purgeMediaUrlsImmediately(
+                                urls = listOf(uploadedUrl),
+                                ownerUid = currentUserId,
+                                isAdminActor = _isAdmin.value
+                            )
+                            _toastMessage.value = it.localizedMessage ?: "تعذر حفظ الشعار"
+                        }
                 }
                 .onFailure {
                     _toastMessage.value = it.localizedMessage ?: "تعذر رفع صورة الشعار"
@@ -5431,8 +5701,20 @@ class VyoraAppViewModel(
         val tv = channelRepo?.tv ?: return
         viewModelScope.launch {
             _isChannelBusy.value = true
+            val existingChannel = (channels.value + adminChannels.value).firstOrNull { it.id == channelId }
+            val previousLogoUrl = existingChannel?.logoUrl.orEmpty().trim()
+            val ownerUid = existingChannel?.ownerUserId.orEmpty().ifBlank { currentUserId }
             tv.updateChannelLogo(channelId, "", logoPosition, logoSize)
-                .onSuccess { _toastMessage.value = "تم حذف شعار القناة" }
+                .onSuccess {
+                    if (previousLogoUrl.isNotBlank()) {
+                        smartStorageRepo?.purgeMediaUrlsImmediately(
+                            urls = listOf(previousLogoUrl),
+                            ownerUid = ownerUid,
+                            isAdminActor = _isAdmin.value
+                        )
+                    }
+                    _toastMessage.value = "تم حذف شعار القناة"
+                }
                 .onFailure { _toastMessage.value = it.localizedMessage ?: "تعذر حذف الشعار" }
             _isChannelBusy.value = false
         }
@@ -5532,6 +5814,11 @@ class VyoraAppViewModel(
         val tv = channelRepo?.tv ?: return
         viewModelScope.launch {
             _isChannelBusy.value = true
+            val existingMovie = if (!existingMovieId.isNullOrBlank()) {
+                runCatching {
+                    tv.observeChannelMovies(channel.id).first().firstOrNull { it.id == existingMovieId }
+                }.getOrNull()
+            } else null
             tv.upsertChannelMovie(
                 channel = channel,
                 existingMovieId = existingMovieId,
@@ -5549,6 +5836,21 @@ class VyoraAppViewModel(
                 isAdminActor = _isAdmin.value,
                 allowConflictOverride = allowConflictOverride
             ).onSuccess {
+                if (existingMovie != null) {
+                    val replacedUrls = buildList {
+                        val oldMedia = existingMovie.mediaUrl.trim()
+                        val oldPoster = existingMovie.posterUrl.trim()
+                        if (oldMedia.isNotBlank() && oldMedia != mediaUrl.trim()) add(oldMedia)
+                        if (oldPoster.isNotBlank() && oldPoster != posterUrl.trim()) add(oldPoster)
+                    }
+                    if (replacedUrls.isNotEmpty()) {
+                        smartStorageRepo?.purgeMediaUrlsImmediately(
+                            urls = replacedUrls,
+                            ownerUid = existingMovie.ownerUserId.ifBlank { currentUserId },
+                            isAdminActor = _isAdmin.value
+                        )
+                    }
+                }
                 _toastMessage.value = "تمت جدولة العرض في القناة بنجاح ✓"
                 onDone()
             }.onFailure { err ->
@@ -5706,8 +6008,20 @@ class VyoraAppViewModel(
                                 url = completed.downloadUrl,
                                 objectKey = completed.objectKey,
                                 providerHint = completed.provider,
-                                poolId = completed.poolId
+                                poolId = completed.poolId,
+                                deleteToken = completed.deleteToken
                             )
+                        }
+                        if (completed.thumbnailUrl.isNotBlank() && completed.thumbnailUrl != completed.downloadUrl) {
+                            runCatching {
+                                storageRepo.deleteCloudObject(
+                                    url = completed.thumbnailUrl,
+                                    objectKey = completed.thumbnailObjectKey,
+                                    providerHint = completed.provider,
+                                    poolId = completed.poolId,
+                                    deleteToken = completed.thumbnailDeleteToken
+                                )
+                            }
                         }
                     }
                     _toastMessage.value = err.localizedMessage ?: "تعذر حفظ العرض بعد الرفع"
@@ -5736,15 +6050,19 @@ class VyoraAppViewModel(
         val tv = channelRepo?.tv ?: return
         viewModelScope.launch {
             _isChannelBusy.value = true
-            val movieSnapshot = if (deletePermanently) {
+            val cachedSnapshot = if (deletePermanently) {
                 runCatching { tv.observeChannelMovies(channelId).first().firstOrNull { it.id == movieId } }.getOrNull()
             } else null
-            tv.cancelOrDeleteMovie(channelId, movieId, deletePermanently)
-                .onSuccess {
-                    if (deletePermanently && movieSnapshot != null) {
-                        smartStorageRepo?.trashOrDeleteRemovedChannelMovie(movieSnapshot)
+            tv.cancelOrDeleteMovieAndSnapshot(channelId, movieId, deletePermanently)
+                .onSuccess { deletedMovie ->
+                    val effectiveSnapshot = deletedMovie ?: cachedSnapshot
+                    if (deletePermanently && effectiveSnapshot != null) {
+                        smartStorageRepo?.trashOrDeleteRemovedChannelMovie(
+                            movie = effectiveSnapshot,
+                            isAdminActor = _isAdmin.value
+                        )
                     }
-                    _toastMessage.value = if (deletePermanently) "تم حذف العرض" else "تم إلغاء العرض المجدول"
+                    _toastMessage.value = if (deletePermanently) "تم حذف العرض وملفاته نهائياً" else "تم إلغاء العرض المجدول"
                 }
                 .onFailure { _toastMessage.value = it.localizedMessage ?: "تعذر تعديل العرض" }
             _isChannelBusy.value = false
@@ -5774,6 +6092,24 @@ class VyoraAppViewModel(
             tv.resumeAutoCinemaMode(channel)
                 .onSuccess { _toastMessage.value = "تمت العودة إلى جدول السينما التلقائي ✓" }
                 .onFailure { _toastMessage.value = it.localizedMessage ?: "تعذر استئناف السينما" }
+            _isChannelBusy.value = false
+        }
+    }
+
+    fun endChannelLiveBroadcast(channel: VyoraChannel) {
+        viewModelScope.launch {
+            _isChannelBusy.value = true
+            val streamId = channel.activeLiveStreamId
+            if (streamId.isNotBlank()) {
+                runCatching { liveRepo.endStream(streamId) }
+                runCatching { channelRepo?.clearLiveStreamFromChannels(streamId) }
+            }
+            channelRepo?.tv?.resumeAutoCinemaMode(channel)
+                ?.onSuccess {
+                    _toastMessage.value = appContext?.getString(R.string.vyora_tv_channel_live_closed_toast)
+                        ?: "تم إغلاق البث المباشر للقناة والعودة لجدول البث ✓"
+                }
+                ?.onFailure { _toastMessage.value = it.localizedMessage ?: "تعذر إغلاق البث المباشر" }
             _isChannelBusy.value = false
         }
     }
@@ -5872,9 +6208,24 @@ class VyoraAppViewModel(
                 isActive = isActive,
                 ownerSharePercent = ownerSharePercent
             ).onSuccess {
+                val previousMediaUrl = existingMediaUrl.trim()
+                if (mediaUri != null && previousMediaUrl.isNotBlank() && previousMediaUrl != resolvedUrl) {
+                    smartStorageRepo?.purgeMediaUrlsImmediately(
+                        urls = listOf(previousMediaUrl),
+                        ownerUid = existingAd?.ownerUserId?.ifBlank { currentUserId } ?: currentUserId,
+                        isAdminActor = _isAdmin.value
+                    )
+                }
                 _toastMessage.value = "تم حفظ إعلان القناة المستقل ✓"
                 onDone()
             }.onFailure { err ->
+                if (mediaUri != null && resolvedUrl.isNotBlank() && resolvedUrl != existingMediaUrl.trim()) {
+                    smartStorageRepo?.purgeMediaUrlsImmediately(
+                        urls = listOf(resolvedUrl),
+                        ownerUid = currentUserId,
+                        isAdminActor = _isAdmin.value
+                    )
+                }
                 _toastMessage.value = err.localizedMessage ?: "تعذر حفظ إعلان القناة"
             }
             _isTvMediaUploading.value = false
@@ -5884,8 +6235,17 @@ class VyoraAppViewModel(
     fun deleteChannelAd(channelId: String, adId: String) {
         val tv = channelRepo?.tv ?: return
         viewModelScope.launch {
-            tv.deleteChannelAd(channelId, adId)
-                .onSuccess { _toastMessage.value = "تم حذف الإعلان" }
+            tv.deleteChannelAdAndSnapshot(channelId, adId)
+                .onSuccess { ad ->
+                    if (ad != null && ad.mediaUrl.isNotBlank()) {
+                        smartStorageRepo?.purgeMediaUrlsImmediately(
+                            urls = listOf(ad.mediaUrl),
+                            ownerUid = ad.ownerUserId.ifBlank { currentUserId },
+                            isAdminActor = _isAdmin.value
+                        )
+                    }
+                    _toastMessage.value = "تم حذف الإعلان وملفاته السحابية"
+                }
                 .onFailure { _toastMessage.value = it.localizedMessage }
         }
     }

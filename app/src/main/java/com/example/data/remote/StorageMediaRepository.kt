@@ -8,6 +8,7 @@ import android.media.ExifInterface
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.util.Log
+import com.example.BuildConfig
 import com.example.R
 import com.example.data.model.CloudStoragePool
 import com.example.earn.EarnLogic
@@ -19,6 +20,7 @@ import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
+import okhttp3.FormBody
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.MultipartBody
@@ -30,6 +32,8 @@ import okio.BufferedSink
 import org.json.JSONObject
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
+import java.security.MessageDigest
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
 sealed interface UploadStatus {
@@ -43,7 +47,9 @@ sealed interface UploadStatus {
         val thumbnailObjectKey: String = "",
         val poolId: String = "",
         val provider: String = "",
-        val wasDeduplicated: Boolean = false
+        val wasDeduplicated: Boolean = false,
+        val deleteToken: String = "",
+        val thumbnailDeleteToken: String = ""
     ) : UploadStatus
     data class Failed(val message: String) : UploadStatus
 }
@@ -94,7 +100,16 @@ data class R2QuotaSummary(
 data class CloudinaryUploadResult(
     val secureUrl: String,
     val publicId: String,
-    val derivedPosterUrl: String = ""
+    val derivedPosterUrl: String = "",
+    val resourceType: String = "",
+    val deleteToken: String = ""
+)
+
+data class CloudinaryAssetRef(
+    val cloudName: String,
+    val resourceType: String,
+    val publicId: String,
+    val isDerivedTransformation: Boolean = false
 )
 
 sealed interface ActiveMediaBackend {
@@ -112,8 +127,12 @@ class StorageHttpException(
 class StorageMediaRepository(
     private val appContext: Context,
     private val auth: FirebaseAuth = FirebaseAuth.getInstance(),
-    private val httpClient: OkHttpClient = defaultHttpClient()
+    private val httpClient: OkHttpClient = defaultHttpClient(),
+    private val cloudinaryApiKeyOverride: String? = null,
+    private val cloudinaryApiSecretOverride: String? = null
 ) {
+    private val recentCloudinaryDeleteTokens = ConcurrentHashMap<String, String>()
+    private val recentCloudinaryRefs = ConcurrentHashMap<String, CloudinaryAssetRef>()
     @Volatile
     private var dynamicBaseUrl: String = ""
 
@@ -389,7 +408,7 @@ class StorageMediaRepository(
                     }
                 )
                 onProgress(84)
-                val thumbUrl = if (thumbBytes != null && thumbBytes.isNotEmpty()) {
+                val thumbRes = if (thumbBytes != null && thumbBytes.isNotEmpty()) {
                     runCatching {
                         uploadBytesToCloudinary(
                             bytes = thumbBytes,
@@ -399,19 +418,23 @@ class StorageMediaRepository(
                             folder = "vyora/thumbnails/$ownerUid",
                             fileName = "thumb_${System.currentTimeMillis()}.jpg",
                             contentType = "image/jpeg"
-                        ).secureUrl
-                    }.getOrDefault(videoRes.derivedPosterUrl)
+                        )
+                    }.getOrNull()
                 } else {
-                    videoRes.derivedPosterUrl
+                    null
                 }
+                val thumbUrl = thumbRes?.secureUrl ?: videoRes.derivedPosterUrl
                 UploadStatus.Completed(
                     downloadUrl = videoRes.secureUrl,
                     thumbnailUrl = thumbUrl,
                     contentHash = contentHash,
                     fileSizeBytes = measuredSize.coerceAtLeast(0L),
                     objectKey = videoRes.publicId,
+                    thumbnailObjectKey = thumbRes?.publicId.orEmpty(),
                     poolId = pool.id,
-                    provider = pool.provider
+                    provider = pool.provider,
+                    deleteToken = videoRes.deleteToken,
+                    thumbnailDeleteToken = thumbRes?.deleteToken.orEmpty()
                 )
             }
 
@@ -760,26 +783,34 @@ class StorageMediaRepository(
     }
 
     /**
-     * Executes physical remote deletion against the backing storage pool (Worker S3 or Supabase).
+     * Executes physical remote deletion against the backing storage provider
+     * (Cloudinary signed destroy API / delete_by_token, Worker S3, or Supabase).
      * Never returns synthetic success when deletion could not be verified.
      */
     suspend fun deleteCloudObject(
         url: String,
         objectKey: String = "",
         providerHint: String = "",
-        poolId: String = ""
+        poolId: String = "",
+        deleteToken: String = ""
     ): CloudDeleteResult = withContext(Dispatchers.IO) {
         val cleanUrl = url.trim()
+        val cleanKey = objectKey.trim()
         val matchedPool = dynamicStoragePools.firstOrNull { poolId.isNotBlank() && it.id == poolId }
             ?: dynamicStoragePools.firstOrNull { pool ->
                 pool.endpointUrl.isNotBlank() && cleanUrl.startsWith(pool.endpointUrl.trimEnd('/'))
             }
+            ?: dynamicStoragePools.firstOrNull { pool ->
+                pool.provider == "cloudinary" &&
+                    pool.cloudName.isNotBlank() &&
+                    cleanUrl.contains("/${pool.cloudName}/")
+            }
 
         val resolvedProvider = when {
+            cleanUrl.contains("res.cloudinary.com") -> "cloudinary"
+            cleanUrl.contains("/storage/v1/object/") -> "supabase"
             matchedPool != null -> matchedPool.provider
             providerHint.isNotBlank() -> providerHint.trim().lowercase()
-            cleanUrl.contains("/storage/v1/object/") -> "supabase"
-            cleanUrl.contains("res.cloudinary.com") -> "cloudinary"
             else -> "worker_s3"
         }
 
@@ -891,18 +922,228 @@ class StorageMediaRepository(
             }
 
             else -> {
-                // Cloudinary unsigned preset does not permit unauthenticated remote destroy without signed API secret.
-                // Check if already removed remotely; otherwise surface accurate non-destructive status for retry/server hook.
-                val stillExists = if (cleanUrl.startsWith("https://")) verifyRemoteUrlExists(cleanUrl) else false
-                if (!stillExists) {
-                    CloudDeleteResult(deleted = true, alreadyGone = true, httpCode = 404)
+                destroyCloudinaryObject(
+                    cleanUrl = cleanUrl,
+                    objectKey = cleanKey,
+                    matchedPool = matchedPool,
+                    deleteTokenHint = deleteToken.trim()
+                )
+            }
+        }
+    }
+
+    private fun resolveCloudinaryCredentials(): Pair<String, String> {
+        val rawKey = (cloudinaryApiKeyOverride ?: BuildConfig.CLOUDINARY_API_KEY).trim()
+        val rawSecret = (cloudinaryApiSecretOverride ?: BuildConfig.CLOUDINARY_API_SECRET).trim()
+        val validKey = rawKey.takeIf { it.isNotBlank() && !it.startsWith("YOUR_", ignoreCase = true) }.orEmpty()
+        val validSecret = rawSecret.takeIf { it.isNotBlank() && !it.startsWith("YOUR_", ignoreCase = true) }.orEmpty()
+        return validKey to validSecret
+    }
+
+    private fun resolveCloudinaryAssetRef(
+        cleanUrl: String,
+        objectKey: String,
+        matchedPool: CloudStoragePool?
+    ): CloudinaryAssetRef? {
+        val parsedFromUrl = if (cleanUrl.startsWith("https://")) parseCloudinaryUrl(cleanUrl) else null
+        val cached = recentCloudinaryRefs[cleanUrl] ?: parsedFromUrl?.let { recentCloudinaryRefs[it.publicId] }
+        if (parsedFromUrl != null) {
+            val resolvedPublicId = if (objectKey.isNotBlank() && !parsedFromUrl.isDerivedTransformation) {
+                objectKey
+            } else {
+                parsedFromUrl.publicId
+            }
+            return parsedFromUrl.copy(publicId = resolvedPublicId)
+        }
+        if (cached != null) {
+            return if (objectKey.isNotBlank()) cached.copy(publicId = objectKey) else cached
+        }
+        val fallbackCloud = matchedPool?.cloudName?.trim().orEmpty()
+            .ifBlank { resolveFallbackCloudConfig().first }
+        if (fallbackCloud.isNotBlank() && objectKey.isNotBlank()) {
+            val guessedType = inferCloudinaryResourceType(cleanUrl, objectKey)
+            return CloudinaryAssetRef(
+                cloudName = fallbackCloud,
+                resourceType = guessedType,
+                publicId = objectKey
+            )
+        }
+        return null
+    }
+
+    private suspend fun destroyCloudinaryObject(
+        cleanUrl: String,
+        objectKey: String,
+        matchedPool: CloudStoragePool?,
+        deleteTokenHint: String
+    ): CloudDeleteResult {
+        val ref = resolveCloudinaryAssetRef(cleanUrl, objectKey, matchedPool)
+        val effectiveCloud = ref?.cloudName
+            ?: matchedPool?.cloudName?.trim().orEmpty()
+            .ifBlank { resolveFallbackCloudConfig().first }
+        val effectiveToken = deleteTokenHint
+            .ifBlank { recentCloudinaryDeleteTokens[cleanUrl].orEmpty() }
+            .ifBlank { ref?.publicId?.let { recentCloudinaryDeleteTokens[it].orEmpty() }.orEmpty() }
+
+        val (apiKey, apiSecret) = resolveCloudinaryCredentials()
+
+        if (ref != null && apiKey.isNotBlank() && apiSecret.isNotBlank()) {
+            val primaryAttempt = executeCloudinarySignedDestroy(
+                cloudName = ref.cloudName,
+                resourceType = ref.resourceType,
+                publicId = ref.publicId,
+                apiKey = apiKey,
+                apiSecret = apiSecret
+            )
+            if (primaryAttempt.deleted) {
+                recentCloudinaryDeleteTokens.remove(cleanUrl)
+                recentCloudinaryDeleteTokens.remove(ref.publicId)
+                return primaryAttempt
+            }
+            // If URL wasn't explicit about resourceType and primary returned not found or 404, try alternate resource types
+            if (cleanUrl.isBlank() && primaryAttempt.httpCode in setOf(200, 404)) {
+                val altTypes = listOf("video", "image", "raw").filter { it != ref.resourceType }
+                for (alt in altTypes) {
+                    val altRes = executeCloudinarySignedDestroy(
+                        cloudName = ref.cloudName,
+                        resourceType = alt,
+                        publicId = ref.publicId,
+                        apiKey = apiKey,
+                        apiSecret = apiSecret
+                    )
+                    if (altRes.deleted) {
+                        recentCloudinaryDeleteTokens.remove(ref.publicId)
+                        return altRes
+                    }
+                }
+            }
+            // Fallback to delete_by_token if signed attempt had an unexpected error and a token is present
+            if (effectiveToken.isNotBlank() && effectiveCloud.isNotBlank()) {
+                val tokenRes = executeCloudinaryDeleteByToken(effectiveCloud, effectiveToken)
+                if (tokenRes.deleted) {
+                    recentCloudinaryDeleteTokens.remove(cleanUrl)
+                    recentCloudinaryDeleteTokens.remove(ref.publicId)
+                    return tokenRes
+                }
+            }
+            return primaryAttempt
+        }
+
+        if (effectiveToken.isNotBlank() && effectiveCloud.isNotBlank()) {
+            val tokenAttempt = executeCloudinaryDeleteByToken(effectiveCloud, effectiveToken)
+            if (tokenAttempt.deleted) {
+                recentCloudinaryDeleteTokens.remove(cleanUrl)
+                ref?.publicId?.let { recentCloudinaryDeleteTokens.remove(it) }
+                return tokenAttempt
+            }
+        }
+
+        val stillExists = if (cleanUrl.startsWith("https://")) verifyRemoteUrlExists(cleanUrl) else false
+        return if (!stillExists) {
+            CloudDeleteResult(deleted = true, alreadyGone = true, httpCode = 404)
+        } else {
+            val idLabel = ref?.publicId ?: objectKey.ifBlank { cleanUrl.takeLast(32) }
+            CloudDeleteResult(
+                deleted = false,
+                errorMessage = "Cloudinary API Key / Secret not configured for permanent destroy ($idLabel)"
+            )
+        }
+    }
+
+    private fun executeCloudinarySignedDestroy(
+        cloudName: String,
+        resourceType: String,
+        publicId: String,
+        apiKey: String,
+        apiSecret: String
+    ): CloudDeleteResult {
+        val timestampSec = System.currentTimeMillis() / 1000L
+        val signature = computeCloudinaryDestroySignature(
+            publicId = publicId,
+            timestampSec = timestampSec,
+            apiSecret = apiSecret,
+            invalidate = true
+        )
+        val body = FormBody.Builder()
+            .add("public_id", publicId)
+            .add("timestamp", timestampSec.toString())
+            .add("invalidate", "true")
+            .add("api_key", apiKey)
+            .add("signature", signature)
+            .build()
+        val req = Request.Builder()
+            .url("https://api.cloudinary.com/v1_1/$cloudName/$resourceType/destroy")
+            .post(body)
+            .build()
+        return runCatching {
+            httpClient.newCall(req).execute().use { resp ->
+                val raw = resp.body?.string().orEmpty()
+                val resultFlag = runCatching { JSONObject(raw).optString("result", "") }.getOrDefault("")
+                if (resp.isSuccessful) {
+                    when (resultFlag.lowercase()) {
+                        "ok" -> CloudDeleteResult(deleted = true, httpCode = resp.code)
+                        "not found" -> CloudDeleteResult(deleted = true, alreadyGone = true, httpCode = resp.code)
+                        else -> CloudDeleteResult(
+                            deleted = false,
+                            httpCode = resp.code,
+                            errorMessage = parseCloudinaryErrorMessage(resp.code, raw)
+                        )
+                    }
                 } else {
                     CloudDeleteResult(
                         deleted = false,
-                        errorMessage = "Cloudinary remote asset requires signed server destroy API"
+                        httpCode = resp.code,
+                        errorMessage = parseCloudinaryErrorMessage(resp.code, raw)
                     )
                 }
             }
+        }.getOrElse { err ->
+            CloudDeleteResult(deleted = false, errorMessage = err.localizedMessage ?: "Cloudinary destroy error")
+        }
+    }
+
+    private fun executeCloudinaryDeleteByToken(
+        cloudName: String,
+        deleteToken: String
+    ): CloudDeleteResult {
+        val body = FormBody.Builder()
+            .add("token", deleteToken)
+            .build()
+        val req = Request.Builder()
+            .url("https://api.cloudinary.com/v1_1/$cloudName/delete_by_token")
+            .post(body)
+            .build()
+        return runCatching {
+            httpClient.newCall(req).execute().use { resp ->
+                val raw = resp.body?.string().orEmpty()
+                val resultFlag = runCatching { JSONObject(raw).optString("result", "") }.getOrDefault("")
+                if (resp.isSuccessful && (resultFlag.equals("ok", ignoreCase = true) || resultFlag.equals("deleted", ignoreCase = true) || resultFlag.isBlank())) {
+                    CloudDeleteResult(deleted = true, httpCode = resp.code)
+                } else {
+                    CloudDeleteResult(
+                        deleted = false,
+                        httpCode = resp.code,
+                        errorMessage = parseCloudinaryErrorMessage(resp.code, raw)
+                    )
+                }
+            }
+        }.getOrElse { err ->
+            CloudDeleteResult(deleted = false, errorMessage = err.localizedMessage ?: "Cloudinary delete_by_token error")
+        }
+    }
+
+    private fun cacheCloudinaryUploadResult(res: CloudinaryUploadResult, cloudName: String) {
+        val resType = res.resourceType.ifBlank { inferCloudinaryResourceType(res.secureUrl, res.publicId) }
+        val ref = CloudinaryAssetRef(
+            cloudName = cloudName,
+            resourceType = resType,
+            publicId = res.publicId
+        )
+        recentCloudinaryRefs[res.secureUrl] = ref
+        recentCloudinaryRefs[res.publicId] = ref
+        if (res.deleteToken.isNotBlank()) {
+            recentCloudinaryDeleteTokens[res.secureUrl] = res.deleteToken
+            recentCloudinaryDeleteTokens[res.publicId] = res.deleteToken
         }
     }
 
@@ -955,7 +1196,9 @@ class StorageMediaRepository(
             if (!resp.isSuccessful) {
                 throw StorageHttpException(resp.code, raw, parseCloudinaryErrorMessage(resp.code, raw))
             }
-            return parseCloudinaryUploadResponse(raw, cloudName)
+            return parseCloudinaryUploadResponse(raw, cloudName).also {
+                cacheCloudinaryUploadResult(it, cloudName)
+            }
         }
     }
 
@@ -986,7 +1229,9 @@ class StorageMediaRepository(
             if (!resp.isSuccessful) {
                 throw StorageHttpException(resp.code, raw, parseCloudinaryErrorMessage(resp.code, raw))
             }
-            return parseCloudinaryUploadResponse(raw, cloudName)
+            return parseCloudinaryUploadResponse(raw, cloudName).also {
+                cacheCloudinaryUploadResult(it, cloudName)
+            }
         }
     }
 
@@ -1287,6 +1532,7 @@ class StorageMediaRepository(
             val secureUrl = json.optString("secure_url", "")
             val publicId = json.optString("public_id", "")
             val resourceType = json.optString("resource_type", "")
+            val deleteToken = json.optString("delete_token", "")
             require(secureUrl.startsWith("https://") && publicId.isNotBlank()) {
                 "Malformed Cloudinary upload response"
             }
@@ -1298,7 +1544,107 @@ class StorageMediaRepository(
             return CloudinaryUploadResult(
                 secureUrl = secureUrl,
                 publicId = publicId,
-                derivedPosterUrl = derivedPosterUrl
+                derivedPosterUrl = derivedPosterUrl,
+                resourceType = resourceType,
+                deleteToken = deleteToken
+            )
+        }
+
+        fun computeCloudinaryDestroySignature(
+            publicId: String,
+            timestampSec: Long,
+            apiSecret: String,
+            invalidate: Boolean = true
+        ): String {
+            val params = sortedMapOf<String, String>(
+                "public_id" to publicId,
+                "timestamp" to timestampSec.toString()
+            )
+            if (invalidate) {
+                params["invalidate"] = "true"
+            }
+            val toSign = params.entries.joinToString("&") { (k, v) -> "$k=$v" } + apiSecret
+            val digest = MessageDigest.getInstance("SHA-1").digest(toSign.toByteArray(Charsets.UTF_8))
+            return digest.joinToString("") { "%02x".format(it) }
+        }
+
+        private val VERSION_SEGMENT_REGEX = Regex("^v\\d{1,}$")
+        private val TRANSFORM_SEGMENT_REGEX = Regex("^(?:[a-z]{1,3}_[^/,]+)(?:,[a-z]{1,3}_[^/,]+)*$")
+
+        fun inferCloudinaryResourceType(url: String, publicId: String = ""): String {
+            val lowerUrl = url.lowercase()
+            if (lowerUrl.contains("/video/upload/") || lowerUrl.contains("/video/authenticated/") || lowerUrl.contains("/video/private/")) {
+                return "video"
+            }
+            if (lowerUrl.contains("/raw/upload/") || lowerUrl.contains("/raw/authenticated/") || lowerUrl.contains("/raw/private/")) {
+                return "raw"
+            }
+            if (lowerUrl.contains("/image/upload/") || lowerUrl.contains("/image/authenticated/") || lowerUrl.contains("/image/private/")) {
+                return "image"
+            }
+            val ext = (url.substringBefore('?').substringAfterLast('.', "")
+                .ifBlank { publicId.substringAfterLast('.', "") })
+                .lowercase()
+            return when (ext) {
+                "mp4", "mov", "webm", "m3u8", "mp3", "m4a", "aac", "ogg", "wav" -> "video"
+                "pdf", "json", "txt", "zip" -> "raw"
+                else -> "image"
+            }
+        }
+
+        fun parseCloudinaryUrl(url: String): CloudinaryAssetRef? {
+            val clean = url.trim().substringBefore('?').substringBefore('#')
+            if (!clean.startsWith("https://")) return null
+            val hostPrefix = "https://res.cloudinary.com/"
+            if (!clean.startsWith(hostPrefix, ignoreCase = true)) return null
+            val pathParts = clean.substring(hostPrefix.length).split('/').filter { it.isNotEmpty() }
+            if (pathParts.size < 4) return null
+
+            val cloudName = pathParts[0]
+            val resourceType = pathParts[1].lowercase()
+            val deliveryType = pathParts[2].lowercase()
+            if (resourceType !in setOf("image", "video", "raw")) return null
+            if (deliveryType !in setOf("upload", "authenticated", "private")) return null
+
+            var tail = pathParts.drop(3)
+            var hasTransformSegment = false
+
+            // If a version segment v123456 exists, everything after it is guaranteed to be public_id(.ext)
+            val versionIdx = tail.indexOfFirst { VERSION_SEGMENT_REGEX.matches(it) }
+            if (versionIdx >= 0 && versionIdx < tail.lastIndex) {
+                if (versionIdx > 0) hasTransformSegment = true
+                tail = tail.drop(versionIdx + 1)
+            } else {
+                while (tail.size > 1 && (tail.first().contains(',') || TRANSFORM_SEGMENT_REGEX.matches(tail.first()))) {
+                    hasTransformSegment = true
+                    tail = tail.drop(1)
+                }
+                if (tail.size > 1 && VERSION_SEGMENT_REGEX.matches(tail.first())) {
+                    tail = tail.drop(1)
+                }
+            }
+
+            if (tail.isEmpty()) return null
+            val joined = tail.joinToString("/")
+            val lastSeg = tail.last()
+            val dotIdx = lastSeg.lastIndexOf('.')
+            val ext = if (dotIdx > 0) lastSeg.substring(dotIdx + 1).lowercase() else ""
+            val publicId = if (resourceType != "raw" && dotIdx > 0) {
+                joined.substring(0, joined.length - (lastSeg.length - dotIdx))
+            } else {
+                joined
+            }
+            if (publicId.isBlank()) return null
+
+            val isDerivedThumb = hasTransformSegment &&
+                resourceType == "video" &&
+                ext in setOf("jpg", "jpeg", "png", "webp")
+
+            return CloudinaryAssetRef(
+                cloudName = cloudName,
+                resourceType = resourceType,
+                publicId = publicId,
+                isDerivedTransformation = isDerivedThumb
             )
         }
 

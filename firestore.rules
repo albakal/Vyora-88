@@ -57,62 +57,45 @@ service cloud.firestore {
       );
     }
 
-    function isAdminDocPerm(d, perm) {
-      return d.role == 'super_admin' || !('permissions' in d) || perm in d.permissions;
+    function adminDoc() {
+      return get(/databases/$(database)/documents/admins/$(request.auth.uid)).data;
+    }
+
+    function hasAnyAdminPerm(perms) {
+      return isVerifiedAdminEmail() || (
+        isSignedIn() &&
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid)) &&
+        (adminDoc().role == 'super_admin' || !('permissions' in adminDoc()) || adminDoc().permissions.hasAny(perms))
+      );
     }
 
     function hasAdminPermission(perm) {
-      return isVerifiedAdminEmail() || (
-        isSignedIn() &&
-        exists(/databases/$(database)/documents/admins/$(request.auth.uid)) &&
-        isAdminDocPerm(get(/databases/$(database)/documents/admins/$(request.auth.uid)).data, perm)
-      );
-    }
-
-    function isAdAdminDoc(adminDoc) {
-      return adminDoc.role == 'super_admin' ||
-             !('permissions' in adminDoc) ||
-             'finance' in adminDoc.permissions ||
-             'reports' in adminDoc.permissions;
+      return hasAnyAdminPerm([perm]);
     }
 
     function hasAdAdminPermission() {
-      return isVerifiedAdminEmail() || (
-        isSignedIn() &&
-        exists(/databases/$(database)/documents/admins/$(request.auth.uid)) &&
-        isAdAdminDoc(get(/databases/$(database)/documents/admins/$(request.auth.uid)).data)
-      );
-    }
-
-    function isAgencyAdminDoc(adminDoc) {
-      return adminDoc.role == 'super_admin' ||
-             !('permissions' in adminDoc) ||
-             'agencies' in adminDoc.permissions ||
-             'finance' in adminDoc.permissions;
+      return hasAnyAdminPerm(['finance', 'reports']);
     }
 
     function hasAgencyAdminPermission() {
-      return isVerifiedAdminEmail() || (
-        isSignedIn() &&
-        exists(/databases/$(database)/documents/admins/$(request.auth.uid)) &&
-        isAgencyAdminDoc(get(/databases/$(database)/documents/admins/$(request.auth.uid)).data)
-      );
-    }
-
-    function isChannelAdminDoc(adminDoc) {
-      return adminDoc.role == 'super_admin' ||
-             !('permissions' in adminDoc) ||
-             'settings' in adminDoc.permissions ||
-             'finance' in adminDoc.permissions ||
-             'agencies' in adminDoc.permissions;
+      return hasAnyAdminPerm(['agencies', 'finance']);
     }
 
     function hasChannelAdminPermission() {
-      return isVerifiedAdminEmail() || (
-        isSignedIn() &&
-        exists(/databases/$(database)/documents/admins/$(request.auth.uid)) &&
-        isChannelAdminDoc(get(/databases/$(database)/documents/admins/$(request.auth.uid)).data)
-      );
+      return hasAnyAdminPerm(['settings', 'finance', 'agencies']);
+    }
+
+    function isMatchingWalletGiftRecv(g, userId, incomingData, existingData) {
+      return g.senderId == request.auth.uid &&
+             g.hostId == userId &&
+             incomingData.points == existingData.points + g.hostPointsEarned;
+    }
+
+    function isMatchingAppRevGift(g, incomingData) {
+      return g.senderId == request.auth.uid &&
+             g.hostId == incomingData.hostId &&
+             g.pointsCost == incomingData.grossPoints &&
+             g.appPointsEarned == incomingData.appPointsEarned;
     }
 
     function isValidUntilDepletedAdSpend(oldData, newData, cpi, rem, spent) {
@@ -328,7 +311,9 @@ service cloud.firestore {
              (!('coHostNames' in data) || (data.coHostNames is map && data.coHostNames.size() <= 3)) &&
              (!('coHostAvatars' in data) || (data.coHostAvatars is map && data.coHostAvatars.size() <= 3)) &&
              (!('speakerRequestIds' in data) || (data.speakerRequestIds is list && data.speakerRequestIds.size() <= 50 && (data.speakerRequestIds.size() == 0 || data.speakerRequestIds[0] is string))) &&
-             (!('speakerRequestNames' in data) || (data.speakerRequestNames is map && data.speakerRequestNames.size() <= 50));
+             (!('speakerRequestNames' in data) || (data.speakerRequestNames is map && data.speakerRequestNames.size() <= 50)) &&
+             (!('channelId' in data) || (data.channelId is string && data.channelId.size() <= 128)) &&
+             (!('isChannelLive' in data) || data.isChannelLive is bool);
     }
 
     function isValidLiveComment(data) {
@@ -971,7 +956,8 @@ service cloud.firestore {
              (!('playbackVerifiedSuccess' in data) || data.playbackVerifiedSuccess is bool) &&
              (!('playbackCompletedAtMs' in data) || (data.playbackCompletedAtMs is int && data.playbackCompletedAtMs >= 0)) &&
              (!('playbackRetryCount' in data) || (data.playbackRetryCount is int && data.playbackRetryCount >= 0)) &&
-             (!('lastPlaybackError' in data) || (data.lastPlaybackError is string && data.lastPlaybackError.size() <= 300));
+             (!('lastPlaybackError' in data) || (data.lastPlaybackError is string && data.lastPlaybackError.size() <= 300)) &&
+             (!('sortOrder' in data) || (data.sortOrder is int && data.sortOrder >= 0 && data.sortOrder <= 100000));
     }
 
     function isValidChannelAd(data, channelId) {
@@ -1331,7 +1317,8 @@ service cloud.firestore {
                          incoming().videoId == videoId &&
                          isValidVideoLike(incoming()) &&
                          exists(/databases/$(database)/documents/videos/$(videoId));
-        allow delete: if isSignedIn() && isValidId(videoId) && isValidId(userId) && isOwner(userId);
+        allow delete: if isSignedIn() && isValidId(videoId) && isValidId(userId) &&
+                         (isOwner(userId) || isAdmin() || get(/databases/$(database)/documents/videos/$(videoId)).data.userId == request.auth.uid);
       }
 
       match /comments/{commentId} {
@@ -1355,7 +1342,7 @@ service cloud.firestore {
                          isValidCommentReactionUpdate(existing(), incoming()) &&
                          isValidVideoComment(incoming());
         allow delete: if isSignedIn() && isValidId(videoId) && isValidId(commentId) &&
-                         (existing().userId == request.auth.uid || hasAdminPermission('reports'));
+                         (existing().userId == request.auth.uid || hasAdminPermission('reports') || isAdmin() || get(/databases/$(database)/documents/videos/$(videoId)).data.userId == request.auth.uid);
 
         match /reactions/{userId} {
           allow get: if isSignedIn() && isValidId(videoId) && isValidId(commentId) && isValidId(userId);
@@ -1367,7 +1354,8 @@ service cloud.firestore {
                                    incoming().commentId == commentId &&
                                    isValidCommentReaction(incoming()) &&
                                    exists(/databases/$(database)/documents/videos/$(videoId)/comments/$(commentId));
-          allow delete: if isSignedIn() && isValidId(videoId) && isValidId(commentId) && isValidId(userId) && isOwner(userId);
+          allow delete: if isSignedIn() && isValidId(videoId) && isValidId(commentId) && isValidId(userId) &&
+                           (isOwner(userId) || isAdmin() || get(/databases/$(database)/documents/videos/$(videoId)).data.userId == request.auth.uid);
         }
       }
     }
@@ -1437,6 +1425,8 @@ service cloud.firestore {
                          incoming().participantIds == existing().participantIds &&
                          incoming().createdAt == existing().createdAt &&
                          incoming().diff(existing()).affectedKeys().hasOnly(['readBy']);
+        allow delete: if isSignedIn() && isValidId(convId) && isValidId(messageId) &&
+                         (request.auth.uid in existing().participantIds || isAdmin());
       }
     }
 
@@ -1470,7 +1460,7 @@ service cloud.firestore {
                        incoming().isActive == true &&
                        incoming().likesCount == 0 &&
                        incoming().keys().hasAll(['hostId', 'hostUsername', 'channelName', 'title', 'isActive', 'viewerCount', 'likesCount', 'startedAt']) &&
-                       incoming().keys().hasOnly(['hostId', 'hostUsername', 'hostAvatarUrl', 'channelName', 'title', 'isActive', 'viewerCount', 'likesCount', 'giftsCount', 'giftsPointsTotal', 'kickedUserIds', 'coHostIds', 'coHostNames', 'coHostAvatars', 'speakerRequestIds', 'speakerRequestNames', 'startedAt', 'endedAt']) &&
+                       incoming().keys().hasOnly(['hostId', 'hostUsername', 'hostAvatarUrl', 'channelName', 'title', 'isActive', 'viewerCount', 'likesCount', 'giftsCount', 'giftsPointsTotal', 'kickedUserIds', 'coHostIds', 'coHostNames', 'coHostAvatars', 'speakerRequestIds', 'speakerRequestNames', 'channelId', 'isChannelLive', 'startedAt', 'endedAt']) &&
                        isValidTimestamp(incoming().startedAt) &&
                        isValidLiveStream(incoming());
       allow update: if isSignedIn() && isValidId(streamId) &&
@@ -1620,9 +1610,7 @@ service cloud.firestore {
                            incoming().lastGiftStreamId is string && incoming().lastGiftId is string &&
                            !exists(/databases/$(database)/documents/live_streams/$(incoming().lastGiftStreamId)/gifts/$(incoming().lastGiftId)) &&
                            existsAfter(/databases/$(database)/documents/live_streams/$(incoming().lastGiftStreamId)/gifts/$(incoming().lastGiftId)) &&
-                           getAfter(/databases/$(database)/documents/live_streams/$(incoming().lastGiftStreamId)/gifts/$(incoming().lastGiftId)).data.senderId == request.auth.uid &&
-                           getAfter(/databases/$(database)/documents/live_streams/$(incoming().lastGiftStreamId)/gifts/$(incoming().lastGiftId)).data.hostId == userId &&
-                           incoming().points == existing().points + getAfter(/databases/$(database)/documents/live_streams/$(incoming().lastGiftStreamId)/gifts/$(incoming().lastGiftId)).data.hostPointsEarned &&
+                           isMatchingWalletGiftRecv(getAfter(/databases/$(database)/documents/live_streams/$(incoming().lastGiftStreamId)/gifts/$(incoming().lastGiftId)).data, userId, incoming(), existing()) &&
                            incoming().balanceUsd >= existing().balanceUsd &&
                            incoming().balanceUsd - existing().balanceUsd <= 10000.0 &&
                            incoming().totalEarnedUsd >= existing().totalEarnedUsd &&
@@ -1633,9 +1621,7 @@ service cloud.firestore {
                            incoming().lastGiftChannelId is string && incoming().lastGiftId is string &&
                            !exists(/databases/$(database)/documents/vyora_channels/$(incoming().lastGiftChannelId)/gifts/$(incoming().lastGiftId)) &&
                            existsAfter(/databases/$(database)/documents/vyora_channels/$(incoming().lastGiftChannelId)/gifts/$(incoming().lastGiftId)) &&
-                           getAfter(/databases/$(database)/documents/vyora_channels/$(incoming().lastGiftChannelId)/gifts/$(incoming().lastGiftId)).data.senderId == request.auth.uid &&
-                           getAfter(/databases/$(database)/documents/vyora_channels/$(incoming().lastGiftChannelId)/gifts/$(incoming().lastGiftId)).data.hostId == userId &&
-                           incoming().points == existing().points + getAfter(/databases/$(database)/documents/vyora_channels/$(incoming().lastGiftChannelId)/gifts/$(incoming().lastGiftId)).data.hostPointsEarned &&
+                           isMatchingWalletGiftRecv(getAfter(/databases/$(database)/documents/vyora_channels/$(incoming().lastGiftChannelId)/gifts/$(incoming().lastGiftId)).data, userId, incoming(), existing()) &&
                            incoming().balanceUsd >= existing().balanceUsd &&
                            incoming().balanceUsd - existing().balanceUsd <= 10000.0 &&
                            incoming().totalEarnedUsd >= existing().totalEarnedUsd &&
@@ -1946,19 +1932,13 @@ service cloud.firestore {
                            'streamId' in incoming() && incoming().streamId is string && incoming().streamId != '' &&
                            !exists(/databases/$(database)/documents/live_streams/$(incoming().streamId)/gifts/$(incoming().giftId)) &&
                            existsAfter(/databases/$(database)/documents/live_streams/$(incoming().streamId)/gifts/$(incoming().giftId)) &&
-                           getAfter(/databases/$(database)/documents/live_streams/$(incoming().streamId)/gifts/$(incoming().giftId)).data.senderId == request.auth.uid &&
-                           getAfter(/databases/$(database)/documents/live_streams/$(incoming().streamId)/gifts/$(incoming().giftId)).data.hostId == incoming().hostId &&
-                           getAfter(/databases/$(database)/documents/live_streams/$(incoming().streamId)/gifts/$(incoming().giftId)).data.pointsCost == incoming().grossPoints &&
-                           getAfter(/databases/$(database)/documents/live_streams/$(incoming().streamId)/gifts/$(incoming().giftId)).data.appPointsEarned == incoming().appPointsEarned
+                           isMatchingAppRevGift(getAfter(/databases/$(database)/documents/live_streams/$(incoming().streamId)/gifts/$(incoming().giftId)).data, incoming())
                          ) ||
                          (
                            'channelId' in incoming() && incoming().channelId is string && incoming().channelId != '' &&
                            !exists(/databases/$(database)/documents/vyora_channels/$(incoming().channelId)/gifts/$(incoming().giftId)) &&
                            existsAfter(/databases/$(database)/documents/vyora_channels/$(incoming().channelId)/gifts/$(incoming().giftId)) &&
-                           getAfter(/databases/$(database)/documents/vyora_channels/$(incoming().channelId)/gifts/$(incoming().giftId)).data.senderId == request.auth.uid &&
-                           getAfter(/databases/$(database)/documents/vyora_channels/$(incoming().channelId)/gifts/$(incoming().giftId)).data.hostId == incoming().hostId &&
-                           getAfter(/databases/$(database)/documents/vyora_channels/$(incoming().channelId)/gifts/$(incoming().giftId)).data.pointsCost == incoming().grossPoints &&
-                           getAfter(/databases/$(database)/documents/vyora_channels/$(incoming().channelId)/gifts/$(incoming().giftId)).data.appPointsEarned == incoming().appPointsEarned
+                           isMatchingAppRevGift(getAfter(/databases/$(database)/documents/vyora_channels/$(incoming().channelId)/gifts/$(incoming().giftId)).data, incoming())
                          ) ||
                          (
                            'channelId' in incoming() && incoming().channelId is string && incoming().channelId != '' &&
@@ -2035,7 +2015,14 @@ service cloud.firestore {
                                    )
                                  )
                                );
-      allow delete: if false;
+      allow delete: if isSignedIn() && isValidId(assetId) &&
+                       existing().classification != 'permanent_core' &&
+                       (hasAdminPermission('settings') || existing().ownerUserId == request.auth.uid) &&
+                       !(
+                         existing().get('linkedEntityType', '') == 'video' &&
+                         existing().get('linkedEntityId', '') != '' &&
+                         exists(/databases/$(database)/documents/videos/$(existing().linkedEntityId))
+                       );
     }
 
     match /storage_cleanup_logs/{logId} {
@@ -2054,14 +2041,14 @@ service cloud.firestore {
       );
       allow create, update: if isValidId(faqId) &&
                                isValidSupportFaq(incoming()) &&
-                               (hasAdminPermission('reports') || hasAdminPermission('users') || hasAdminPermission('settings') || hasAdminPermission('support'));
+                               hasAnyAdminPerm(['reports', 'users', 'settings', 'support']);
       allow delete: if isValidId(faqId) &&
-                       (hasAdminPermission('reports') || hasAdminPermission('users') || hasAdminPermission('settings') || hasAdminPermission('support'));
+                       hasAnyAdminPerm(['reports', 'users', 'settings', 'support']);
     }
 
     match /admin_private_config/{docId} {
-      allow get, list: if isValidId(docId) && (hasAdminPermission('settings') || hasAdminPermission('reports'));
-      allow create, update, delete: if isValidId(docId) && (hasAdminPermission('settings') || hasAdminPermission('reports'));
+      allow get, list: if isValidId(docId) && hasAnyAdminPerm(['settings', 'reports']);
+      allow create, update, delete: if isValidId(docId) && hasAnyAdminPerm(['settings', 'reports']);
     }
 
     match /support_tickets/{ticketId} {
@@ -2080,9 +2067,7 @@ service cloud.firestore {
                        isValidSupportTicket(incoming()) &&
                        incoming().userId == existing().userId &&
                        incoming().createdAt == existing().createdAt && (
-                         hasAdminPermission('reports') ||
-                         hasAdminPermission('users') ||
-                         hasAdminPermission('support') ||
+                         hasAnyAdminPerm(['reports', 'users', 'support']) ||
                          (
                            existing().userId == request.auth.uid &&
                            incoming().handledByHuman == existing().handledByHuman &&
@@ -2127,7 +2112,7 @@ service cloud.firestore {
                              )
                            ) ||
                            (
-                             (hasAdminPermission('reports') || hasAdminPermission('users') || hasAdminPermission('support')) &&
+                             hasAnyAdminPerm(['reports', 'users', 'support']) &&
                              incoming().senderId == request.auth.uid &&
                              incoming().senderRole == 'moderator'
                            )

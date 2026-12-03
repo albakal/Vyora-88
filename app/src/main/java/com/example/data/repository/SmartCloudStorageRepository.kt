@@ -375,63 +375,107 @@ class SmartCloudStorageRepository(
         Unit
     }
 
-    suspend fun trashOrDeleteRemovedVideo(video: VideoPost) {
+    suspend fun trashOrDeleteRemovedVideo(video: VideoPost, isAdminActor: Boolean = false) {
         val uid = auth.currentUser?.uid ?: return
         val nowMs = System.currentTimeMillis()
         val pools = loadPoolsSnapshot()
         storageRepo.updateStoragePools(pools, autoFailover = true)
 
+        val ownerToQuery = video.userId.ifBlank { uid }
         val candidates = runCatching {
-            db.collection("cloud_media_assets")
-                .whereEqualTo("ownerUserId", video.userId.ifBlank { uid })
+            val byEntity = db.collection("cloud_media_assets")
+                .whereEqualTo("ownerUserId", ownerToQuery)
                 .whereEqualTo("linkedEntityId", video.id)
-                .limit(5)
+                .limit(10)
                 .get()
                 .await()
                 .documents
                 .mapNotNull { it.toObject(CloudMediaAsset::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }
+            if (byEntity.isNotEmpty() || video.videoUrl.isBlank()) {
+                byEntity
+            } else {
+                db.collection("cloud_media_assets")
+                    .whereEqualTo("ownerUserId", ownerToQuery)
+                    .whereEqualTo("mediaUrl", video.videoUrl.trim())
+                    .limit(10)
+                    .get()
+                    .await()
+                    .documents
+                    .mapNotNull { it.toObject(CloudMediaAsset::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }
+            }
         }.getOrDefault(emptyList())
 
-        val targetAsset = candidates.firstOrNull() ?: CloudMediaAsset(
-            id = "ast_del_${video.id.take(16)}",
-            ownerUserId = video.userId.ifBlank { uid },
-            classification = CloudFileClassification.DELETABLE_TRASH.key,
-            status = CloudAssetStatus.TRASHED.key,
-            mediaUrl = video.videoUrl,
-            thumbnailUrl = video.thumbnailUrl,
-            compressedBytes = video.fileSizeBytes,
-            originalBytes = video.fileSizeBytes,
-            linkedEntityType = "video_deleted",
-            linkedEntityId = video.id,
-            isProtectedFlag = false,
-            createdAtMs = nowMs,
-            updatedAtMs = nowMs
-        )
-        val refs = buildActiveReferenceSnapshot(isAdmin = false, ownerUid = targetAsset.ownerUserId)
-        if (!StorageGovernancePolicy.isUrlActivelyProtected(targetAsset.mediaUrl, refs)) {
-            val trashCopy = targetAsset.copy(
-                classification = CloudFileClassification.DELETABLE_TRASH.key,
-                status = CloudAssetStatus.TRASHED.key,
-                isProtectedFlag = false
+        val targetList = if (candidates.isNotEmpty()) {
+            candidates.map {
+                it.copy(
+                    thumbnailUrl = it.thumbnailUrl.ifBlank { video.thumbnailUrl },
+                    classification = CloudFileClassification.DELETABLE_TRASH.key,
+                    status = CloudAssetStatus.TRASHED.key,
+                    isProtectedFlag = false
+                )
+            }
+        } else {
+            listOf(
+                CloudMediaAsset(
+                    id = "ast_del_${video.id.take(16)}",
+                    ownerUserId = ownerToQuery,
+                    classification = CloudFileClassification.DELETABLE_TRASH.key,
+                    status = CloudAssetStatus.TRASHED.key,
+                    mediaUrl = video.videoUrl,
+                    thumbnailUrl = video.thumbnailUrl,
+                    compressedBytes = video.fileSizeBytes,
+                    originalBytes = video.fileSizeBytes,
+                    linkedEntityType = "video_deleted",
+                    linkedEntityId = video.id,
+                    isProtectedFlag = false,
+                    createdAtMs = nowMs,
+                    updatedAtMs = nowMs
+                )
             )
-            purgeSingleAssetPhysically(trashCopy, nowMs, errorSamples = mutableListOf())
+        }
+
+        val refs = buildActiveReferenceSnapshot(isAdmin = isAdminActor, ownerUid = ownerToQuery)
+        var purgedPrimaryUrl = false
+        for (targetAsset in targetList) {
+            if (!StorageGovernancePolicy.isUrlActivelyProtected(targetAsset.mediaUrl, refs)) {
+                val res = purgeSingleAssetPhysically(targetAsset, nowMs, errorSamples = mutableListOf())
+                if (res.deleted && targetAsset.mediaUrl.isNotBlank()) purgedPrimaryUrl = true
+            }
+        }
+        if (!purgedPrimaryUrl && video.thumbnailUrl.isNotBlank() && !StorageGovernancePolicy.isUrlActivelyProtected(video.thumbnailUrl, refs)) {
+            purgeMediaUrlsImmediately(
+                urls = listOf(video.thumbnailUrl),
+                ownerUid = ownerToQuery,
+                isAdminActor = isAdminActor
+            )
         }
     }
 
-    suspend fun trashOrDeleteRemovedChannelMovie(movie: ChannelMovie) {
+    suspend fun trashOrDeleteRemovedChannelMovie(movie: ChannelMovie, isAdminActor: Boolean = false) {
         val uid = auth.currentUser?.uid ?: return
-        if (!movie.resolvedSourceType().isCloudUploadType()) return
         val nowMs = System.currentTimeMillis()
         val pools = loadPoolsSnapshot()
         storageRepo.updateStoragePools(pools, autoFailover = true)
 
-        val doc = if (movie.assetId.isNotBlank()) {
+        val ownerUid = movie.ownerUserId.ifBlank { uid }
+        val refs = buildActiveReferenceSnapshot(isAdmin = isAdminActor, ownerUid = ownerUid)
+
+        if (!movie.resolvedSourceType().isCloudUploadType()) {
+            // Still purge custom uploaded posters stored in Cloudinary / managed pools!
+            val poster = movie.posterUrl.trim()
+            if (isManagedCloudUrl(poster, pools) && !StorageGovernancePolicy.isUrlActivelyProtected(poster, refs)) {
+                purgeMediaUrlsImmediately(listOf(poster), ownerUid = ownerUid, isAdminActor = isAdminActor)
+            }
+            return
+        }
+
+        val byIdDoc = if (movie.assetId.isNotBlank()) {
             runCatching { db.collection("cloud_media_assets").document(movie.assetId).get().await() }.getOrNull()
         } else null
-        val asset = doc?.toObject(CloudMediaAsset::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+        val asset = byIdDoc?.toObject(CloudMediaAsset::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
             ?: CloudMediaAsset(
                 id = "ast_movdel_${movie.id.take(16)}",
-                ownerUserId = movie.ownerUserId.ifBlank { uid },
+                ownerUserId = ownerUid,
                 classification = CloudFileClassification.DELETABLE_TRASH.key,
                 status = CloudAssetStatus.TRASHED.key,
                 mediaUrl = movie.mediaUrl,
@@ -443,17 +487,96 @@ class SmartCloudStorageRepository(
                 createdAtMs = nowMs,
                 updatedAtMs = nowMs
             )
-        val refs = buildActiveReferenceSnapshot(isAdmin = false, ownerUid = asset.ownerUserId)
-        if (!StorageGovernancePolicy.isUrlActivelyProtected(asset.mediaUrl, refs)) {
-            purgeSingleAssetPhysically(
-                asset.copy(
-                    classification = CloudFileClassification.DELETABLE_TRASH.key,
-                    status = CloudAssetStatus.TRASHED.key,
-                    isProtectedFlag = false
-                ),
-                nowMs,
-                errorSamples = mutableListOf()
-            )
+
+        val effectiveAsset = asset.copy(
+            mediaUrl = asset.mediaUrl.ifBlank { movie.mediaUrl },
+            thumbnailUrl = asset.thumbnailUrl.ifBlank { movie.posterUrl },
+            classification = CloudFileClassification.DELETABLE_TRASH.key,
+            status = CloudAssetStatus.TRASHED.key,
+            isProtectedFlag = false
+        )
+        if (!StorageGovernancePolicy.isUrlActivelyProtected(effectiveAsset.mediaUrl, refs)) {
+            purgeSingleAssetPhysically(effectiveAsset, nowMs, errorSamples = mutableListOf())
+        } else if (isManagedCloudUrl(effectiveAsset.thumbnailUrl, pools) &&
+            !StorageGovernancePolicy.isUrlActivelyProtected(effectiveAsset.thumbnailUrl, refs)
+        ) {
+            purgeMediaUrlsImmediately(listOf(effectiveAsset.thumbnailUrl), ownerUid = ownerUid, isAdminActor = isAdminActor)
+        }
+    }
+
+    /**
+     * Immediately destroys one or more managed media URLs (Cloudinary public_id, Supabase, Worker S3)
+     * plus any matching non-permanent cloud_media_assets Firestore records, skipping any URL still
+     * referenced by another active entity unless skipReferenceCheck is true.
+     */
+    suspend fun purgeMediaUrlsImmediately(
+        urls: List<String>,
+        ownerUid: String = auth.currentUser?.uid.orEmpty(),
+        isAdminActor: Boolean = false,
+        skipReferenceCheck: Boolean = false
+    ) {
+        val currentUid = auth.currentUser?.uid ?: return
+        val cleanUrls = urls.map { it.trim() }.filter { it.startsWith("https://") }.distinct()
+        if (cleanUrls.isEmpty()) return
+
+        val nowMs = System.currentTimeMillis()
+        val pools = loadPoolsSnapshot()
+        storageRepo.updateStoragePools(pools, autoFailover = true)
+
+        val targetOwner = ownerUid.trim().ifBlank { currentUid }
+        val refs = if (skipReferenceCheck) {
+            ActiveReferenceSnapshot()
+        } else {
+            buildActiveReferenceSnapshot(isAdmin = isAdminActor, ownerUid = targetOwner)
+        }
+
+        val managedUrls = cleanUrls.filter { url ->
+            isManagedCloudUrl(url, pools) && (skipReferenceCheck || !StorageGovernancePolicy.isUrlActivelyProtected(url, refs))
+        }
+        if (managedUrls.isEmpty()) return
+
+        val ownedAssets = runCatching {
+            val snap = if (isAdminActor) {
+                db.collection("cloud_media_assets").limit(250).get().await()
+            } else {
+                db.collection("cloud_media_assets").whereEqualTo("ownerUserId", targetOwner).limit(150).get().await()
+            }
+            snap.documents.mapNotNull { it.toObject(CloudMediaAsset::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }
+        }.getOrDefault(emptyList())
+
+        for (url in managedUrls) {
+            val matchedAssets = ownedAssets.filter { it.mediaUrl.trim() == url || it.thumbnailUrl.trim() == url }
+            if (matchedAssets.isNotEmpty()) {
+                for (matched in matchedAssets) {
+                    if (matched.resolvedClassification() == CloudFileClassification.PERMANENT_CORE) {
+                        // Direct remote object destroy when user explicitly removed/replaced a logo or avatar
+                        storageRepo.deleteCloudObject(
+                            url = url,
+                            objectKey = if (matched.mediaUrl.trim() == url) matched.objectKey else matched.thumbnailObjectKey,
+                            providerHint = matched.provider,
+                            poolId = matched.poolId
+                        )
+                    } else {
+                        val trashAsset = matched.copy(
+                            classification = CloudFileClassification.DELETABLE_TRASH.key,
+                            status = CloudAssetStatus.TRASHED.key,
+                            isProtectedFlag = false,
+                            mediaUrl = if (matched.mediaUrl.trim() == url) url else matched.mediaUrl,
+                            thumbnailUrl = if (matched.thumbnailUrl.trim() == url) url else ""
+                        )
+                        purgeSingleAssetPhysically(trashAsset, nowMs, errorSamples = mutableListOf())
+                    }
+                }
+            } else {
+                val parsedRef = StorageMediaRepository.parseCloudinaryUrl(url)
+                if (parsedRef == null || !parsedRef.isDerivedTransformation) {
+                    storageRepo.deleteCloudObject(
+                        url = url,
+                        objectKey = parsedRef?.publicId.orEmpty(),
+                        providerHint = if (url.contains("res.cloudinary.com")) "cloudinary" else ""
+                    )
+                }
+            }
         }
     }
 
@@ -647,7 +770,22 @@ class SmartCloudStorageRepository(
             com.example.data.remote.CloudDeleteResult(deleted = true)
         }
 
-        if (mediaDel.deleted && (asset.thumbnailUrl.isNotBlank() || asset.thumbnailObjectKey.isNotBlank())) {
+        val mediaCloudRef = if (asset.mediaUrl.startsWith("https://")) {
+            StorageMediaRepository.parseCloudinaryUrl(asset.mediaUrl)
+        } else null
+        val thumbCloudRef = if (asset.thumbnailUrl.startsWith("https://")) {
+            StorageMediaRepository.parseCloudinaryUrl(asset.thumbnailUrl)
+        } else null
+        val isDerivedThumbOfDeletedVideo = thumbCloudRef != null &&
+            thumbCloudRef.isDerivedTransformation &&
+            mediaCloudRef != null &&
+            thumbCloudRef.publicId == mediaCloudRef.publicId
+
+        if (mediaDel.deleted &&
+            !isDerivedThumbOfDeletedVideo &&
+            (asset.thumbnailUrl.isNotBlank() || asset.thumbnailObjectKey.isNotBlank()) &&
+            asset.thumbnailUrl.trim() != asset.mediaUrl.trim()
+        ) {
             runCatching {
                 storageRepo.deleteCloudObject(
                     url = asset.thumbnailUrl,
@@ -667,10 +805,20 @@ class SmartCloudStorageRepository(
                     filesFreed = 1L
                 )
             }
-            if (asset.id.isNotBlank() && !asset.id.startsWith("ast_rep_") && !asset.id.startsWith("ast_del_") && !asset.id.startsWith("ast_movdel_")) {
-                runCatching {
-                    db.collection("cloud_media_assets").document(asset.id)
-                        .update(
+            if (asset.id.isNotBlank() &&
+                !asset.id.startsWith("ast_rep_") &&
+                !asset.id.startsWith("ast_del_") &&
+                !asset.id.startsWith("ast_movdel_") &&
+                !asset.id.startsWith("ast_url_")
+            ) {
+                val docRef = db.collection("cloud_media_assets").document(asset.id)
+                val deletedFromDb = runCatching {
+                    docRef.delete().await()
+                    true
+                }.getOrDefault(false)
+                if (!deletedFromDb) {
+                    runCatching {
+                        docRef.update(
                             mapOf(
                                 "status" to CloudAssetStatus.DELETED.key,
                                 "deletedAtMs" to nowMs,
@@ -679,6 +827,7 @@ class SmartCloudStorageRepository(
                                 "updatedAt" to FieldValue.serverTimestamp()
                             )
                         ).await()
+                    }
                 }
             }
             SinglePurgeResult(deleted = true, bytesFreed = freed)
@@ -687,7 +836,12 @@ class SmartCloudStorageRepository(
             val nextRetry = StorageGovernancePolicy.computeNextRetryAtMs(nowMs, attempts)
             val errMsg = mediaDel.errorMessage.take(260)
             if (errMsg.isNotBlank()) errorSamples.add(errMsg)
-            if (asset.id.isNotBlank() && !asset.id.startsWith("ast_rep_") && !asset.id.startsWith("ast_del_") && !asset.id.startsWith("ast_movdel_")) {
+            if (asset.id.isNotBlank() &&
+                !asset.id.startsWith("ast_rep_") &&
+                !asset.id.startsWith("ast_del_") &&
+                !asset.id.startsWith("ast_movdel_") &&
+                !asset.id.startsWith("ast_url_")
+            ) {
                 runCatching {
                     db.collection("cloud_media_assets").document(asset.id)
                         .update(
@@ -793,6 +947,44 @@ class SmartCloudStorageRepository(
                 listOf("avatarUrl", "coverUrl", "logoUrl", "streamUrl").forEach { key ->
                     d.getString(key)?.trim()?.takeIf { it.startsWith("https://") }?.let { protectedUrls.add(it) }
                 }
+                runCatching {
+                    d.reference.collection("movies").limit(40).get().await().documents.forEach { mov ->
+                        mov.getString("mediaUrl")?.trim()?.takeIf { it.startsWith("https://") }?.let { activeChannelUrls.add(it) }
+                        mov.getString("posterUrl")?.trim()?.takeIf { it.startsWith("https://") }?.let { protectedUrls.add(it) }
+                    }
+                }
+                runCatching {
+                    d.reference.collection("ads").limit(30).get().await().documents.forEach { adDoc ->
+                        adDoc.getString("mediaUrl")?.trim()?.takeIf { it.startsWith("https://") }?.let { protectedUrls.add(it) }
+                    }
+                }
+            }
+        }
+
+        runCatching {
+            val storiesSnap = if (isAdmin) {
+                db.collection("stories").limit(60).get().await()
+            } else {
+                db.collection("stories").whereEqualTo("userId", ownerUid).limit(40).get().await()
+            }
+            val nowMs = System.currentTimeMillis()
+            storiesSnap.documents.forEach { s ->
+                val exp = s.getLong("expiresAtMs") ?: 0L
+                if (exp <= 0L || exp > nowMs) {
+                    s.getString("mediaUrl")?.trim()?.takeIf { it.startsWith("https://") }?.let { protectedUrls.add(it) }
+                    s.getString("thumbnailUrl")?.trim()?.takeIf { it.startsWith("https://") }?.let { protectedUrls.add(it) }
+                }
+            }
+        }
+
+        runCatching {
+            val adsSnap = if (isAdmin) {
+                db.collection("ad_campaigns").limit(60).get().await()
+            } else {
+                db.collection("ad_campaigns").whereEqualTo("userId", ownerUid).limit(40).get().await()
+            }
+            adsSnap.documents.forEach { adDoc ->
+                adDoc.getString("mediaUrl")?.trim()?.takeIf { it.startsWith("https://") }?.let { protectedUrls.add(it) }
             }
         }
 
@@ -808,6 +1000,17 @@ class SmartCloudStorageRepository(
             activeVideoUrls = activeVideoUrls,
             activeChannelAssetUrls = activeChannelUrls
         )
+    }
+
+    private fun isManagedCloudUrl(url: String, pools: List<CloudStoragePool>): Boolean {
+        val clean = url.trim()
+        if (!clean.startsWith("https://")) return false
+        if (clean.contains("res.cloudinary.com/")) return true
+        if (clean.contains("/storage/v1/object/")) return true
+        return pools.any { p ->
+            val ep = p.endpointUrl.trim().trimEnd('/')
+            ep.startsWith("https://") && clean.startsWith(ep)
+        }
     }
 
     companion object {

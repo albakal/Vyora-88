@@ -889,6 +889,9 @@
     <string name="story_facebook_not_installed">تطبيق فيسبوك غير مثبت على هذا الجهاز.</string>
     <string name="stories_section_title">القصص</string>
     <string name="story_views_count">%1$d مشاهدة</string>
+    <string name="story_delete">حذف القصة</string>
+    <string name="story_delete_confirm">هل تريد حذف هذه القصة وملفها نهائياً من قاعدة البيانات والتخزين السحابي؟</string>
+    <string name="story_deleted_toast">تم حذف القصة نهائياً ✓</string>
 
     <!-- زر تنزيل الآن للإعلانات وإدارة سمات التطبيق -->
     <string name="ad_download_now_btn">تنزيل الآن</string>
@@ -1163,4 +1166,13 @@
     <string name="admin_run_smart_cleanup_btn">تشغيل دورة التنظيف الذكي الآن</string>
     <string name="admin_smart_cleanup_running_btn">جاري التنظيف الذكي…</string>
     <string name="admin_smart_cleanup_done_toast">اكتمل التنظيف: حذف %1$d عنصر وتوفير %2$s.</string>
+    <string name="vyora_tv_channel_live_closed_toast">تم إغلاق البث المباشر للقناة والعودة لجدول البث ✓</string>
+    <string name="vyora_tv_library_filter_ar_movies">أفلام عربية</string>
+    <string name="vyora_tv_library_filter_en_movies">أفلام أجنبية</string>
+    <string name="vyora_tv_library_filter_ar_series">مسلسلات عربية</string>
+    <string name="vyora_tv_library_filter_en_series">مسلسلات أجنبية</string>
+    <string name="vyora_tv_recalculate_sequential_toggle">إعادة احتساب المواعيد تلقائياً بالتتابع دون تعارض</string>
+    <string name="vyora_tv_unified_schedule_saved_toast">تم حفظ ترتيب الجدول والمواعيد الموحدة بنجاح ✓</string>
+    <string name="vyora_tv_program_media_url_label">رابط الفيديو أو البث HTTPS (اختياري)</string>
+    <string name="vyora_tv_program_edit_title">تعديل عنصر الجدول</string>
 </resources>

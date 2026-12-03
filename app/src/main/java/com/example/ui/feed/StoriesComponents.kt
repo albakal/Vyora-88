@@ -35,12 +35,14 @@ import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.AutoStories
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DownloadDone
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -169,6 +171,8 @@ fun StoryViewerDialog(
     initialIndex: Int,
     verifiedUserIds: Set<String>,
     onMarkViewed: (String) -> Unit,
+    canDeleteStory: (UserStory) -> Boolean = { false },
+    onDeleteStory: ((UserStory) -> Unit)? = null,
     onDismiss: () -> Unit
 ) {
     if (stories.isEmpty()) return
@@ -179,6 +183,7 @@ fun StoryViewerDialog(
     var isFirstFrameRendered by remember(currentStory.id) { mutableStateOf(false) }
     var isStoryVideoPlaying by remember(currentStory.id) { mutableStateOf(false) }
     var elapsedProgress by remember(currentStory.id) { mutableStateOf(0f) }
+    var showDeleteConfirm by remember(currentStory.id) { mutableStateOf(false) }
 
     val exoPlayer = remember(context) {
         ExoPlayer.Builder(context).build().apply {
@@ -383,6 +388,20 @@ fun StoryViewerDialog(
                             )
                         }
                     }
+                    if (onDeleteStory != null && canDeleteStory(currentStory)) {
+                        IconButton(
+                            onClick = { showDeleteConfirm = true },
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("delete_story_viewer_btn")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Delete,
+                                contentDescription = vString(R.string.story_delete),
+                                tint = MaterialTheme.colorScheme.error
+                            )
+                        }
+                    }
                     IconButton(
                         onClick = onDismiss,
                         modifier = Modifier
@@ -419,6 +438,33 @@ fun StoryViewerDialog(
                         overflow = TextOverflow.Ellipsis
                     )
                 }
+            }
+            if (showDeleteConfirm && onDeleteStory != null) {
+                AlertDialog(
+                    onDismissRequest = { showDeleteConfirm = false },
+                    title = { Text(vString(R.string.story_delete)) },
+                    text = { Text(vString(R.string.story_delete_confirm)) },
+                    confirmButton = {
+                        TextButton(
+                            onClick = {
+                                showDeleteConfirm = false
+                                onDeleteStory(currentStory)
+                                onDismiss()
+                            },
+                            modifier = Modifier.testTag("confirm_delete_story_btn")
+                        ) {
+                            Text(
+                                text = vString(R.string.story_delete),
+                                color = MaterialTheme.colorScheme.error
+                            )
+                        }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { showDeleteConfirm = false }) {
+                            Text(vString(R.string.dismiss))
+                        }
+                    }
+                )
             }
         }
     }
