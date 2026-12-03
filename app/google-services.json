@@ -1,0 +1,47 @@
+{
+  "project_info": {
+    "project_number": "7836038456",
+    "project_id": "tikto-514706-13d4b",
+    "storage_bucket": "tikto-514706-13d4b.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:7836038456:android:f2f5c58b585b1563f73dcd",
+        "android_client_info": {
+          "package_name": "com.aistudio.vyora.m9x7kp"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "7836038456-4m1ns5p3c67gh1k2gd291l55ibnt7o4i.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.aistudio.vyora.m9x7kp",
+            "certificate_hash": "8b0b3f3864f24cd7e1de4a4a565200083389430d"
+          }
+        },
+        {
+          "client_id": "7836038456-oc6el1q6bpr6ovtgmhdftlrcl2k95960.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyCemVz_LWhfnQ4u1pxyrDVHPyUgsZRIBPI"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "7836038456-oc6el1q6bpr6ovtgmhdftlrcl2k95960.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
