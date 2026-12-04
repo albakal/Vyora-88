@@ -3430,6 +3430,276 @@ test("Permanent Cascade Deletion: video subcollections, chat messages, and cloud
   await assertSucceeds(superAdmin.collection("videos").doc("nonexistent_admin_check").get());
 });
 
+test("Channel producers, isolated 7-day content studio drafts, audio call-ins, and 6M/12M channel plans", async () => {
+  const superAdmin = dbFor(testEnv.authenticatedContext("admin_1", { email: ADMIN_EMAIL, email_verified: true }));
+  const alice = dbFor(testEnv.authenticatedContext(ALICE_UID, { email: "alice@example.com", email_verified: true }));
+  const bob = dbFor(testEnv.authenticatedContext(BOB_UID, { email: "bob@example.com", email_verified: true }));
+  const charlie = dbFor(testEnv.authenticatedContext("charlie_789", { email: "charlie@example.com", email_verified: true }));
+  const nowMs = Date.now();
+  const sevenDaysMs = 7 * 24 * 60 * 60 * 1000;
+
+  // Seed admin_settings/global with 6M/12M pricing and APK prompt settings
+  await assertSucceeds(
+    superAdmin.collection("admin_settings").doc("global").set({
+      pointValueUsd: 0.01,
+      usdToEgpRate: 50,
+      minWithdrawalUsd: 10,
+      rewardsEnabled: true,
+      maxVideoDurationSec: 180,
+      watchWheelEnabled: true,
+      watchWheelCycleSec: 45,
+      watchWheelPointsPerCycle: 10,
+      watchWheelDailyCapCycles: 20,
+      hostGiftSharePercent: 75,
+      verificationFeePoints: 500,
+      channelPurchaseEnabled: true,
+      defaultChannelPricePoints: 1000,
+      channelPrice6MonthsPoints: 1000,
+      channelPrice12MonthsPoints: 1800,
+      apkDownloadUrl: "https://vyora.app/latest.apk",
+      appUpdatePromptEnabled: true,
+      appUpdateMessage: "New VYORA update ready",
+      appUpdateUpdatedAtMs: nowMs,
+      updatedBy: "admin_1",
+      updatedAt: pastTimestamp(),
+    })
+  );
+
+  // Alice purchases a 6-month (180d) channel
+  await assertSucceeds(
+    superAdmin.collection("wallets").doc(ALICE_UID).set({
+      userId: ALICE_UID,
+      points: 1200,
+      balanceUsd: 12.0,
+      totalEarnedUsd: 12.0,
+      updatedAt: pastTimestamp(),
+    })
+  );
+  const buyBatch = alice.batch();
+  buyBatch.update(alice.collection("wallets").doc(ALICE_UID), {
+    points: 200,
+    balanceUsd: 2.0,
+    updatedAt: pastTimestamp(),
+  });
+  buyBatch.set(alice.collection("vyora_channels").doc("ch_prod_6m"), {
+    name: "VYORA Studio TV",
+    category: "broadcaster",
+    ownerUserId: ALICE_UID,
+    isLive: false,
+    viewerCount: 0,
+    isActive: true,
+    isVisible: true,
+    pricePointsPaid: 1000,
+    subscriptionMonths: 6,
+    channelExpiresAtMs: nowMs + 180 * 86400000,
+    producerUids: [],
+    canUploadMovies: true,
+    createdAt: pastTimestamp(),
+    updatedAt: pastTimestamp(),
+  });
+  await assertSucceeds(buyBatch.commit());
+
+  // Non-owner cannot appoint themselves as producer
+  await assertFails(
+    bob.collection("vyora_channels").doc("ch_prod_6m").collection("producers").doc(BOB_UID).set({
+      userId: BOB_UID,
+      channelId: "ch_prod_6m",
+      roleTitle: "Unauthorized",
+      specialty: "None",
+      canAddPrograms: true,
+      canEditSchedule: true,
+      canStartLive: true,
+      addedByUid: BOB_UID,
+      createdAt: pastTimestamp(),
+      updatedAt: pastTimestamp(),
+    })
+  );
+
+  // Alice appoints Bob with canAddPrograms + canStartLive (canEditSchedule = false)
+  const addProdBatch = alice.batch();
+  addProdBatch.set(alice.collection("vyora_channels").doc("ch_prod_6m").collection("producers").doc(BOB_UID), {
+    userId: BOB_UID,
+    channelId: "ch_prod_6m",
+    username: "bob",
+    displayName: "Bob Producer",
+    avatarUrl: "",
+    roleTitle: "مقدم برامج",
+    specialty: "بث ومحتوى",
+    canAddPrograms: true,
+    canEditSchedule: false,
+    canStartLive: true,
+    addedByUid: ALICE_UID,
+    createdAt: pastTimestamp(),
+    updatedAt: pastTimestamp(),
+  });
+  addProdBatch.update(alice.collection("vyora_channels").doc("ch_prod_6m"), {
+    producerUids: [BOB_UID],
+    updatedAt: pastTimestamp(),
+  });
+  await assertSucceeds(addProdBatch.commit());
+
+  // Charlie (unprivileged) cannot create a channel live stream or schedule movie or read drafts
+  await assertFails(
+    charlie.collection("live_streams").doc("stream_charlie_fail").set({
+      hostId: "charlie_789",
+      hostUsername: "charlie",
+      channelName: "ch_fail",
+      title: "Unauthorized Live",
+      isActive: true,
+      viewerCount: 1,
+      likesCount: 0,
+      channelId: "ch_prod_6m",
+      isChannelLive: true,
+      startedAt: pastTimestamp(),
+    })
+  );
+  await assertFails(
+    charlie.collection("vyora_channels").doc("ch_prod_6m").collection("movies").doc("mov_c_fail").set({
+      channelId: "ch_prod_6m",
+      ownerUserId: ALICE_UID,
+      title: "Bad Program",
+      mediaUrl: "https://vyora.app/v.mp4",
+      sourceType: "cloud_uploaded",
+      durationSec: 60,
+      scheduledStartAtMs: nowMs + 60000,
+      scheduledEndAtMs: nowMs + 120000,
+      status: "scheduled",
+    })
+  );
+
+  // Bob (active producer) CAN save an isolated 7-day Content Prep draft and add a program
+  await assertSucceeds(
+    bob.collection("vyora_channels").doc("ch_prod_6m").collection("content_drafts").doc("cdft_1").set({
+      channelId: "ch_prod_6m",
+      ownerUserId: ALICE_UID,
+      createdByUid: BOB_UID,
+      createdByName: "Bob Producer",
+      title: "Intro Montage",
+      draftType: "video_montage",
+      mediaUrl: "https://vyora.app/montage.mp4",
+      thumbnailUrl: "",
+      audioUrl: "",
+      audioTitle: "",
+      photoUrls: [],
+      durationSec: 45,
+      retentionDays: 7,
+      expiresAtMs: nowMs + sevenDaysMs,
+      assetId: "ast_d1",
+      status: "saved",
+      createdAt: pastTimestamp(),
+      updatedAt: pastTimestamp(),
+    })
+  );
+  await assertFails(
+    charlie.collection("vyora_channels").doc("ch_prod_6m").collection("content_drafts").doc("cdft_1").get()
+  );
+  await assertSucceeds(
+    bob.collection("vyora_channels").doc("ch_prod_6m").collection("movies").doc("mov_bob_1").set({
+      channelId: "ch_prod_6m",
+      ownerUserId: ALICE_UID,
+      title: "Morning Show",
+      mediaUrl: "https://vyora.app/montage.mp4",
+      sourceType: "cloud_uploaded",
+      durationSec: 45,
+      scheduledStartAtMs: nowMs + 60000,
+      scheduledEndAtMs: nowMs + 105000,
+      status: "scheduled",
+      createdBy: BOB_UID,
+      createdAt: pastTimestamp(),
+      updatedAt: pastTimestamp(),
+    })
+  );
+
+  // Bob (canStartLive=true) starts isolated channel live with audio call-in support
+  await assertSucceeds(
+    bob.collection("live_streams").doc("stream_bob_ch_1").set({
+      hostId: BOB_UID,
+      hostUsername: "bob",
+      channelName: "vyora_ch_prod_1",
+      title: "Studio Talk Show",
+      isActive: true,
+      viewerCount: 1,
+      likesCount: 0,
+      giftsCount: 0,
+      giftsPointsTotal: 0,
+      kickedUserIds: [],
+      coHostIds: [],
+      coHostNames: {},
+      coHostAvatars: {},
+      speakerRequestIds: [],
+      speakerRequestNames: {},
+      audioOnlySpeakerIds: [],
+      audioRequestIds: [],
+      allowAudioCallIns: true,
+      hostAskingAudioInput: true,
+      channelId: "ch_prod_6m",
+      isChannelLive: true,
+      startedAt: pastTimestamp(),
+    })
+  );
+  await assertSucceeds(
+    bob.collection("vyora_channels").doc("ch_prod_6m").update({
+      isLive: true,
+      activeLiveStreamId: "stream_bob_ch_1",
+      viewerCount: 1,
+      updatedAt: pastTimestamp(),
+    })
+  );
+
+  // Viewer Charlie requests an audio call-in -> Host Bob approves as audioOnlySpeaker -> Charlie self-disconnects cleanly
+  await assertSucceeds(
+    charlie.collection("live_streams").doc("stream_bob_ch_1").update({
+      speakerRequestIds: ["charlie_789"],
+      speakerRequestNames: { charlie_789: "charlie" },
+      audioRequestIds: ["charlie_789"],
+    })
+  );
+  await assertSucceeds(
+    bob.collection("live_streams").doc("stream_bob_ch_1").update({
+      coHostIds: ["charlie_789"],
+      coHostNames: { charlie_789: "charlie" },
+      coHostAvatars: { charlie_789: "" },
+      audioOnlySpeakerIds: ["charlie_789"],
+      speakerRequestIds: [],
+      speakerRequestNames: {},
+      audioRequestIds: [],
+    })
+  );
+  await assertSucceeds(
+    charlie.collection("live_streams").doc("stream_bob_ch_1").update({
+      coHostIds: [],
+      coHostNames: {},
+      coHostAvatars: {},
+      audioOnlySpeakerIds: [],
+    })
+  );
+
+  // Host toggles allowAudioCallIns = false -> subsequent audio request blocked
+  await assertSucceeds(
+    bob.collection("live_streams").doc("stream_bob_ch_1").update({
+      allowAudioCallIns: false,
+      hostAskingAudioInput: false,
+    })
+  );
+  await assertFails(
+    charlie.collection("live_streams").doc("stream_bob_ch_1").update({
+      speakerRequestIds: ["charlie_789"],
+      speakerRequestNames: { charlie_789: "charlie" },
+      audioRequestIds: ["charlie_789"],
+    })
+  );
+
+  // Alice revokes Bob's producer access
+  const delProdBatch = alice.batch();
+  delProdBatch.delete(alice.collection("vyora_channels").doc("ch_prod_6m").collection("producers").doc(BOB_UID));
+  delProdBatch.update(alice.collection("vyora_channels").doc("ch_prod_6m"), {
+    producerUids: [],
+    updatedAt: pastTimestamp(),
+  });
+  await assertSucceeds(delProdBatch.commit());
+});
+
+
 
 
 

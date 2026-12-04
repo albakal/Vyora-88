@@ -24,6 +24,7 @@ import com.example.data.model.AppNotification
 import com.example.data.model.AppRevenueEntry
 import com.example.data.model.ChannelAd
 import com.example.data.model.ChannelAdMediaType
+import com.example.data.model.ChannelContentDraft
 import com.example.data.model.ChannelGift
 import com.example.data.model.ChannelLedgerEntry
 import com.example.data.model.ChannelMovie
@@ -31,6 +32,7 @@ import com.example.data.model.ChannelMovieSourceType
 import com.example.data.model.ChannelNewsItem
 import com.example.data.model.ChannelPackage
 import com.example.data.model.ChannelPayoutRequest
+import com.example.data.model.ChannelProducer
 import com.example.data.model.ChannelProgram
 import com.example.data.model.ChannelProtectedStreamConfig
 import com.example.data.model.ChannelRevenueCalculator
@@ -86,6 +88,7 @@ import com.example.data.remote.LicensedMovieItem
 import com.example.data.remote.PaymentGatewayRepository
 import com.example.data.remote.R2QuotaSummary
 import com.example.data.remote.StorageMediaRepository
+import com.example.util.SharedVideoDeepLink
 import com.example.data.remote.SupportAiRepository
 import com.example.data.remote.SupportLibraryDefaults
 import com.example.data.remote.UploadStatus
@@ -357,6 +360,24 @@ class VyoraAppViewModel(
 
     private val _activeGatewayOrder = MutableStateFlow<GatewayOrderStatus?>(null)
     val activeGatewayOrder: StateFlow<GatewayOrderStatus?> = _activeGatewayOrder.asStateFlow()
+
+    private val _hasDismissedUpdatePromptThisLaunch = MutableStateFlow(false)
+    val hasDismissedUpdatePromptThisLaunch: StateFlow<Boolean> = _hasDismissedUpdatePromptThisLaunch.asStateFlow()
+
+    fun dismissAppUpdateOverlayThisLaunch() {
+        _hasDismissedUpdatePromptThisLaunch.value = true
+    }
+
+    private val _pendingSharedWatchTarget = MutableStateFlow<SharedVideoDeepLink?>(null)
+    val pendingSharedWatchTarget: StateFlow<SharedVideoDeepLink?> = _pendingSharedWatchTarget.asStateFlow()
+
+    fun setPendingSharedWatchTarget(target: SharedVideoDeepLink) {
+        _pendingSharedWatchTarget.value = target
+    }
+
+    fun consumePendingSharedWatchTarget() {
+        _pendingSharedWatchTarget.value = null
+    }
 
     private val recordedAdImpressionsAtMs = HashMap<String, Long>()
     private var swipesSinceLastAd: Int = 0
@@ -713,6 +734,12 @@ class VyoraAppViewModel(
 
     val myOwnedChannels: StateFlow<List<VyoraChannel>> = (
         channelRepo?.tv?.observeOwnerChannels(currentUserId) ?: flowOf(emptyList())
+    )
+        .catch { e -> if (e is CancellationException) throw e }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    val myProducerChannels: StateFlow<List<VyoraChannel>> = (
+        channelRepo?.tv?.observeProducerChannelsForUser(currentUserId) ?: flowOf(emptyList())
     )
         .catch { e -> if (e is CancellationException) throw e }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
@@ -1684,13 +1711,40 @@ class VyoraAppViewModel(
     fun requestJoinLiveAsSpeaker(streamId: String) {
         val actor = resolveCurrentProfile() ?: return
         viewModelScope.launch {
-            liveRepo.requestToJoinAsSpeaker(streamId, actor)
+            liveRepo.requestToJoinAsSpeaker(streamId, actor, audioOnly = false)
                 .onSuccess {
                     _toastMessage.value = appContext?.getString(R.string.live_request_sent_toast)
                         ?: "تم إرسال طلب الانضمام للمضيف"
                 }
                 .onFailure { err ->
                     _toastMessage.value = err.localizedMessage ?: "تعذر إرسال طلب الانضمام"
+                }
+        }
+    }
+
+    fun requestJoinLiveAsAudioCaller(streamId: String) {
+        val actor = resolveCurrentProfile() ?: return
+        viewModelScope.launch {
+            liveRepo.requestToJoinAsAudioCaller(streamId, actor)
+                .onSuccess {
+                    _toastMessage.value = appContext?.getString(R.string.live_audio_request_sent_toast)
+                        ?: "تم إرسال طلب المداخلة الصوتية للمذيع"
+                }
+                .onFailure { err ->
+                    _toastMessage.value = err.localizedMessage ?: "تعذر إرسال طلب المداخلة الصوتية"
+                }
+        }
+    }
+
+    fun setLiveAudioCallInSettings(
+        streamId: String,
+        allowAudioCallIns: Boolean,
+        hostAskingAudioInput: Boolean
+    ) {
+        viewModelScope.launch {
+            liveRepo.setAudioCallInSettings(streamId, allowAudioCallIns, hostAskingAudioInput)
+                .onFailure { err ->
+                    _toastMessage.value = err.localizedMessage ?: "تعذر تحديث إعدادات المداخلات الصوتية"
                 }
         }
     }
@@ -1707,7 +1761,12 @@ class VyoraAppViewModel(
         }
     }
 
-    fun approveLiveCoHost(streamId: String, targetUserId: String, targetUsername: String) {
+    fun approveLiveCoHost(
+        streamId: String,
+        targetUserId: String,
+        targetUsername: String,
+        asAudioOnly: Boolean? = null
+    ) {
         val targetAvatar = activeUsers.value.firstOrNull { it.resolvedUserId() == targetUserId }?.avatarUrl.orEmpty()
         viewModelScope.launch {
             liveRepo.approveCoHost(
@@ -1715,7 +1774,8 @@ class VyoraAppViewModel(
                 targetUserId = targetUserId,
                 targetUsername = targetUsername,
                 targetAvatarUrl = targetAvatar,
-                hostActor = resolveCurrentProfile()
+                hostActor = resolveCurrentProfile(),
+                audioOnly = asAudioOnly
             ).onFailure { err ->
                 val msg = if (err.message == "MAX_SPEAKERS_REACHED") {
                     appContext?.getString(R.string.live_max_speakers_reached) ?: "الحد الأقصى ٤ متحدثين"
@@ -3859,14 +3919,18 @@ class VyoraAppViewModel(
         }
     }
 
-    fun adminUpdateApkDownloadUrl(rawUrl: String) {
+    fun adminUpdateApkDownloadUrl(
+        rawUrl: String,
+        promptEnabled: Boolean = true,
+        updateMessage: String = ""
+    ) {
         val trimmed = rawUrl.trim()
         if (trimmed.isNotEmpty() && !trimmed.startsWith("https://")) {
             _toastMessage.value = "رابط التحميل يجب أن يبدأ بـ https://"
             return
         }
         viewModelScope.launch {
-            walletAdminRepo.updateApkDownloadUrl(trimmed)
+            walletAdminRepo.updateApkDownloadUrl(trimmed, promptEnabled, updateMessage)
                 .onSuccess {
                     val workerUrl = adminSettings.value.r2SignerBaseUrl
                     if (workerUrl.isNotBlank()) {
@@ -3875,7 +3939,7 @@ class VyoraAppViewModel(
                     _toastMessage.value = if (trimmed.isEmpty()) {
                         "تمت استعادة رابط تحميل التطبيق الافتراضي"
                     } else {
-                        "تم حفظ رابط تحميل التطبيق بنجاح"
+                        "تم حفظ رابط تحميل التطبيق بنجاح ✓"
                     }
                 }
                 .onFailure { err ->
@@ -5247,7 +5311,8 @@ class VyoraAppViewModel(
                 operatingHours = draft.operatingHours,
                 packageId = draft.packageId,
                 pricePoints = draft.pricePoints,
-                pointValueUsd = settings.pointValueUsd
+                pointValueUsd = settings.pointValueUsd,
+                subscriptionMonths = draft.durationMonths
             ).onSuccess { created ->
                 _pendingChannelPurchase.value = null
                 refreshAccountingSync()
@@ -5423,6 +5488,8 @@ class VyoraAppViewModel(
         quranRadioTitle: String,
         quranRadioStreamUrl: String,
         channelPaymentNotes: String,
+        channelPrice6MonthsPoints: Long? = null,
+        channelPrice12MonthsPoints: Long? = null,
         channelAdMinSharePercent: Long? = null,
         channelAdMaxSharePercent: Long? = null,
         channelAdDefaultSharePercent: Long? = null,
@@ -5444,6 +5511,8 @@ class VyoraAppViewModel(
                 quranRadioTitle = quranRadioTitle,
                 quranRadioStreamUrl = quranRadioStreamUrl,
                 channelPaymentNotes = channelPaymentNotes,
+                channelPrice6MonthsPoints = channelPrice6MonthsPoints,
+                channelPrice12MonthsPoints = channelPrice12MonthsPoints,
                 channelAdMinSharePercent = channelAdMinSharePercent,
                 channelAdMaxSharePercent = channelAdMaxSharePercent,
                 channelAdDefaultSharePercent = channelAdDefaultSharePercent,
@@ -6402,6 +6471,322 @@ class VyoraAppViewModel(
                 .onFailure { _toastMessage.value = it.localizedMessage ?: "تعذر مراجعة الطلب" }
             _isChannelBusy.value = false
         }
+    }
+
+    // --- Channel Producers & Content Preparation Studio (7-Day Retention) ---
+
+    fun observeChannelProducers(channelId: String): Flow<List<ChannelProducer>> =
+        channelRepo?.tv?.observeChannelProducers(channelId) ?: flowOf(emptyList())
+
+    fun observeChannelContentDrafts(channelId: String): Flow<List<ChannelContentDraft>> =
+        channelRepo?.tv?.observeChannelContentDrafts(channelId) ?: flowOf(emptyList())
+
+    fun upsertChannelProducer(
+        channel: VyoraChannel,
+        targetUser: UserProfile,
+        roleTitle: String,
+        specialty: String,
+        canAddPrograms: Boolean,
+        canEditSchedule: Boolean,
+        canStartLive: Boolean,
+        onDone: () -> Unit = {}
+    ) {
+        val tv = channelRepo?.tv ?: return
+        viewModelScope.launch {
+            _isChannelBusy.value = true
+            tv.upsertChannelProducer(
+                channel = channel,
+                targetUser = targetUser,
+                roleTitle = roleTitle,
+                specialty = specialty,
+                canAddPrograms = canAddPrograms,
+                canEditSchedule = canEditSchedule,
+                canStartLive = canStartLive
+            ).onSuccess {
+                _toastMessage.value = "تم حفظ صلاحيات معد البرامج ✓"
+                onDone()
+            }.onFailure { err ->
+                _toastMessage.value = err.localizedMessage ?: "تعذر حفظ بيانات المعد"
+            }
+            _isChannelBusy.value = false
+        }
+    }
+
+    fun removeChannelProducer(channelId: String, targetUserId: String) {
+        val tv = channelRepo?.tv ?: return
+        viewModelScope.launch {
+            _isChannelBusy.value = true
+            tv.removeChannelProducer(channelId, targetUserId)
+                .onSuccess { _toastMessage.value = "تم حذف معد البرامج" }
+                .onFailure { err -> _toastMessage.value = err.localizedMessage ?: "تعذر حذف المعد" }
+            _isChannelBusy.value = false
+        }
+    }
+
+    fun saveChannelPreparedContentDraft(
+        context: Context,
+        channel: VyoraChannel,
+        title: String,
+        draftType: String,
+        sourceVideoUri: Uri?,
+        sourcePhotoUris: List<Uri> = emptyList(),
+        videoSegments: List<VideoSegmentClip> = emptyList(),
+        videoDurationMs: Long = 0L,
+        audioSourceUri: String = "",
+        audioTitle: String = "",
+        originalVolume: Float = 1f,
+        musicVolume: Float = 0.88f,
+        secondsPerPhoto: Float = 2.8f,
+        transition: SlideshowTransition = SlideshowTransition.CROSSFADE,
+        onDone: () -> Unit = {}
+    ) {
+        val tv = channelRepo?.tv ?: return
+        val actor = resolveCurrentProfile() ?: run {
+            _toastMessage.value = "يرجى تسجيل الدخول أولاً"
+            return
+        }
+        val appCtx = context.applicationContext
+        viewModelScope.launch {
+            _isTvMediaUploading.value = true
+            _channelVideoUploadProgress.value = 0
+            val tempFilesToClean = mutableListOf<File>()
+            try {
+                var workingVideoUri: Uri? = sourceVideoUri
+                var workingDurationSec: Long = (videoDurationMs / 1000L).coerceAtLeast(1L)
+
+                if (workingVideoUri == null && sourcePhotoUris.isNotEmpty()) {
+                    val slideshowUris = if (sourcePhotoUris.size == 1) {
+                        listOf(sourcePhotoUris.first(), sourcePhotoUris.first())
+                    } else {
+                        sourcePhotoUris
+                    }
+                    _channelVideoUploadProgress.value = 5
+                    val slideshowRes = PhotoSlideshowMaker.generateSlideshowVideo(
+                        context = appCtx,
+                        photoUris = slideshowUris,
+                        secondsPerPhoto = secondsPerPhoto.coerceIn(1.5f, 8f),
+                        transition = transition,
+                        audioUrl = audioSourceUri,
+                        musicVolume = musicVolume,
+                        onProgress = { pct ->
+                            _channelVideoUploadProgress.value = (5 + pct * 0.30).toInt().coerceIn(5, 35)
+                        }
+                    )
+                    if (slideshowRes.isFailure) {
+                        _toastMessage.value = slideshowRes.exceptionOrNull()?.localizedMessage ?: "تعذر إنشاء مونتاج الصور"
+                        return@launch
+                    }
+                    val renderedUri = slideshowRes.getOrThrow()
+                    renderedUri.path?.let { p -> tempFilesToClean.add(File(p)) }
+                    workingVideoUri = renderedUri
+                    workingDurationSec = (slideshowUris.size * secondsPerPhoto).toLong().coerceIn(4L, 180L)
+                } else if (workingVideoUri != null && videoSegments.isNotEmpty() && VideoSegmentMath.needsSegmentExport(videoSegments, videoDurationMs)) {
+                    val segRes = VideoSegmentEditor.exportSelectedSegments(
+                        context = appCtx,
+                        sourceUri = workingVideoUri,
+                        segments = videoSegments,
+                        onProgress = { pct ->
+                            _channelVideoUploadProgress.value = (3 + pct * 0.18).toInt().coerceIn(3, 21)
+                        }
+                    )
+                    if (segRes.isFailure) {
+                        _toastMessage.value = segRes.exceptionOrNull()?.localizedMessage ?: "تعذر قص أجزاء الفيديو"
+                        return@launch
+                    }
+                    val segFile = segRes.getOrThrow()
+                    tempFilesToClean.add(segFile)
+                    workingVideoUri = Uri.fromFile(segFile)
+                    workingDurationSec = (VideoSegmentMath.selectedDurationMs(videoSegments, videoDurationMs) / 1000L).coerceAtLeast(3L)
+                }
+
+                val targetVideoUri = workingVideoUri ?: run {
+                    _toastMessage.value = "يرجى اختيار فيديو أو صور للتجهيز"
+                    return@launch
+                }
+
+                if (sourcePhotoUris.isEmpty() && audioSourceUri.isNotBlank()) {
+                    val mixedRes = VideoAudioMixer.composeVideoIfNeeded(
+                        context = appCtx,
+                        inputVideoUri = targetVideoUri,
+                        filterPreset = FaceFilterPreset.NONE,
+                        audioUrl = audioSourceUri,
+                        originalVolume = originalVolume,
+                        musicVolume = musicVolume,
+                        onProgress = { pct ->
+                            _channelVideoUploadProgress.value = (22 + pct * 0.22).toInt().coerceIn(22, 44)
+                        }
+                    )
+                    if (mixedRes.isSuccess) {
+                        val mixedUri = mixedRes.getOrThrow()
+                        if (mixedUri != targetVideoUri) {
+                            mixedUri.path?.let { p -> tempFilesToClean.add(File(p)) }
+                            workingVideoUri = mixedUri
+                        }
+                    }
+                }
+
+                val finalInputUri = workingVideoUri ?: targetVideoUri
+                val measuredDurationSec = withContext(Dispatchers.IO) {
+                    runCatching {
+                        val retriever = MediaMetadataRetriever()
+                        try {
+                            retriever.setDataSource(appCtx, finalInputUri)
+                            val ms = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+                            (ms / 1000L).coerceAtLeast(1L)
+                        } finally {
+                            retriever.release()
+                        }
+                    }.getOrDefault(workingDurationSec)
+                }
+                val rawBytes = withContext(Dispatchers.IO) { readUriByteSize(appCtx, finalInputUri) }
+                val compressedReport = VyoraVideoCompressor.compressForUpload(
+                    context = appCtx,
+                    inputUri = finalInputUri,
+                    targetShortSide = VyoraVideoCompressor.CHANNEL_SHORT_SIDE_PX,
+                    targetBitrateBps = VyoraVideoCompressor.CHANNEL_TARGET_BITRATE_BPS,
+                    onProgress = { pct ->
+                        _channelVideoUploadProgress.value = (45 + pct * 0.20).toInt().coerceIn(45, 65)
+                    }
+                ).getOrNull()
+                compressedReport?.tempFile?.let { tempFilesToClean.add(it) }
+                val uploadUri = compressedReport?.outputUri ?: finalInputUri
+
+                var uploadedResult: UploadStatus.Completed? = null
+                var failMsg: String? = null
+                storageRepo.uploadVideoWithThumbnail(appCtx, currentUserId, uploadUri, null)
+                    .collect { st ->
+                        when (st) {
+                            is UploadStatus.Progress -> {
+                                _channelVideoUploadProgress.value = (65 + st.percent * 0.34).toInt().coerceIn(65, 99)
+                            }
+                            is UploadStatus.Completed -> uploadedResult = st
+                            is UploadStatus.Failed -> failMsg = st.message
+                        }
+                    }
+
+                val completed = uploadedResult
+                if (completed == null) {
+                    _toastMessage.value = failMsg ?: "تعذر رفع مشروع التجهيز"
+                    return@launch
+                }
+
+                val nowMs = System.currentTimeMillis()
+                val expiresAtMs = StorageGovernancePolicy.resolveContentDraftExpiresAtMs(nowMs)
+                val registeredAssetId = if (!completed.wasDeduplicated) {
+                    smartStorageRepo?.registerUploadedAsset(
+                        classification = CloudFileClassification.CHANNEL_CONTENT_DRAFT_7D,
+                        mediaUrl = completed.downloadUrl,
+                        thumbnailUrl = completed.thumbnailUrl,
+                        objectKey = completed.objectKey,
+                        thumbnailObjectKey = completed.thumbnailObjectKey,
+                        provider = completed.provider,
+                        poolId = completed.poolId,
+                        contentHash = completed.contentHash,
+                        originalBytes = maxOf(rawBytes, completed.fileSizeBytes),
+                        compressedBytes = completed.fileSizeBytes,
+                        linkedEntityType = "channel_content_draft",
+                        linkedChannelId = channel.id,
+                        retainUntilMs = expiresAtMs,
+                        expiresAtMs = expiresAtMs
+                    )?.getOrNull().orEmpty()
+                } else ""
+
+                tv.saveChannelContentDraft(
+                    channel = channel,
+                    actor = actor,
+                    title = title,
+                    draftType = draftType,
+                    mediaUrl = completed.downloadUrl,
+                    thumbnailUrl = completed.thumbnailUrl,
+                    audioUrl = audioSourceUri.takeIf { it.startsWith("https://") }.orEmpty(),
+                    audioTitle = audioTitle,
+                    durationSec = measuredDurationSec,
+                    assetId = registeredAssetId
+                ).onSuccess { savedDraft ->
+                    if (registeredAssetId.isNotBlank()) {
+                        runCatching {
+                            com.google.firebase.firestore.FirebaseFirestore
+                                .getInstance(appCtx.getString(R.string.firestore_database_id))
+                                .collection("cloud_media_assets")
+                                .document(registeredAssetId)
+                                .update("linkedEntityId", savedDraft.id)
+                        }
+                    }
+                    _toastMessage.value = "تم حفظ المشروع في تجهيز المحتوى لمدة 7 أيام ✓"
+                    onDone()
+                }.onFailure { err ->
+                    if (!completed.wasDeduplicated) {
+                        smartStorageRepo?.purgeMediaUrlsImmediately(
+                            urls = listOf(completed.downloadUrl, completed.thumbnailUrl),
+                            ownerUid = currentUserId,
+                            isAdminActor = _isAdmin.value,
+                            skipReferenceCheck = true
+                        )
+                    }
+                    _toastMessage.value = err.localizedMessage ?: "تعذر حفظ المسودة"
+                }
+            } finally {
+                tempFilesToClean.forEach { runCatching { it.delete() } }
+                _isTvMediaUploading.value = false
+                _channelVideoUploadProgress.value = 0
+            }
+        }
+    }
+
+    fun deleteChannelContentDraft(channelId: String, draftId: String) {
+        val tv = channelRepo?.tv ?: return
+        viewModelScope.launch {
+            _isChannelBusy.value = true
+            tv.deleteChannelContentDraftAndSnapshot(channelId, draftId)
+                .onSuccess { deleted ->
+                    if (deleted != null) {
+                        smartStorageRepo?.purgeMediaUrlsImmediately(
+                            urls = listOfNotNull(
+                                deleted.mediaUrl.takeIf { it.startsWith("https://") },
+                                deleted.thumbnailUrl.takeIf { it.startsWith("https://") }
+                            ),
+                            ownerUid = deleted.ownerUserId.ifBlank { currentUserId },
+                            isAdminActor = _isAdmin.value
+                        )
+                    }
+                    _toastMessage.value = "تم حذف المشروع وملفاته السحابية نهائياً ✓"
+                }
+                .onFailure { err ->
+                    _toastMessage.value = err.localizedMessage ?: "تعذر حذف المسودة"
+                }
+            _isChannelBusy.value = false
+        }
+    }
+
+    fun publishChannelContentDraftToChannel(
+        channel: VyoraChannel,
+        draft: ChannelContentDraft,
+        scheduledStartAtMs: Long,
+        allowConflictOverride: Boolean = false,
+        onDone: () -> Unit = {}
+    ) {
+        val srcType = if (draft.durationSec <= ChannelMovieSourceType.SHORT_VIDEO_MAX_DURATION_SEC) {
+            ChannelMovieSourceType.SHORT_VIDEO.key
+        } else {
+            ChannelMovieSourceType.CLOUD_UPLOADED.key
+        }
+        upsertChannelMovie(
+            channel = channel,
+            existingMovieId = null,
+            title = draft.title,
+            description = if (draft.audioTitle.isNotBlank()) "مونتاج القناة • صوت: ${draft.audioTitle}" else "مونتاج استوديو القناة",
+            posterUrl = draft.thumbnailUrl,
+            mediaUrl = draft.mediaUrl,
+            backupMediaUrl = "",
+            mediaKind = "program",
+            sourceType = srcType,
+            licenseAttribution = "VYORA Channel Content Studio",
+            durationSec = draft.durationSec,
+            scheduledStartAtMs = scheduledStartAtMs,
+            scheduledEndAtMs = 0L,
+            allowConflictOverride = allowConflictOverride,
+            onDone = onDone
+        )
     }
 
     private fun readUriByteSize(context: Context, uri: Uri): Long {

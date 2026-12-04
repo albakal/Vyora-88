@@ -181,6 +181,8 @@ fun ChannelDetailScreen(
     val isSearchingCinema by viewModel.isSearchingCinema.collectAsStateWithLifecycle()
     val mySub by remember(channelId) { viewModel.observeMyChannelSubscription(channelId) }
         .collectAsStateWithLifecycle(initialValue = null)
+    val producers by remember(channelId) { viewModel.observeChannelProducers(channelId) }
+        .collectAsStateWithLifecycle(initialValue = emptyList())
 
     var selectedOnDemandMovie by remember(channelId) { mutableStateOf<LicensedMovieItem?>(null) }
     var librarySearchQuery by remember(channelId) { mutableStateOf("") }
@@ -216,11 +218,18 @@ fun ChannelDetailScreen(
     }
 
     val isOwner = channel != null && !channel.isQuranRadio && channel.ownerUserId == viewModel.currentUserId
-    val canManageContentLibrary = isOwner || isAdmin
+    val myProducer = remember(producers, viewModel.currentUserId, isOwner, channel) {
+        if (channel == null || channel.isQuranRadio || isOwner) null
+        else producers.firstOrNull { it.userId == viewModel.currentUserId && it.hasAnyPermission() }
+    }
+    val canOpenDashboard = isOwner || isAdmin || myProducer != null
+    val canStartChannelLive = isOwner || (myProducer?.canStartLive == true)
+    val canManageContentLibrary = isOwner || isAdmin || (myProducer?.canAddPrograms == true) || (myProducer?.canEditSchedule == true)
     val isSuspended = channel != null && !channel.isQuranRadio && channel.isSuspendedByAdmin
     val hasAccess = channel != null && (
         channel.isQuranRadio ||
             isOwner ||
+            myProducer != null ||
             isAdmin ||
             !channel.isEncrypted ||
             (mySub?.isCurrentlyActive(nowMs) == true)
@@ -548,7 +557,7 @@ fun ChannelDetailScreen(
     val permLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { res ->
         hasPermissions = res[Manifest.permission.CAMERA] == true && res[Manifest.permission.RECORD_AUDIO] == true
         val ch = channel
-        if (hasPermissions && ch != null && isOwner) {
+        if (hasPermissions && ch != null && canStartChannelLive) {
             scope.launch {
                 isStartingLive = true
                 val started = viewModel.startLiveBroadcastForChannel(ch)
@@ -1292,97 +1301,103 @@ fun ChannelDetailScreen(
                         }
                     }
 
-                    // Owner controls OR Viewer Send Gift button
+                    // Owner & Producer controls OR Viewer Send Gift button
                     item {
-                        if (isOwner) {
+                        if (canOpenDashboard || canStartChannelLive) {
                             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                                 ) {
-                                    Button(
-                                        enabled = !isStartingLive,
-                                        onClick = {
-                                            if (channel.isLive && channel.activeLiveStreamId.isNotBlank()) {
-                                                onEnterLiveStream(channel.activeLiveStreamId, true)
-                                            } else if (hasPermissions) {
-                                                scope.launch {
-                                                    isStartingLive = true
-                                                    val started = viewModel.triggerChannelLiveOverride(channel, startInAppBroadcast = true)
-                                                    isStartingLive = false
-                                                    if (started != null) {
-                                                        onEnterLiveStream(started.id, true)
+                                    if (canStartChannelLive) {
+                                        Button(
+                                            enabled = !isStartingLive,
+                                            onClick = {
+                                                if (channel.isLive && channel.activeLiveStreamId.isNotBlank()) {
+                                                    onEnterLiveStream(channel.activeLiveStreamId, true)
+                                                } else if (hasPermissions) {
+                                                    scope.launch {
+                                                        isStartingLive = true
+                                                        val started = viewModel.triggerChannelLiveOverride(channel, startInAppBroadcast = true)
+                                                        isStartingLive = false
+                                                        if (started != null) {
+                                                            onEnterLiveStream(started.id, true)
+                                                        }
                                                     }
-                                                }
-                                            } else {
-                                                permLauncher.launch(
-                                                    arrayOf(
-                                                        Manifest.permission.CAMERA,
-                                                        Manifest.permission.RECORD_AUDIO
+                                                } else {
+                                                    permLauncher.launch(
+                                                        arrayOf(
+                                                            Manifest.permission.CAMERA,
+                                                            Manifest.permission.RECORD_AUDIO
+                                                        )
                                                     )
+                                                }
+                                            },
+                                            colors = ButtonDefaults.buttonColors(
+                                                containerColor = tokens.tertiary,
+                                                contentColor = tokens.onTertiary
+                                            ),
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .height(50.dp)
+                                                .testTag("channel_owner_go_live_btn")
+                                        ) {
+                                            if (isStartingLive) {
+                                                CircularProgressIndicator(
+                                                    modifier = Modifier.size(20.dp),
+                                                    strokeWidth = 2.dp,
+                                                    color = tokens.onTertiary
+                                                )
+                                            } else {
+                                                Icon(Icons.Filled.Videocam, contentDescription = null, modifier = Modifier.size(18.dp))
+                                                Spacer(modifier = Modifier.width(6.dp))
+                                                Text(
+                                                    text = if (channel.isLive) vString(R.string.channels_watch_live_btn)
+                                                    else vString(R.string.channels_start_live_btn),
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    fontWeight = FontWeight.Bold
                                                 )
                                             }
-                                        },
-                                        colors = ButtonDefaults.buttonColors(
-                                            containerColor = tokens.tertiary,
-                                            contentColor = tokens.onTertiary
-                                        ),
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .height(50.dp)
-                                            .testTag("channel_owner_go_live_btn")
-                                    ) {
-                                        if (isStartingLive) {
-                                            CircularProgressIndicator(
-                                                modifier = Modifier.size(20.dp),
-                                                strokeWidth = 2.dp,
-                                                color = tokens.onTertiary
-                                            )
-                                        } else {
-                                            Icon(Icons.Filled.Videocam, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        }
+                                    }
+
+                                    if (canOpenDashboard) {
+                                        Button(
+                                            onClick = { onOpenOwnerDashboard(channel.id) },
+                                            colors = ButtonDefaults.buttonColors(
+                                                containerColor = tokens.primary,
+                                                contentColor = tokens.onPrimary
+                                            ),
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .height(50.dp)
+                                                .testTag("channel_owner_open_dashboard_btn")
+                                        ) {
+                                            Icon(Icons.Filled.Settings, contentDescription = null, modifier = Modifier.size(18.dp))
                                             Spacer(modifier = Modifier.width(6.dp))
                                             Text(
-                                                text = if (channel.isLive) vString(R.string.channels_watch_live_btn)
-                                                else vString(R.string.channels_start_live_btn),
+                                                text = vString(R.string.vyora_tv_open_owner_panel),
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis,
                                                 fontWeight = FontWeight.Bold
                                             )
                                         }
                                     }
-
-                                    Button(
-                                        onClick = { onOpenOwnerDashboard(channel.id) },
-                                        colors = ButtonDefaults.buttonColors(
-                                            containerColor = tokens.primary,
-                                            contentColor = tokens.onPrimary
-                                        ),
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .height(50.dp)
-                                            .testTag("channel_owner_open_dashboard_btn")
-                                    ) {
-                                        Icon(Icons.Filled.Settings, contentDescription = null, modifier = Modifier.size(18.dp))
-                                        Spacer(modifier = Modifier.width(6.dp))
-                                        Text(
-                                            text = vString(R.string.vyora_tv_open_owner_panel),
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            fontWeight = FontWeight.Bold
-                                        )
-                                    }
                                 }
 
-                                OutlinedButton(
-                                    onClick = { showScheduleDialog = true },
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(48.dp)
-                                        .testTag("channel_owner_manage_schedule_btn")
-                                ) {
-                                    Icon(Icons.Filled.Edit, contentDescription = null, modifier = Modifier.size(18.dp))
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text(vString(R.string.channels_manage_schedule_btn))
+                                if (isOwner) {
+                                    OutlinedButton(
+                                        onClick = { showScheduleDialog = true },
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(48.dp)
+                                            .testTag("channel_owner_manage_schedule_btn")
+                                    ) {
+                                        Icon(Icons.Filled.Edit, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text(vString(R.string.channels_manage_schedule_btn))
+                                    }
                                 }
                             }
                         } else if (channel.ownerUserId.isNotBlank() && !isSuspended) {

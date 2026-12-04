@@ -55,6 +55,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.data.model.ChannelCategory
+import com.example.data.model.ChannelPurchaseDuration
 import com.example.data.model.PendingChannelPurchaseDraft
 import com.example.ui.VyoraAppViewModel
 import com.example.ui.theme.EmeraldLive
@@ -79,12 +80,16 @@ fun BuyChannelScreen(
         packages.firstOrNull { it.id == selectedPkgId } ?: packages.firstOrNull()
     }
 
+    var selectedDuration by remember { mutableStateOf(ChannelPurchaseDuration.TWELVE_MONTHS) }
     var channelName by remember { mutableStateOf("") }
     var description by remember { mutableStateOf("") }
     var selectedCategory by remember { mutableStateOf(ChannelCategory.BROADCASTER.key) }
     var operatingHours by remember { mutableStateOf("يومياً 6:00 م - 12:00 ص") }
 
-    val resolvedPricePoints = (selectedPackage?.pricePoints ?: settings.defaultChannelPricePoints).coerceAtLeast(1L)
+    val resolvedPricePoints = settings.resolveChannelPriceForDuration(
+        months = selectedDuration.months,
+        packageBasePrice = selectedPackage?.pricePoints
+    )
     val priceUsd = resolvedPricePoints * settings.pointValueUsd.coerceIn(0.0001, 1.0)
     val priceEgp = settings.egpForPoints(resolvedPricePoints)
 
@@ -220,6 +225,87 @@ fun BuyChannelScreen(
                     }
                 }
 
+                // Duration Plan Selector (6 Months vs 1 Year)
+                item {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = vString(R.string.channel_duration_section_title),
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            ChannelPurchaseDuration.entries.forEach { plan ->
+                                val isPlanSelected = selectedDuration == plan
+                                val planPts = settings.resolveChannelPriceForDuration(
+                                    months = plan.months,
+                                    packageBasePrice = selectedPackage?.pricePoints
+                                )
+                                val planUsd = planPts * settings.pointValueUsd.coerceIn(0.0001, 1.0)
+                                val planEgp = settings.egpForPoints(planPts)
+                                val titleRes = if (plan == ChannelPurchaseDuration.SIX_MONTHS) {
+                                    R.string.channel_duration_6m_title
+                                } else {
+                                    R.string.channel_duration_12m_title
+                                }
+                                Card(
+                                    shape = MaterialTheme.shapes.large,
+                                    colors = CardDefaults.cardColors(
+                                        containerColor = if (isPlanSelected) tokens.primary.copy(alpha = 0.14f)
+                                        else MaterialTheme.colorScheme.surface
+                                    ),
+                                    border = BorderStroke(
+                                        width = if (isPlanSelected) 1.75.dp else 1.dp,
+                                        color = if (isPlanSelected) tokens.primary else MaterialTheme.colorScheme.outlineVariant
+                                    ),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clickable { selectedDuration = plan }
+                                        .testTag("channel_duration_${plan.months}m_card")
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(14.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text(
+                                                text = vString(titleRes),
+                                                style = MaterialTheme.typography.titleSmall,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                            if (isPlanSelected) {
+                                                Icon(
+                                                    imageVector = Icons.Filled.CheckCircle,
+                                                    contentDescription = null,
+                                                    tint = tokens.primary,
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                            }
+                                        }
+                                        Text(
+                                            text = String.format(Locale.US, "%d pts", planPts),
+                                            style = MaterialTheme.typography.titleMedium,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            color = if (isPlanSelected) tokens.primary else MaterialTheme.colorScheme.onSurface
+                                        )
+                                        Text(
+                                            text = String.format(Locale.US, "$%.2f • %.0f EGP", planUsd, planEgp),
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
                 // Features, Services, & Benefits
                 item {
                     val combinedFeatures = buildList {
@@ -339,7 +425,9 @@ fun BuyChannelScreen(
                                             operatingHours = operatingHours.trim(),
                                             packageId = selectedPackage?.id ?: "standard_channel",
                                             packageTitle = pkgName,
-                                            pricePoints = resolvedPricePoints
+                                            pricePoints = resolvedPricePoints,
+                                            durationMonths = selectedDuration.months,
+                                            durationDays = selectedDuration.days
                                         )
                                     )
                                     onProceedToPaymentMethods()

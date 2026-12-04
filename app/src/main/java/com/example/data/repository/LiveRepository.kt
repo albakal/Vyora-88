@@ -276,7 +276,11 @@ class LiveRepository(
         }
     }
 
-    suspend fun requestToJoinAsSpeaker(streamId: String, actor: UserProfile): Result<Unit> = runCatching {
+    suspend fun requestToJoinAsSpeaker(
+        streamId: String,
+        actor: UserProfile,
+        audioOnly: Boolean = false
+    ): Result<Unit> = runCatching {
         val uid = requireUid()
         val streamRef = db.collection("live_streams").document(streamId)
         val cleanName = actor.username.ifBlank { actor.displayName.ifBlank { "user_${uid.take(6)}" } }.take(50)
@@ -284,6 +288,10 @@ class LiveRepository(
             val snap = tx.get(streamRef)
             require(snap.exists() && snap.getBoolean("isActive") == true) {
                 "انتهى البث المباشر"
+            }
+            if (audioOnly) {
+                val allowed = snap.getBoolean("allowAudioCallIns") ?: true
+                require(allowed) { "المذيع أوقف استقبال المداخلات الصوتية حالياً" }
             }
             val hostId = snap.getString("hostId").orEmpty()
             @Suppress("UNCHECKED_CAST")
@@ -297,6 +305,8 @@ class LiveRepository(
             @Suppress("UNCHECKED_CAST")
             val existingReqs = (snap.get("speakerRequestIds") as? List<*>)?.filterIsInstance<String>().orEmpty()
             @Suppress("UNCHECKED_CAST")
+            val existingAudioReqs = (snap.get("audioRequestIds") as? List<*>)?.filterIsInstance<String>().orEmpty()
+            @Suppress("UNCHECKED_CAST")
             val existingNames = (snap.get("speakerRequestNames") as? Map<*, *>)
                 ?.entries
                 ?.mapNotNull { (k, v) -> (k as? String)?.let { ks -> (v as? String)?.let { vs -> ks to vs } } }
@@ -305,13 +315,48 @@ class LiveRepository(
                 .toMutableMap()
 
             val updatedReqs = (existingReqs + uid).distinct().take(50)
+            val updatedAudioReqs = if (audioOnly) {
+                (existingAudioReqs + uid).distinct().take(50)
+            } else {
+                existingAudioReqs.filterNot { it == uid }
+            }
             existingNames[uid] = cleanName
             val boundedNames = updatedReqs.associateWith { existingNames[it] ?: "Guest" }
             tx.update(
                 streamRef,
                 mapOf(
                     "speakerRequestIds" to updatedReqs,
-                    "speakerRequestNames" to boundedNames
+                    "speakerRequestNames" to boundedNames,
+                    "audioRequestIds" to updatedAudioReqs
+                )
+            )
+        }.await()
+        Unit
+    }.onFailure { err ->
+        if (err is CancellationException) throw err
+        FirestoreErrorHandler.handleFirestoreError(err as Exception, OperationType.UPDATE, "live_streams/$streamId", auth)
+    }
+
+    suspend fun requestToJoinAsAudioCaller(streamId: String, actor: UserProfile): Result<Unit> =
+        requestToJoinAsSpeaker(streamId = streamId, actor = actor, audioOnly = true)
+
+    suspend fun setAudioCallInSettings(
+        streamId: String,
+        allowAudioCallIns: Boolean,
+        hostAskingAudioInput: Boolean
+    ): Result<Unit> = runCatching {
+        val uid = requireUid()
+        val streamRef = db.collection("live_streams").document(streamId)
+        db.runTransaction { tx ->
+            val snap = tx.get(streamRef)
+            require(snap.exists() && snap.getString("hostId") == uid) {
+                "Only host can manage audio call-ins"
+            }
+            tx.update(
+                streamRef,
+                mapOf(
+                    "allowAudioCallIns" to allowAudioCallIns,
+                    "hostAskingAudioInput" to (allowAudioCallIns && hostAskingAudioInput)
                 )
             )
         }.await()
@@ -330,6 +375,8 @@ class LiveRepository(
             @Suppress("UNCHECKED_CAST")
             val existingReqs = (snap.get("speakerRequestIds") as? List<*>)?.filterIsInstance<String>().orEmpty()
             @Suppress("UNCHECKED_CAST")
+            val existingAudioReqs = (snap.get("audioRequestIds") as? List<*>)?.filterIsInstance<String>().orEmpty()
+            @Suppress("UNCHECKED_CAST")
             val existingNames = (snap.get("speakerRequestNames") as? Map<*, *>)
                 ?.entries
                 ?.mapNotNull { (k, v) -> (k as? String)?.let { ks -> (v as? String)?.let { vs -> ks to vs } } }
@@ -341,7 +388,8 @@ class LiveRepository(
                 streamRef,
                 mapOf(
                     "speakerRequestIds" to updatedReqs,
-                    "speakerRequestNames" to updatedNames
+                    "speakerRequestNames" to updatedNames,
+                    "audioRequestIds" to existingAudioReqs.filterNot { it == uid }
                 )
             )
         }.await()
@@ -359,6 +407,8 @@ class LiveRepository(
             @Suppress("UNCHECKED_CAST")
             val existingReqs = (snap.get("speakerRequestIds") as? List<*>)?.filterIsInstance<String>().orEmpty()
             @Suppress("UNCHECKED_CAST")
+            val existingAudioReqs = (snap.get("audioRequestIds") as? List<*>)?.filterIsInstance<String>().orEmpty()
+            @Suppress("UNCHECKED_CAST")
             val existingNames = (snap.get("speakerRequestNames") as? Map<*, *>)
                 ?.entries
                 ?.mapNotNull { (k, v) -> (k as? String)?.let { ks -> (v as? String)?.let { vs -> ks to vs } } }
@@ -368,7 +418,8 @@ class LiveRepository(
                 streamRef,
                 mapOf(
                     "speakerRequestIds" to existingReqs.filterNot { it == targetUserId },
-                    "speakerRequestNames" to existingNames.filterKeys { it != targetUserId }
+                    "speakerRequestNames" to existingNames.filterKeys { it != targetUserId },
+                    "audioRequestIds" to existingAudioReqs.filterNot { it == targetUserId }
                 )
             )
         }.await()
@@ -380,12 +431,14 @@ class LiveRepository(
         targetUserId: String,
         targetUsername: String,
         targetAvatarUrl: String,
-        hostActor: UserProfile?
+        hostActor: UserProfile?,
+        audioOnly: Boolean? = null
     ): Result<Unit> = runCatching {
         val uid = requireUid()
         require(targetUserId.isNotBlank() && targetUserId != uid)
         val cleanTargetName = targetUsername.trim().ifBlank { "guest_${targetUserId.take(5)}" }.take(50)
         val streamRef = db.collection("live_streams").document(streamId)
+        var resolvedAudioOnly = audioOnly ?: false
         db.runTransaction { tx ->
             val snap = tx.get(streamRef)
             require(snap.exists() && snap.getString("hostId") == uid && snap.getBoolean("isActive") == true) {
@@ -400,6 +453,12 @@ class LiveRepository(
             require(targetUserId in existingCoHosts || existingCoHosts.size < LiveStream.MAX_CO_HOSTS) {
                 "MAX_SPEAKERS_REACHED"
             }
+            @Suppress("UNCHECKED_CAST")
+            val existingAudioSpeakers = (snap.get("audioOnlySpeakerIds") as? List<*>)?.filterIsInstance<String>().orEmpty()
+            @Suppress("UNCHECKED_CAST")
+            val existingAudioReqs = (snap.get("audioRequestIds") as? List<*>)?.filterIsInstance<String>().orEmpty()
+            resolvedAudioOnly = audioOnly ?: (targetUserId in existingAudioReqs)
+
             @Suppress("UNCHECKED_CAST")
             val existingNames = (snap.get("coHostNames") as? Map<*, *>)
                 ?.entries
@@ -424,6 +483,11 @@ class LiveRepository(
                 .orEmpty()
 
             val updatedCoHosts = (existingCoHosts + targetUserId).distinct().take(LiveStream.MAX_CO_HOSTS)
+            val updatedAudioSpeakers = if (resolvedAudioOnly) {
+                (existingAudioSpeakers + targetUserId).filter { it in updatedCoHosts }.distinct()
+            } else {
+                existingAudioSpeakers.filter { it in updatedCoHosts && it != targetUserId }
+            }
             existingNames[targetUserId] = cleanTargetName
             existingAvatars[targetUserId] = targetAvatarUrl.take(2000)
 
@@ -433,20 +497,27 @@ class LiveRepository(
                     "coHostIds" to updatedCoHosts,
                     "coHostNames" to existingNames.filterKeys { it in updatedCoHosts },
                     "coHostAvatars" to existingAvatars.filterKeys { it in updatedCoHosts },
+                    "audioOnlySpeakerIds" to updatedAudioSpeakers,
                     "speakerRequestIds" to existingReqs.filterNot { it == targetUserId },
-                    "speakerRequestNames" to existingReqNames.filterKeys { it != targetUserId }
+                    "speakerRequestNames" to existingReqNames.filterKeys { it != targetUserId },
+                    "audioRequestIds" to existingAudioReqs.filterNot { it == targetUserId }
                 )
             )
         }.await()
 
         runCatching {
             val commentId = UUID.randomUUID().toString().replace("-", "")
+            val joinText = if (resolvedAudioOnly) {
+                "📞 انضم @$cleanTargetName في مداخلة صوتية!"
+            } else {
+                "🎙️ انضم @$cleanTargetName للبث كمشارك!"
+            }
             streamRef.collection("comments").document(commentId).set(
                 mapOf(
                     "streamId" to streamId,
                     "userId" to uid,
                     "username" to (hostActor?.username?.ifBlank { "Host" } ?: "Host").take(50),
-                    "text" to "🎙️ انضم @$cleanTargetName للبث كمشارك!",
+                    "text" to joinText,
                     "createdAt" to FieldValue.serverTimestamp()
                 )
             ).await()
@@ -470,6 +541,8 @@ class LiveRepository(
             @Suppress("UNCHECKED_CAST")
             val existingCoHosts = (snap.get("coHostIds") as? List<*>)?.filterIsInstance<String>().orEmpty()
             @Suppress("UNCHECKED_CAST")
+            val existingAudioSpeakers = (snap.get("audioOnlySpeakerIds") as? List<*>)?.filterIsInstance<String>().orEmpty()
+            @Suppress("UNCHECKED_CAST")
             val existingNames = (snap.get("coHostNames") as? Map<*, *>)
                 ?.entries
                 ?.mapNotNull { (k, v) -> (k as? String)?.let { ks -> (v as? String)?.let { vs -> ks to vs } } }
@@ -487,7 +560,8 @@ class LiveRepository(
                 mapOf(
                     "coHostIds" to existingCoHosts.filterNot { it == targetUserId },
                     "coHostNames" to existingNames.filterKeys { it != targetUserId },
-                    "coHostAvatars" to existingAvatars.filterKeys { it != targetUserId }
+                    "coHostAvatars" to existingAvatars.filterKeys { it != targetUserId },
+                    "audioOnlySpeakerIds" to existingAudioSpeakers.filterNot { it == targetUserId }
                 )
             )
         }.await()
@@ -550,6 +624,10 @@ class LiveRepository(
                 "coHostAvatars" to emptyMap<String, String>(),
                 "speakerRequestIds" to emptyList<String>(),
                 "speakerRequestNames" to emptyMap<String, String>(),
+                "audioOnlySpeakerIds" to emptyList<String>(),
+                "audioRequestIds" to emptyList<String>(),
+                "allowAudioCallIns" to true,
+                "hostAskingAudioInput" to false,
                 "startedAt" to FieldValue.serverTimestamp()
             )
         ).await()

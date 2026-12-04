@@ -4,6 +4,7 @@ import android.content.Context
 import android.util.Log
 import com.example.R
 import com.example.data.model.ActiveReferenceSnapshot
+import com.example.data.model.ChannelContentDraft
 import com.example.data.model.ChannelMovie
 import com.example.data.model.ChannelMovieSourceType
 import com.example.data.model.ChannelMovieStatus
@@ -656,6 +657,32 @@ class SmartCloudStorageRepository(
             }
         }
 
+        // Also sweep any expired 7-day channel content_drafts across owned/admin channels
+        val expiredDrafts = loadExpiredChannelContentDrafts(isAdmin = isAdminScan, ownerUid = uid, nowMs = startedAtMs)
+        for (draft in expiredDrafts) {
+            if (draft.id !in trackedVideoIds && draft.mediaUrl.startsWith("https://")) {
+                eligibleQueue.add(
+                    CloudMediaAsset(
+                        id = if (draft.assetId.isNotBlank()) draft.assetId else "ast_cdft_${draft.id.take(16)}",
+                        ownerUserId = draft.ownerUserId.ifBlank { draft.createdByUid },
+                        classification = CloudFileClassification.CHANNEL_CONTENT_DRAFT_7D.key,
+                        status = CloudAssetStatus.ACTIVE.key,
+                        mediaUrl = draft.mediaUrl,
+                        thumbnailUrl = draft.thumbnailUrl,
+                        linkedEntityType = "channel_content_draft",
+                        linkedEntityId = draft.id,
+                        linkedChannelId = draft.channelId,
+                        expiresAtMs = draft.expiresAtMs,
+                        retainUntilMs = draft.expiresAtMs,
+                        isProtectedFlag = false,
+                        createdAtMs = draft.createdAt?.toDate()?.time
+                            ?: (startedAtMs - StorageGovernancePolicy.CHANNEL_CONTENT_DRAFT_RETENTION_MS),
+                        updatedAtMs = startedAtMs
+                    )
+                )
+            }
+        }
+
         val orderedQueue = StorageGovernancePolicy.prioritizeCleanupQueue(eligibleQueue)
 
         var deletedCount = 0L
@@ -693,6 +720,17 @@ class SmartCloudStorageRepository(
                     runCatching {
                         db.collection("vyora_channels").document(asset.linkedChannelId)
                             .collection("movies").document(asset.linkedEntityId)
+                            .delete().await()
+                    }
+                }
+                // Remove expired 7-day channel content prep draft once its cloud binary is purged cleanly
+                if (asset.linkedEntityType == "channel_content_draft" &&
+                    asset.linkedChannelId.isNotBlank() &&
+                    asset.linkedEntityId.isNotBlank()
+                ) {
+                    runCatching {
+                        db.collection("vyora_channels").document(asset.linkedChannelId)
+                            .collection("content_drafts").document(asset.linkedEntityId)
                             .delete().await()
                     }
                 }
@@ -807,6 +845,7 @@ class SmartCloudStorageRepository(
             }
             if (asset.id.isNotBlank() &&
                 !asset.id.startsWith("ast_rep_") &&
+                !asset.id.startsWith("ast_cdft_") &&
                 !asset.id.startsWith("ast_del_") &&
                 !asset.id.startsWith("ast_movdel_") &&
                 !asset.id.startsWith("ast_url_")
@@ -838,6 +877,7 @@ class SmartCloudStorageRepository(
             if (errMsg.isNotBlank()) errorSamples.add(errMsg)
             if (asset.id.isNotBlank() &&
                 !asset.id.startsWith("ast_rep_") &&
+                !asset.id.startsWith("ast_cdft_") &&
                 !asset.id.startsWith("ast_del_") &&
                 !asset.id.startsWith("ast_movdel_") &&
                 !asset.id.startsWith("ast_url_")
@@ -958,6 +998,16 @@ class SmartCloudStorageRepository(
                         adDoc.getString("mediaUrl")?.trim()?.takeIf { it.startsWith("https://") }?.let { protectedUrls.add(it) }
                     }
                 }
+                val nowDraftMs = System.currentTimeMillis()
+                runCatching {
+                    d.reference.collection("content_drafts").limit(30).get().await().documents.forEach { draftDoc ->
+                        val exp = draftDoc.getLong("expiresAtMs") ?: 0L
+                        if (exp <= 0L || exp > nowDraftMs) {
+                            draftDoc.getString("mediaUrl")?.trim()?.takeIf { it.startsWith("https://") }?.let { activeChannelUrls.add(it) }
+                            draftDoc.getString("thumbnailUrl")?.trim()?.takeIf { it.startsWith("https://") }?.let { protectedUrls.add(it) }
+                        }
+                    }
+                }
             }
         }
 
@@ -1012,6 +1062,31 @@ class SmartCloudStorageRepository(
             ep.startsWith("https://") && clean.startsWith(ep)
         }
     }
+
+    private suspend fun loadExpiredChannelContentDrafts(
+        isAdmin: Boolean,
+        ownerUid: String,
+        nowMs: Long
+    ): List<ChannelContentDraft> = runCatching {
+        val chSnap = if (isAdmin) {
+            db.collection("vyora_channels").limit(40).get().await()
+        } else {
+            db.collection("vyora_channels").whereEqualTo("ownerUserId", ownerUid).limit(20).get().await()
+        }
+        val out = ArrayList<ChannelContentDraft>()
+        for (chDoc in chSnap.documents) {
+            runCatching {
+                val draftsSnap = chDoc.reference.collection("content_drafts").limit(40).get().await()
+                draftsSnap.documents.forEach { d ->
+                    val draft = d.toObject(ChannelContentDraft::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    if (draft != null && draft.isExpired(nowMs)) {
+                        out.add(draft)
+                    }
+                }
+            }
+        }
+        out
+    }.getOrDefault(emptyList())
 
     companion object {
         private const val TAG = "SmartCloudStorageRepo"

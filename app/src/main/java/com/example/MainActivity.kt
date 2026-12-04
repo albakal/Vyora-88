@@ -113,6 +113,7 @@ import com.example.ui.channels.BuyChannelScreen
 import com.example.ui.channels.ChannelDetailScreen
 import com.example.ui.channels.ChannelOwnerDashboardScreen
 import com.example.ui.channels.VyoraChannelsScreen
+import com.example.ui.components.AppUpdateFullScreenOverlay
 import com.example.ui.components.InterstitialAdDialog
 import com.example.ui.components.InterestsPickerBottomSheet
 import com.example.ui.discover.DiscoverSearchScreen
@@ -143,6 +144,8 @@ import com.example.ui.theme.VyoraThemeIconKind
 import com.example.ui.theme.vString
 import com.example.ui.wallet.NotificationsScreen
 import com.example.ui.wallet.WalletScreen
+import com.example.util.SharedVideoDeepLink
+import com.example.util.VideoShareLinkBuilder
 import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.FirebaseFirestore
@@ -193,6 +196,7 @@ class MainActivity : ComponentActivity() {
     private val pendingInviteReferralCode = MutableStateFlow("")
     private val pendingNotificationNav = MutableStateFlow<PendingNotificationNav?>(null)
     private val pendingWalletOrderReturn = MutableStateFlow<String?>(null)
+    private val pendingWatchDeepLink = MutableStateFlow<SharedVideoDeepLink?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -208,6 +212,7 @@ class MainActivity : ComponentActivity() {
         captureInviteReferralIntent(intent)
         captureNotificationIntent(intent)
         captureWalletReturnIntent(intent)
+        captureWatchIntent(intent)
 
         setContent {
             val context = LocalContext.current
@@ -221,6 +226,7 @@ class MainActivity : ComponentActivity() {
             val incomingReferral by pendingInviteReferralCode.collectAsStateWithLifecycle()
             val incomingNotifNav by pendingNotificationNav.collectAsStateWithLifecycle()
             val incomingWalletOrder by pendingWalletOrderReturn.collectAsStateWithLifecycle()
+            val incomingWatchLink by pendingWatchDeepLink.collectAsStateWithLifecycle()
 
             LaunchedEffect(incomingReferral) {
                 val code = incomingReferral
@@ -338,6 +344,14 @@ class MainActivity : ComponentActivity() {
                             }
                         }
 
+                        LaunchedEffect(incomingWatchLink) {
+                            val target = incomingWatchLink
+                            if (target != null) {
+                                pendingWatchDeepLink.value = null
+                                vm.setPendingSharedWatchTarget(target)
+                            }
+                        }
+
                         VyoraAuthenticatedApp(
                             viewModel = vm,
                             prefs = prefs,
@@ -379,6 +393,7 @@ class MainActivity : ComponentActivity() {
         captureInviteReferralIntent(intent)
         captureNotificationIntent(intent)
         captureWalletReturnIntent(intent)
+        captureWatchIntent(intent)
     }
 
     private fun captureInviteReferralIntent(intent: Intent?) {
@@ -402,6 +417,13 @@ class MainActivity : ComponentActivity() {
         if (uri.scheme == "vyora" && uri.host == "wallet") {
             val orderId = uri.getQueryParameter("orderId").orEmpty().trim()
             pendingWalletOrderReturn.value = orderId.ifBlank { "__wallet_topup__" }
+        }
+    }
+
+    private fun captureWatchIntent(intent: Intent?) {
+        val parsed = VideoShareLinkBuilder.extractWatchTargetFromUri(intent?.data?.toString())
+        if (parsed != null) {
+            pendingWatchDeepLink.value = parsed
         }
     }
 }
@@ -434,7 +456,21 @@ private fun VyoraAuthenticatedApp(
     val isAdMobInterstitialActive by viewModel.isAdMobInterstitialActive.collectAsStateWithLifecycle()
     val completedDownloadResult by viewModel.completedDownloadResult.collectAsStateWithLifecycle()
     val isPublishingStory by viewModel.isPublishingStory.collectAsStateWithLifecycle()
+    val hasDismissedUpdatePrompt by viewModel.hasDismissedUpdatePromptThisLaunch.collectAsStateWithLifecycle()
+    val pendingSharedWatchTarget by viewModel.pendingSharedWatchTarget.collectAsStateWithLifecycle()
     val isAnyInterstitialShowing = (activeInterstitialAd != null) || isAdMobInterstitialActive
+
+    LaunchedEffect(pendingSharedWatchTarget) {
+        if (pendingSharedWatchTarget != null && currentRoute != VyoraRoutes.HOME) {
+            navController.navigate(VyoraRoutes.HOME) {
+                popUpTo(navController.graph.findStartDestination().id) {
+                    saveState = true
+                }
+                launchSingleTop = true
+                restoreState = true
+            }
+        }
+    }
 
     LaunchedEffect(adminSettings.activeThemeId) {
         val remoteId = adminSettings.activeThemeId.trim().lowercase()
@@ -1070,6 +1106,19 @@ private fun VyoraAuthenticatedApp(
                     )
                 }
             }
+        }
+
+        if (adminSettings.shouldPromptAppUpdate(hasDismissedUpdatePrompt)) {
+            AppUpdateFullScreenOverlay(
+                settings = adminSettings,
+                onUpdateNow = {
+                    val opened = EarnLogic.openExternalUrl(context, adminSettings.resolvedApkDownloadUrl())
+                    if (!opened) {
+                        viewModel.showToast(context.getString(R.string.admin_apk_url_invalid))
+                    }
+                },
+                onSkip = { viewModel.dismissAppUpdateOverlayThisLaunch() }
+            )
         }
     }
 }

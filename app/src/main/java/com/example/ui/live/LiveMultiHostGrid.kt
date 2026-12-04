@@ -24,7 +24,10 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Group
+import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.PersonRemove
+import androidx.compose.material.icons.filled.RecordVoiceOver
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -176,9 +179,10 @@ fun LiveMultiSpeakerGrid(
                         key(speakerId) {
                             val isSelf = speakerId == currentUserId && isLocalSpeakerActive
                             val isHostTile = speakerId == (stream?.hostId ?: currentUserId)
+                            val isAudioOnlyTile = !isHostTile && (stream?.isAudioOnlySpeaker(speakerId) == true)
                             val speakerName = stream?.speakerUsername(speakerId) ?: if (isSelf) "You" else "Host"
                             val speakerAvatar = stream?.speakerAvatar(speakerId).orEmpty()
-                            val hasVideo = if (isSelf) (hasLocalPermissions && hasLocalVideo) else (speakerId in remoteVideoSpeakerIds)
+                            val hasVideo = if (isAudioOnlyTile) false else if (isSelf) (hasLocalPermissions && hasLocalVideo) else (speakerId in remoteVideoSpeakerIds)
 
                             Box(
                                 modifier = Modifier
@@ -197,8 +201,53 @@ fun LiveMultiSpeakerGrid(
                                     )
                                     .testTag("live_speaker_tile_$speakerId")
                             ) {
-                                speakerSurfaceSlots[speakerId]?.invoke()
-                                if (!hasVideo && (!isSelf || hasLocalPermissions)) {
+                                if (!isAudioOnlyTile) {
+                                    speakerSurfaceSlots[speakerId]?.invoke()
+                                }
+                                if (isAudioOnlyTile) {
+                                    Column(
+                                        modifier = Modifier
+                                            .align(Alignment.Center)
+                                            .padding(12.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Box(contentAlignment = Alignment.BottomEnd) {
+                                            VyoraAvatar(
+                                                avatarUrl = speakerAvatar,
+                                                name = speakerName,
+                                                size = if (isSplit) 50.dp else 70.dp,
+                                                isLive = true
+                                            )
+                                            Surface(
+                                                shape = CircleShape,
+                                                color = EmeraldLive,
+                                                modifier = Modifier.size(22.dp)
+                                            ) {
+                                                Box(contentAlignment = Alignment.Center) {
+                                                    Icon(
+                                                        imageVector = Icons.Filled.Mic,
+                                                        contentDescription = null,
+                                                        tint = Color.Black,
+                                                        modifier = Modifier.size(13.dp)
+                                                    )
+                                                }
+                                            }
+                                        }
+                                        Surface(
+                                            shape = RoundedCornerShape(8.dp),
+                                            color = EmeraldLive.copy(alpha = 0.2f)
+                                        ) {
+                                            Text(
+                                                text = vString(R.string.live_audio_callin_badge),
+                                                color = EmeraldLive,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.Bold,
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                            )
+                                        }
+                                    }
+                                } else if (!hasVideo && (!isSelf || hasLocalPermissions)) {
                                     Column(
                                         modifier = Modifier
                                             .align(Alignment.Center)
@@ -240,11 +289,23 @@ fun LiveMultiSpeakerGrid(
                                         ) {
                                             Surface(
                                                 shape = RoundedCornerShape(6.dp),
-                                                color = if (isHostTile) tokens.tertiary else tokens.secondary
+                                                color = when {
+                                                    isHostTile -> tokens.tertiary
+                                                    isAudioOnlyTile -> EmeraldLive
+                                                    else -> tokens.secondary
+                                                }
                                             ) {
                                                 Text(
-                                                    text = if (isHostTile) vString(R.string.live_host_badge) else vString(R.string.live_cohost_badge),
-                                                    color = if (isHostTile) tokens.onTertiary else tokens.onSecondary,
+                                                    text = when {
+                                                        isHostTile -> vString(R.string.live_host_badge)
+                                                        isAudioOnlyTile -> vString(R.string.live_audio_callin_badge)
+                                                        else -> vString(R.string.live_cohost_badge)
+                                                    },
+                                                    color = when {
+                                                        isHostTile -> tokens.onTertiary
+                                                        isAudioOnlyTile -> Color.Black
+                                                        else -> tokens.onSecondary
+                                                    },
                                                     style = MaterialTheme.typography.labelSmall,
                                                     fontWeight = FontWeight.Bold,
                                                     modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
@@ -303,9 +364,10 @@ fun LiveMultiSpeakerGrid(
 fun LiveSpeakersManagementSheet(
     stream: LiveStream,
     verifiedUserIds: Set<String>,
-    onApproveSpeaker: (uid: String, username: String) -> Unit,
+    onApproveSpeaker: (uid: String, username: String, asAudioOnly: Boolean) -> Unit,
     onDeclineSpeaker: (uid: String) -> Unit,
     onRemoveCoHost: (uid: String) -> Unit,
+    onToggleAudioCallIns: (allowAudioCallIns: Boolean, hostAskingAudioInput: Boolean) -> Unit = { _, _ -> },
     onDismiss: () -> Unit
 ) {
     val tokens = VyoraTheme.tokens
@@ -337,6 +399,62 @@ fun LiveSpeakersManagementSheet(
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
+
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = vString(R.string.live_audio_callin_allow_toggle),
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Switch(
+                            checked = stream.allowAudioCallIns,
+                            onCheckedChange = { enabled ->
+                                onToggleAudioCallIns(enabled, if (enabled) stream.hostAskingAudioInput else false)
+                            },
+                            modifier = Modifier.testTag("sheet_allow_audio_callin_switch")
+                        )
+                    }
+                    Button(
+                        enabled = stream.allowAudioCallIns,
+                        onClick = {
+                            onToggleAudioCallIns(true, !stream.hostAskingAudioInput)
+                        },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = if (stream.hostAskingAudioInput) tokens.tertiary else EmeraldLive,
+                            contentColor = if (stream.hostAskingAudioInput) tokens.onTertiary else Color.Black
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("sheet_ask_audio_callin_btn")
+                    ) {
+                        Icon(Icons.Filled.RecordVoiceOver, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = if (stream.hostAskingAudioInput) {
+                                vString(R.string.live_audio_callin_stop_ask_btn)
+                            } else {
+                                vString(R.string.live_audio_callin_ask_btn)
+                            },
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+            }
 
             Text(
                 text = vString(R.string.live_active_speakers_section, activeSpeakers.size),
@@ -380,7 +498,11 @@ fun LiveSpeakersManagementSheet(
                                     }
                                 }
                                 Text(
-                                    text = if (isHostTile) vString(R.string.live_host_badge) else vString(R.string.live_cohost_badge),
+                                    text = when {
+                                        isHostTile -> vString(R.string.live_host_badge)
+                                        stream.isAudioOnlySpeaker(speakerId) -> vString(R.string.live_audio_callin_badge)
+                                        else -> vString(R.string.live_cohost_badge)
+                                    },
                                     style = MaterialTheme.typography.labelSmall,
                                     color = if (isHostTile) tokens.tertiary else EmeraldLive
                                 )
@@ -418,6 +540,7 @@ fun LiveSpeakersManagementSheet(
                 } else {
                     items(requests, key = { "req_$it" }) { reqUid ->
                         val reqName = stream.speakerRequestNames[reqUid]?.ifBlank { "user_${reqUid.take(5)}" } ?: "Guest"
+                        val wantsAudio = stream.isAudioRequest(reqUid)
                         Surface(
                             shape = RoundedCornerShape(14.dp),
                             color = MaterialTheme.colorScheme.surface,
@@ -434,12 +557,22 @@ fun LiveSpeakersManagementSheet(
                                     size = 38.dp
                                 )
                                 Spacer(modifier = Modifier.width(10.dp))
-                                Text(
-                                    text = "@$reqName",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.SemiBold,
-                                    modifier = Modifier.weight(1f)
-                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "@$reqName",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = if (wantsAudio) vString(R.string.live_audio_callin_badge)
+                                        else vString(R.string.live_cohost_badge),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (wantsAudio) EmeraldLive else tokens.secondary,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
                                 IconButton(
                                     onClick = { onDeclineSpeaker(reqUid) },
                                     modifier = Modifier.testTag("decline_speaker_req_$reqUid")
@@ -448,13 +581,24 @@ fun LiveSpeakersManagementSheet(
                                 }
                                 Button(
                                     enabled = canAddMore,
-                                    onClick = { onApproveSpeaker(reqUid, reqName) },
+                                    onClick = { onApproveSpeaker(reqUid, reqName, wantsAudio) },
                                     colors = ButtonDefaults.buttonColors(containerColor = EmeraldLive, contentColor = Color.Black),
                                     modifier = Modifier.testTag("approve_speaker_req_$reqUid")
                                 ) {
-                                    Icon(Icons.Filled.Check, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Icon(
+                                        imageVector = if (wantsAudio) Icons.Filled.Mic else Icons.Filled.Check,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp)
+                                    )
                                     Spacer(modifier = Modifier.width(4.dp))
-                                    Text(vString(R.string.live_approve_speaker_btn), fontWeight = FontWeight.Bold)
+                                    Text(
+                                        text = if (wantsAudio) {
+                                            vString(R.string.live_audio_callin_approve_btn)
+                                        } else {
+                                            vString(R.string.live_approve_speaker_btn)
+                                        },
+                                        fontWeight = FontWeight.Bold
+                                    )
                                 }
                             }
                         }

@@ -106,6 +106,12 @@ fun AdminChannelsSection(
     var defaultPriceStr by remember(settings.defaultChannelPricePoints) {
         mutableStateOf(settings.defaultChannelPricePoints.toString())
     }
+    var price6MonthsStr by remember(settings.channelPrice6MonthsPoints) {
+        mutableStateOf(settings.channelPrice6MonthsPoints.toString())
+    }
+    var price12MonthsStr by remember(settings.channelPrice12MonthsPoints) {
+        mutableStateOf(settings.channelPrice12MonthsPoints.toString())
+    }
     var defaultFeaturesText by remember(settings.defaultChannelFeatures) {
         mutableStateOf(settings.defaultChannelFeatures.joinToString("\n"))
     }
@@ -215,6 +221,28 @@ fun AdminChannelsSection(
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(
+                            value = price6MonthsStr,
+                            onValueChange = { price6MonthsStr = it },
+                            label = { Text(vString(R.string.admin_channel_price_6m_label)) },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            singleLine = true,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("admin_channel_price_6m_input")
+                        )
+                        OutlinedTextField(
+                            value = price12MonthsStr,
+                            onValueChange = { price12MonthsStr = it },
+                            label = { Text(vString(R.string.admin_channel_price_12m_label)) },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            singleLine = true,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("admin_channel_price_12m_input")
+                        )
+                    }
                     OutlinedTextField(
                         value = defaultFeaturesText,
                         onValueChange = { defaultFeaturesText = it },
@@ -260,6 +288,8 @@ fun AdminChannelsSection(
                         onClick = {
                             val parsedPrice = defaultPriceStr.toLongOrNull()?.coerceAtLeast(1L)
                                 ?: settings.defaultChannelPricePoints
+                            val parsed6mPrice = price6MonthsStr.toLongOrNull()?.coerceAtLeast(1L)
+                            val parsed12mPrice = price12MonthsStr.toLongOrNull()?.coerceAtLeast(1L)
                             val features = defaultFeaturesText
                                 .lines()
                                 .map { it.trim() }
@@ -272,6 +302,8 @@ fun AdminChannelsSection(
                                 quranRadioTitle = quranTitle,
                                 quranRadioStreamUrl = quranStreamUrl,
                                 channelPaymentNotes = paymentNotes,
+                                channelPrice6MonthsPoints = parsed6mPrice,
+                                channelPrice12MonthsPoints = parsed12mPrice,
                                 channelAdMinSharePercent = adMinShareStr.toLongOrNull(),
                                 channelAdMaxSharePercent = adMaxShareStr.toLongOrNull(),
                                 channelAdDefaultSharePercent = adDefaultShareStr.toLongOrNull(),

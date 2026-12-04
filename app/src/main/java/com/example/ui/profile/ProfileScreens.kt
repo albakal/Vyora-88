@@ -150,6 +150,7 @@ import com.example.ui.theme.VyoraTheme
 import com.example.ui.theme.VyoraThemeIcon
 import com.example.ui.theme.VyoraThemeIconKind
 import com.example.ui.theme.vString
+import com.example.util.VideoShareLinkBuilder
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 
@@ -1929,6 +1930,7 @@ private fun ProfileVideosPlayerOverlay(
     val soundExtractionProgress by viewModel.soundExtractionProgress.collectAsStateWithLifecycle()
     val activeUsers by viewModel.activeUsers.collectAsStateWithLifecycle()
     val verifiedUserIds by viewModel.verifiedUserIds.collectAsStateWithLifecycle()
+    val adminSettings by viewModel.adminSettings.collectAsStateWithLifecycle()
 
     val playerPool = remember(context) { VyoraPlayerPool(context) }
     val pagerState = rememberPagerState(initialPage = startIndex, pageCount = { videos.size })
@@ -2074,9 +2076,10 @@ private fun ProfileVideosPlayerOverlay(
             },
             onShareLink = {
                 viewModel.recordShare(target)
+                val shareText = VideoShareLinkBuilder.buildShareMessage(target, adminSettings)
                 val sendIntent = Intent(Intent.ACTION_SEND).apply {
                     type = "text/plain"
-                    putExtra(Intent.EXTRA_TEXT, "${target.caption}\n${target.videoUrl}")
+                    putExtra(Intent.EXTRA_TEXT, shareText)
                 }
                 context.startActivity(Intent.createChooser(sendIntent, "Share via VYORA"))
                 shareTargetVideo = null

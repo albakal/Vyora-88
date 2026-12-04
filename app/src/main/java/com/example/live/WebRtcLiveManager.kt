@@ -83,9 +83,12 @@ class WebRtcLiveManager(
     private var localRenderer: SurfaceViewRenderer? = null
     private val remoteRenderers = LinkedHashMap<String, SurfaceViewRenderer>()
     private val remoteVideoTrackMap = LinkedHashMap<String, VideoTrack>()
+    private val remoteAudioSpeakerMap = LinkedHashMap<String, AudioTrack>()
     private val remoteAudioTracks = LinkedHashMap<String, AudioTrack>()
     @Volatile
     private var isRemoteAudioMuted: Boolean = false
+    @Volatile
+    private var isLocalAudioOnlyMode: Boolean = false
 
     private val stateLock = Any()
     private val peerConnections = LinkedHashMap<String, PeerConnection>()
@@ -137,11 +140,17 @@ class WebRtcLiveManager(
     private val _remoteVideoSpeakerIds = MutableStateFlow<Set<String>>(emptySet())
     val remoteVideoSpeakerIds: StateFlow<Set<String>> = _remoteVideoSpeakerIds.asStateFlow()
 
+    private val _remoteAudioSpeakerIds = MutableStateFlow<Set<String>>(emptySet())
+    val remoteAudioSpeakerIds: StateFlow<Set<String>> = _remoteAudioSpeakerIds.asStateFlow()
+
     private val _hasRemoteVideo = MutableStateFlow(false)
     val hasRemoteVideo: StateFlow<Boolean> = _hasRemoteVideo.asStateFlow()
 
     private val _hasLocalVideo = MutableStateFlow(false)
     val hasLocalVideo: StateFlow<Boolean> = _hasLocalVideo.asStateFlow()
+
+    private val _hasLocalAudio = MutableStateFlow(false)
+    val hasLocalAudio: StateFlow<Boolean> = _hasLocalAudio.asStateFlow()
 
     private val iceServers = listOf(
         PeerConnection.IceServer.builder("stun:stun.l.google.com:19302").createIceServer(),
@@ -240,24 +249,76 @@ class WebRtcLiveManager(
         return rec.stopAndFinalize()
     }
 
+    fun startLocalAudioOnlyMedia() {
+        synchronized(stateLock) {
+            if (isReleased) return
+            if (isLocalAudioOnlyMode && localAudioTrack != null) return
+            isBroadcasterActive = true
+            isLocalAudioOnlyMode = true
+        }
+        // Tear down any previous camera capture tracks if switching from video to audio-only
+        runCatching { localRenderer?.let { localVideoTrack?.removeSink(it) } }
+        runCatching { videoCapturer?.stopCapture() }
+        runCatching { videoCapturer?.dispose() }
+        runCatching { localVideoTrack?.dispose() }
+        runCatching { videoSource?.dispose() }
+        runCatching { surfaceTextureHelper?.dispose() }
+        videoCapturer = null
+        localVideoTrack = null
+        videoSource = null
+        surfaceTextureHelper = null
+        _hasLocalVideo.value = false
+
+        try {
+            if (audioSource == null || localAudioTrack == null) {
+                val audioConstraints = MediaConstraints().apply {
+                    mandatory.add(MediaConstraints.KeyValuePair("googEchoCancellation", "true"))
+                    mandatory.add(MediaConstraints.KeyValuePair("googNoiseSuppression", "true"))
+                    mandatory.add(MediaConstraints.KeyValuePair("googAutoGainControl", "true"))
+                }
+                audioSource = peerConnectionFactory.createAudioSource(audioConstraints)
+                localAudioTrack = peerConnectionFactory.createAudioTrack("vyora_audio_0", audioSource).apply {
+                    setEnabled(true)
+                }
+            }
+            _hasLocalAudio.value = true
+            _connectionState.value = WebRtcConnectionState.CONNECTED
+            val queuedPeers = synchronized(stateLock) {
+                val items = pendingOfferPeerIds.toList()
+                pendingOfferPeerIds.clear()
+                items
+            }
+            queuedPeers.forEach { queuedPeerId ->
+                createOfferForReceiver(queuedPeerId)
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to initialize local WebRTC audio-only mic", e)
+            _connectionState.value = WebRtcConnectionState.FAILED
+        }
+    }
+
     fun startLocalMedia(recordingOutputFile: File? = null) {
         synchronized(stateLock) {
-            if (isReleased || localVideoTrack != null) return
+            if (isReleased || (localVideoTrack != null && !isLocalAudioOnlyMode)) return
             isBroadcasterActive = true
+            isLocalAudioOnlyMode = false
         }
         if (recordingOutputFile != null && isPrimaryHost) {
             startRecordingReplay(recordingOutputFile)
         }
         try {
-            val audioConstraints = MediaConstraints().apply {
-                mandatory.add(MediaConstraints.KeyValuePair("googEchoCancellation", "true"))
-                mandatory.add(MediaConstraints.KeyValuePair("googNoiseSuppression", "true"))
-                mandatory.add(MediaConstraints.KeyValuePair("googAutoGainControl", "true"))
+            if (audioSource == null || localAudioTrack == null) {
+                val audioConstraints = MediaConstraints().apply {
+                    mandatory.add(MediaConstraints.KeyValuePair("googEchoCancellation", "true"))
+                    mandatory.add(MediaConstraints.KeyValuePair("googNoiseSuppression", "true"))
+                    mandatory.add(MediaConstraints.KeyValuePair("googAutoGainControl", "true"))
+                }
+                audioSource = peerConnectionFactory.createAudioSource(audioConstraints)
+                localAudioTrack = peerConnectionFactory.createAudioTrack("vyora_audio_0", audioSource).apply {
+                    setEnabled(true)
+                }
             }
-            audioSource = peerConnectionFactory.createAudioSource(audioConstraints)
-            localAudioTrack = peerConnectionFactory.createAudioTrack("vyora_audio_0", audioSource).apply {
-                setEnabled(true)
-            }
+            _hasLocalAudio.value = true
 
             val capturer = createCameraCapturer(preferFront = currentFrontCamera)
             if (capturer != null) {
@@ -357,7 +418,9 @@ class WebRtcLiveManager(
     fun stopLocalMediaForDemotion() {
         if (isPrimaryHost || isReleased) return
         isBroadcasterActive = false
+        isLocalAudioOnlyMode = false
         _hasLocalVideo.value = false
+        _hasLocalAudio.value = false
         val outboundSnapshot = synchronized(stateLock) {
             pendingOfferPeerIds.clear()
             outboundPeerIds.toList()
@@ -451,8 +514,11 @@ class WebRtcLiveManager(
     /** Broadcaster side (Host or Co-Host): creates an offer for a receiver peerDocId (`{myUid}__{receiverUid}`). */
     fun createOfferForReceiver(peerDocId: String) {
         if (!isBroadcasterActive || isReleased || peerDocId.isBlank()) return
+        val audioOnlySnapshot: Boolean
         val pc: PeerConnection = synchronized(stateLock) {
-            if (localVideoTrack == null) {
+            audioOnlySnapshot = isLocalAudioOnlyMode
+            val mediaReady = localAudioTrack != null && (audioOnlySnapshot || localVideoTrack != null)
+            if (!mediaReady) {
                 pendingOfferPeerIds.add(peerDocId)
                 return
             }
@@ -462,8 +528,10 @@ class WebRtcLiveManager(
         } ?: return
 
         localAudioTrack?.let { pc.addTrack(it, listOf("vyora_live_stream")) }
-        localVideoTrack?.let { pc.addTrack(it, listOf("vyora_live_stream")) }
-        rebalanceOutboundVideoEncoders()
+        if (!audioOnlySnapshot) {
+            localVideoTrack?.let { pc.addTrack(it, listOf("vyora_live_stream")) }
+            rebalanceOutboundVideoEncoders()
+        }
 
         val constraints = MediaConstraints().apply {
             mandatory.add(MediaConstraints.KeyValuePair("OfferToReceiveAudio", "false"))
@@ -622,7 +690,9 @@ class WebRtcLiveManager(
                 if (track != null && renderer != null) {
                     mainHandler.post { runCatching { track.removeSink(renderer) } }
                 }
+                remoteAudioSpeakerMap.remove(speakerId)
                 _remoteVideoSpeakerIds.value = remoteVideoTrackMap.keys.toSet()
+                _remoteAudioSpeakerIds.value = remoteAudioSpeakerMap.keys.toSet()
                 _hasRemoteVideo.value = remoteVideoTrackMap.isNotEmpty()
             }
         }
@@ -710,6 +780,10 @@ class WebRtcLiveManager(
                     track.setEnabled(true)
                     remoteAudioTracks[peerDocId] = track
                     track.setVolume(if (isRemoteAudioMuted) 0.0 else 1.0)
+                    synchronized(stateLock) { inboundPeerToSpeaker[peerDocId] }?.let { spkId ->
+                        remoteAudioSpeakerMap[spkId] = track
+                        _remoteAudioSpeakerIds.value = remoteAudioSpeakerMap.keys.toSet()
+                    }
                 }
             }
 
@@ -722,6 +796,10 @@ class WebRtcLiveManager(
                     track.setEnabled(true)
                     remoteAudioTracks[peerDocId] = track
                     track.setVolume(if (isRemoteAudioMuted) 0.0 else 1.0)
+                    synchronized(stateLock) { inboundPeerToSpeaker[peerDocId] }?.let { spkId ->
+                        remoteAudioSpeakerMap[spkId] = track
+                        _remoteAudioSpeakerIds.value = remoteAudioSpeakerMap.keys.toSet()
+                    }
                 }
             }
         }
@@ -785,6 +863,7 @@ class WebRtcLiveManager(
         }
         remoteRenderers.clear()
         remoteVideoTrackMap.clear()
+        remoteAudioSpeakerMap.clear()
         remoteAudioTracks.clear()
         runCatching { videoCapturer?.stopCapture() }
         runCatching { videoCapturer?.dispose() }

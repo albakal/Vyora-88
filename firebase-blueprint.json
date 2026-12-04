@@ -255,6 +255,17 @@
         "giftsCount": { "type": "integer" },
         "giftsPointsTotal": { "type": "integer" },
         "kickedUserIds": { "type": "array" },
+        "coHostIds": { "type": "array" },
+        "coHostNames": { "type": "object" },
+        "coHostAvatars": { "type": "object" },
+        "speakerRequestIds": { "type": "array" },
+        "speakerRequestNames": { "type": "object" },
+        "audioOnlySpeakerIds": { "type": "array" },
+        "audioRequestIds": { "type": "array" },
+        "allowAudioCallIns": { "type": "boolean" },
+        "hostAskingAudioInput": { "type": "boolean" },
+        "channelId": { "type": "string" },
+        "isChannelLive": { "type": "boolean" },
         "startedAt": { "type": "string", "format": "date-time" },
         "endedAt": { "type": "string", "format": "date-time" }
       },
@@ -441,7 +452,12 @@
         "activeThemeId": { "type": "string" },
         "channelPurchaseEnabled": { "type": "boolean" },
         "defaultChannelPricePoints": { "type": "integer" },
+        "channelPrice6MonthsPoints": { "type": "integer" },
+        "channelPrice12MonthsPoints": { "type": "integer" },
         "defaultChannelFeatures": { "type": "array" },
+        "appUpdatePromptEnabled": { "type": "boolean" },
+        "appUpdateMessage": { "type": "string" },
+        "appUpdateUpdatedAtMs": { "type": "integer" },
         "quranRadioEnabled": { "type": "boolean" },
         "quranRadioTitle": { "type": "string" },
         "quranRadioStreamUrl": { "type": "string" },
@@ -855,6 +871,9 @@
         "pricePointsPaid": { "type": "integer" },
         "giftsCount": { "type": "integer" },
         "giftsPointsTotal": { "type": "integer" },
+        "producerUids": { "type": "array" },
+        "subscriptionMonths": { "type": "integer" },
+        "channelExpiresAtMs": { "type": "integer" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -1094,6 +1113,53 @@
         "localCacheFreedBytes": { "type": "integer" }
       },
       "required": ["triggeredBy", "triggeredByUid", "startedAtMs", "completedAtMs"]
+    },
+    "ChannelProducer": {
+      "title": "ChannelProducer",
+      "description": "Delegated channel program producer with role title, specialty, and granular permissions.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "channelId": { "type": "string" },
+        "username": { "type": "string" },
+        "displayName": { "type": "string" },
+        "avatarUrl": { "type": "string" },
+        "roleTitle": { "type": "string" },
+        "specialty": { "type": "string" },
+        "canAddPrograms": { "type": "boolean" },
+        "canEditSchedule": { "type": "boolean" },
+        "canStartLive": { "type": "boolean" },
+        "addedByUid": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "channelId", "roleTitle", "canAddPrograms", "canEditSchedule", "canStartLive"]
+    },
+    "ChannelContentDraft": {
+      "title": "ChannelContentDraft",
+      "description": "Isolated 7-day retained content preparation studio draft for a VYORA channel.",
+      "type": "object",
+      "properties": {
+        "channelId": { "type": "string" },
+        "ownerUserId": { "type": "string" },
+        "createdByUid": { "type": "string" },
+        "createdByName": { "type": "string" },
+        "title": { "type": "string" },
+        "draftType": { "type": "string", "enum": ["video_montage", "photo_slideshow", "camera_capture"] },
+        "mediaUrl": { "type": "string" },
+        "thumbnailUrl": { "type": "string" },
+        "audioUrl": { "type": "string" },
+        "audioTitle": { "type": "string" },
+        "photoUrls": { "type": "array" },
+        "durationSec": { "type": "integer" },
+        "retentionDays": { "type": "integer" },
+        "expiresAtMs": { "type": "integer" },
+        "assetId": { "type": "string" },
+        "status": { "type": "string", "enum": ["saved", "broadcast_queued"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["channelId", "createdByUid", "title", "draftType", "mediaUrl", "retentionDays", "expiresAtMs", "status"]
     }
   },
   "firestore": {
@@ -1296,6 +1362,14 @@
     "/vyora_channels/{channelId}/payout_requests/{reqId}": {
       "schema": { "$ref": "#/entities/ChannelPayoutRequest" },
       "description": "Channel owner payout withdrawal requests."
+    },
+    "/vyora_channels/{channelId}/producers/{producerId}": {
+      "schema": { "$ref": "#/entities/ChannelProducer" },
+      "description": "Channel program producers with role titles, specialties, and granular permissions."
+    },
+    "/vyora_channels/{channelId}/content_drafts/{draftId}": {
+      "schema": { "$ref": "#/entities/ChannelContentDraft" },
+      "description": "Per-channel isolated Content Preparation Studio drafts with 7-day auto-retention."
     },
     "/vyora_tv_news/{newsId}": {
       "schema": { "$ref": "#/entities/ChannelNewsItem" },

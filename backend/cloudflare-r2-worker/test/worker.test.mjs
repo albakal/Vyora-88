@@ -781,5 +781,43 @@ test("Stripe & Kashier webhooks verify cryptographic signatures and credit Fires
   assert.equal(kashierJson.newBalancePoints, 700);
 });
 
+test("serves /watch video web watch landing page with HTML5 player, XSS escaping, deep link, and dynamic APK download URL", async () => {
+  const kv = createMemoryKv();
+  await kv.put("config:apk_download_url", "https://cdn.example.com/vyora-release.apk");
+  const worker = createWorkerHandler({ nowMs: 1_750_000_000_000 });
+  const env = baseB2Env(kv);
+
+  const watchUrl =
+    "https://vyora-b2.workers.dev/watch" +
+    "?vid=vid_99" +
+    "&v=" + encodeURIComponent("https://cdn.example.com/clip99.mp4") +
+    "&p=" + encodeURIComponent("https://cdn.example.com/thumb99.jpg") +
+    "&u=" + encodeURIComponent("omran_tv") +
+    "&t=" + encodeURIComponent('<script>alert(1)</script>Great Clip');
+
+  const res = await worker.fetch(new Request(watchUrl), env, { waitUntil() {} });
+  assert.equal(res.status, 200);
+  assert.match(res.headers.get("Content-Type") || "", /^text\/html/i);
+  const html = await res.text();
+  assert.match(html, /<video[^>]+src="https:\/\/cdn\.example\.com\/clip99\.mp4"/);
+  assert.match(html, /poster="https:\/\/cdn\.example\.com\/thumb99\.jpg"/);
+  assert.match(html, /@omran_tv/);
+  assert.match(html, /https:\/\/cdn\.example\.com\/vyora-release\.apk/);
+  assert.match(html, /vyora:\/\/watch\?vid=vid_99/);
+  assert.equal(html.includes("<script>alert(1)</script>"), false);
+  assert.equal(html.includes("&lt;script&gt;alert(1)&lt;/script&gt;"), true);
+
+  // Rejects non-HTTPS javascript: URI injection in video source
+  const xssVideoRes = await worker.fetch(
+    new Request("https://vyora-b2.workers.dev/watch?vid=v1&v=" + encodeURIComponent("javascript:alert(1)")),
+    env,
+    { waitUntil() {} }
+  );
+  assert.equal(xssVideoRes.status, 200);
+  const xssHtml = await xssVideoRes.text();
+  assert.equal(xssHtml.includes("javascript:alert"), false);
+});
+
+
 
 

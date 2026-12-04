@@ -952,6 +952,92 @@ export function createWorkerHandler(deps = {}) {
         });
       }
 
+      if (request.method === "GET" && (url.pathname === "/watch" || url.pathname.startsWith("/watch/"))) {
+        const pathTail = url.pathname.length > 7 ? url.pathname.slice(7).split("/")[0] : "";
+        const rawVid = String(url.searchParams.get("vid") || url.searchParams.get("id") || pathTail || "")
+          .trim()
+          .slice(0, 128);
+        const safeVideoUrl = normalizeHttpsUrl(url.searchParams.get("v") || url.searchParams.get("video") || "");
+        const safePosterUrl = normalizeHttpsUrl(url.searchParams.get("p") || url.searchParams.get("poster") || "");
+        const rawTitle = String(url.searchParams.get("t") || url.searchParams.get("title") || "")
+          .trim()
+          .slice(0, 140) || "شاهد هذا الفيديو على VYORA";
+        const rawAuthor = String(url.searchParams.get("u") || url.searchParams.get("author") || "")
+          .trim()
+          .slice(0, 64);
+
+        const downloadUrl = await resolveApkDownloadUrl(env);
+        const deepParams = new URLSearchParams();
+        if (rawVid) deepParams.set("vid", rawVid);
+        if (safeVideoUrl) deepParams.set("v", safeVideoUrl);
+        const deepLink = deepParams.toString() ? `vyora://watch?${deepParams.toString()}` : "vyora://watch";
+
+        const safeTitle = escapeHtml(rawTitle);
+        const safeAuthor = escapeHtml(rawAuthor ? `@${rawAuthor.replace(/^@+/, "")}` : "VYORA Creator");
+        const safeDownloadUrl = escapeHtml(downloadUrl);
+        const safeDeepLink = escapeHtml(deepLink);
+        const escapedVideoSrc = escapeHtml(safeVideoUrl);
+        const escapedPoster = escapeHtml(safePosterUrl);
+
+        const playerMarkup = safeVideoUrl
+          ? `<video id="vyoraPlayer" controls playsinline preload="metadata"${escapedPoster ? ` poster="${escapedPoster}"` : ""} src="${escapedVideoSrc}"></video>`
+          : `<div class="empty-video">لم يتم إرفاق رابط تشغيل مباشر لهذا الفيديو — يمكنك مشاهدته من داخل تطبيق VYORA.</div>`;
+
+        const ogVideoTag = safeVideoUrl ? `\n  <meta property="og:video" content="${escapedVideoSrc}" />` : "";
+        const ogImageTag = safePosterUrl ? `\n  <meta property="og:image" content="${escapedPoster}" />` : "";
+
+        const html = `<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>${safeTitle} — VYORA</title>
+  <meta property="og:type" content="video.other" />
+  <meta property="og:title" content="${safeTitle}" />
+  <meta property="og:description" content="شاهد الفيديو من ${safeAuthor} وقم بتنزيل تطبيق VYORA" />${ogVideoTag}${ogImageTag}
+  <style>
+    body{margin:0;font-family:system-ui,-apple-system,sans-serif;background:linear-gradient(160deg,#090912,#1c1038);color:#fff;min-height:100vh;display:flex;align-items:center;justify-content:center;padding:18px}
+    .card{max-width:460px;width:100%;background:rgba(20,22,38,.94);border:1px solid rgba(34,211,238,.35);border-radius:22px;padding:22px;box-shadow:0 22px 64px rgba(0,0,0,.55)}
+    .brand{display:flex;align-items:center;justify-content:center;gap:10px;margin-bottom:12px}
+    .logo{font-size:28px;font-weight:900;letter-spacing:4px;background:linear-gradient(90deg,#7c3aed,#22d3ee,#ec4899);-webkit-background-clip:text;-webkit-text-fill-color:transparent}
+    .author{display:inline-block;padding:5px 12px;border-radius:999px;background:rgba(124,58,237,.2);color:#22d3ee;font-size:13px;font-weight:700;margin-bottom:10px}
+    h1{font-size:18px;line-height:1.5;margin:0 0 14px;color:#f8fafc}
+    video{width:100%;max-height:62vh;border-radius:16px;background:#000;display:block;outline:none}
+    .empty-video{padding:28px 16px;border-radius:16px;background:rgba(255,255,255,.05);color:#cbd5e1;text-align:center;font-size:14px;line-height:1.6}
+    .btn{display:block;width:100%;box-sizing:border-box;padding:15px 18px;border-radius:14px;text-decoration:none;text-align:center;font-weight:800;font-size:15px;margin-top:12px;cursor:pointer;border:0}
+    .primary{background:linear-gradient(90deg,#7c3aed,#ec4899);color:#fff}
+    .secondary{background:rgba(255,255,255,.08);color:#22d3ee;border:1px solid rgba(34,211,238,.4)}
+    .hint{font-size:12px;color:#b8c0d9;line-height:1.6;margin-top:14px;text-align:center}
+  </style>
+</head>
+<body>
+  <main class="card">
+    <div class="brand">
+      <svg width="30" height="30" viewBox="0 0 32 32" fill="none" aria-hidden="true">
+        <rect width="32" height="32" rx="9" fill="#7c3aed"/>
+        <path d="M12 9.5L23 16L12 22.5V9.5Z" fill="#22d3ee"/>
+      </svg>
+      <div class="logo">VYORA</div>
+    </div>
+    <div class="author">${safeAuthor}</div>
+    <h1>${safeTitle}</h1>
+    ${playerMarkup}
+    <a class="btn primary" id="dlApkBtn" href="${safeDownloadUrl}">تنزيل تطبيق VYORA الآن (APK)</a>
+    <a class="btn secondary" id="openAppBtn" href="${safeDeepLink}">فتح في تطبيق VYORA</a>
+    <p class="hint">Watch on the web or download VYORA to enjoy live streams, channels, and short videos.</p>
+  </main>
+</body>
+</html>`;
+        return new Response(html, {
+          status: 200,
+          headers: {
+            "Content-Type": "text/html; charset=utf-8",
+            "Cache-Control": "no-store",
+            "X-Content-Type-Options": "nosniff",
+          },
+        });
+      }
+
       let authUser;
       try {
         authUser = await verifyFirebaseIdToken(

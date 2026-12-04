@@ -140,7 +140,9 @@ fun VyoraChannelsScreen(
             ChannelListFilter.MOVIES -> channels.filter { it.isMoviesChannel() }
             ChannelListFilter.SPORTS -> channels.filter { it.isSportsChannel() }
             ChannelListFilter.QURAN -> channels.filter { it.isQuranRadio }
-            ChannelListFilter.MINE -> channels.filter { it.ownerUserId == viewModel.currentUserId }
+            ChannelListFilter.MINE -> channels.filter {
+                it.ownerUserId == viewModel.currentUserId || it.isActiveProducer(viewModel.currentUserId)
+            }
         }
     }
 
@@ -367,7 +369,10 @@ fun VyoraChannelsScreen(
                             VyoraChannelCard(
                                 channel = channel,
                                 isArabic = isArabic,
-                                isOwner = !channel.isQuranRadio && channel.ownerUserId == viewModel.currentUserId,
+                                isOwner = !channel.isQuranRadio && (
+                                    channel.ownerUserId == viewModel.currentUserId ||
+                                        channel.isActiveProducer(viewModel.currentUserId)
+                                    ),
                                 isOwnerVerified = channel.ownerUserId in verifiedUserIds,
                                 onClick = { onOpenChannelDetail(channel.id) },
                                 onOpenDashboard = { onOpenOwnerDashboard(channel.id) }

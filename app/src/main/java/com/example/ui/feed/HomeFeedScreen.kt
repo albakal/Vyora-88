@@ -150,6 +150,7 @@ import com.example.ui.theme.VyoraTheme
 import com.example.ui.theme.VyoraThemeIcon
 import com.example.ui.theme.VyoraThemeIconKind
 import com.example.ui.theme.vString
+import com.example.util.VideoShareLinkBuilder
 import kotlinx.coroutines.delay
 
 @Composable
@@ -182,6 +183,7 @@ fun HomeFeedScreen(
     val verifiedUserIds by viewModel.verifiedUserIds.collectAsStateWithLifecycle()
     val currentUserProfile by viewModel.currentUserProfile.collectAsStateWithLifecycle()
     val adminSettings by viewModel.adminSettings.collectAsStateWithLifecycle()
+    val pendingSharedWatchTarget by viewModel.pendingSharedWatchTarget.collectAsStateWithLifecycle()
     val watchWheelState by viewModel.watchWheelState.collectAsStateWithLifecycle()
     val wallet by viewModel.wallet.collectAsStateWithLifecycle()
 
@@ -301,6 +303,19 @@ fun HomeFeedScreen(
                     )
                 } else {
                     val pagerState = rememberPagerState(pageCount = { visibleVideos.size })
+
+                    LaunchedEffect(pendingSharedWatchTarget, visibleVideos) {
+                        val target = pendingSharedWatchTarget ?: return@LaunchedEffect
+                        val idx = visibleVideos.indexOfFirst { video ->
+                            (target.videoId.isNotBlank() && video.id == target.videoId) ||
+                                (target.videoUrl.isNotBlank() && video.videoUrl == target.videoUrl)
+                        }
+                        if (idx >= 0) {
+                            selectedTab = 0
+                            pagerState.scrollToPage(idx)
+                            viewModel.consumePendingSharedWatchTarget()
+                        }
+                    }
 
                     LaunchedEffect(pagerState.currentPage, visibleVideos, isScreenActive) {
                         val currentVideo = visibleVideos.getOrNull(pagerState.currentPage)
@@ -521,9 +536,10 @@ fun HomeFeedScreen(
             },
             onShareLink = {
                 viewModel.recordShare(target)
+                val shareText = VideoShareLinkBuilder.buildShareMessage(target, adminSettings)
                 val sendIntent = Intent(Intent.ACTION_SEND).apply {
                     type = "text/plain"
-                    putExtra(Intent.EXTRA_TEXT, "${target.caption}\n${target.videoUrl}")
+                    putExtra(Intent.EXTRA_TEXT, shareText)
                 }
                 context.startActivity(Intent.createChooser(sendIntent, "Share via VYORA"))
                 shareTargetVideo = null

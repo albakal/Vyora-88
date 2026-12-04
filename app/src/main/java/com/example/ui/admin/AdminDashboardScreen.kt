@@ -1282,6 +1282,12 @@ fun AdminDashboardScreen(
                     var apkDownloadUrlInput by remember(settings.apkDownloadUrl) {
                         mutableStateOf(settings.resolvedApkDownloadUrl())
                     }
+                    var apkPromptEnabled by remember(settings.appUpdatePromptEnabled) {
+                        mutableStateOf(settings.appUpdatePromptEnabled)
+                    }
+                    var apkUpdateMessageInput by remember(settings.appUpdateMessage) {
+                        mutableStateOf(settings.appUpdateMessage)
+                    }
                     var autoFailoverEnabled by remember(settings.autoFailoverEnabled) {
                         mutableStateOf(settings.autoFailoverEnabled)
                     }
@@ -1332,6 +1338,8 @@ fun AdminDashboardScreen(
                         cloudinaryPreset = settings.cloudinaryUploadPreset
                         selectedStorageTab = if (settings.storageBackend == "worker_s3") "worker_s3" else "cloudinary"
                         apkDownloadUrlInput = settings.resolvedApkDownloadUrl()
+                        apkPromptEnabled = settings.appUpdatePromptEnabled
+                        apkUpdateMessageInput = settings.appUpdateMessage
                     }
 
                     if (showGatewaySecretsDialog) {
@@ -2391,6 +2399,31 @@ fun AdminDashboardScreen(
                                                 .fillMaxWidth()
                                                 .testTag("admin_apk_download_url_input")
                                         )
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text(
+                                                text = vString(R.string.admin_apk_prompt_toggle),
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                            Switch(
+                                                checked = apkPromptEnabled,
+                                                onCheckedChange = { apkPromptEnabled = it },
+                                                modifier = Modifier.testTag("admin_apk_prompt_switch")
+                                            )
+                                        }
+                                        OutlinedTextField(
+                                            value = apkUpdateMessageInput,
+                                            onValueChange = { apkUpdateMessageInput = it },
+                                            label = { Text(vString(R.string.admin_apk_update_msg_label)) },
+                                            maxLines = 3,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .testTag("admin_apk_update_msg_input")
+                                        )
                                         Text(
                                             text = vString(R.string.admin_apk_url_current, settings.resolvedApkDownloadUrl()),
                                             style = MaterialTheme.typography.bodySmall,
@@ -2404,7 +2437,11 @@ fun AdminDashboardScreen(
                                                 if (candidate.isNotEmpty() && !candidate.startsWith("https://")) {
                                                     viewModel.showToast(invalidUrlMsg)
                                                 } else {
-                                                    viewModel.adminUpdateApkDownloadUrl(candidate)
+                                                    viewModel.adminUpdateApkDownloadUrl(
+                                                        rawUrl = candidate,
+                                                        promptEnabled = apkPromptEnabled,
+                                                        updateMessage = apkUpdateMessageInput.trim()
+                                                    )
                                                 }
                                             },
                                             colors = ButtonDefaults.buttonColors(
@@ -2424,7 +2461,12 @@ fun AdminDashboardScreen(
                                             OutlinedButton(
                                                 onClick = {
                                                     apkDownloadUrlInput = AdminSettings.DEFAULT_APK_DOWNLOAD_URL
-                                                    viewModel.adminUpdateApkDownloadUrl("")
+                                                    apkPromptEnabled = false
+                                                    viewModel.adminUpdateApkDownloadUrl(
+                                                        rawUrl = "",
+                                                        promptEnabled = false,
+                                                        updateMessage = apkUpdateMessageInput.trim()
+                                                    )
                                                 },
                                                 modifier = Modifier
                                                     .weight(1f)

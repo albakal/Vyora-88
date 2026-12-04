@@ -54,6 +54,7 @@ import androidx.compose.material.icons.filled.MicOff
 import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.PersonRemove
 import androidx.compose.material.icons.filled.Radio
+import androidx.compose.material.icons.filled.RecordVoiceOver
 import androidx.compose.material.icons.filled.SportsEsports
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material3.AlertDialog
@@ -513,23 +514,48 @@ fun LiveRoomScreen(
         }
     }
 
+    var hasAudioOnlyPermission by remember {
+        mutableStateOf(
+            ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        )
+    }
     var hasSpeakerPermissions by remember {
         mutableStateOf(
             ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED &&
-                ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+                hasAudioOnlyPermission
         )
     }
+    val isAudioOnlyRole = !isHost && activeStream != null && activeStream.isAudioOnlySpeaker(myUid)
+    val hasRequiredSpeakerPermissions = if (isAudioOnlyRole) hasAudioOnlyPermission else hasSpeakerPermissions
+
     val speakerPermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { res ->
-        val granted = res[Manifest.permission.CAMERA] == true && res[Manifest.permission.RECORD_AUDIO] == true
-        hasSpeakerPermissions = granted
-        if (!granted) {
-            viewModel.showToast(context.getString(R.string.permission_camera_audio))
+        val micOk = res[Manifest.permission.RECORD_AUDIO] == true || hasAudioOnlyPermission
+        val camOk = res[Manifest.permission.CAMERA] == true
+        hasAudioOnlyPermission = micOk
+        hasSpeakerPermissions = camOk && micOk
+        if (!(if (isAudioOnlyRole) micOk else (camOk && micOk))) {
+            viewModel.showToast(
+                context.getString(if (isAudioOnlyRole) R.string.permission_audio_only else R.string.permission_camera_audio)
+            )
         }
     }
 
-    LaunchedEffect(isSpeaker) {
-        if (isSpeaker && !hasSpeakerPermissions) {
-            speakerPermLauncher.launch(arrayOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO))
+    val audioCallInPermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        hasAudioOnlyPermission = granted
+        if (granted) {
+            viewModel.requestJoinLiveAsAudioCaller(streamId)
+        } else {
+            viewModel.showToast(context.getString(R.string.permission_audio_only))
+        }
+    }
+
+    LaunchedEffect(isSpeaker, isAudioOnlyRole) {
+        if (isSpeaker) {
+            if (isAudioOnlyRole && !hasAudioOnlyPermission) {
+                speakerPermLauncher.launch(arrayOf(Manifest.permission.RECORD_AUDIO))
+            } else if (!isAudioOnlyRole && !hasSpeakerPermissions) {
+                speakerPermLauncher.launch(arrayOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO))
+            }
         }
     }
 
@@ -674,17 +700,21 @@ fun LiveRoomScreen(
         }
     }
 
-    // Start/stop local camera & mic dynamically when host or promoted co-host
-    LaunchedEffect(streamId, isSpeaker, hasSpeakerPermissions) {
-        if (isSpeaker && hasSpeakerPermissions) {
-            webRtcManager.startLocalMedia(recordingOutputFile = if (isHost) replayFile else null)
+    // Start/stop local camera & mic dynamically when host, video co-host, or audio-only caller
+    LaunchedEffect(streamId, isSpeaker, isAudioOnlyRole, hasRequiredSpeakerPermissions) {
+        if (isSpeaker && hasRequiredSpeakerPermissions) {
+            if (isAudioOnlyRole) {
+                webRtcManager.startLocalAudioOnlyMedia()
+            } else {
+                webRtcManager.startLocalMedia(recordingOutputFile = if (isHost) replayFile else null)
+            }
         } else if (!isHost && !isCoHost) {
             webRtcManager.stopLocalMediaForDemotion()
             viewModel.removeAllOutboundLivePeersForMe(streamId)
         }
     }
 
-    // Ensure inbound receiver signaling slots exist for every active remote speaker (host + co-hosts)
+    // Ensure inbound receiver signaling slots exist for every active remote speaker (host + co-hosts + audio callers)
     LaunchedEffect(streamId, activeSpeakerIds, myUid) {
         val remoteSpeakers = activeSpeakerIds.filter { it != myUid && it.isNotBlank() }
         remoteSpeakers.forEach { spkId ->
@@ -692,9 +722,9 @@ fun LiveRoomScreen(
         }
     }
 
-    // Outbound broadcaster signaling (Host & Co-Hosts publish WebRTC offers to receivers)
-    LaunchedEffect(streamId, isSpeaker, hasSpeakerPermissions, myUid) {
-        if (isSpeaker && hasSpeakerPermissions) {
+    // Outbound broadcaster signaling (Host, Co-Hosts & Audio Callers publish WebRTC offers to receivers)
+    LaunchedEffect(streamId, isSpeaker, hasRequiredSpeakerPermissions, myUid) {
+        if (isSpeaker && hasRequiredSpeakerPermissions) {
             viewModel.observeOutboundLivePeers(streamId, myUid).collect { outboundPeers ->
                 outboundPeers.forEach { peer ->
                     val peerDocId = peer.id.ifBlank { LivePeerSignaling.peerDocId(myUid, peer.viewerId) }
@@ -766,14 +796,18 @@ fun LiveRoomScreen(
             currentUserId = myUid,
             isPrimaryHost = isHost,
             isLocalSpeakerActive = isSpeaker,
-            hasLocalPermissions = hasSpeakerPermissions,
-            hasLocalVideo = hasLocalVideo,
+            hasLocalPermissions = hasRequiredSpeakerPermissions,
+            hasLocalVideo = hasLocalVideo && !isAudioOnlyRole,
             remoteVideoSpeakerIds = remoteVideoSpeakerIds,
             verifiedUserIds = verifiedUserIds,
             webRtcManager = webRtcManager,
             onRemoveCoHost = { coHostId -> viewModel.removeLiveCoHost(streamId, coHostId) },
             onRequestPermissions = {
-                speakerPermLauncher.launch(arrayOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO))
+                if (isAudioOnlyRole) {
+                    speakerPermLauncher.launch(arrayOf(Manifest.permission.RECORD_AUDIO))
+                } else {
+                    speakerPermLauncher.launch(arrayOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO))
+                }
             },
             modifier = Modifier.fillMaxSize()
         )
@@ -995,6 +1029,142 @@ fun LiveRoomScreen(
                 }
             }
 
+            // Host quick Voice Call-In toggle + Viewer Call-In / Audio Prompt controls
+            if (isHost && activeStream != null) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = if (activeStream.hostAskingAudioInput) EmeraldLive else Color.Black.copy(alpha = 0.58f),
+                        modifier = Modifier
+                            .clickable {
+                                viewModel.setLiveAudioCallInSettings(
+                                    streamId = streamId,
+                                    allowAudioCallIns = true,
+                                    hostAskingAudioInput = !activeStream.hostAskingAudioInput
+                                )
+                            }
+                            .testTag("live_host_toggle_audio_ask_btn")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.RecordVoiceOver,
+                                contentDescription = null,
+                                tint = if (activeStream.hostAskingAudioInput) Color.Black else EmeraldLive,
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Text(
+                                text = if (activeStream.hostAskingAudioInput) {
+                                    vString(R.string.live_audio_callin_stop_ask_btn)
+                                } else {
+                                    vString(R.string.live_audio_callin_ask_btn)
+                                },
+                                color = if (activeStream.hostAskingAudioInput) Color.Black else Color.White,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                }
+            } else if (!isHost && activeStream != null) {
+                val stageHasRoom = activeSpeakerIds.size < LiveStream.MAX_LIVE_SPEAKERS
+                if (activeStream.hostAskingAudioInput && !isCoHost && !hasRequestedJoin && stageHasRoom) {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = EmeraldLive.copy(alpha = 0.94f),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("live_host_asking_audio_banner")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(Icons.Filled.RecordVoiceOver, contentDescription = null, tint = Color.Black, modifier = Modifier.size(18.dp))
+                            Text(
+                                text = vString(R.string.live_audio_callin_host_prompt_banner),
+                                color = Color.Black,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Button(
+                                onClick = {
+                                    if (hasAudioOnlyPermission) {
+                                        viewModel.requestJoinLiveAsAudioCaller(streamId)
+                                    } else {
+                                        audioCallInPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                    }
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = Color.Black, contentColor = EmeraldLive),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                modifier = Modifier
+                                    .height(34.dp)
+                                    .testTag("live_prompt_audio_callin_btn")
+                            ) {
+                                Text(vString(R.string.live_audio_callin_request_btn), style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                } else if (activeStream.allowAudioCallIns && !isCoHost && !hasRequestedJoin && stageHasRoom) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            onClick = {
+                                if (hasAudioOnlyPermission) {
+                                    viewModel.requestJoinLiveAsAudioCaller(streamId)
+                                } else {
+                                    audioCallInPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                }
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = EmeraldLive, contentColor = Color.Black),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                            modifier = Modifier
+                                .height(36.dp)
+                                .testTag("live_request_audio_callin_btn")
+                        ) {
+                            Icon(Icons.Filled.Mic, contentDescription = null, modifier = Modifier.size(15.dp))
+                            Spacer(modifier = Modifier.width(5.dp))
+                            Text(vString(R.string.live_audio_callin_request_btn), style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                } else if (isAudioOnlyRole) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = EmeraldLive.copy(alpha = 0.2f),
+                        modifier = Modifier.border(1.dp, EmeraldLive, RoundedCornerShape(12.dp))
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(Icons.Filled.Mic, contentDescription = null, tint = EmeraldLive, modifier = Modifier.size(16.dp))
+                            Text(
+                                text = vString(R.string.live_audio_callin_active_status),
+                                color = EmeraldLive,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.weight(1f, fill = false)
+                            )
+                            TextButton(
+                                onClick = { viewModel.removeLiveCoHost(streamId, myUid) },
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                modifier = Modifier.testTag("live_end_audio_callin_btn")
+                            ) {
+                                Text(vString(R.string.live_audio_callin_leave_btn), color = tokens.tertiary, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                }
+            }
+
             // Live gifts counter badge
             val giftsTotal = stream?.giftsPointsTotal ?: 0L
             val giftsCnt = stream?.giftsCount ?: 0L
@@ -1081,13 +1251,14 @@ fun LiveRoomScreen(
                         ?: "Guest"
                     val reqAvatar = reqUser?.avatarUrl.orEmpty()
                     val extraCount = (pendingRequests.size - 1).coerceAtLeast(0)
+                    val wantsAudio = activeStream?.isAudioRequest(firstReqUid) == true
 
                     Surface(
                         shape = RoundedCornerShape(18.dp),
                         color = tokens.overlayBarBg,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .border(1.5.dp, tokens.secondary.copy(alpha = 0.85f), RoundedCornerShape(18.dp))
+                            .border(1.5.dp, if (wantsAudio) EmeraldLive else tokens.secondary.copy(alpha = 0.85f), RoundedCornerShape(18.dp))
                             .testTag("live_join_request_popup")
                     ) {
                         Row(
@@ -1104,8 +1275,12 @@ fun LiveRoomScreen(
                             )
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = vString(R.string.live_join_request_popup_title),
-                                    color = tokens.secondary,
+                                    text = if (wantsAudio) {
+                                        vString(R.string.live_audio_callin_badge)
+                                    } else {
+                                        vString(R.string.live_join_request_popup_title)
+                                    },
+                                    color = if (wantsAudio) EmeraldLive else tokens.secondary,
                                     style = MaterialTheme.typography.labelSmall,
                                     fontWeight = FontWeight.Bold
                                 )
@@ -1145,7 +1320,7 @@ fun LiveRoomScreen(
                             Button(
                                 enabled = canApproveMoreSpeakers,
                                 onClick = {
-                                    viewModel.approveLiveCoHost(streamId, firstReqUid, reqName)
+                                    viewModel.approveLiveCoHost(streamId, firstReqUid, reqName, asAudioOnly = wantsAudio)
                                 },
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = EmeraldLive,
@@ -1156,9 +1331,20 @@ fun LiveRoomScreen(
                                     .height(40.dp)
                                     .testTag("live_join_popup_accept_btn")
                             ) {
-                                Icon(Icons.Filled.Check, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Icon(
+                                    imageVector = if (wantsAudio) Icons.Filled.Mic else Icons.Filled.Check,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
                                 Spacer(modifier = Modifier.width(4.dp))
-                                Text(vString(R.string.live_approve_speaker_btn), fontWeight = FontWeight.Bold)
+                                Text(
+                                    text = if (wantsAudio) {
+                                        vString(R.string.live_audio_callin_approve_btn)
+                                    } else {
+                                        vString(R.string.live_approve_speaker_btn)
+                                    },
+                                    fontWeight = FontWeight.Bold
+                                )
                             }
                         }
                     }
@@ -1285,18 +1471,20 @@ fun LiveRoomScreen(
                     )
                 }
                 if (isSpeaker) {
-                    IconButton(
-                        onClick = {
-                            showFilters = !showFilters
-                            if (showFilters) showGameBar = false
-                        },
-                        modifier = Modifier.testTag("live_toggle_filters_btn")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.FaceRetouchingNatural,
-                            contentDescription = vString(R.string.filters_title),
-                            tint = if (activeFilter != FaceFilterPreset.NONE || showFilters) tokens.secondary else Color.White
-                        )
+                    if (!isAudioOnlyRole) {
+                        IconButton(
+                            onClick = {
+                                showFilters = !showFilters
+                                if (showFilters) showGameBar = false
+                            },
+                            modifier = Modifier.testTag("live_toggle_filters_btn")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.FaceRetouchingNatural,
+                                contentDescription = vString(R.string.filters_title),
+                                tint = if (activeFilter != FaceFilterPreset.NONE || showFilters) tokens.secondary else Color.White
+                            )
+                        }
                     }
                     IconButton(onClick = {
                         isMicMuted = !isMicMuted
@@ -1308,10 +1496,12 @@ fun LiveRoomScreen(
                             tint = Color.White
                         )
                     }
-                    IconButton(onClick = {
-                        webRtcManager.switchCamera()
-                    }) {
-                        Icon(Icons.Filled.Cameraswitch, contentDescription = "Switch Camera", tint = Color.White)
+                    if (!isAudioOnlyRole) {
+                        IconButton(onClick = {
+                            webRtcManager.switchCamera()
+                        }) {
+                            Icon(Icons.Filled.Cameraswitch, contentDescription = "Switch Camera", tint = Color.White)
+                        }
                     }
                 }
                 if (!isHost) {
@@ -1391,14 +1581,17 @@ fun LiveRoomScreen(
         LiveSpeakersManagementSheet(
             stream = activeStream,
             verifiedUserIds = verifiedUserIds,
-            onApproveSpeaker = { uid, username ->
-                viewModel.approveLiveCoHost(streamId, uid, username)
+            onApproveSpeaker = { uid, username, asAudioOnly ->
+                viewModel.approveLiveCoHost(streamId, uid, username, asAudioOnly = asAudioOnly)
             },
             onDeclineSpeaker = { uid ->
                 viewModel.declineLiveSpeakerRequest(streamId, uid)
             },
             onRemoveCoHost = { uid ->
                 viewModel.removeLiveCoHost(streamId, uid)
+            },
+            onToggleAudioCallIns = { allow, asking ->
+                viewModel.setLiveAudioCallInSettings(streamId, allow, asking)
             },
             onDismiss = { showSpeakersSheet = false }
         )

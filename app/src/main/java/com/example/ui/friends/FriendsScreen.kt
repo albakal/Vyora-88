@@ -90,6 +90,7 @@ import com.example.ui.theme.VyoraTheme
 import com.example.ui.theme.VyoraThemeIcon
 import com.example.ui.theme.VyoraThemeIconKind
 import com.example.ui.theme.vString
+import com.example.util.VideoShareLinkBuilder
 import kotlinx.coroutines.launch
 
 @Composable
@@ -118,6 +119,7 @@ fun FriendsScreen(
     val activeDownloadVideoId by viewModel.activeDownloadVideoId.collectAsStateWithLifecycle()
     val activeStories by viewModel.activeStories.collectAsStateWithLifecycle()
     val isPublishingStory by viewModel.isPublishingStory.collectAsStateWithLifecycle()
+    val adminSettings by viewModel.adminSettings.collectAsStateWithLifecycle()
 
     var searchQuery by remember { mutableStateOf("") }
     var showRequestsDrawer by remember { mutableStateOf(false) }
@@ -573,9 +575,10 @@ fun FriendsScreen(
             },
             onShareLink = {
                 viewModel.recordShare(target)
+                val shareText = VideoShareLinkBuilder.buildShareMessage(target, adminSettings)
                 val sendIntent = Intent(Intent.ACTION_SEND).apply {
                     type = "text/plain"
-                    putExtra(Intent.EXTRA_TEXT, "${target.caption}\n${target.videoUrl}")
+                    putExtra(Intent.EXTRA_TEXT, shareText)
                 }
                 context.startActivity(Intent.createChooser(sendIntent, "Share via VYORA"))
                 shareTargetVideo = null

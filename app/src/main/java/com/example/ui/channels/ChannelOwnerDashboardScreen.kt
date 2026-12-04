@@ -118,6 +118,8 @@ private enum class OwnerDashboardTab(val labelRes: Int) {
     OVERVIEW(R.string.vyora_tv_tab_overview),
     PROGRAMS(R.string.vyora_tv_tab_programs),
     CINEMA(R.string.vyora_tv_tab_cinema),
+    CONTENT_PREP(R.string.vyora_tv_tab_content_prep),
+    PRODUCERS(R.string.vyora_tv_tab_producers),
     ADS(R.string.vyora_tv_tab_ads),
     TICKER(R.string.vyora_tv_tab_ticker),
     FINANCE(R.string.vyora_tv_tab_finance)
@@ -152,21 +154,54 @@ fun ChannelOwnerDashboardScreen(
     val ledger by ledgerFlow.collectAsStateWithLifecycle(initialValue = emptyList())
     val payoutFlow = remember(channelId) { viewModel.observeChannelPayoutRequests(channelId) }
     val payouts by payoutFlow.collectAsStateWithLifecycle(initialValue = emptyList())
+    val producersFlow = remember(channelId) { viewModel.observeChannelProducers(channelId) }
+    val producers by producersFlow.collectAsStateWithLifecycle(initialValue = emptyList())
+    val draftsFlow = remember(channelId) { viewModel.observeChannelContentDrafts(channelId) }
+    val contentDrafts by draftsFlow.collectAsStateWithLifecycle(initialValue = emptyList())
 
     val settings by viewModel.adminSettings.collectAsStateWithLifecycle()
     val cinemaCatalog by viewModel.freeCinemaCatalog.collectAsStateWithLifecycle()
+    val activeUsers by viewModel.activeUsers.collectAsStateWithLifecycle()
+    val verifiedUserIds by viewModel.verifiedUserIds.collectAsStateWithLifecycle()
     val isSearchingCinema by viewModel.isSearchingCinema.collectAsStateWithLifecycle()
     val isChannelBusy by viewModel.isChannelBusy.collectAsStateWithLifecycle()
     val isUploading by viewModel.isTvMediaUploading.collectAsStateWithLifecycle()
     val uploadProgress by viewModel.channelVideoUploadProgress.collectAsStateWithLifecycle()
     val isAdmin by viewModel.isAdmin.collectAsStateWithLifecycle()
 
+    val ch = channel
+    val isOwnerOrAdmin = ch != null && !ch.isQuranRadio && (ch.ownerUserId == viewModel.currentUserId || isAdmin)
+    val myProducer = remember(producers, viewModel.currentUserId, isOwnerOrAdmin) {
+        if (isOwnerOrAdmin) null
+        else producers.firstOrNull { it.userId == viewModel.currentUserId && it.hasAnyPermission() }
+    }
+    val hasDashboardAccess = ch != null && !ch.isQuranRadio && (isOwnerOrAdmin || myProducer != null)
+
+    val visibleTabs = remember(isOwnerOrAdmin, myProducer) {
+        if (isOwnerOrAdmin) {
+            OwnerDashboardTab.entries.toList()
+        } else {
+            val p = myProducer
+            buildList {
+                if (p != null && (p.canAddPrograms || p.canEditSchedule)) {
+                    add(OwnerDashboardTab.PROGRAMS)
+                }
+                if (p != null && p.hasAnyPermission()) {
+                    add(OwnerDashboardTab.CINEMA)
+                }
+                if (p != null && p.canAccessContentStudio()) {
+                    add(OwnerDashboardTab.CONTENT_PREP)
+                }
+            }.ifEmpty { listOf(OwnerDashboardTab.CINEMA) }
+        }
+    }
+
     var selectedTabIndex by remember { mutableIntStateOf(0) }
-    val currentTab = OwnerDashboardTab.entries[selectedTabIndex]
+    val safeTabIndex = selectedTabIndex.coerceIn(0, (visibleTabs.size - 1).coerceAtLeast(0))
+    val currentTab = visibleTabs.getOrElse(safeTabIndex) { OwnerDashboardTab.OVERVIEW }
 
     BackHandler(onBack = onBack)
 
-    val ch = channel
     Scaffold(
         topBar = {
             TopAppBar(
@@ -180,7 +215,8 @@ fun ChannelOwnerDashboardScreen(
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
-                            text = vString(R.string.vyora_tv_owner_dashboard_title),
+                            text = myProducer?.roleTitle?.takeIf { it.isNotBlank() }
+                                ?: vString(R.string.vyora_tv_owner_dashboard_title),
                             style = MaterialTheme.typography.labelSmall,
                             color = tokens.secondary
                         )
@@ -197,7 +233,7 @@ fun ChannelOwnerDashboardScreen(
             )
         }
     ) { padding ->
-        if (ch == null || ch.isQuranRadio || (ch.ownerUserId != viewModel.currentUserId && !isAdmin)) {
+        if (ch == null || !hasDashboardAccess) {
             VyoraEmptyState(
                 iconKind = VyoraThemeIconKind.LIVE,
                 title = vString(R.string.vyora_tv_owner_dashboard_title),
@@ -230,19 +266,23 @@ fun ChannelOwnerDashboardScreen(
             }
 
             ScrollableTabRow(
-                selectedTabIndex = selectedTabIndex,
+                selectedTabIndex = safeTabIndex,
                 edgePadding = 12.dp,
                 containerColor = MaterialTheme.colorScheme.surface
             ) {
-                OwnerDashboardTab.entries.forEachIndexed { idx, tab ->
+                visibleTabs.forEachIndexed { idx, tab ->
                     Tab(
-                        selected = idx == selectedTabIndex,
+                        selected = idx == safeTabIndex,
                         onClick = { selectedTabIndex = idx },
                         text = { Text(vString(tab.labelRes), fontWeight = FontWeight.SemiBold) },
                         modifier = Modifier.testTag("owner_dashboard_tab_${tab.name.lowercase()}")
                     )
                 }
             }
+
+            val allowAddPrograms = isOwnerOrAdmin || (myProducer?.canAddPrograms == true)
+            val allowEditSchedule = isOwnerOrAdmin || (myProducer?.canEditSchedule == true)
+            val allowStartLive = isOwnerOrAdmin || (myProducer?.canStartLive == true)
 
             Box(
                 modifier = Modifier.fillMaxSize().widthIn(max = 680.dp),
@@ -265,7 +305,9 @@ fun ChannelOwnerDashboardScreen(
                         isArabic = isArabic,
                         isBusy = isChannelBusy,
                         isUploading = isUploading,
-                        viewModel = viewModel
+                        viewModel = viewModel,
+                        canAddPrograms = allowAddPrograms,
+                        canEditSchedule = allowEditSchedule
                     )
                     OwnerDashboardTab.CINEMA -> OwnerCinemaLiveTab(
                         channel = ch,
@@ -276,8 +318,29 @@ fun ChannelOwnerDashboardScreen(
                         isUploading = isUploading,
                         uploadProgress = uploadProgress,
                         isAdminActor = isAdmin,
+                        canStartLive = allowStartLive,
+                        canAddPrograms = allowAddPrograms,
+                        canEditSchedule = allowEditSchedule,
                         viewModel = viewModel,
                         onEnterLiveStream = onEnterLiveStream
+                    )
+                    OwnerDashboardTab.CONTENT_PREP -> OwnerContentPrepTab(
+                        channel = ch,
+                        drafts = contentDrafts,
+                        isArabic = isArabic,
+                        isUploading = isUploading,
+                        uploadProgress = uploadProgress,
+                        isBusy = isChannelBusy,
+                        isAdminActor = isAdmin,
+                        viewModel = viewModel
+                    )
+                    OwnerDashboardTab.PRODUCERS -> OwnerProducersTab(
+                        channel = ch,
+                        producers = producers,
+                        activeUsers = activeUsers,
+                        verifiedUserIds = verifiedUserIds,
+                        isBusy = isChannelBusy,
+                        viewModel = viewModel
                     )
                     OwnerDashboardTab.ADS -> OwnerAdsTab(
                         channel = ch,
@@ -551,6 +614,9 @@ private fun OwnerCinemaLiveTab(
     isUploading: Boolean,
     uploadProgress: Int,
     isAdminActor: Boolean,
+    canStartLive: Boolean,
+    canAddPrograms: Boolean,
+    canEditSchedule: Boolean,
     viewModel: VyoraAppViewModel,
     onEnterLiveStream: (String, Boolean) -> Unit
 ) {
@@ -602,48 +668,50 @@ private fun OwnerCinemaLiveTab(
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        item {
-            Card(
-                shape = MaterialTheme.shapes.large,
-                colors = CardDefaults.cardColors(
-                    containerColor = if (isLiveOverride) CrimsonError.copy(alpha = 0.14f) else MaterialTheme.colorScheme.surface
-                ),
-                border = BorderStroke(1.2.dp, if (isLiveOverride) CrimsonError else tokens.primary.copy(alpha = 0.4f))
-            ) {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(
-                        text = if (isLiveOverride) "وضع البث المباشر الفوري مفعّل الآن" else "التحكم الفوري بين السينما والبث المباشر",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Button(
-                        enabled = !isBusy,
-                        onClick = {
-                            if (hasLivePerms) {
-                                scope.launch {
-                                    val created = viewModel.triggerChannelLiveOverride(channel, startInAppBroadcast = true)
-                                    if (created != null) {
-                                        onEnterLiveStream(created.id, true)
-                                    }
-                                }
-                            } else {
-                                permLauncher.launch(arrayOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO))
-                            }
-                        },
-                        colors = ButtonDefaults.buttonColors(containerColor = CrimsonError, contentColor = MaterialTheme.colorScheme.onError),
-                        modifier = Modifier.fillMaxWidth().height(50.dp).testTag("owner_stop_movie_go_live_btn")
-                    ) {
-                        Icon(Icons.Filled.LiveTv, contentDescription = null)
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(vString(R.string.vyora_tv_stop_movie_go_live), fontWeight = FontWeight.Bold)
-                    }
-                    if (isLiveOverride) {
-                        OutlinedButton(
+        if (canStartLive) {
+            item {
+                Card(
+                    shape = MaterialTheme.shapes.large,
+                    colors = CardDefaults.cardColors(
+                        containerColor = if (isLiveOverride) CrimsonError.copy(alpha = 0.14f) else MaterialTheme.colorScheme.surface
+                    ),
+                    border = BorderStroke(1.2.dp, if (isLiveOverride) CrimsonError else tokens.primary.copy(alpha = 0.4f))
+                ) {
+                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text(
+                            text = if (isLiveOverride) "وضع البث المباشر الفوري مفعّل الآن" else "التحكم الفوري بين السينما والبث المباشر",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Button(
                             enabled = !isBusy,
-                            onClick = { viewModel.resumeChannelAutoCinema(channel) },
-                            modifier = Modifier.fillMaxWidth().height(48.dp).testTag("owner_resume_cinema_btn")
+                            onClick = {
+                                if (hasLivePerms) {
+                                    scope.launch {
+                                        val created = viewModel.triggerChannelLiveOverride(channel, startInAppBroadcast = true)
+                                        if (created != null) {
+                                            onEnterLiveStream(created.id, true)
+                                        }
+                                    }
+                                } else {
+                                    permLauncher.launch(arrayOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO))
+                                }
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = CrimsonError, contentColor = MaterialTheme.colorScheme.onError),
+                            modifier = Modifier.fillMaxWidth().height(50.dp).testTag("owner_stop_movie_go_live_btn")
                         ) {
-                            Text(vString(R.string.vyora_tv_resume_cinema), fontWeight = FontWeight.Bold)
+                            Icon(Icons.Filled.LiveTv, contentDescription = null)
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(vString(R.string.vyora_tv_stop_movie_go_live), fontWeight = FontWeight.Bold)
+                        }
+                        if (isLiveOverride) {
+                            OutlinedButton(
+                                enabled = !isBusy,
+                                onClick = { viewModel.resumeChannelAutoCinema(channel) },
+                                modifier = Modifier.fillMaxWidth().height(48.dp).testTag("owner_resume_cinema_btn")
+                            ) {
+                                Text(vString(R.string.vyora_tv_resume_cinema), fontWeight = FontWeight.Bold)
+                            }
                         }
                     }
                 }
@@ -651,50 +719,52 @@ private fun OwnerCinemaLiveTab(
         }
 
         // Sequential Multi-Live Links & TV Programs Scheduler
-        item {
-            Card(
-                shape = MaterialTheme.shapes.large,
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                border = BorderStroke(1.dp, tokens.secondary.copy(alpha = 0.35f))
-            ) {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Icon(Icons.Filled.CalendarMonth, contentDescription = null, tint = tokens.secondary)
-                        Text(
-                            text = vString(R.string.vyora_tv_sequential_scheduler_title),
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-                    Text(
-                        text = vString(R.string.vyora_tv_sequential_scheduler_desc),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(
-                            onClick = { pendingCustomSlotType = ChannelMovieSourceType.LIVE_STREAM_LINK.key },
-                            colors = ButtonDefaults.buttonColors(containerColor = EmeraldLive, contentColor = MaterialTheme.colorScheme.onPrimary),
-                            modifier = Modifier.weight(1f).height(48.dp).testTag("owner_add_live_link_slot_btn")
-                        ) {
-                            Icon(Icons.Filled.LiveTv, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text(vString(R.string.vyora_tv_add_live_link_slot_btn), maxLines = 1, overflow = TextOverflow.Ellipsis)
+        if (canAddPrograms) {
+            item {
+                Card(
+                    shape = MaterialTheme.shapes.large,
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    border = BorderStroke(1.dp, tokens.secondary.copy(alpha = 0.35f))
+                ) {
+                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Icon(Icons.Filled.CalendarMonth, contentDescription = null, tint = tokens.secondary)
+                            Text(
+                                text = vString(R.string.vyora_tv_sequential_scheduler_title),
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold
+                            )
                         }
-                        OutlinedButton(
-                            onClick = { pendingCustomSlotType = ChannelMovieSourceType.PROGRAM.key },
-                            modifier = Modifier.weight(1f).height(48.dp).testTag("owner_add_program_slot_btn")
-                        ) {
-                            Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text(vString(R.string.vyora_tv_add_program_slot_btn), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(
+                            text = vString(R.string.vyora_tv_sequential_scheduler_desc),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(
+                                onClick = { pendingCustomSlotType = ChannelMovieSourceType.LIVE_STREAM_LINK.key },
+                                colors = ButtonDefaults.buttonColors(containerColor = EmeraldLive, contentColor = MaterialTheme.colorScheme.onPrimary),
+                                modifier = Modifier.weight(1f).height(48.dp).testTag("owner_add_live_link_slot_btn")
+                            ) {
+                                Icon(Icons.Filled.LiveTv, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(vString(R.string.vyora_tv_add_live_link_slot_btn), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                            OutlinedButton(
+                                onClick = { pendingCustomSlotType = ChannelMovieSourceType.PROGRAM.key },
+                                modifier = Modifier.weight(1f).height(48.dp).testTag("owner_add_program_slot_btn")
+                            ) {
+                                Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(vString(R.string.vyora_tv_add_program_slot_btn), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
                         }
                     }
                 }
             }
         }
 
-        if (canUploadCloud) {
+        if (canUploadCloud && canAddPrograms) {
             item {
                 Card(shape = MaterialTheme.shapes.large, colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
                     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -805,6 +875,7 @@ private fun OwnerCinemaLiveTab(
                         )
                     }
                     Button(
+                        enabled = canAddPrograms,
                         onClick = { pendingLicensedPick = item },
                         modifier = Modifier.height(48.dp).testTag("schedule_library_movie_${item.id}")
                     ) {
@@ -900,10 +971,11 @@ private fun OwnerCinemaLiveTab(
                                 }
                             )
                         }
-                        IconButton(onClick = { editingMovie = mov }, modifier = Modifier.size(48.dp)) {
+                        IconButton(enabled = canEditSchedule, onClick = { editingMovie = mov }, modifier = Modifier.size(48.dp)) {
                             Icon(Icons.Filled.Edit, contentDescription = "Edit schedule")
                         }
                         IconButton(
+                            enabled = canEditSchedule,
                             onClick = { viewModel.cancelOrDeleteChannelMovie(channel.id, mov.id, deletePermanently = true) },
                             modifier = Modifier.size(48.dp)
                         ) {

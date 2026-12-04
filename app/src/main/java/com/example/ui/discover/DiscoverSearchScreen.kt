@@ -103,6 +103,7 @@ import com.example.data.model.UserStory
 import com.example.data.model.VideoPost
 import com.example.media.VyoraPlayerPool
 import com.example.media.formatCompactCount
+import com.example.util.VideoShareLinkBuilder
 import com.example.ui.FeedInteractionReducer
 import com.example.ui.UiState
 import com.example.ui.VyoraAppViewModel
@@ -807,6 +808,7 @@ private fun ExploreReelOverlay(
     val activeUsers by viewModel.activeUsers.collectAsStateWithLifecycle()
     val verifiedUserIds by viewModel.verifiedUserIds.collectAsStateWithLifecycle()
     val activeStories by viewModel.activeStories.collectAsStateWithLifecycle()
+    val adminSettings by viewModel.adminSettings.collectAsStateWithLifecycle()
 
     val playerPool = remember(context) { VyoraPlayerPool(context) }
     val pagerState = rememberPagerState(initialPage = startIndex, pageCount = { videos.size })
@@ -964,9 +966,10 @@ private fun ExploreReelOverlay(
             },
             onShareLink = {
                 viewModel.recordShare(target)
+                val shareText = VideoShareLinkBuilder.buildShareMessage(target, adminSettings)
                 val sendIntent = Intent(Intent.ACTION_SEND).apply {
                     type = "text/plain"
-                    putExtra(Intent.EXTRA_TEXT, "${target.caption}\n${target.videoUrl}")
+                    putExtra(Intent.EXTRA_TEXT, shareText)
                 }
                 context.startActivity(Intent.createChooser(sendIntent, "Share via VYORA"))
                 shareTargetVideo = null

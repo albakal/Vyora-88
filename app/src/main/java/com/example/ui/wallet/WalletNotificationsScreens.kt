@@ -365,6 +365,9 @@ fun WalletScreen(
                                     R.string.channels_wallet_pending_cost,
                                     draft.pricePoints.toInt(),
                                     priceEgp
+                                ) + " • " + vString(
+                                    if (draft.durationMonths <= 6) R.string.channel_duration_6m_title
+                                    else R.string.channel_duration_12m_title
                                 ),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant

@@ -465,7 +465,12 @@ class WalletAdminRepository(
         "activeThemeId" to settings.activeThemeId.trim().lowercase().ifBlank { AdminSettings.DEFAULT_THEME_ID }.take(40),
         "channelPurchaseEnabled" to settings.channelPurchaseEnabled,
         "defaultChannelPricePoints" to settings.defaultChannelPricePoints.coerceIn(1L, 10_000_000L),
+        "channelPrice6MonthsPoints" to settings.channelPrice6MonthsPoints.coerceIn(1L, 10_000_000L),
+        "channelPrice12MonthsPoints" to settings.channelPrice12MonthsPoints.coerceIn(1L, 10_000_000L),
         "defaultChannelFeatures" to settings.defaultChannelFeatures.map { it.trim().take(180) }.filter { it.isNotBlank() }.take(30),
+        "appUpdatePromptEnabled" to settings.appUpdatePromptEnabled,
+        "appUpdateMessage" to settings.appUpdateMessage.trim().take(500),
+        "appUpdateUpdatedAtMs" to settings.appUpdateUpdatedAtMs.coerceAtLeast(0L),
         "quranRadioEnabled" to settings.quranRadioEnabled,
         "quranRadioTitle" to settings.quranRadioTitle.trim().ifBlank { com.example.data.model.QuranRadioDefaults.DEFAULT_TITLE_AR }.take(120),
         "quranRadioStreamUrl" to settings.quranRadioStreamUrl.trim().take(1000).let { url ->
@@ -872,14 +877,23 @@ class WalletAdminRepository(
         FirestoreErrorHandler.handleFirestoreError(err as Exception, OperationType.WRITE, "admin_settings/global", auth)
     }
 
-    suspend fun updateApkDownloadUrl(rawUrl: String): Result<Unit> = runCatching {
+    suspend fun updateApkDownloadUrl(
+        rawUrl: String,
+        promptEnabled: Boolean = true,
+        updateMessage: String = ""
+    ): Result<Unit> = runCatching {
         val adminUid = requireUid()
         val normalized = rawUrl.trim().take(500)
         require(normalized.isEmpty() || normalized.startsWith("https://")) {
             "APK download URL must start with https://"
         }
         val current = getCurrentGlobalSettings()
-        val updated = current.copy(apkDownloadUrl = normalized)
+        val updated = current.copy(
+            apkDownloadUrl = normalized,
+            appUpdatePromptEnabled = promptEnabled && normalized.isNotBlank(),
+            appUpdateMessage = updateMessage.trim().take(500),
+            appUpdateUpdatedAtMs = if (normalized.isNotBlank()) System.currentTimeMillis() else current.appUpdateUpdatedAtMs
+        )
         db.collection("admin_settings").document("global")
             .set(buildSettingsMap(updated, adminUid)).await()
         Unit
@@ -2020,6 +2034,8 @@ class WalletAdminRepository(
         quranRadioTitle: String,
         quranRadioStreamUrl: String,
         channelPaymentNotes: String,
+        channelPrice6MonthsPoints: Long? = null,
+        channelPrice12MonthsPoints: Long? = null,
         channelAdMinSharePercent: Long? = null,
         channelAdMaxSharePercent: Long? = null,
         channelAdDefaultSharePercent: Long? = null,
@@ -2045,9 +2061,13 @@ class WalletAdminRepository(
         val defAdShare = (channelAdDefaultSharePercent ?: current.channelAdDefaultSharePercent).coerceIn(minAdShare, maxAdShare)
         val minSubPrice = (channelSubMinPricePoints ?: current.channelSubMinPricePoints).coerceIn(1L, 10_000_000L)
         val maxSubPrice = (channelSubMaxPricePoints ?: current.channelSubMaxPricePoints).coerceIn(minSubPrice, 10_000_000L)
+        val safePrice6 = (channelPrice6MonthsPoints ?: defaultChannelPricePoints).coerceIn(1L, 10_000_000L)
+        val safePrice12 = (channelPrice12MonthsPoints ?: current.channelPrice12MonthsPoints).coerceIn(1L, 10_000_000L)
         val updated = current.copy(
             channelPurchaseEnabled = channelPurchaseEnabled,
-            defaultChannelPricePoints = defaultChannelPricePoints.coerceIn(1L, 10_000_000L),
+            defaultChannelPricePoints = safePrice6,
+            channelPrice6MonthsPoints = safePrice6,
+            channelPrice12MonthsPoints = safePrice12,
             defaultChannelFeatures = defaultChannelFeatures
                 .map { it.trim().take(180) }
                 .filter { it.isNotBlank() }

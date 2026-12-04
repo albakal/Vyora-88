@@ -445,10 +445,15 @@ data class VyoraChannel(
     val pricePointsPaid: Long = 0L,
     val giftsCount: Long = 0L,
     val giftsPointsTotal: Long = 0L,
+    val producerUids: List<String> = emptyList(),
+    val subscriptionMonths: Long = 12L,
+    val channelExpiresAtMs: Long = 0L,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
     fun canBePurchased(): Boolean = !isQuranRadio && !isFree
+
+    fun isActiveProducer(uid: String): Boolean = uid.isNotBlank() && uid in producerUids
 
     fun resolvedBumperDurationSec(): Long =
         if (bumperDurationSec <= 0L) 10L else bumperDurationSec.coerceIn(3L, 60L)
@@ -881,6 +886,109 @@ data class ChannelGift(
     @ServerTimestamp val createdAt: Timestamp? = null
 )
 
+enum class ChannelPurchaseDuration(
+    val months: Int,
+    val days: Long,
+    val labelAr: String,
+    val labelEn: String
+) {
+    SIX_MONTHS(6, 180L, "6 أشهر", "6 Months"),
+    TWELVE_MONTHS(12, 365L, "سنة كاملة (12 شهر)", "1 Year (12 Months)");
+
+    fun label(isArabic: Boolean): String = if (isArabic) labelAr else labelEn
+
+    companion object {
+        fun fromMonths(months: Int): ChannelPurchaseDuration =
+            if (months <= 6) SIX_MONTHS else TWELVE_MONTHS
+    }
+}
+
+@IgnoreExtraProperties
+data class ChannelProducer(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val channelId: String = "",
+    val username: String = "",
+    val displayName: String = "",
+    val avatarUrl: String = "",
+    val roleTitle: String = "",
+    val specialty: String = "",
+    @get:PropertyName("canAddPrograms") val canAddPrograms: Boolean = true,
+    @get:PropertyName("canEditSchedule") val canEditSchedule: Boolean = false,
+    @get:PropertyName("canStartLive") val canStartLive: Boolean = false,
+    val addedByUid: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+) {
+    fun hasAnyPermission(): Boolean = canAddPrograms || canEditSchedule || canStartLive
+
+    fun canAccessContentStudio(): Boolean = canAddPrograms || canEditSchedule || canStartLive
+
+    fun toFirestoreMap(actorUid: String): Map<String, Any> = mapOf(
+        "userId" to userId.trim().take(128),
+        "channelId" to channelId.trim().take(128),
+        "username" to username.trim().take(80),
+        "displayName" to displayName.trim().take(100),
+        "avatarUrl" to avatarUrl.trim().take(2000),
+        "roleTitle" to roleTitle.trim().take(80),
+        "specialty" to specialty.trim().take(80),
+        "canAddPrograms" to canAddPrograms,
+        "canEditSchedule" to canEditSchedule,
+        "canStartLive" to canStartLive,
+        "addedByUid" to addedByUid.ifBlank { actorUid }.trim().take(128)
+    )
+}
+
+@IgnoreExtraProperties
+data class ChannelContentDraft(
+    @DocumentId val id: String = "",
+    val channelId: String = "",
+    val ownerUserId: String = "",
+    val createdByUid: String = "",
+    val createdByName: String = "",
+    val title: String = "",
+    val draftType: String = "video_montage", // video_montage, photo_slideshow, camera_capture
+    val mediaUrl: String = "",
+    val thumbnailUrl: String = "",
+    val audioUrl: String = "",
+    val audioTitle: String = "",
+    val photoUrls: List<String> = emptyList(),
+    val durationSec: Long = 30L,
+    val retentionDays: Long = 7L,
+    val expiresAtMs: Long = 0L,
+    val assetId: String = "",
+    val status: String = "saved", // saved, broadcast_queued
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+) {
+    fun isExpired(nowMs: Long): Boolean = expiresAtMs > 0L && nowMs >= expiresAtMs
+
+    fun remainingDays(nowMs: Long): Int {
+        if (expiresAtMs <= nowMs) return 0
+        val diff = expiresAtMs - nowMs
+        return (((diff + 86_399_999L) / 86_400_000L).toInt()).coerceIn(0, 7)
+    }
+
+    fun toFirestoreMap(): Map<String, Any> = mapOf(
+        "channelId" to channelId.trim().take(128),
+        "ownerUserId" to ownerUserId.trim().take(128),
+        "createdByUid" to createdByUid.trim().take(128),
+        "createdByName" to createdByName.trim().take(100),
+        "title" to title.trim().take(140),
+        "draftType" to draftType.trim().take(40),
+        "mediaUrl" to mediaUrl.trim().take(2000),
+        "thumbnailUrl" to thumbnailUrl.trim().take(2000),
+        "audioUrl" to audioUrl.trim().take(2000),
+        "audioTitle" to audioTitle.trim().take(120),
+        "photoUrls" to photoUrls.map { it.trim().take(2000) }.filter { it.startsWith("https://") }.take(20),
+        "durationSec" to durationSec.coerceIn(3L, 7200L),
+        "retentionDays" to retentionDays.coerceIn(1L, 7L),
+        "expiresAtMs" to expiresAtMs.coerceAtLeast(0L),
+        "assetId" to assetId.trim().take(128),
+        "status" to status.trim().take(32)
+    )
+}
+
 data class PendingChannelPurchaseDraft(
     val channelName: String,
     val description: String,
@@ -888,7 +996,9 @@ data class PendingChannelPurchaseDraft(
     val operatingHours: String,
     val packageId: String,
     val packageTitle: String,
-    val pricePoints: Long
+    val pricePoints: Long,
+    val durationMonths: Int = 12,
+    val durationDays: Long = 365L
 )
 
 object QuranRadioDefaults {

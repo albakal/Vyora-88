@@ -107,7 +107,9 @@ fun OwnerProgramsScheduleTab(
     isArabic: Boolean,
     isBusy: Boolean,
     isUploading: Boolean,
-    viewModel: VyoraAppViewModel
+    viewModel: VyoraAppViewModel,
+    canAddPrograms: Boolean = true,
+    canEditSchedule: Boolean = true
 ) {
     val tokens = VyoraTheme.tokens
 
@@ -285,6 +287,7 @@ fun OwnerProgramsScheduleTab(
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Button(
+                            enabled = canAddPrograms,
                             onClick = {
                                 isAddingNew = true
                                 val lastEnd = editableItems.maxOfOrNull { it.effectiveEndAtMs() }
@@ -368,7 +371,7 @@ fun OwnerProgramsScheduleTab(
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         OutlinedButton(
-                            enabled = editableItems.size > 1,
+                            enabled = canEditSchedule && editableItems.size > 1,
                             onClick = {
                                 val sorted = editableItems
                                     .sortedBy { it.scheduledStartAtMs }
@@ -390,7 +393,7 @@ fun OwnerProgramsScheduleTab(
                         }
 
                         Button(
-                            enabled = !isBusy,
+                            enabled = !isBusy && (canEditSchedule || canAddPrograms),
                             onClick = {
                                 val custom = customBumperText.toLongOrNull() ?: bumperDurationSec
                                 persistUnified(editableItems, custom, autoRecalculateSequential)
@@ -525,7 +528,7 @@ fun OwnerProgramsScheduleTab(
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
                             Row {
                                 IconButton(
-                                    enabled = index > 0,
+                                    enabled = canEditSchedule && index > 0,
                                     onClick = {
                                         val mutable = editableItems.toMutableList()
                                         val tmp = mutable[index - 1]
@@ -542,7 +545,7 @@ fun OwnerProgramsScheduleTab(
                                     )
                                 }
                                 IconButton(
-                                    enabled = index < editableItems.lastIndex,
+                                    enabled = canEditSchedule && index < editableItems.lastIndex,
                                     onClick = {
                                         val mutable = editableItems.toMutableList()
                                         val tmp = mutable[index + 1]
@@ -561,6 +564,7 @@ fun OwnerProgramsScheduleTab(
                             }
                             Row {
                                 IconButton(
+                                    enabled = canEditSchedule,
                                     onClick = {
                                         isAddingNew = false
                                         editingItem = item
@@ -575,6 +579,7 @@ fun OwnerProgramsScheduleTab(
                                     )
                                 }
                                 IconButton(
+                                    enabled = canEditSchedule,
                                     onClick = {
                                         if (item.id.isNotBlank() && !item.id.startsWith("prog_")) {
                                             viewModel.cancelOrDeleteChannelMovie(channel.id, item.id, deletePermanently = true)

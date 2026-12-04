@@ -17,7 +17,7 @@ service cloud.firestore {
     }
 
     function isValidId(id) {
-      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+      return id is string && id.size() >= 1 && id.size() <= 128;
     }
 
     function incoming() {
@@ -31,13 +31,8 @@ service cloud.firestore {
     // Token-only admin email verification (safe for allow list without get/exists)
     function isVerifiedAdminEmail() {
       return isSignedIn() &&
-             'email_verified' in request.auth.token &&
-             request.auth.token.email_verified == true &&
-             'email' in request.auth.token &&
-             (
-               request.auth.token.email == 'mahmoudomran324@gmail.com' ||
-               request.auth.token.email == 'omranyehya210@gmail.com'
-             );
+             request.auth.token.get('email_verified', false) == true &&
+             request.auth.token.get('email', '') in ['mahmoudomran324@gmail.com', 'omranyehya210@gmail.com'];
     }
 
     function isAdmin() {
@@ -85,10 +80,34 @@ service cloud.firestore {
       return hasAnyAdminPerm(['settings', 'finance', 'agencies']);
     }
 
+    function isWalletDebitedBy(uid, amt) {
+      let wPath = /databases/$(database)/documents/wallets/$(uid);
+      let wPre = get(wPath).data;
+      let wPost = getAfter(wPath).data;
+      return exists(wPath) &&
+             wPre.points >= amt &&
+             wPost.points == wPre.points - amt &&
+             wPost.points >= 0;
+    }
+
     function isMatchingWalletGiftRecv(g, userId, incomingData, existingData) {
       return g.senderId == request.auth.uid &&
              g.hostId == userId &&
-             incomingData.points == existingData.points + g.hostPointsEarned;
+             incomingData.points == existingData.points + g.hostPointsEarned &&
+             incomingData.balanceUsd >= existingData.balanceUsd &&
+             incomingData.balanceUsd - existingData.balanceUsd <= 10000.0 &&
+             incomingData.totalEarnedUsd >= existingData.totalEarnedUsd &&
+             incomingData.totalEarnedUsd - existingData.totalEarnedUsd <= 10000.0;
+    }
+
+    function isMatchingWalletStreamGift(streamId, giftId, userId, inc, ex) {
+      let p = /databases/$(database)/documents/live_streams/$(streamId)/gifts/$(giftId);
+      return !exists(p) && existsAfter(p) && isMatchingWalletGiftRecv(getAfter(p).data, userId, inc, ex);
+    }
+
+    function isMatchingWalletChannelGift(channelId, giftId, userId, inc, ex) {
+      let p = /databases/$(database)/documents/vyora_channels/$(channelId)/gifts/$(giftId);
+      return !exists(p) && existsAfter(p) && isMatchingWalletGiftRecv(getAfter(p).data, userId, inc, ex);
     }
 
     function isMatchingAppRevGift(g, incomingData) {
@@ -96,6 +115,146 @@ service cloud.firestore {
              g.hostId == incomingData.hostId &&
              g.pointsCost == incomingData.grossPoints &&
              g.appPointsEarned == incomingData.appPointsEarned;
+    }
+
+    function isMatchingAppRevStreamGift(streamId, giftId, inc) {
+      let p = /databases/$(database)/documents/live_streams/$(streamId)/gifts/$(giftId);
+      return !exists(p) && existsAfter(p) && isMatchingAppRevGift(getAfter(p).data, inc);
+    }
+
+    function isMatchingAppRevChannelGift(channelId, giftId, inc) {
+      let p = /databases/$(database)/documents/vyora_channels/$(channelId)/gifts/$(giftId);
+      return !exists(p) && existsAfter(p) && isMatchingAppRevGift(getAfter(p).data, inc);
+    }
+
+    function isValidStreamGiftCreate(streamId, cost, hostId) {
+      let sPath = /databases/$(database)/documents/live_streams/$(streamId);
+      let wPath = /databases/$(database)/documents/wallets/$(request.auth.uid);
+      let s = get(sPath).data;
+      let wPost = getAfter(wPath).data;
+      let wPre = get(wPath).data;
+      return exists(sPath) && s.hostId == hostId && s.isActive == true &&
+             exists(wPath) && wPost.points == wPre.points - cost;
+    }
+
+    function isValidChannelGiftCreate(channelId, cost, hostId) {
+      let cPath = /databases/$(database)/documents/vyora_channels/$(channelId);
+      let wPath = /databases/$(database)/documents/wallets/$(request.auth.uid);
+      let c = get(cPath).data;
+      let wPost = getAfter(wPath).data;
+      let wPre = get(wPath).data;
+      return exists(cPath) && c.get('isQuranRadio', false) == false && c.isActive == true && c.ownerUserId == hostId &&
+             exists(wPath) && wPost.points == wPre.points - cost;
+    }
+
+    function isStreamHost(streamId) {
+      return get(/databases/$(database)/documents/live_streams/$(streamId)).data.hostId == request.auth.uid;
+    }
+
+    function isVideoOwner(videoId) {
+      return get(/databases/$(database)/documents/videos/$(videoId)).data.userId == request.auth.uid;
+    }
+
+    function isConvParticipant(convId) {
+      let p = /databases/$(database)/documents/conversations/$(convId);
+      return exists(p) && request.auth.uid in get(p).data.participantIds;
+    }
+
+    function isValidPeerHostOrCoHost(streamId, inc) {
+      let p = /databases/$(database)/documents/live_streams/$(streamId);
+      let s = get(p).data;
+      return exists(p) &&
+             !(request.auth.uid in s.get('kickedUserIds', [])) &&
+             (!('broadcasterId' in inc) || inc.broadcasterId == s.hostId || inc.broadcasterId in s.get('coHostIds', []));
+    }
+
+    function isValidSupportMsgAuthor(ticketId, role) {
+      let tPath = /databases/$(database)/documents/support_tickets/$(ticketId);
+      let t = exists(tPath) ? get(tPath).data : getAfter(tPath).data;
+      return (exists(tPath) || existsAfter(tPath)) &&
+             t.userId == request.auth.uid &&
+             (!(role in ['library', 'ai']) || t.handledByHuman == false);
+    }
+
+    function isValidAgencyJoinActive(agencyId, managerUid) {
+      let p = /databases/$(database)/documents/agencies/$(agencyId);
+      let a = get(p).data;
+      return exists(p) && a.status == 'active' && managerUid == a.managerUserId;
+    }
+
+    function isValidAgencyMemberActive(agencyId) {
+      let p = /databases/$(database)/documents/agency_members/$(request.auth.uid);
+      let m = get(p).data;
+      return exists(p) && m.agencyId == agencyId && m.status == 'active';
+    }
+
+    function isValidAgencyPayoutDebit(agencyId, reqPts) {
+      let p = /databases/$(database)/documents/agencies/$(agencyId);
+      let aPre = get(p).data;
+      let aPost = getAfter(p).data;
+      return exists(p) && aPre.managerUserId == request.auth.uid && aPre.status == 'active' &&
+             aPost.availableBalancePoints == aPre.availableBalancePoints - reqPts;
+    }
+
+    function isMatchingAgencyStreamGift(streamId, giftId, oldData, newData) {
+      let p = /databases/$(database)/documents/live_streams/$(streamId)/gifts/$(giftId);
+      return !exists(p) && existsAfter(p) && isMatchingAgencyGiftUpdate(oldData, newData, getAfter(p).data);
+    }
+
+    function isMatchingMemberStreamGift(streamId, giftId, oldData, newData) {
+      let p = /databases/$(database)/documents/live_streams/$(streamId)/gifts/$(giftId);
+      return !exists(p) && existsAfter(p) && isMatchingMemberGiftUpdate(oldData, newData, getAfter(p).data);
+    }
+
+    function isMatchingLedgerStreamGift(streamId, giftId, newData) {
+      let p = /databases/$(database)/documents/live_streams/$(streamId)/gifts/$(giftId);
+      return !exists(p) && existsAfter(p) && isMatchingLedgerGiftCreate(newData, getAfter(p).data);
+    }
+
+    function isMatchingAppRevSubLedger(channelId, ledgerId, inc) {
+      let p = /databases/$(database)/documents/vyora_channels/$(channelId)/ledger/$(ledgerId);
+      let l = getAfter(p).data;
+      return !exists(p) && existsAfter(p) &&
+             l.type == 'subscription_income' &&
+             l.referenceId == request.auth.uid &&
+             l.ownerUserId == inc.hostId &&
+             l.grossPoints == inc.grossPoints &&
+             l.platformPoints == inc.appPointsEarned;
+    }
+
+    function isMatchingWalletChannelPayout(userId, oldData, newData) {
+      let p = /databases/$(database)/documents/vyora_channels/$(newData.lastChannelPayoutChannelId)/ledger/$(newData.lastChannelPayoutTxId);
+      let l = getAfter(p).data;
+      return !exists(p) && existsAfter(p) &&
+             l.type == 'payout_withdrawal' &&
+             l.ownerUserId == userId &&
+             l.ownerPoints >= 1 &&
+             newData.points == oldData.points + l.ownerPoints;
+    }
+
+    function isMatchingTxGiftData(g, userId, inc) {
+      return g.senderId == request.auth.uid &&
+             g.hostId == userId &&
+             inc.pointsDelta == g.hostPointsEarned;
+    }
+
+    function isMatchingTxStreamGift(streamId, giftId, userId, inc) {
+      let p = /databases/$(database)/documents/live_streams/$(streamId)/gifts/$(giftId);
+      return !exists(p) && existsAfter(p) && isMatchingTxGiftData(getAfter(p).data, userId, inc);
+    }
+
+    function isMatchingTxChannelGift(channelId, giftId, userId, inc) {
+      let p = /databases/$(database)/documents/vyora_channels/$(channelId)/gifts/$(giftId);
+      return !exists(p) && existsAfter(p) && isMatchingTxGiftData(getAfter(p).data, userId, inc);
+    }
+
+    function isMatchingTxChannelPayout(channelId, txId, userId, inc) {
+      let p = /databases/$(database)/documents/vyora_channels/$(channelId)/ledger/$(txId);
+      let l = getAfter(p).data;
+      return !exists(p) && existsAfter(p) &&
+             l.type == 'payout_withdrawal' &&
+             l.ownerUserId == userId &&
+             inc.pointsDelta == l.ownerPoints;
     }
 
     function isValidUntilDepletedAdSpend(oldData, newData, cpi, rem, spent) {
@@ -312,6 +471,10 @@ service cloud.firestore {
              (!('coHostAvatars' in data) || (data.coHostAvatars is map && data.coHostAvatars.size() <= 3)) &&
              (!('speakerRequestIds' in data) || (data.speakerRequestIds is list && data.speakerRequestIds.size() <= 50 && (data.speakerRequestIds.size() == 0 || data.speakerRequestIds[0] is string))) &&
              (!('speakerRequestNames' in data) || (data.speakerRequestNames is map && data.speakerRequestNames.size() <= 50)) &&
+             (!('audioOnlySpeakerIds' in data) || (data.audioOnlySpeakerIds is list && data.audioOnlySpeakerIds.size() <= 3 && (data.audioOnlySpeakerIds.size() == 0 || data.audioOnlySpeakerIds[0] is string))) &&
+             (!('audioRequestIds' in data) || (data.audioRequestIds is list && data.audioRequestIds.size() <= 50 && (data.audioRequestIds.size() == 0 || data.audioRequestIds[0] is string))) &&
+             (!('allowAudioCallIns' in data) || data.allowAudioCallIns is bool) &&
+             (!('hostAskingAudioInput' in data) || data.hostAskingAudioInput is bool) &&
              (!('channelId' in data) || (data.channelId is string && data.channelId.size() <= 128)) &&
              (!('isChannelLive' in data) || data.isChannelLive is bool);
     }
@@ -446,7 +609,12 @@ service cloud.firestore {
       return data.get('activeThemeId', 'vyora_default').matches('^[a-z0-9_]{1,40}$') &&
              (!('channelPurchaseEnabled' in data) || data.channelPurchaseEnabled is bool) &&
              (!('defaultChannelPricePoints' in data) || (data.defaultChannelPricePoints is int && data.defaultChannelPricePoints >= 1 && data.defaultChannelPricePoints <= 10000000)) &&
+             (!('channelPrice6MonthsPoints' in data) || (data.channelPrice6MonthsPoints is int && data.channelPrice6MonthsPoints >= 1 && data.channelPrice6MonthsPoints <= 10000000)) &&
+             (!('channelPrice12MonthsPoints' in data) || (data.channelPrice12MonthsPoints is int && data.channelPrice12MonthsPoints >= 1 && data.channelPrice12MonthsPoints <= 10000000)) &&
              (!('defaultChannelFeatures' in data) || (data.defaultChannelFeatures is list && data.defaultChannelFeatures.size() <= 30)) &&
+             (!('appUpdatePromptEnabled' in data) || data.appUpdatePromptEnabled is bool) &&
+             (!('appUpdateMessage' in data) || (data.appUpdateMessage is string && data.appUpdateMessage.size() <= 500)) &&
+             (!('appUpdateUpdatedAtMs' in data) || (data.appUpdateUpdatedAtMs is int && data.appUpdateUpdatedAtMs >= 0)) &&
              (!('quranRadioEnabled' in data) || data.quranRadioEnabled is bool) &&
              (!('quranRadioTitle' in data) || (data.quranRadioTitle is string && data.quranRadioTitle.size() <= 120)) &&
              data.get('quranRadioStreamUrl', '').matches('^(|https://.*)$') &&
@@ -890,6 +1058,16 @@ service cloud.firestore {
              );
     }
 
+    function isValidVyoraChannelUpdate(data) {
+      return isValidVyoraChannelBase(data) &&
+             (!('bumperDurationSec' in data) || (data.bumperDurationSec is int && data.bumperDurationSec >= 3 && data.bumperDurationSec <= 60)) &&
+             (!('programs' in data) || (data.programs is list && data.programs.size() <= 100)) &&
+             (!('newsTickerSpeed' in data) || data.newsTickerSpeed in ['slow', 'medium', 'fast']) &&
+             (!('adRevenueSharePercent' in data) || (data.adRevenueSharePercent is int && data.adRevenueSharePercent >= 0 && data.adRevenueSharePercent <= 100)) &&
+             (!('producerUids' in data) || (data.producerUids is list && data.producerUids.size() <= 50)) &&
+             data.get('isQuranRadio', false) == false;
+    }
+
     function channelDocData(channelId) {
       return get(/databases/$(database)/documents/vyora_channels/$(channelId)).data;
     }
@@ -1109,10 +1287,7 @@ service cloud.firestore {
                                        incoming().isVerified == true &&
                                        incoming().isBanned == existing().isBanned &&
                                        incoming().diff(existing()).affectedKeys().hasOnly(['isVerified', 'updatedAt']) &&
-                                       exists(/databases/$(database)/documents/wallets/$(userId)) &&
-                                       get(/databases/$(database)/documents/wallets/$(userId)).data.points >= getVerificationFeePoints() &&
-                                       getAfter(/databases/$(database)/documents/wallets/$(userId)).data.points ==
-                                         get(/databases/$(database)/documents/wallets/$(userId)).data.points - getVerificationFeePoints()
+                                       isWalletDebitedBy(userId, getVerificationFeePoints())
                                      ) ||
                                      (
                                        incoming().diff(existing()).affectedKeys().hasOnly(['followersCount', 'updatedAt']) &&
@@ -1139,17 +1314,22 @@ service cloud.firestore {
     match /users/{userId}/private/info {
       allow get: if isSignedIn() && isValidId(userId) && (isOwner(userId) || isAdmin());
       allow list: if false;
-      allow create: if isSignedIn() && isValidId(userId) && isOwner(userId) &&
-                       incoming().userId == request.auth.uid &&
-                       incoming().keys().hasAll(['userId', 'email', 'createdAt']) &&
-                       incoming().keys().hasOnly(['userId', 'email', 'displayName', 'createdAt', 'updatedAt']) &&
-                       isValidTimestamp(incoming().createdAt) &&
-                       isValidPrivateInfo(incoming());
-      allow update: if isSignedIn() && isValidId(userId) && isOwner(userId) &&
-                       incoming().userId == existing().userId &&
-                       incoming().createdAt == existing().createdAt &&
-                       isValidPrivateInfo(incoming()) &&
-                       incoming().diff(existing()).affectedKeys().hasOnly(['email', 'displayName', 'updatedAt']);
+      allow create, update: if isSignedIn() && isValidId(userId) && isOwner(userId) &&
+                               isValidPrivateInfo(incoming()) && (
+                                 (
+                                   resource == null &&
+                                   incoming().userId == request.auth.uid &&
+                                   incoming().keys().hasAll(['userId', 'email', 'createdAt']) &&
+                                   incoming().keys().hasOnly(['userId', 'email', 'displayName', 'createdAt', 'updatedAt']) &&
+                                   isValidTimestamp(incoming().createdAt)
+                                 ) ||
+                                 (
+                                   resource != null &&
+                                   incoming().userId == existing().userId &&
+                                   incoming().createdAt == existing().createdAt &&
+                                   incoming().diff(existing()).affectedKeys().hasOnly(['email', 'displayName', 'updatedAt'])
+                                 )
+                               );
       allow delete: if isSignedIn() && isValidId(userId) && (isOwner(userId) || isAdmin());
     }
 
@@ -1210,23 +1390,28 @@ service cloud.firestore {
         (resource == null && requestId.matches('^' + request.auth.uid + '_[a-zA-Z0-9_\\-]+$'))
       );
       allow list: if isSignedIn() && (existing().targetId == request.auth.uid || existing().requesterId == request.auth.uid);
-      allow create: if isSignedIn() && isValidId(requestId) &&
-                       incoming().requesterId == request.auth.uid &&
-                       incoming().status == 'pending' &&
-                       incoming().keys().hasAll(['requesterId', 'targetId', 'status', 'createdAt']) &&
-                       incoming().keys().hasOnly(['requesterId', 'requesterUsername', 'requesterAvatarUrl', 'targetId', 'status', 'createdAt', 'updatedAt']) &&
-                       isValidTimestamp(incoming().createdAt) &&
-                       isValidFollowRequest(incoming()) &&
-                       exists(/databases/$(database)/documents/profiles/$(incoming().targetId));
-      allow update: if isSignedIn() && isValidId(requestId) &&
-                       isValidFollowRequest(incoming()) &&
-                       existing().targetId == request.auth.uid &&
-                       existing().status == 'pending' &&
-                       incoming().status in ['accepted', 'rejected'] &&
-                       incoming().requesterId == existing().requesterId &&
-                       incoming().targetId == existing().targetId &&
-                       incoming().createdAt == existing().createdAt &&
-                       incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']);
+      allow create, update: if isSignedIn() && isValidId(requestId) &&
+                               isValidFollowRequest(incoming()) && (
+                                 (
+                                   resource == null &&
+                                   incoming().requesterId == request.auth.uid &&
+                                   incoming().status == 'pending' &&
+                                   incoming().keys().hasAll(['requesterId', 'targetId', 'status', 'createdAt']) &&
+                                   incoming().keys().hasOnly(['requesterId', 'requesterUsername', 'requesterAvatarUrl', 'targetId', 'status', 'createdAt', 'updatedAt']) &&
+                                   isValidTimestamp(incoming().createdAt) &&
+                                   exists(/databases/$(database)/documents/profiles/$(incoming().targetId))
+                                 ) ||
+                                 (
+                                   resource != null &&
+                                   existing().targetId == request.auth.uid &&
+                                   existing().status == 'pending' &&
+                                   incoming().status in ['accepted', 'rejected'] &&
+                                   incoming().requesterId == existing().requesterId &&
+                                   incoming().targetId == existing().targetId &&
+                                   incoming().createdAt == existing().createdAt &&
+                                   incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+                                 )
+                               );
       allow delete: if isSignedIn() && isValidId(requestId) &&
                        (existing().requesterId == request.auth.uid || existing().targetId == request.auth.uid || isAdmin());
     }
@@ -1318,31 +1503,36 @@ service cloud.firestore {
                          isValidVideoLike(incoming()) &&
                          exists(/databases/$(database)/documents/videos/$(videoId));
         allow delete: if isSignedIn() && isValidId(videoId) && isValidId(userId) &&
-                         (isOwner(userId) || isAdmin() || get(/databases/$(database)/documents/videos/$(videoId)).data.userId == request.auth.uid);
+                         (isOwner(userId) || isAdmin() || isVideoOwner(videoId));
       }
 
       match /comments/{commentId} {
         allow get, list: if isSignedIn();
-        allow create: if isSignedIn() && isValidId(videoId) && isValidId(commentId) &&
-                         incoming().userId == request.auth.uid &&
-                         incoming().videoId == videoId &&
-                         commentCounterVal(incoming(), 'likeCount') == 0 &&
-                         commentCounterVal(incoming(), 'heartCount') == 0 &&
-                         commentCounterVal(incoming(), 'angryCount') == 0 &&
-                         commentCounterVal(incoming(), 'supportCount') == 0 &&
-                         isValidVideoComment(incoming()) &&
-                         exists(/databases/$(database)/documents/videos/$(videoId));
-        allow update: if isSignedIn() && isValidId(videoId) && isValidId(commentId) &&
-                         incoming().userId == existing().userId &&
-                         incoming().videoId == existing().videoId &&
-                         incoming().text == existing().text &&
-                         incoming().createdAt == existing().createdAt &&
-                         incoming().diff(existing()).affectedKeys().hasOnly(['likeCount', 'heartCount', 'angryCount', 'supportCount', 'updatedAt']) &&
-                         isValidTimestamp(incoming().updatedAt) &&
-                         isValidCommentReactionUpdate(existing(), incoming()) &&
-                         isValidVideoComment(incoming());
+        allow create, update: if isSignedIn() && isValidId(videoId) && isValidId(commentId) &&
+                                 isValidVideoComment(incoming()) && (
+                                   (
+                                     resource == null &&
+                                     incoming().userId == request.auth.uid &&
+                                     incoming().videoId == videoId &&
+                                     commentCounterVal(incoming(), 'likeCount') == 0 &&
+                                     commentCounterVal(incoming(), 'heartCount') == 0 &&
+                                     commentCounterVal(incoming(), 'angryCount') == 0 &&
+                                     commentCounterVal(incoming(), 'supportCount') == 0 &&
+                                     exists(/databases/$(database)/documents/videos/$(videoId))
+                                   ) ||
+                                   (
+                                     resource != null &&
+                                     incoming().userId == existing().userId &&
+                                     incoming().videoId == existing().videoId &&
+                                     incoming().text == existing().text &&
+                                     incoming().createdAt == existing().createdAt &&
+                                     incoming().diff(existing()).affectedKeys().hasOnly(['likeCount', 'heartCount', 'angryCount', 'supportCount', 'updatedAt']) &&
+                                     isValidTimestamp(incoming().updatedAt) &&
+                                     isValidCommentReactionUpdate(existing(), incoming())
+                                   )
+                                 );
         allow delete: if isSignedIn() && isValidId(videoId) && isValidId(commentId) &&
-                         (existing().userId == request.auth.uid || hasAdminPermission('reports') || isAdmin() || get(/databases/$(database)/documents/videos/$(videoId)).data.userId == request.auth.uid);
+                         (existing().userId == request.auth.uid || hasAdminPermission('reports') || isAdmin() || isVideoOwner(videoId));
 
         match /reactions/{userId} {
           allow get: if isSignedIn() && isValidId(videoId) && isValidId(commentId) && isValidId(userId);
@@ -1355,7 +1545,7 @@ service cloud.firestore {
                                    isValidCommentReaction(incoming()) &&
                                    exists(/databases/$(database)/documents/videos/$(videoId)/comments/$(commentId));
           allow delete: if isSignedIn() && isValidId(videoId) && isValidId(commentId) && isValidId(userId) &&
-                           (isOwner(userId) || isAdmin() || get(/databases/$(database)/documents/videos/$(videoId)).data.userId == request.auth.uid);
+                           (isOwner(userId) || isAdmin() || isVideoOwner(videoId));
         }
       }
     }
@@ -1369,20 +1559,25 @@ service cloud.firestore {
     match /sounds/{soundId} {
       allow get: if isSignedIn() && isValidId(soundId);
       allow list: if isSignedIn() && (existing().isLicensed == true || existing().creatorId == request.auth.uid);
-      allow create: if isSignedIn() && isValidId(soundId) &&
-                       incoming().creatorId == request.auth.uid &&
-                       isValidTimestamp(incoming().createdAt) &&
-                       isValidSound(incoming());
-      allow update: if isSignedIn() && isValidId(soundId) &&
-                       isValidSound(incoming()) &&
-                       incoming().creatorId == existing().creatorId && (
-                         existing().creatorId == request.auth.uid ||
-                         isAdmin() ||
-                         (
-                           incoming().diff(existing()).affectedKeys().hasOnly(['usesCount']) &&
-                           incoming().usesCount == existing().usesCount + 1
-                         )
-                       );
+      allow create, update: if isSignedIn() && isValidId(soundId) &&
+                               isValidSound(incoming()) && (
+                                 (
+                                   resource == null &&
+                                   incoming().creatorId == request.auth.uid &&
+                                   isValidTimestamp(incoming().createdAt)
+                                 ) ||
+                                 (
+                                   resource != null &&
+                                   incoming().creatorId == existing().creatorId && (
+                                     existing().creatorId == request.auth.uid ||
+                                     isAdmin() ||
+                                     (
+                                       incoming().diff(existing()).affectedKeys().hasOnly(['usesCount']) &&
+                                       incoming().usesCount == existing().usesCount + 1
+                                     )
+                                   )
+                                 )
+                               );
     }
 
     match /conversations/{convId} {
@@ -1391,40 +1586,49 @@ service cloud.firestore {
         (resource == null && (convId.matches('^' + request.auth.uid + '_[a-zA-Z0-9_\\-]+$') || convId.matches('^[a-zA-Z0-9_\\-]+_' + request.auth.uid + '$')))
       );
       allow list: if isSignedIn() && (request.auth.uid in existing().participantIds || isVerifiedAdminEmail());
-      allow create: if isSignedIn() && isValidId(convId) &&
-                       request.auth.uid in incoming().participantIds &&
-                       incoming().lastSenderId == request.auth.uid &&
-                       incoming().keys().hasAll(['participantIds', 'lastSenderId', 'createdAt']) &&
-                       incoming().keys().hasOnly(['participantIds', 'lastMessage', 'lastMessageType', 'lastSenderId', 'lastMessageAt', 'createdAt', 'updatedAt']) &&
-                       isValidTimestamp(incoming().createdAt) &&
-                       isValidConversation(incoming());
-      allow update: if isSignedIn() && isValidId(convId) &&
-                       isValidConversation(incoming()) &&
-                       request.auth.uid in existing().participantIds &&
-                       incoming().participantIds == existing().participantIds &&
-                       incoming().createdAt == existing().createdAt &&
-                       incoming().diff(existing()).affectedKeys().hasOnly(['lastMessage', 'lastMessageType', 'lastSenderId', 'lastMessageAt', 'updatedAt']);
+      allow create, update: if isSignedIn() && isValidId(convId) &&
+                               isValidConversation(incoming()) && (
+                                 (
+                                   resource == null &&
+                                   request.auth.uid in incoming().participantIds &&
+                                   incoming().lastSenderId == request.auth.uid &&
+                                   incoming().keys().hasAll(['participantIds', 'lastSenderId', 'createdAt']) &&
+                                   incoming().keys().hasOnly(['participantIds', 'lastMessage', 'lastMessageType', 'lastSenderId', 'lastMessageAt', 'createdAt', 'updatedAt']) &&
+                                   isValidTimestamp(incoming().createdAt)
+                                 ) ||
+                                 (
+                                   resource != null &&
+                                   request.auth.uid in existing().participantIds &&
+                                   incoming().participantIds == existing().participantIds &&
+                                   incoming().createdAt == existing().createdAt &&
+                                   incoming().diff(existing()).affectedKeys().hasOnly(['lastMessage', 'lastMessageType', 'lastSenderId', 'lastMessageAt', 'updatedAt'])
+                                 )
+                               );
       allow delete: if isSignedIn() && isValidId(convId) &&
                        (request.auth.uid in existing().participantIds || isAdmin());
 
       match /messages/{messageId} {
         allow get, list: if isSignedIn() && (request.auth.uid in existing().participantIds || isVerifiedAdminEmail());
-        allow create: if isSignedIn() && isValidId(convId) && isValidId(messageId) &&
-                         incoming().senderId == request.auth.uid &&
-                         request.auth.uid in incoming().participantIds &&
-                         incoming().keys().hasAll(['senderId', 'participantIds', 'type', 'readBy', 'createdAt']) &&
-                         incoming().keys().hasOnly(['senderId', 'participantIds', 'type', 'text', 'mediaUrl', 'audioDurationMs', 'readBy', 'createdAt']) &&
-                         isValidTimestamp(incoming().createdAt) &&
-                         isValidChatMessage(incoming()) &&
-                         exists(/databases/$(database)/documents/conversations/$(convId)) &&
-                         request.auth.uid in get(/databases/$(database)/documents/conversations/$(convId)).data.participantIds;
-        allow update: if isSignedIn() && isValidId(convId) && isValidId(messageId) &&
-                         isValidChatMessage(incoming()) &&
-                         request.auth.uid in existing().participantIds &&
-                         incoming().senderId == existing().senderId &&
-                         incoming().participantIds == existing().participantIds &&
-                         incoming().createdAt == existing().createdAt &&
-                         incoming().diff(existing()).affectedKeys().hasOnly(['readBy']);
+        allow create, update: if isSignedIn() && isValidId(convId) && isValidId(messageId) &&
+                                 isValidChatMessage(incoming()) && (
+                                   (
+                                     resource == null &&
+                                     incoming().senderId == request.auth.uid &&
+                                     request.auth.uid in incoming().participantIds &&
+                                     incoming().keys().hasAll(['senderId', 'participantIds', 'type', 'readBy', 'createdAt']) &&
+                                     incoming().keys().hasOnly(['senderId', 'participantIds', 'type', 'text', 'mediaUrl', 'audioDurationMs', 'readBy', 'createdAt']) &&
+                                     isValidTimestamp(incoming().createdAt) &&
+                                     isConvParticipant(convId)
+                                   ) ||
+                                   (
+                                     resource != null &&
+                                     request.auth.uid in existing().participantIds &&
+                                     incoming().senderId == existing().senderId &&
+                                     incoming().participantIds == existing().participantIds &&
+                                     incoming().createdAt == existing().createdAt &&
+                                     incoming().diff(existing()).affectedKeys().hasOnly(['readBy'])
+                                   )
+                                 );
         allow delete: if isSignedIn() && isValidId(convId) && isValidId(messageId) &&
                          (request.auth.uid in existing().participantIds || isAdmin());
       }
@@ -1434,20 +1638,25 @@ service cloud.firestore {
       allow get: if isSignedIn() && isValidId(notificationId) &&
                     (existing().recipientId == request.auth.uid || existing().actorId == request.auth.uid || isAdmin());
       allow list: if isSignedIn() && (existing().recipientId == request.auth.uid || isVerifiedAdminEmail());
-      allow create: if isSignedIn() && isValidId(notificationId) &&
-                       incoming().actorId == request.auth.uid &&
-                       incoming().isRead == false &&
-                       incoming().keys().hasAll(['recipientId', 'actorId', 'type', 'message', 'isRead', 'createdAt']) &&
-                       incoming().keys().hasOnly(['recipientId', 'actorId', 'actorUsername', 'actorAvatarUrl', 'type', 'targetId', 'message', 'isRead', 'createdAt']) &&
-                       isValidTimestamp(incoming().createdAt) &&
-                       isValidNotification(incoming());
-      allow update: if isSignedIn() && isValidId(notificationId) &&
-                       isValidNotification(incoming()) &&
-                       existing().recipientId == request.auth.uid &&
-                       incoming().recipientId == existing().recipientId &&
-                       incoming().actorId == existing().actorId &&
-                       incoming().createdAt == existing().createdAt &&
-                       incoming().diff(existing()).affectedKeys().hasOnly(['isRead']);
+      allow create, update: if isSignedIn() && isValidId(notificationId) &&
+                               isValidNotification(incoming()) && (
+                                 (
+                                   resource == null &&
+                                   incoming().actorId == request.auth.uid &&
+                                   incoming().isRead == false &&
+                                   incoming().keys().hasAll(['recipientId', 'actorId', 'type', 'message', 'isRead', 'createdAt']) &&
+                                   incoming().keys().hasOnly(['recipientId', 'actorId', 'actorUsername', 'actorAvatarUrl', 'type', 'targetId', 'message', 'isRead', 'createdAt']) &&
+                                   isValidTimestamp(incoming().createdAt)
+                                 ) ||
+                                 (
+                                   resource != null &&
+                                   existing().recipientId == request.auth.uid &&
+                                   incoming().recipientId == existing().recipientId &&
+                                   incoming().actorId == existing().actorId &&
+                                   incoming().createdAt == existing().createdAt &&
+                                   incoming().diff(existing()).affectedKeys().hasOnly(['isRead'])
+                                 )
+                               );
       allow delete: if isSignedIn() && isValidId(notificationId) &&
                        (existing().recipientId == request.auth.uid || isAdmin());
     }
@@ -1460,7 +1669,29 @@ service cloud.firestore {
                        incoming().isActive == true &&
                        incoming().likesCount == 0 &&
                        incoming().keys().hasAll(['hostId', 'hostUsername', 'channelName', 'title', 'isActive', 'viewerCount', 'likesCount', 'startedAt']) &&
-                       incoming().keys().hasOnly(['hostId', 'hostUsername', 'hostAvatarUrl', 'channelName', 'title', 'isActive', 'viewerCount', 'likesCount', 'giftsCount', 'giftsPointsTotal', 'kickedUserIds', 'coHostIds', 'coHostNames', 'coHostAvatars', 'speakerRequestIds', 'speakerRequestNames', 'channelId', 'isChannelLive', 'startedAt', 'endedAt']) &&
+                       incoming().keys().hasOnly([
+                         'hostId', 'hostUsername', 'hostAvatarUrl', 'channelName', 'title',
+                         'isActive', 'viewerCount', 'likesCount', 'giftsCount', 'giftsPointsTotal',
+                         'kickedUserIds', 'coHostIds', 'coHostNames', 'coHostAvatars',
+                         'speakerRequestIds', 'speakerRequestNames',
+                         'audioOnlySpeakerIds', 'audioRequestIds', 'allowAudioCallIns', 'hostAskingAudioInput',
+                         'channelId', 'isChannelLive', 'startedAt', 'endedAt'
+                       ]) &&
+                       (
+                         incoming().get('isChannelLive', false) == false ||
+                         (
+                           'channelId' in incoming() && incoming().channelId is string && incoming().channelId != '' &&
+                           (
+                             isAdmin() ||
+                             channelDocData(incoming().channelId).get('ownerUserId', '') == request.auth.uid ||
+                             (
+                               channelDocData(incoming().channelId).get('isSuspendedByAdmin', false) == false &&
+                               request.auth.uid in channelDocData(incoming().channelId).get('producerUids', []) &&
+                               get(/databases/$(database)/documents/vyora_channels/$(incoming().channelId)/producers/$(request.auth.uid)).data.get('canStartLive', false) == true
+                             )
+                           )
+                         )
+                       ) &&
                        isValidTimestamp(incoming().startedAt) &&
                        isValidLiveStream(incoming());
       allow update: if isSignedIn() && isValidId(streamId) &&
@@ -1470,19 +1701,26 @@ service cloud.firestore {
                          isAdmin() ||
                          (
                            existing().hostId == request.auth.uid &&
-                           incoming().diff(existing()).affectedKeys().hasOnly(['isActive', 'endedAt', 'title', 'kickedUserIds', 'viewerCount', 'coHostIds', 'coHostNames', 'coHostAvatars', 'speakerRequestIds', 'speakerRequestNames'])
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'isActive', 'endedAt', 'title', 'kickedUserIds', 'viewerCount',
+                             'coHostIds', 'coHostNames', 'coHostAvatars',
+                             'speakerRequestIds', 'speakerRequestNames',
+                             'audioOnlySpeakerIds', 'audioRequestIds', 'allowAudioCallIns', 'hostAskingAudioInput'
+                           ])
                          ) ||
                          (
                            existing().isActive == true &&
                            !('kickedUserIds' in existing() && request.auth.uid in existing().kickedUserIds) &&
-                           incoming().diff(existing()).affectedKeys().hasOnly(['speakerRequestIds', 'speakerRequestNames'])
+                           incoming().diff(existing()).affectedKeys().hasOnly(['speakerRequestIds', 'speakerRequestNames', 'audioRequestIds']) &&
+                           (!(request.auth.uid in incoming().get('audioRequestIds', [])) || existing().get('allowAudioCallIns', true) == true)
                          ) ||
                          (
                            existing().isActive == true &&
                            'coHostIds' in existing() &&
                            request.auth.uid in existing().coHostIds &&
                            !(request.auth.uid in incoming().coHostIds) &&
-                           incoming().diff(existing()).affectedKeys().hasOnly(['coHostIds', 'coHostNames', 'coHostAvatars'])
+                           !(request.auth.uid in incoming().get('audioOnlySpeakerIds', [])) &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['coHostIds', 'coHostNames', 'coHostAvatars', 'audioOnlySpeakerIds'])
                          ) ||
                          (
                            existing().isActive == true &&
@@ -1608,35 +1846,18 @@ service cloud.firestore {
                          (
                            'lastGiftStreamId' in incoming() && 'lastGiftId' in incoming() &&
                            incoming().lastGiftStreamId is string && incoming().lastGiftId is string &&
-                           !exists(/databases/$(database)/documents/live_streams/$(incoming().lastGiftStreamId)/gifts/$(incoming().lastGiftId)) &&
-                           existsAfter(/databases/$(database)/documents/live_streams/$(incoming().lastGiftStreamId)/gifts/$(incoming().lastGiftId)) &&
-                           isMatchingWalletGiftRecv(getAfter(/databases/$(database)/documents/live_streams/$(incoming().lastGiftStreamId)/gifts/$(incoming().lastGiftId)).data, userId, incoming(), existing()) &&
-                           incoming().balanceUsd >= existing().balanceUsd &&
-                           incoming().balanceUsd - existing().balanceUsd <= 10000.0 &&
-                           incoming().totalEarnedUsd >= existing().totalEarnedUsd &&
-                           incoming().totalEarnedUsd - existing().totalEarnedUsd <= 10000.0
+                           isMatchingWalletStreamGift(incoming().lastGiftStreamId, incoming().lastGiftId, userId, incoming(), existing())
                          ) ||
                          (
                            'lastGiftChannelId' in incoming() && 'lastGiftId' in incoming() &&
                            incoming().lastGiftChannelId is string && incoming().lastGiftId is string &&
-                           !exists(/databases/$(database)/documents/vyora_channels/$(incoming().lastGiftChannelId)/gifts/$(incoming().lastGiftId)) &&
-                           existsAfter(/databases/$(database)/documents/vyora_channels/$(incoming().lastGiftChannelId)/gifts/$(incoming().lastGiftId)) &&
-                           isMatchingWalletGiftRecv(getAfter(/databases/$(database)/documents/vyora_channels/$(incoming().lastGiftChannelId)/gifts/$(incoming().lastGiftId)).data, userId, incoming(), existing()) &&
-                           incoming().balanceUsd >= existing().balanceUsd &&
-                           incoming().balanceUsd - existing().balanceUsd <= 10000.0 &&
-                           incoming().totalEarnedUsd >= existing().totalEarnedUsd &&
-                           incoming().totalEarnedUsd - existing().totalEarnedUsd <= 10000.0
+                           isMatchingWalletChannelGift(incoming().lastGiftChannelId, incoming().lastGiftId, userId, incoming(), existing())
                          ) ||
                          (
                            isOwner(userId) &&
                            'lastChannelPayoutChannelId' in incoming() && 'lastChannelPayoutTxId' in incoming() &&
                            incoming().lastChannelPayoutChannelId is string && incoming().lastChannelPayoutTxId is string &&
-                           !exists(/databases/$(database)/documents/vyora_channels/$(incoming().lastChannelPayoutChannelId)/ledger/$(incoming().lastChannelPayoutTxId)) &&
-                           existsAfter(/databases/$(database)/documents/vyora_channels/$(incoming().lastChannelPayoutChannelId)/ledger/$(incoming().lastChannelPayoutTxId)) &&
-                           getAfter(/databases/$(database)/documents/vyora_channels/$(incoming().lastChannelPayoutChannelId)/ledger/$(incoming().lastChannelPayoutTxId)).data.type == 'payout_withdrawal' &&
-                           getAfter(/databases/$(database)/documents/vyora_channels/$(incoming().lastChannelPayoutChannelId)/ledger/$(incoming().lastChannelPayoutTxId)).data.ownerUserId == userId &&
-                           getAfter(/databases/$(database)/documents/vyora_channels/$(incoming().lastChannelPayoutChannelId)/ledger/$(incoming().lastChannelPayoutTxId)).data.ownerPoints >= 1 &&
-                           incoming().points == existing().points + getAfter(/databases/$(database)/documents/vyora_channels/$(incoming().lastChannelPayoutChannelId)/ledger/$(incoming().lastChannelPayoutTxId)).data.ownerPoints &&
+                           isMatchingWalletChannelPayout(userId, existing(), incoming()) &&
                            incoming().balanceUsd >= existing().balanceUsd &&
                            incoming().balanceUsd - existing().balanceUsd <= 1000000.0 &&
                            incoming().totalEarnedUsd >= existing().totalEarnedUsd &&
@@ -1660,11 +1881,7 @@ service cloud.firestore {
                              incoming().type == 'live_gift_received' &&
                              incoming().pointsDelta >= 0 && incoming().pointsDelta <= 100000 &&
                              incoming().amountDelta >= 0 && incoming().amountDelta <= 10000.0 &&
-                             !exists(/databases/$(database)/documents/live_streams/$(incoming().streamId)/gifts/$(incoming().giftId)) &&
-                             existsAfter(/databases/$(database)/documents/live_streams/$(incoming().streamId)/gifts/$(incoming().giftId)) &&
-                             getAfter(/databases/$(database)/documents/live_streams/$(incoming().streamId)/gifts/$(incoming().giftId)).data.senderId == request.auth.uid &&
-                             getAfter(/databases/$(database)/documents/live_streams/$(incoming().streamId)/gifts/$(incoming().giftId)).data.hostId == userId &&
-                             incoming().pointsDelta == getAfter(/databases/$(database)/documents/live_streams/$(incoming().streamId)/gifts/$(incoming().giftId)).data.hostPointsEarned
+                             isMatchingTxStreamGift(incoming().streamId, incoming().giftId, userId, incoming())
                            ) ||
                            (
                              'channelId' in incoming() && 'giftId' in incoming() &&
@@ -1672,11 +1889,7 @@ service cloud.firestore {
                              incoming().type == 'channel_gift_received' &&
                              incoming().pointsDelta >= 0 && incoming().pointsDelta <= 100000 &&
                              incoming().amountDelta >= 0 && incoming().amountDelta <= 10000.0 &&
-                             !exists(/databases/$(database)/documents/vyora_channels/$(incoming().channelId)/gifts/$(incoming().giftId)) &&
-                             existsAfter(/databases/$(database)/documents/vyora_channels/$(incoming().channelId)/gifts/$(incoming().giftId)) &&
-                             getAfter(/databases/$(database)/documents/vyora_channels/$(incoming().channelId)/gifts/$(incoming().giftId)).data.senderId == request.auth.uid &&
-                             getAfter(/databases/$(database)/documents/vyora_channels/$(incoming().channelId)/gifts/$(incoming().giftId)).data.hostId == userId &&
-                             incoming().pointsDelta == getAfter(/databases/$(database)/documents/vyora_channels/$(incoming().channelId)/gifts/$(incoming().giftId)).data.hostPointsEarned
+                             isMatchingTxChannelGift(incoming().channelId, incoming().giftId, userId, incoming())
                            ) ||
                            (
                              isOwner(userId) &&
@@ -1685,11 +1898,7 @@ service cloud.firestore {
                              incoming().type == 'channel_earnings_transfer' &&
                              incoming().pointsDelta >= 1 && incoming().pointsDelta <= 100000000 &&
                              incoming().amountDelta >= 0 && incoming().amountDelta <= 1000000.0 &&
-                             !exists(/databases/$(database)/documents/vyora_channels/$(incoming().channelId)/ledger/$(incoming().giftId)) &&
-                             existsAfter(/databases/$(database)/documents/vyora_channels/$(incoming().channelId)/ledger/$(incoming().giftId)) &&
-                             getAfter(/databases/$(database)/documents/vyora_channels/$(incoming().channelId)/ledger/$(incoming().giftId)).data.type == 'payout_withdrawal' &&
-                             getAfter(/databases/$(database)/documents/vyora_channels/$(incoming().channelId)/ledger/$(incoming().giftId)).data.ownerUserId == userId &&
-                             incoming().pointsDelta == getAfter(/databases/$(database)/documents/vyora_channels/$(incoming().channelId)/ledger/$(incoming().giftId)).data.ownerPoints
+                             isMatchingTxChannelPayout(incoming().channelId, incoming().giftId, userId, incoming())
                            )
                          );
         allow update, delete: if false;
@@ -1740,7 +1949,8 @@ service cloud.firestore {
               hasChannelAdminPermission() &&
               resource != null &&
               incoming().diff(existing()).affectedKeys().hasOnly([
-                'channelPurchaseEnabled', 'defaultChannelPricePoints', 'defaultChannelFeatures',
+                'channelPurchaseEnabled', 'defaultChannelPricePoints', 'channelPrice6MonthsPoints',
+                'channelPrice12MonthsPoints', 'defaultChannelFeatures',
                 'quranRadioEnabled', 'quranRadioTitle', 'quranRadioStreamUrl',
                 'channelPaymentNotes',
                 'channelAdMinSharePercent', 'channelAdMaxSharePercent', 'channelAdDefaultSharePercent',
@@ -1930,25 +2140,15 @@ service cloud.firestore {
                        isValidAppRevenueEntry(incoming()) && (
                          (
                            'streamId' in incoming() && incoming().streamId is string && incoming().streamId != '' &&
-                           !exists(/databases/$(database)/documents/live_streams/$(incoming().streamId)/gifts/$(incoming().giftId)) &&
-                           existsAfter(/databases/$(database)/documents/live_streams/$(incoming().streamId)/gifts/$(incoming().giftId)) &&
-                           isMatchingAppRevGift(getAfter(/databases/$(database)/documents/live_streams/$(incoming().streamId)/gifts/$(incoming().giftId)).data, incoming())
+                           isMatchingAppRevStreamGift(incoming().streamId, incoming().giftId, incoming())
                          ) ||
                          (
                            'channelId' in incoming() && incoming().channelId is string && incoming().channelId != '' &&
-                           !exists(/databases/$(database)/documents/vyora_channels/$(incoming().channelId)/gifts/$(incoming().giftId)) &&
-                           existsAfter(/databases/$(database)/documents/vyora_channels/$(incoming().channelId)/gifts/$(incoming().giftId)) &&
-                           isMatchingAppRevGift(getAfter(/databases/$(database)/documents/vyora_channels/$(incoming().channelId)/gifts/$(incoming().giftId)).data, incoming())
+                           isMatchingAppRevChannelGift(incoming().channelId, incoming().giftId, incoming())
                          ) ||
                          (
                            'channelId' in incoming() && incoming().channelId is string && incoming().channelId != '' &&
-                           !exists(/databases/$(database)/documents/vyora_channels/$(incoming().channelId)/ledger/$(incoming().giftId)) &&
-                           existsAfter(/databases/$(database)/documents/vyora_channels/$(incoming().channelId)/ledger/$(incoming().giftId)) &&
-                           getAfter(/databases/$(database)/documents/vyora_channels/$(incoming().channelId)/ledger/$(incoming().giftId)).data.type == 'subscription_income' &&
-                           getAfter(/databases/$(database)/documents/vyora_channels/$(incoming().channelId)/ledger/$(incoming().giftId)).data.referenceId == request.auth.uid &&
-                           getAfter(/databases/$(database)/documents/vyora_channels/$(incoming().channelId)/ledger/$(incoming().giftId)).data.ownerUserId == incoming().hostId &&
-                           getAfter(/databases/$(database)/documents/vyora_channels/$(incoming().channelId)/ledger/$(incoming().giftId)).data.grossPoints == incoming().grossPoints &&
-                           getAfter(/databases/$(database)/documents/vyora_channels/$(incoming().channelId)/ledger/$(incoming().giftId)).data.platformPoints == incoming().appPointsEarned
+                           isMatchingAppRevSubLedger(incoming().channelId, incoming().giftId, incoming())
                          )
                        );
       allow update, delete: if false;
@@ -2055,30 +2255,35 @@ service cloud.firestore {
       allow get: if isSignedIn() && isValidId(ticketId) &&
                     (resource == null || existing().userId == request.auth.uid || isAdmin());
       allow list: if isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
-      allow create: if isSignedIn() && isValidId(ticketId) &&
-                       incoming().userId == request.auth.uid &&
-                       incoming().handledByHuman == false &&
-                       incoming().status == 'open' &&
-                       (!('assignedModeratorId' in incoming()) || incoming().assignedModeratorId == '' || incoming().assignedModeratorId == null) &&
-                       incoming().lastSenderRole == 'user' &&
-                       isValidTimestamp(incoming().createdAt) &&
-                       isValidSupportTicket(incoming());
-      allow update: if isSignedIn() && isValidId(ticketId) &&
-                       isValidSupportTicket(incoming()) &&
-                       incoming().userId == existing().userId &&
-                       incoming().createdAt == existing().createdAt && (
-                         hasAnyAdminPerm(['reports', 'users', 'support']) ||
-                         (
-                           existing().userId == request.auth.uid &&
-                           incoming().handledByHuman == existing().handledByHuman &&
-                           (!('assignedModeratorId' in incoming()) || incoming().assignedModeratorId == (('assignedModeratorId' in existing()) ? existing().assignedModeratorId : '')) &&
-                           (!('assignedModeratorName' in incoming()) || incoming().assignedModeratorName == (('assignedModeratorName' in existing()) ? existing().assignedModeratorName : '')) &&
-                           incoming().status in ['open', 'library_replied', 'whatsapp_handoff', 'ai_replied', 'human_active', 'resolved'] &&
-                           incoming().lastSenderRole in ['user', 'library', 'ai'] &&
-                           (!(incoming().lastSenderRole in ['library', 'ai']) || existing().handledByHuman == false) &&
-                           incoming().diff(existing()).affectedKeys().hasOnly(['status', 'lastMessage', 'lastSenderRole', 'whatsappHandoffSuggested', 'matchedFaqId', 'updatedAt'])
-                         )
-                       );
+      allow create, update: if isSignedIn() && isValidId(ticketId) &&
+                               isValidSupportTicket(incoming()) && (
+                                 (
+                                   resource == null &&
+                                   incoming().userId == request.auth.uid &&
+                                   incoming().handledByHuman == false &&
+                                   incoming().status == 'open' &&
+                                   (!('assignedModeratorId' in incoming()) || incoming().assignedModeratorId == '' || incoming().assignedModeratorId == null) &&
+                                   incoming().lastSenderRole == 'user' &&
+                                   isValidTimestamp(incoming().createdAt)
+                                 ) ||
+                                 (
+                                   resource != null &&
+                                   incoming().userId == existing().userId &&
+                                   incoming().createdAt == existing().createdAt && (
+                                     hasAnyAdminPerm(['reports', 'users', 'support']) ||
+                                     (
+                                       existing().userId == request.auth.uid &&
+                                       incoming().handledByHuman == existing().handledByHuman &&
+                                       (!('assignedModeratorId' in incoming()) || incoming().assignedModeratorId == (('assignedModeratorId' in existing()) ? existing().assignedModeratorId : '')) &&
+                                       (!('assignedModeratorName' in incoming()) || incoming().assignedModeratorName == (('assignedModeratorName' in existing()) ? existing().assignedModeratorName : '')) &&
+                                       incoming().status in ['open', 'library_replied', 'whatsapp_handoff', 'ai_replied', 'human_active', 'resolved'] &&
+                                       incoming().lastSenderRole in ['user', 'library', 'ai'] &&
+                                       (!(incoming().lastSenderRole in ['library', 'ai']) || existing().handledByHuman == false) &&
+                                       incoming().diff(existing()).affectedKeys().hasOnly(['status', 'lastMessage', 'lastSenderRole', 'whatsappHandoffSuggested', 'matchedFaqId', 'updatedAt'])
+                                     )
+                                   )
+                                 )
+                               );
       allow delete: if isSignedIn() && isValidId(ticketId) &&
                        (existing().userId == request.auth.uid || hasAdminPermission('reports'));
 
@@ -2090,31 +2295,17 @@ service cloud.firestore {
         );
         allow create: if isSignedIn() && isValidId(ticketId) && isValidId(messageId) &&
                          incoming().ticketId == ticketId &&
+                         incoming().senderId == request.auth.uid &&
                          isValidTimestamp(incoming().createdAt) &&
                          isValidSupportMessage(incoming()) && (
-                           exists(/databases/$(database)/documents/support_tickets/$(ticketId)) ||
-                           existsAfter(/databases/$(database)/documents/support_tickets/$(ticketId))
-                         ) && (
                            (
-                             (
-                               exists(/databases/$(database)/documents/support_tickets/$(ticketId))
-                                 ? get(/databases/$(database)/documents/support_tickets/$(ticketId)).data.userId == request.auth.uid
-                                 : getAfter(/databases/$(database)/documents/support_tickets/$(ticketId)).data.userId == request.auth.uid
-                             ) &&
-                             incoming().senderId == request.auth.uid &&
                              incoming().senderRole in ['user', 'library', 'ai'] &&
-                             (
-                               !(incoming().senderRole in ['library', 'ai']) || (
-                                 exists(/databases/$(database)/documents/support_tickets/$(ticketId))
-                                   ? get(/databases/$(database)/documents/support_tickets/$(ticketId)).data.handledByHuman == false
-                                   : getAfter(/databases/$(database)/documents/support_tickets/$(ticketId)).data.handledByHuman == false
-                               )
-                             )
+                             isValidSupportMsgAuthor(ticketId, incoming().senderRole)
                            ) ||
                            (
                              hasAnyAdminPerm(['reports', 'users', 'support']) &&
-                             incoming().senderId == request.auth.uid &&
-                             incoming().senderRole == 'moderator'
+                             incoming().senderRole == 'moderator' &&
+                             (exists(/databases/$(database)/documents/support_tickets/$(ticketId)) || existsAfter(/databases/$(database)/documents/support_tickets/$(ticketId)))
                            )
                          );
         allow update, delete: if false;
@@ -2137,10 +2328,7 @@ service cloud.firestore {
                                        incoming().impressionsCount == 0 &&
                                        incoming().clicksCount == 0 &&
                                        (!('pointsSpentTotal' in incoming()) || incoming().pointsSpentTotal == 0) &&
-                                       exists(/databases/$(database)/documents/wallets/$(request.auth.uid)) &&
-                                       getAfter(/databases/$(database)/documents/wallets/$(request.auth.uid)).data.points ==
-                                         get(/databases/$(database)/documents/wallets/$(request.auth.uid)).data.points - incoming().pointsCost &&
-                                       getAfter(/databases/$(database)/documents/wallets/$(request.auth.uid)).data.points >= 0
+                                       isWalletDebitedBy(request.auth.uid, incoming().pointsCost)
                                      ) ||
                                      hasAdAdminPermission()
                                    )
@@ -2199,11 +2387,7 @@ service cloud.firestore {
                                        ]) &&
                                        incoming().pointsRemaining > existing().get('pointsRemaining', 0) &&
                                        incoming().pointsCost == existing().pointsCost + (incoming().pointsRemaining - existing().get('pointsRemaining', 0)) &&
-                                       exists(/databases/$(database)/documents/wallets/$(request.auth.uid)) &&
-                                       getAfter(/databases/$(database)/documents/wallets/$(request.auth.uid)).data.points ==
-                                         get(/databases/$(database)/documents/wallets/$(request.auth.uid)).data.points -
-                                           (incoming().pointsRemaining - existing().get('pointsRemaining', 0)) &&
-                                       getAfter(/databases/$(database)/documents/wallets/$(request.auth.uid)).data.points >= 0 &&
+                                       isWalletDebitedBy(request.auth.uid, incoming().pointsRemaining - existing().get('pointsRemaining', 0)) &&
                                        incoming().status in ['active', 'paused']
                                      ) ||
                                      hasAdAdminPermission()
@@ -2232,13 +2416,7 @@ service cloud.firestore {
                                          'totalCommissionPoints', 'totalEarnedPoints', 'availableBalancePoints',
                                          'lastGiftStreamId', 'lastGiftId', 'updatedAt'
                                        ]) &&
-                                       !exists(/databases/$(database)/documents/live_streams/$(incoming().lastGiftStreamId)/gifts/$(incoming().lastGiftId)) &&
-                                       existsAfter(/databases/$(database)/documents/live_streams/$(incoming().lastGiftStreamId)/gifts/$(incoming().lastGiftId)) &&
-                                       isMatchingAgencyGiftUpdate(
-                                         existing(),
-                                         incoming(),
-                                         getAfter(/databases/$(database)/documents/live_streams/$(incoming().lastGiftStreamId)/gifts/$(incoming().lastGiftId)).data
-                                       )
+                                       isMatchingAgencyStreamGift(incoming().lastGiftStreamId, incoming().lastGiftId, existing(), incoming())
                                      ) ||
                                      (
                                        existing().status == 'active' &&
@@ -2412,11 +2590,7 @@ service cloud.firestore {
                        incoming().managerUserId == request.auth.uid &&
                        incoming().status == 'pending' &&
                        isValidTimestamp(incoming().createdAt) &&
-                       exists(/databases/$(database)/documents/agencies/$(incoming().agencyId)) &&
-                       get(/databases/$(database)/documents/agencies/$(incoming().agencyId)).data.managerUserId == request.auth.uid &&
-                       get(/databases/$(database)/documents/agencies/$(incoming().agencyId)).data.status == 'active' &&
-                       getAfter(/databases/$(database)/documents/agencies/$(incoming().agencyId)).data.availableBalancePoints ==
-                         get(/databases/$(database)/documents/agencies/$(incoming().agencyId)).data.availableBalancePoints - incoming().pointsRequested;
+                       isValidAgencyPayoutDebit(incoming().agencyId, incoming().pointsRequested);
       allow update: if hasAgencyAdminPermission() && isValidId(payoutId) &&
                        isValidAgencyPayoutRequest(incoming()) &&
                        existing().status == 'pending' &&
@@ -2470,7 +2644,7 @@ service cloud.firestore {
 
     match /vyora_channels/{channelId} {
       allow get: if isSignedIn() && isValidId(channelId);
-      allow list: if isSignedIn() && (existing().isVisible == true || existing().ownerUserId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (existing().isVisible == true || existing().ownerUserId == request.auth.uid || request.auth.uid in existing().get('producerUids', []) || isAdmin());
       allow create: if isSignedIn() && isValidId(channelId) &&
                        isValidTimestamp(incoming().createdAt) &&
                        isValidTimestamp(incoming().updatedAt) &&
@@ -2495,35 +2669,32 @@ service cloud.firestore {
                            incoming().isLive == false &&
                            incoming().isActive == true &&
                            incoming().isVisible == true &&
-                           exists(/databases/$(database)/documents/wallets/$(request.auth.uid)) &&
-                           getAfter(/databases/$(database)/documents/wallets/$(request.auth.uid)).data.points ==
-                             get(/databases/$(database)/documents/wallets/$(request.auth.uid)).data.points - incoming().pricePointsPaid &&
-                           getAfter(/databases/$(database)/documents/wallets/$(request.auth.uid)).data.points >= 0
+                           isWalletDebitedBy(request.auth.uid, incoming().pricePointsPaid)
                          )
                        );
       allow update: if isSignedIn() && isValidId(channelId) &&
                        (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt) && (
                          (
-                           existing().isActive == true &&
                            incoming().diff(existing()).affectedKeys().hasOnly(['viewerCount']) &&
+                           existing().isActive == true &&
                            incoming().viewerCount is int && incoming().viewerCount >= 0 &&
                            (incoming().viewerCount == existing().viewerCount + 1 || incoming().viewerCount == existing().viewerCount - 1)
                          ) ||
                          (
+                           incoming().diff(existing()).affectedKeys().hasOnly(['giftsCount', 'giftsPointsTotal']) &&
                            existing().isActive == true &&
                            existing().get('isQuranRadio', false) == false &&
-                           incoming().diff(existing()).affectedKeys().hasOnly(['giftsCount', 'giftsPointsTotal']) &&
                            incoming().giftsCount == existing().get('giftsCount', 0) + 1 &&
                            incoming().giftsPointsTotal > existing().get('giftsPointsTotal', 0) &&
                            incoming().giftsPointsTotal - existing().get('giftsPointsTotal', 0) <= 100000
                          ) ||
                          (
-                           existing().isActive == true &&
-                           existing().get('isQuranRadio', false) == false &&
-                           existing().get('isSuspendedByAdmin', false) == false &&
                            incoming().diff(existing()).affectedKeys().hasOnly([
                              'totalSubscribersCount', 'totalSubscriptionRevenuePoints', 'availableEarningsPoints', 'updatedAt'
                            ]) &&
+                           existing().isActive == true &&
+                           existing().get('isQuranRadio', false) == false &&
+                           existing().get('isSuspendedByAdmin', false) == false &&
                            incoming().totalSubscribersCount >= existing().get('totalSubscribersCount', 0) &&
                            incoming().totalSubscribersCount <= existing().get('totalSubscribersCount', 0) + 1 &&
                            incoming().totalSubscriptionRevenuePoints > existing().get('totalSubscriptionRevenuePoints', 0) &&
@@ -2531,12 +2702,12 @@ service cloud.firestore {
                            existsAfter(/databases/$(database)/documents/vyora_channels/$(channelId)/subscriptions/$(request.auth.uid))
                          ) ||
                          (
-                           existing().isActive == true &&
-                           existing().get('isQuranRadio', false) == false &&
-                           existing().get('isSuspendedByAdmin', false) == false &&
                            incoming().diff(existing()).affectedKeys().hasOnly([
                              'totalAdImpressions', 'totalAdClicks', 'totalAdRevenuePoints', 'availableEarningsPoints', 'updatedAt'
                            ]) &&
+                           existing().isActive == true &&
+                           existing().get('isQuranRadio', false) == false &&
+                           existing().get('isSuspendedByAdmin', false) == false &&
                            incoming().totalAdImpressions >= existing().get('totalAdImpressions', 0) &&
                            incoming().totalAdImpressions <= existing().get('totalAdImpressions', 0) + 1 &&
                            incoming().totalAdClicks >= existing().get('totalAdClicks', 0) &&
@@ -2547,18 +2718,22 @@ service cloud.firestore {
                            incoming().availableEarningsPoints <= existing().get('availableEarningsPoints', 0) + 50
                          ) ||
                          (
-                           existing().get('isQuranRadio', false) == false &&
-                           existing().ownerUserId == request.auth.uid &&
                            incoming().diff(existing()).affectedKeys().hasOnly([
                              'availableEarningsPoints', 'withdrawnEarningsPoints', 'updatedAt'
                            ]) &&
+                           existing().get('isQuranRadio', false) == false &&
+                           existing().ownerUserId == request.auth.uid &&
                            incoming().availableEarningsPoints >= 0 &&
                            incoming().availableEarningsPoints < existing().get('availableEarningsPoints', 0) &&
                            incoming().withdrawnEarningsPoints == existing().get('withdrawnEarningsPoints', 0) +
                              (existing().get('availableEarningsPoints', 0) - incoming().availableEarningsPoints)
                          ) ||
                          (
-                           isValidVyoraChannel(incoming()) && (
+                           isValidVyoraChannelUpdate(incoming()) && (
+                             (
+                               hasChannelAdminPermission() &&
+                               isValidVyoraChannelTvMeta(incoming())
+                             ) ||
                              (
                                existing().get('isQuranRadio', false) == false &&
                                existing().get('isSuspendedByAdmin', false) == false &&
@@ -2572,6 +2747,7 @@ service cloud.firestore {
                                  'isEncrypted', 'subscriptionPricePoints', 'subscriptionDurationDays',
                                  'adRevenueSharePercent', 'newsTickerEnabled', 'newsTickerSpeed',
                                  'pinnedNotificationText', 'pinnedNotificationAtMs',
+                                 'producerUids',
                                  'isLive', 'activeLiveStreamId', 'viewerCount', 'updatedAt'
                                ]) &&
                                (
@@ -2587,7 +2763,13 @@ service cloud.firestore {
                                  existing().get('canRunAds', true) == true
                                )
                              ) ||
-                             hasChannelAdminPermission()
+                             (
+                               existing().get('isQuranRadio', false) == false &&
+                               existing().get('isSuspendedByAdmin', false) == false &&
+                               request.auth.uid in existing().get('producerUids', []) &&
+                               exists(/databases/$(database)/documents/vyora_channels/$(channelId)/producers/$(request.auth.uid)) &&
+                               isValidProducerChannelUpdate(channelId, existing(), incoming())
+                             )
                            )
                          )
                        );
@@ -2600,13 +2782,7 @@ service cloud.firestore {
                          incoming().channelId == channelId &&
                          incoming().senderId != incoming().hostId &&
                          isValidChannelGift(incoming()) &&
-                         exists(/databases/$(database)/documents/vyora_channels/$(channelId)) &&
-                         get(/databases/$(database)/documents/vyora_channels/$(channelId)).data.get('isQuranRadio', false) == false &&
-                         get(/databases/$(database)/documents/vyora_channels/$(channelId)).data.isActive == true &&
-                         get(/databases/$(database)/documents/vyora_channels/$(channelId)).data.ownerUserId == incoming().hostId &&
-                         exists(/databases/$(database)/documents/wallets/$(request.auth.uid)) &&
-                         getAfter(/databases/$(database)/documents/wallets/$(request.auth.uid)).data.points ==
-                           get(/databases/$(database)/documents/wallets/$(request.auth.uid)).data.points - incoming().pointsCost;
+                         isValidChannelGiftCreate(channelId, incoming().pointsCost, incoming().hostId);
       }
 
       match /protected/{docId} {
@@ -2629,6 +2805,7 @@ service cloud.firestore {
         allow get, list: if isSignedIn() && isValidId(channelId) && (
           hasChannelAdminPermission() ||
           isChannelOwner(channelId) ||
+          request.auth.uid in channelDocData(channelId).get('producerUids', []) ||
           !isChannelEncrypted(channelId) ||
           hasActiveChannelSubscription(channelId)
         );
@@ -2636,17 +2813,22 @@ service cloud.firestore {
                                  isValidChannelMovie(incoming(), channelId) && (
                                    hasChannelAdminPermission() ||
                                    (
-                                     isChannelOwner(channelId) &&
                                      !isChannelSuspended(channelId) &&
                                      incoming().get('adminConflictOverride', false) == false &&
                                      (
                                        !(incoming().sourceType in ['cloud_uploaded', 'short_video']) ||
                                        channelDocData(channelId).get('canUploadMovies', true) == true
+                                     ) &&
+                                     (
+                                       isChannelOwner(channelId) ||
+                                       isValidProducerMovieWrite(channelId, resource == null, resource == null ? incoming() : existing(), incoming())
                                      )
                                    )
                                  );
         allow delete: if isSignedIn() && isValidId(channelId) && isValidId(movieId) && (
-          hasChannelAdminPermission() || isChannelOwner(channelId)
+          hasChannelAdminPermission() ||
+          isChannelOwner(channelId) ||
+          (!isChannelSuspended(channelId) && isValidProducerMovieDelete(channelId, existing()))
         );
       }
 
@@ -2698,15 +2880,10 @@ service cloud.firestore {
       }
 
       match /subscriptions/{subId} {
-        allow get: if isSignedIn() && isValidId(channelId) && isValidId(subId) && (
-          subId == request.auth.uid ||
+        allow get, list: if isSignedIn() && isValidId(channelId) && (
           isChannelOwner(channelId) ||
-          isAdmin()
-        );
-        allow list: if isSignedIn() && isValidId(channelId) && (
-          existing().userId == request.auth.uid ||
-          isChannelOwner(channelId) ||
-          isAdmin()
+          isAdmin() ||
+          (resource == null ? isOwner(subId) : existing().userId == request.auth.uid)
         );
         allow create, update: if isSignedIn() && isValidId(channelId) && isValidId(subId) &&
                                  isValidChannelSubscription(incoming(), channelId, subId) && (
@@ -2774,30 +2951,59 @@ service cloud.firestore {
                          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'reviewedBy', 'reviewNote', 'updatedAt']);
         allow delete: if false;
       }
+
+      match /producers/{producerId} {
+        allow get, list: if isSignedIn() && isValidId(channelId) && (
+          hasChannelAdminPermission() ||
+          isChannelOwner(channelId) ||
+          request.auth.uid in channelDocData(channelId).get('producerUids', []) ||
+          (resource != null ? existing().get('userId', '') == request.auth.uid : isOwner(producerId))
+        );
+        allow create, update: if isSignedIn() && isValidId(channelId) && isValidId(producerId) &&
+                                 isValidChannelProducer(incoming(), channelId, producerId) &&
+                                 incoming().userId != channelDocData(channelId).get('ownerUserId', '') && (
+                                   hasChannelAdminPermission() ||
+                                   (isChannelOwner(channelId) && !isChannelSuspended(channelId))
+                                 );
+        allow delete: if isSignedIn() && isValidId(channelId) && isValidId(producerId) && (
+          hasChannelAdminPermission() || isChannelOwner(channelId)
+        );
+      }
+
+      match /content_drafts/{draftId} {
+        allow get, list: if isSignedIn() && isValidId(channelId) && (
+          hasChannelAdminPermission() ||
+          isChannelOwner(channelId) ||
+          request.auth.uid in channelDocData(channelId).get('producerUids', [])
+        );
+        allow create, update: if isSignedIn() && isValidId(channelId) && isValidId(draftId) &&
+                                 isValidChannelContentDraft(incoming(), channelId) && (
+                                   hasChannelAdminPermission() ||
+                                   (
+                                     !isChannelSuspended(channelId) && (
+                                       isChannelOwner(channelId) ||
+                                       request.auth.uid in channelDocData(channelId).get('producerUids', [])
+                                     )
+                                   )
+                                 );
+        allow delete: if isSignedIn() && isValidId(channelId) && isValidId(draftId) && (
+          hasChannelAdminPermission() ||
+          isChannelOwner(channelId) ||
+          (existing().get('createdByUid', '') == request.auth.uid && request.auth.uid in channelDocData(channelId).get('producerUids', []))
+        );
+      }
     }
 
     match /vyora_tv_news/{newsId} {
-      allow get, list: if isSignedIn() && isValidId(newsId);
+      allow get, list: if isSignedIn();
       allow create, update: if isSignedIn() && isValidId(newsId) &&
                                isValidChannelNewsItem(incoming()) && (
                                  hasChannelAdminPermission() ||
-                                 (
-                                   incoming().channelId != 'global' &&
-                                   isChannelOwner(incoming().channelId) &&
-                                   !isChannelSuspended(incoming().channelId) &&
-                                   channelDocData(incoming().channelId).get('canManageNewsTicker', true) == true &&
-                                   channelDocData(incoming().channelId).get('tickerBlockedByAdmin', false) == false
-                                 )
+                                 isOwnerTickerAllowed(incoming().channelId)
                                );
       allow delete: if isSignedIn() && isValidId(newsId) && (
         hasChannelAdminPermission() ||
-        (
-          existing().channelId != 'global' &&
-          isChannelOwner(existing().channelId) &&
-          !isChannelSuspended(existing().channelId) &&
-          channelDocData(existing().channelId).get('canManageNewsTicker', true) == true &&
-          channelDocData(existing().channelId).get('tickerBlockedByAdmin', false) == false
-        )
+        isOwnerTickerAllowed(existing().channelId)
       );
     }
 

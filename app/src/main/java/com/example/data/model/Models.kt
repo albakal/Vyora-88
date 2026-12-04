@@ -289,6 +289,10 @@ data class LiveStream(
     val coHostAvatars: Map<String, String> = emptyMap(),
     val speakerRequestIds: List<String> = emptyList(),
     val speakerRequestNames: Map<String, String> = emptyMap(),
+    val audioOnlySpeakerIds: List<String> = emptyList(),
+    val audioRequestIds: List<String> = emptyList(),
+    @get:PropertyName("allowAudioCallIns") val allowAudioCallIns: Boolean = true,
+    @get:PropertyName("hostAskingAudioInput") val hostAskingAudioInput: Boolean = false,
     @ServerTimestamp val startedAt: Timestamp? = null,
     val endedAt: Timestamp? = null
 ) {
@@ -305,6 +309,15 @@ data class LiveStream(
     }
 
     fun isSpeaker(uid: String): Boolean = uid.isNotBlank() && (uid == hostId || uid in coHostIds)
+
+    fun isAudioOnlySpeaker(uid: String): Boolean =
+        uid.isNotBlank() && uid in coHostIds && uid in audioOnlySpeakerIds
+
+    fun isAudioRequest(uid: String): Boolean =
+        uid.isNotBlank() && uid in audioRequestIds
+
+    fun activeAudioCallInIds(): List<String> =
+        audioOnlySpeakerIds.filter { it.isNotBlank() && it in coHostIds }.distinct()
 
     fun speakerUsername(uid: String): String = when {
         uid == hostId -> hostUsername.ifBlank { "Host" }
@@ -629,7 +642,12 @@ data class AdminSettings(
     val activeThemeId: String = DEFAULT_THEME_ID,
     @get:PropertyName("channelPurchaseEnabled") val channelPurchaseEnabled: Boolean = true,
     val defaultChannelPricePoints: Long = 1000L,
+    val channelPrice6MonthsPoints: Long = 1000L,
+    val channelPrice12MonthsPoints: Long = 1800L,
     val defaultChannelFeatures: List<String> = emptyList(),
+    @get:PropertyName("appUpdatePromptEnabled") val appUpdatePromptEnabled: Boolean = true,
+    val appUpdateMessage: String = "",
+    val appUpdateUpdatedAtMs: Long = 0L,
     @get:PropertyName("quranRadioEnabled") val quranRadioEnabled: Boolean = true,
     val quranRadioTitle: String = QuranRadioDefaults.DEFAULT_TITLE_AR,
     val quranRadioStreamUrl: String = QuranRadioDefaults.DEFAULT_STREAM_URL,
@@ -650,6 +668,27 @@ data class AdminSettings(
     fun resolvedApkDownloadUrl(): String {
         val trimmed = apkDownloadUrl.trim()
         return if (trimmed.startsWith("https://")) trimmed else DEFAULT_APK_DOWNLOAD_URL
+    }
+
+    fun shouldPromptAppUpdate(dismissedThisLaunch: Boolean): Boolean {
+        if (dismissedThisLaunch || !appUpdatePromptEnabled) return false
+        return apkDownloadUrl.trim().startsWith("https://")
+    }
+
+    fun resolveChannelPriceForDuration(months: Int, packageBasePrice: Long? = null): Long {
+        val base6 = channelPrice6MonthsPoints.takeIf { it > 0L }
+            ?: defaultChannelPricePoints.coerceAtLeast(1L)
+        val base12 = channelPrice12MonthsPoints.takeIf { it > 0L }
+            ?: (base6 * 18L / 10L).coerceAtLeast(base6)
+        if (packageBasePrice != null && packageBasePrice > 0L) {
+            return if (months <= 6) {
+                packageBasePrice.coerceAtLeast(1L)
+            } else {
+                val ratio12 = base12.toDouble() / base6.coerceAtLeast(1L).toDouble()
+                Math.round(packageBasePrice * ratio12.coerceIn(1.0, 3.0)).coerceAtLeast(packageBasePrice)
+            }
+        }
+        return if (months <= 6) base6.coerceAtLeast(1L) else base12.coerceAtLeast(1L)
     }
 
     fun resolvedPaymentWorkerBaseUrl(): String {

@@ -194,7 +194,8 @@ class ChannelRepository(
         operatingHours: String,
         packageId: String,
         pricePoints: Long,
-        pointValueUsd: Double
+        pointValueUsd: Double,
+        subscriptionMonths: Int = 12
     ): Result<VyoraChannel> = runCatching {
         val uid = requireUid()
         val cleanName = name.trim().take(100)
@@ -202,6 +203,9 @@ class ChannelRepository(
         val resolvedPrice = pricePoints.coerceAtLeast(1L)
         val safePointValueUsd = pointValueUsd.coerceIn(0.0001, 1.0)
         val amountUsd = Math.round((resolvedPrice * safePointValueUsd) * 10000.0) / 10000.0
+        val durationSpec = ChannelPurchaseDuration.fromMonths(subscriptionMonths)
+        val nowMs = System.currentTimeMillis()
+        val channelExpiresAtMs = nowMs + (durationSpec.days * 86_400_000L)
         val cleanCategory = ChannelCategory.fromKey(category)
             .let { if (it == ChannelCategory.QURAN_RADIO) ChannelCategory.BROADCASTER else it }
             .key
@@ -298,6 +302,9 @@ class ChannelRepository(
                     "pinnedNotificationAtMs" to 0L,
                     "packageId" to packageId.trim().take(128),
                     "pricePointsPaid" to resolvedPrice,
+                    "subscriptionMonths" to durationSpec.months.toLong(),
+                    "channelExpiresAtMs" to channelExpiresAtMs,
+                    "producerUids" to emptyList<String>(),
                     "giftsCount" to 0L,
                     "giftsPointsTotal" to 0L,
                     "createdAt" to FieldValue.serverTimestamp(),
@@ -322,7 +329,9 @@ class ChannelRepository(
             isActive = true,
             isVisible = true,
             packageId = packageId,
-            pricePointsPaid = resolvedPrice
+            pricePointsPaid = resolvedPrice,
+            subscriptionMonths = durationSpec.months.toLong(),
+            channelExpiresAtMs = channelExpiresAtMs
         )
     }.onFailure { err ->
         if (err is CancellationException) throw err

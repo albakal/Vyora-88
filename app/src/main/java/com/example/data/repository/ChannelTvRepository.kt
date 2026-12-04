@@ -12,6 +12,8 @@ import com.example.data.model.ChannelMovieSourceType
 import com.example.data.model.ChannelMovieStatus
 import com.example.data.model.ChannelNewsItem
 import com.example.data.model.ChannelPayoutRequest
+import com.example.data.model.ChannelProducer
+import com.example.data.model.ChannelContentDraft
 import com.example.data.model.ChannelProgram
 import com.example.data.model.ChannelProtectedStreamConfig
 import com.example.data.model.ChannelRevenueCalculator
@@ -19,6 +21,7 @@ import com.example.data.model.ChannelSubscription
 import com.example.data.model.ExternalStreamContentType
 import com.example.data.model.NewsTickerSpeed
 import com.example.data.model.QuranRadioDefaults
+import com.example.data.model.StorageGovernancePolicy
 import com.example.data.model.UserProfile
 import com.example.data.model.VyoraChannel
 import com.example.data.remote.FirestoreErrorHandler
@@ -64,6 +67,89 @@ class ChannelTvRepository(
                         doc.toObject(VyoraChannel::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
                     }
                     ?.sortedByDescending { it.createdAt?.seconds ?: 0L }
+                    .orEmpty()
+                trySend(list)
+            }
+        awaitClose { listener.remove() }
+    }
+
+    fun observeProducerChannelsForUser(userId: String): Flow<List<VyoraChannel>> = callbackFlow {
+        if (auth.currentUser == null || userId.isBlank()) {
+            trySend(emptyList())
+            awaitClose {}
+            return@callbackFlow
+        }
+        val listener = db.collection("vyora_channels")
+            .whereArrayContains("producerUids", userId)
+            .addSnapshotListener { snap, err ->
+                if (err != null) {
+                    if (err.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) {
+                        trySend(emptyList())
+                        return@addSnapshotListener
+                    }
+                    FirestoreErrorHandler.handleFirestoreError(err, OperationType.LIST, "vyora_channels", auth)
+                    return@addSnapshotListener
+                }
+                val list = snap?.documents
+                    ?.mapNotNull { doc ->
+                        doc.toObject(VyoraChannel::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    }
+                    ?.sortedByDescending { it.createdAt?.seconds ?: 0L }
+                    .orEmpty()
+                trySend(list)
+            }
+        awaitClose { listener.remove() }
+    }
+
+    fun observeChannelProducers(channelId: String): Flow<List<ChannelProducer>> = callbackFlow {
+        if (auth.currentUser == null || channelId.isBlank() || channelId == QuranRadioDefaults.QURAN_RADIO_CHANNEL_ID) {
+            trySend(emptyList())
+            awaitClose {}
+            return@callbackFlow
+        }
+        val listener = db.collection("vyora_channels").document(channelId)
+            .collection("producers")
+            .limit(80)
+            .addSnapshotListener { snap, err ->
+                if (err != null) {
+                    if (err.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) {
+                        trySend(emptyList())
+                        return@addSnapshotListener
+                    }
+                    FirestoreErrorHandler.handleFirestoreError(err, OperationType.LIST, "vyora_channels/$channelId/producers", auth)
+                    return@addSnapshotListener
+                }
+                val list = snap?.documents?.mapNotNull { doc ->
+                    doc.toObject(ChannelProducer::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                }?.sortedBy { it.displayName.ifBlank { it.username }.lowercase() }.orEmpty()
+                trySend(list)
+            }
+        awaitClose { listener.remove() }
+    }
+
+    fun observeChannelContentDrafts(channelId: String): Flow<List<ChannelContentDraft>> = callbackFlow {
+        if (auth.currentUser == null || channelId.isBlank() || channelId == QuranRadioDefaults.QURAN_RADIO_CHANNEL_ID) {
+            trySend(emptyList())
+            awaitClose {}
+            return@callbackFlow
+        }
+        val listener = db.collection("vyora_channels").document(channelId)
+            .collection("content_drafts")
+            .limit(60)
+            .addSnapshotListener { snap, err ->
+                if (err != null) {
+                    if (err.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) {
+                        trySend(emptyList())
+                        return@addSnapshotListener
+                    }
+                    FirestoreErrorHandler.handleFirestoreError(err, OperationType.LIST, "vyora_channels/$channelId/content_drafts", auth)
+                    return@addSnapshotListener
+                }
+                val nowMs = System.currentTimeMillis()
+                val list = snap?.documents?.mapNotNull { doc ->
+                    doc.toObject(ChannelContentDraft::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                }?.filter { !it.isExpired(nowMs) }
+                    ?.sortedByDescending { it.updatedAt?.seconds ?: it.createdAt?.seconds ?: 0L }
                     .orEmpty()
                 trySend(list)
             }
@@ -1485,5 +1571,161 @@ class ChannelTvRepository(
     }.onFailure { err ->
         if (err is CancellationException) throw err
         FirestoreErrorHandler.handleFirestoreError(err as Exception, OperationType.UPDATE, "vyora_channels/${payout.channelId}/payout_requests/${payout.id}", auth)
+    }
+
+    // --- Channel Producers & Content Prep Studio (7-day drafts) ---
+
+    suspend fun upsertChannelProducer(
+        channel: VyoraChannel,
+        targetUser: UserProfile,
+        roleTitle: String,
+        specialty: String,
+        canAddPrograms: Boolean,
+        canEditSchedule: Boolean,
+        canStartLive: Boolean
+    ): Result<Unit> = runCatching {
+        val actorUid = requireUid()
+        require(!channel.isQuranRadio)
+        val cleanTargetUid = targetUser.uid.trim()
+        require(cleanTargetUid.isNotBlank() && cleanTargetUid != channel.ownerUserId) {
+            "لا يمكن إضافة مالك القناة كمعد برامج"
+        }
+        val cleanRole = roleTitle.trim().take(80).ifBlank { "معد برامج" }
+        val cleanSpec = specialty.trim().take(80)
+        val chRef = db.collection("vyora_channels").document(channel.id)
+        val prodRef = chRef.collection("producers").document(cleanTargetUid)
+        val existingSnap = runCatching { prodRef.get().await() }.getOrNull()
+        val hasPermissions = canAddPrograms || canEditSchedule || canStartLive
+
+        val payload = hashMapOf<String, Any>(
+            "userId" to cleanTargetUid,
+            "channelId" to channel.id,
+            "username" to targetUser.username.trim().take(80),
+            "displayName" to targetUser.displayName.trim().ifBlank { targetUser.username }.take(100),
+            "avatarUrl" to targetUser.avatarUrl.trim().take(2000),
+            "roleTitle" to cleanRole,
+            "specialty" to cleanSpec,
+            "canAddPrograms" to canAddPrograms,
+            "canEditSchedule" to canEditSchedule,
+            "canStartLive" to canStartLive,
+            "addedByUid" to actorUid,
+            "updatedAt" to FieldValue.serverTimestamp()
+        )
+        if (existingSnap == null || !existingSnap.exists()) {
+            payload["createdAt"] = FieldValue.serverTimestamp()
+        }
+
+        val batch = db.batch()
+        batch.set(prodRef, payload)
+        batch.update(
+            chRef,
+            mapOf(
+                "producerUids" to if (hasPermissions) FieldValue.arrayUnion(cleanTargetUid) else FieldValue.arrayRemove(cleanTargetUid),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+        )
+        batch.commit().await()
+        Unit
+    }.onFailure { err ->
+        if (err is CancellationException) throw err
+        FirestoreErrorHandler.handleFirestoreError(err as Exception, OperationType.WRITE, "vyora_channels/${channel.id}/producers", auth)
+    }
+
+    suspend fun removeChannelProducer(channelId: String, targetUserId: String): Result<Unit> = runCatching {
+        requireUid()
+        val cleanCh = channelId.trim()
+        val cleanUid = targetUserId.trim()
+        require(cleanCh.isNotBlank() && cleanUid.isNotBlank())
+        val chRef = db.collection("vyora_channels").document(cleanCh)
+        val prodRef = chRef.collection("producers").document(cleanUid)
+        val batch = db.batch()
+        batch.delete(prodRef)
+        batch.update(
+            chRef,
+            mapOf(
+                "producerUids" to FieldValue.arrayRemove(cleanUid),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+        )
+        batch.commit().await()
+        Unit
+    }.onFailure { err ->
+        if (err is CancellationException) throw err
+        FirestoreErrorHandler.handleFirestoreError(err as Exception, OperationType.DELETE, "vyora_channels/$channelId/producers/$targetUserId", auth)
+    }
+
+    suspend fun saveChannelContentDraft(
+        channel: VyoraChannel,
+        actor: UserProfile,
+        title: String,
+        draftType: String,
+        mediaUrl: String,
+        thumbnailUrl: String = "",
+        audioUrl: String = "",
+        audioTitle: String = "",
+        photoUrls: List<String> = emptyList(),
+        durationSec: Long = 30L,
+        assetId: String = "",
+        existingDraftId: String = ""
+    ): Result<ChannelContentDraft> = runCatching {
+        val uid = requireUid()
+        require(!channel.isQuranRadio)
+        val cleanTitle = title.trim().ifBlank { "مسودة ${channel.name}" }.take(140)
+        val cleanMediaUrl = mediaUrl.trim().take(2000)
+        require(cleanMediaUrl.startsWith("https://")) { "يجب رفع الملف السحابي قبل حفظ المسودة" }
+        val nowMs = System.currentTimeMillis()
+        val expiresAtMs = StorageGovernancePolicy.resolveContentDraftExpiresAtMs(nowMs)
+        val draftId = existingDraftId.trim().takeIf { it.isNotBlank() }
+            ?: ("cdft_" + UUID.randomUUID().toString().replace("-", "").take(18))
+
+        val draft = ChannelContentDraft(
+            id = draftId,
+            channelId = channel.id,
+            ownerUserId = channel.ownerUserId,
+            createdByUid = uid,
+            createdByName = actor.displayName.ifBlank { actor.username }.take(100),
+            title = cleanTitle,
+            draftType = draftType.trim().ifBlank { "video_montage" }.take(40),
+            mediaUrl = cleanMediaUrl,
+            thumbnailUrl = thumbnailUrl.trim().take(2000),
+            audioUrl = audioUrl.trim().take(2000),
+            audioTitle = audioTitle.trim().take(120),
+            photoUrls = photoUrls.map { it.trim().take(2000) }.filter { it.startsWith("https://") }.take(20),
+            durationSec = durationSec.coerceIn(3L, 7200L),
+            retentionDays = 7L,
+            expiresAtMs = expiresAtMs,
+            assetId = assetId.trim().take(128),
+            status = "saved"
+        )
+        val payload = HashMap<String, Any>(draft.toFirestoreMap()).apply {
+            put("updatedAt", FieldValue.serverTimestamp())
+            if (existingDraftId.isBlank()) {
+                put("createdAt", FieldValue.serverTimestamp())
+            }
+        }
+        db.collection("vyora_channels").document(channel.id)
+            .collection("content_drafts").document(draftId)
+            .set(payload)
+            .await()
+        draft
+    }.onFailure { err ->
+        if (err is CancellationException) throw err
+        FirestoreErrorHandler.handleFirestoreError(err as Exception, OperationType.WRITE, "vyora_channels/${channel.id}/content_drafts", auth)
+    }
+
+    suspend fun deleteChannelContentDraftAndSnapshot(
+        channelId: String,
+        draftId: String
+    ): Result<ChannelContentDraft?> = runCatching {
+        requireUid()
+        val ref = db.collection("vyora_channels").document(channelId.trim())
+            .collection("content_drafts").document(draftId.trim())
+        val existing = runCatching { ref.get().await() }.getOrNull()
+            ?.toObject(ChannelContentDraft::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+        ref.delete().await()
+        existing
+    }.onFailure { err ->
+        if (err is CancellationException) throw err
+        FirestoreErrorHandler.handleFirestoreError(err as Exception, OperationType.DELETE, "vyora_channels/$channelId/content_drafts/$draftId", auth)
     }
 }

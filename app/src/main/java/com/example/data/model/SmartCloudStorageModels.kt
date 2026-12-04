@@ -13,6 +13,7 @@ enum class CloudFileClassification(
     PERMANENT_CORE("permanent_core", "بيانات ووسائط أساسية دائمة", "Permanent Core Media"),
     PUBLISHED_CONTENT("published_content", "محتوى منشور محمي", "Protected Published Content"),
     CHANNEL_SCHEDULE_TEMP("channel_schedule_temp", "فيديو قناة مؤقت (حد أقصى 48س)", "Temp Channel Video (<=48h)"),
+    CHANNEL_CONTENT_DRAFT_7D("channel_content_draft_7d", "مسودة تجهيز محتوى القناة (7 أيام)", "Channel Content Draft (7d)"),
     LIVE_RECORDING("live_recording", "تسجيل بث مباشر (7 أيام)", "Live Replay Recording (7d)"),
     TEMPORARY_PROCESSING("temporary_processing", "ملفات معالجة ورفع مؤقتة", "Temp Upload / Processing"),
     DELETABLE_TRASH("deletable_trash", "سلة مهملات قابلة للحذف", "Deletable Trash Queue");
@@ -26,7 +27,8 @@ enum class CloudFileClassification(
         DELETABLE_TRASH -> 1
         TEMPORARY_PROCESSING -> 2
         CHANNEL_SCHEDULE_TEMP -> 3
-        LIVE_RECORDING -> 4
+        CHANNEL_CONTENT_DRAFT_7D -> 4
+        LIVE_RECORDING -> 5
         PUBLISHED_CONTENT -> 100
         PERMANENT_CORE -> 101
     }
@@ -187,6 +189,7 @@ data class StorageHealthSummary(
 
 object StorageGovernancePolicy {
     const val CHANNEL_SCHEDULE_MAX_RETENTION_MS: Long = 2L * 24L * 60L * 60L * 1000L // 48h
+    const val CHANNEL_CONTENT_DRAFT_RETENTION_MS: Long = 7L * 24L * 60L * 60L * 1000L // 7 days
     const val LIVE_RECORDING_RETENTION_MS: Long = 7L * 24L * 60L * 60L * 1000L // 7 days
     const val CLEANUP_INTERVAL_HOURS: Long = 24L
     const val TEMP_ORPHAN_AGE_MS: Long = 60L * 60L * 1000L // 60 minutes
@@ -203,6 +206,9 @@ object StorageGovernancePolicy {
             hardCapMs
         }
     }
+
+    fun resolveContentDraftExpiresAtMs(createdAtMs: Long): Long =
+        createdAtMs.coerceAtLeast(0L) + CHANNEL_CONTENT_DRAFT_RETENTION_MS
 
     fun resolveLiveRecordingExpiresAtMs(endedAtMs: Long): Long =
         endedAtMs.coerceAtLeast(0L) + LIVE_RECORDING_RETENTION_MS
@@ -272,6 +278,16 @@ object StorageGovernancePolicy {
                     DeletionEligibilityDecision(true, "temp_orphan_expired", rank)
                 } else {
                     DeletionEligibilityDecision(false, "temp_still_fresh")
+                }
+            }
+            CloudFileClassification.CHANNEL_CONTENT_DRAFT_7D -> {
+                val explicitExpiry = asset.expiresAtMs.takeIf { it > 0L }
+                    ?: asset.retainUntilMs.takeIf { it > 0L }
+                    ?: ((asset.createdAtMs.takeIf { it > 0L } ?: nowMs) + CHANNEL_CONTENT_DRAFT_RETENTION_MS)
+                if (nowMs >= explicitExpiry) {
+                    DeletionEligibilityDecision(true, "channel_content_draft_7d_expired", rank)
+                } else {
+                    DeletionEligibilityDecision(false, "draft_within_7d_retention")
                 }
             }
             CloudFileClassification.LIVE_RECORDING -> {
