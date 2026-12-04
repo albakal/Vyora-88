@@ -1228,6 +1228,7 @@
     <string name="live_audio_callin_active_status">Live on Voice Call-In</string>
     <string name="live_audio_callin_leave_btn">End Call-In</string>
     <string name="live_audio_callin_requested_pending">Call-In Requested</string>
+    <string name="live_audio_request_sent_toast">Voice call-in request sent to host</string>
     <string name="permission_audio_only">Microphone permission is required to join via voice call-in.</string>
     <string name="channel_duration_section_title">Select Channel Plan Duration</string>
     <string name="channel_duration_6m_title">6 Months (180 Days)</string>

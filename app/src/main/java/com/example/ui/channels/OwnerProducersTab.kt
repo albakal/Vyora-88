@@ -315,8 +315,8 @@ private fun ProducerEditorDialog(
     var selectedUser by remember(initialProducer) {
         mutableStateOf(
             initialProducer?.let { p ->
-                activeUsers.firstOrNull { it.userid == p.userId } ?: UserProfile(
-                    userid = p.userId,
+                activeUsers.firstOrNull { (it.userId.ifBlank { it.id }) == p.userId } ?: UserProfile(
+                    userId = p.userId,
                     username = p.username,
                     displayName = p.displayName,
                     avatarUrl = p.avatarUrl
@@ -333,13 +333,13 @@ private fun ProducerEditorDialog(
     val candidateUsers = remember(activeUsers, searchQuery, channel.ownerUserId, existingProducerIds) {
         val q = searchQuery.trim().lowercase()
         activeUsers
-            .filter { it.uid.isNotBlank() && it.uid != channel.ownerUserId }
+            .filter { (it.userId.ifBlank { it.id }).isNotBlank() && (it.userId.ifBlank { it.id }) != channel.ownerUserId }
             .filter { u ->
                 q.isEmpty() ||
                     u.username.lowercase().contains(q) ||
                     u.displayName.lowercase().contains(q)
             }
-            .sortedBy { it.uid in existingProducerIds }
+            .sortedBy { (it.userId.ifBlank { it.id }) in existingProducerIds }
             .take(25)
     }
 
@@ -389,8 +389,9 @@ private fun ProducerEditorDialog(
                             .heightIn(max = 170.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        items(candidateUsers, key = { it.uid }) { user ->
-                            val isSelected = selectedUser?.userid == user.uid
+                        items(candidateUsers, key = { it.userId.ifBlank { it.id } }) { user ->
+                            val userEffectiveId = user.userId.ifBlank { user.id }
+                            val isSelected = selectedUser?.let { it.userId.ifBlank { it.id } } == userEffectiveId
                             Surface(
                                 shape = RoundedCornerShape(12.dp),
                                 color = if (isSelected) tokens.primary.copy(alpha = 0.16f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
@@ -398,7 +399,7 @@ private fun ProducerEditorDialog(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clickable { selectedUser = user }
-                                    .testTag("pick_producer_user_${user.userid}")
+                                    .testTag("pick_producer_user_${userEffectiveId}")
                             ) {
                                 Row(
                                     modifier = Modifier.padding(10.dp),
@@ -418,7 +419,7 @@ private fun ProducerEditorDialog(
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis
                                             )
-                                            if (user.userid in verifiedUserIds) {
+                                            if (userEffectiveId in verifiedUserIds) {
                                                 VerifiedBlueBadge(size = 13.dp)
                                             }
                                         }

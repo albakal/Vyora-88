@@ -1221,6 +1221,7 @@
     <string name="live_audio_callin_active_status">أنت متصل الآن (مداخلة صوتية)</string>
     <string name="live_audio_callin_leave_btn">إنهاء المداخلة</string>
     <string name="live_audio_callin_requested_pending">تم طلب المداخلة</string>
+    <string name="live_audio_request_sent_toast">تم إرسال طلب المداخلة الصوتية للمذيع</string>
     <string name="permission_audio_only">يلزم إذن الميكروفون لإجراء مداخلة صوتية.</string>
     <string name="channel_duration_section_title">اختر مدة تشغيل القناة</string>
     <string name="channel_duration_6m_title">6 أشهر (180 يوم)</string>

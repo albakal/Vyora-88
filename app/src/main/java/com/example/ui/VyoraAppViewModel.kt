@@ -6596,7 +6596,8 @@ class VyoraAppViewModel(
                     val segFile = segRes.getOrThrow()
                     tempFilesToClean.add(segFile)
                     workingVideoUri = Uri.fromFile(segFile)
-                    workingDurationSec = (VideoSegmentMath.selectedDurationMs(videoSegments, videoDurationMs) / 1000L).coerceAtLeast(3L)
+                    val selDurMs = VideoSegmentMath.totalSelectedDurationMs(videoSegments).takeIf { it > 0L } ?: videoDurationMs
+                    workingDurationSec = (selDurMs / 1000L).coerceAtLeast(3L)
                 }
 
                 val targetVideoUri = workingVideoUri ?: run {

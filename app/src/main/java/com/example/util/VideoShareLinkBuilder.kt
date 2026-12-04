@@ -25,7 +25,7 @@ object VideoShareLinkBuilder {
             .takeIf { it.startsWith("https://") || it.startsWith("http://") }
             ?: FALLBACK_WEB_ORIGIN
 
-        val params = buildList {
+        val params = buildList<String> {
             if (video.id.isNotBlank()) add("vid=${encode(video.id.trim().take(128))}")
             val safeVideo = video.videoUrl.trim()
             if (safeVideo.startsWith("https://") || safeVideo.startsWith("http://")) {
@@ -39,7 +39,7 @@ object VideoShareLinkBuilder {
             if (safePoster.startsWith("https://") || safePoster.startsWith("http://")) {
                 add("p=${encode(safePoster.take(1500))}")
             }
-            val safeAuthor = video.authorUsername.ifBlank { video.authorDisplayName }.trim()
+            val safeAuthor = video.creatorUsername.trim()
             if (safeAuthor.isNotBlank()) {
                 add("u=${encode(safeAuthor.take(64))}")
             }
@@ -59,7 +59,7 @@ object VideoShareLinkBuilder {
         videoId: String,
         videoUrl: String = ""
     ): String {
-        val params = buildList {
+        val params = buildList<String> {
             if (videoId.isNotBlank()) add("vid=${encode(videoId.trim().take(128))}")
             val safeVideo = videoUrl.trim()
             if (safeVideo.startsWith("https://") || safeVideo.startsWith("http://")) {

@@ -1586,7 +1586,7 @@ class ChannelTvRepository(
     ): Result<Unit> = runCatching {
         val actorUid = requireUid()
         require(!channel.isQuranRadio)
-        val cleanTargetUid = targetUser.uid.trim()
+        val cleanTargetUid = (targetUser.userId.ifBlank { targetUser.id }).trim()
         require(cleanTargetUid.isNotBlank() && cleanTargetUid != channel.ownerUserId) {
             "لا يمكن إضافة مالك القناة كمعد برامج"
         }
