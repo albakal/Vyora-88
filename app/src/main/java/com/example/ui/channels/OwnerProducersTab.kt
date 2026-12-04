@@ -315,8 +315,8 @@ private fun ProducerEditorDialog(
     var selectedUser by remember(initialProducer) {
         mutableStateOf(
             initialProducer?.let { p ->
-                activeUsers.firstOrNull { it.uid == p.userId } ?: UserProfile(
-                    uid = p.userId,
+                activeUsers.firstOrNull { it.userid == p.userId } ?: UserProfile(
+                    userid = p.userId,
                     username = p.username,
                     displayName = p.displayName,
                     avatarUrl = p.avatarUrl
