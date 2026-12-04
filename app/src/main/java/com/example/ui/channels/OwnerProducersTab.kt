@@ -390,7 +390,7 @@ private fun ProducerEditorDialog(
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         items(candidateUsers, key = { it.uid }) { user ->
-                            val isSelected = selectedUser?.uid == user.uid
+                            val isSelected = selectedUser?.userid == user.uid
                             Surface(
                                 shape = RoundedCornerShape(12.dp),
                                 color = if (isSelected) tokens.primary.copy(alpha = 0.16f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
@@ -398,7 +398,7 @@ private fun ProducerEditorDialog(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clickable { selectedUser = user }
-                                    .testTag("pick_producer_user_${user.uid}")
+                                    .testTag("pick_producer_user_${user.userid}")
                             ) {
                                 Row(
                                     modifier = Modifier.padding(10.dp),
@@ -418,7 +418,7 @@ private fun ProducerEditorDialog(
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis
                                             )
-                                            if (user.uid in verifiedUserIds) {
+                                            if (user.userid in verifiedUserIds) {
                                                 VerifiedBlueBadge(size = 13.dp)
                                             }
                                         }
