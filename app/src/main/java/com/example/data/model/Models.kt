@@ -694,6 +694,7 @@ data class AdminSettings(
     val channelPrice12MonthsPoints: Long = 1800L,
     val defaultChannelFeatures: List<String> = emptyList(),
     @get:PropertyName("appUpdatePromptEnabled") val appUpdatePromptEnabled: Boolean = true,
+    @get:PropertyName("appUpdateForceMandatory") val appUpdateForceMandatory: Boolean = false,
     val appUpdateMessage: String = "",
     val appLatestVersion: String = "",
     val appUpdateUpdatedAtMs: Long = 0L,

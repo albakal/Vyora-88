@@ -1292,6 +1292,9 @@ fun AdminDashboardScreen(
                     var apkPromptEnabled by remember(settings.appUpdatePromptEnabled) {
                         mutableStateOf(settings.appUpdatePromptEnabled)
                     }
+                    var apkForceMandatory by remember(settings.appUpdateForceMandatory) {
+                        mutableStateOf(settings.appUpdateForceMandatory)
+                    }
                     var apkUpdateMessageInput by remember(settings.appUpdateMessage) {
                         mutableStateOf(settings.appUpdateMessage)
                     }
@@ -1348,6 +1351,7 @@ fun AdminDashboardScreen(
                         apkDownloadUrlInput = settings.resolvedApkDownloadUrl()
                         apkLatestVersionInput = settings.appLatestVersion
                         apkPromptEnabled = settings.appUpdatePromptEnabled
+                        apkForceMandatory = settings.appUpdateForceMandatory
                         apkUpdateMessageInput = settings.appUpdateMessage
                     }
 

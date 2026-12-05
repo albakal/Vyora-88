@@ -473,6 +473,7 @@ class WalletAdminRepository(
         "channelPrice12MonthsPoints" to settings.channelPrice12MonthsPoints.coerceIn(1L, 10_000_000L),
         "defaultChannelFeatures" to settings.defaultChannelFeatures.map { it.trim().take(180) }.filter { it.isNotBlank() }.take(30),
         "appUpdatePromptEnabled" to settings.appUpdatePromptEnabled,
+        "appUpdateForceMandatory" to settings.appUpdateForceMandatory,
         "appUpdateMessage" to settings.appUpdateMessage.trim().take(500),
         "appLatestVersion" to AppVersionComparator.normalize(settings.appLatestVersion).take(32),
         "appUpdateUpdatedAtMs" to settings.appUpdateUpdatedAtMs.coerceAtLeast(0L),
@@ -886,7 +887,8 @@ class WalletAdminRepository(
         rawUrl: String,
         latestVersion: String = "",
         promptEnabled: Boolean = true,
-        updateMessage: String = ""
+        updateMessage: String = "",
+        forceMandatory: Boolean = false
     ): Result<Unit> = runCatching {
         val adminUid = requireUid()
         val normalized = rawUrl.trim().take(500)
@@ -896,10 +898,12 @@ class WalletAdminRepository(
         val cleanVersion = AppVersionComparator.normalize(latestVersion).take(32)
         val current = getCurrentGlobalSettings()
         val effectiveUrl = if (normalized.isNotBlank()) normalized else current.apkDownloadUrl
+        val effectivePrompt = promptEnabled && effectiveUrl.startsWith("https://")
         val updated = current.copy(
             apkDownloadUrl = normalized,
             appLatestVersion = cleanVersion,
-            appUpdatePromptEnabled = promptEnabled && effectiveUrl.startsWith("https://"),
+            appUpdatePromptEnabled = effectivePrompt,
+            appUpdateForceMandatory = forceMandatory && effectivePrompt,
             appUpdateMessage = updateMessage.trim().take(500),
             appUpdateUpdatedAtMs = if (normalized.isNotBlank() || cleanVersion.isNotBlank()) {
                 System.currentTimeMillis()

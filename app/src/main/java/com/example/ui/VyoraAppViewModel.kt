@@ -4055,7 +4055,8 @@ class VyoraAppViewModel(
         rawUrl: String,
         latestVersion: String = "",
         promptEnabled: Boolean = true,
-        updateMessage: String = ""
+        updateMessage: String = "",
+        forceMandatory: Boolean = false
     ) {
         val trimmed = rawUrl.trim()
         if (trimmed.isNotEmpty() && !trimmed.startsWith("https://")) {
@@ -4068,7 +4069,7 @@ class VyoraAppViewModel(
             return
         }
         viewModelScope.launch {
-            walletAdminRepo.updateApkDownloadUrl(trimmed, cleanVersion, promptEnabled, updateMessage)
+            walletAdminRepo.updateApkDownloadUrl(trimmed, cleanVersion, promptEnabled, updateMessage, forceMandatory)
                 .onSuccess {
                     val workerUrl = adminSettings.value.r2SignerBaseUrl
                     if (workerUrl.isNotBlank()) {

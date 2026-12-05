@@ -1285,6 +1285,7 @@
     <string name="app_update_skip_btn">Skip</string>
     <string name="app_update_version_compare_badge">Current v%1$s → Latest v%2$s</string>
     <string name="admin_apk_prompt_toggle">Show full-screen update prompt on app launch</string>
+    <string name="admin_apk_force_mandatory_toggle">Force Mandatory Update (Hide Skip Button)</string>
     <string name="admin_apk_update_msg_label">Update Prompt Message (Optional)</string>
     <string name="admin_apk_latest_version_label">Latest App Version (e.g. 2.5)</string>
     <string name="admin_apk_version_status_line">Target Version: %1$s • This Device: v%2$s</string>

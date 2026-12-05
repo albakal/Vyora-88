@@ -161,6 +161,8 @@ fun AppUpdateFullScreenOverlay(
                     overflow = TextOverflow.Ellipsis
                 )
 
+                val isMandatory = settings.appUpdateForceMandatory
+
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -175,7 +177,8 @@ fun AppUpdateFullScreenOverlay(
                         shape = RoundedCornerShape(14.dp),
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
                         modifier = Modifier
-                            .weight(1.25f)
+                            .weight(if (isMandatory) 1f else 1.25f)
+                            .fillMaxWidth()
                             .height(48.dp)
                             .testTag("app_update_now_button")
                     ) {
@@ -194,27 +197,29 @@ fun AppUpdateFullScreenOverlay(
                         )
                     }
 
-                    OutlinedButton(
-                        onClick = onSkip,
-                        colors = ButtonDefaults.outlinedButtonColors(
-                            containerColor = skipBlueBg,
-                            contentColor = skipBlueText
-                        ),
-                        border = BorderStroke(1.5.dp, skipBlueBorder),
-                        shape = RoundedCornerShape(14.dp),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(48.dp)
-                            .testTag("app_update_skip_button")
-                    ) {
-                        Text(
-                            text = vString(R.string.app_update_skip_btn),
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
+                    if (!isMandatory) {
+                        OutlinedButton(
+                            onClick = onSkip,
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                containerColor = skipBlueBg,
+                                contentColor = skipBlueText
+                            ),
+                            border = BorderStroke(1.5.dp, skipBlueBorder),
+                            shape = RoundedCornerShape(14.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("app_update_skip_button")
+                        ) {
+                            Text(
+                                text = vString(R.string.app_update_skip_btn),
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     }
                 }
             }
