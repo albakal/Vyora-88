@@ -217,11 +217,15 @@ fun OwnerContentPrepTab(
     }
 
     fun launchCameraRecording() {
-        val dir = File(context.cacheDir, "studio_captures").apply { mkdirs() }
-        val outFile = File(dir, "ch_rec_${System.currentTimeMillis()}.mp4")
-        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", outFile)
-        pendingCaptureUri = uri
-        captureVideoLauncher.launch(uri)
+        runCatching {
+            val dir = File(context.cacheDir, "studio_captures").apply { mkdirs() }
+            val outFile = File(dir, "ch_rec_${System.currentTimeMillis()}.mp4")
+            val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", outFile)
+            pendingCaptureUri = uri
+            captureVideoLauncher.launch(uri)
+        }.onFailure { err ->
+            viewModel.showToast(err.localizedMessage ?: "تعذر فتح الكاميرا للتسجيل")
+        }
     }
 
     val cameraPermissionLauncher = rememberLauncherForActivityResult(

@@ -219,11 +219,15 @@ fun OwnerMontageTab(
     }
 
     fun launchCameraForScene() {
-        val dir = File(context.cacheDir, "montage_captures").apply { mkdirs() }
-        val outFile = File(dir, "shot_${System.currentTimeMillis()}.mp4")
-        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", outFile)
-        pendingCaptureUri = uri
-        captureSceneLauncher.launch(uri)
+        runCatching {
+            val dir = File(context.cacheDir, "montage_captures").apply { mkdirs() }
+            val outFile = File(dir, "shot_${System.currentTimeMillis()}.mp4")
+            val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", outFile)
+            pendingCaptureUri = uri
+            captureSceneLauncher.launch(uri)
+        }.onFailure { err ->
+            viewModel.showToast(err.localizedMessage ?: "تعذر فتح الكاميرا للتصوير")
+        }
     }
 
     val cameraPermissionLauncher = rememberLauncherForActivityResult(

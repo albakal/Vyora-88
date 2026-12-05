@@ -3,4 +3,6 @@
     <cache-path name="apk_exports" path="exports/" />
     <cache-path name="vyora_shared_videos" path="vyora_shared_videos/" />
     <cache-path name="studio_captures" path="studio_captures/" />
+    <cache-path name="montage_captures" path="montage_captures/" />
+    <cache-path name="cache_root" path="." />
 </paths>
