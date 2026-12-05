@@ -7,6 +7,7 @@ import com.example.data.model.AdminAccessState
 import com.example.data.model.AdminRole
 import com.example.data.model.AdminSettings
 import com.example.data.model.AppRevenueEntry
+import com.example.data.model.AppVersionComparator
 import com.example.data.model.CloudStoragePool
 import com.example.data.model.GiftCatalogEntry
 import com.example.data.model.LiveGiftCatalog
@@ -470,6 +471,7 @@ class WalletAdminRepository(
         "defaultChannelFeatures" to settings.defaultChannelFeatures.map { it.trim().take(180) }.filter { it.isNotBlank() }.take(30),
         "appUpdatePromptEnabled" to settings.appUpdatePromptEnabled,
         "appUpdateMessage" to settings.appUpdateMessage.trim().take(500),
+        "appLatestVersion" to AppVersionComparator.normalize(settings.appLatestVersion).take(32),
         "appUpdateUpdatedAtMs" to settings.appUpdateUpdatedAtMs.coerceAtLeast(0L),
         "quranRadioEnabled" to settings.quranRadioEnabled,
         "quranRadioTitle" to settings.quranRadioTitle.trim().ifBlank { com.example.data.model.QuranRadioDefaults.DEFAULT_TITLE_AR }.take(120),
@@ -879,6 +881,7 @@ class WalletAdminRepository(
 
     suspend fun updateApkDownloadUrl(
         rawUrl: String,
+        latestVersion: String = "",
         promptEnabled: Boolean = true,
         updateMessage: String = ""
     ): Result<Unit> = runCatching {
@@ -887,12 +890,19 @@ class WalletAdminRepository(
         require(normalized.isEmpty() || normalized.startsWith("https://")) {
             "APK download URL must start with https://"
         }
+        val cleanVersion = AppVersionComparator.normalize(latestVersion).take(32)
         val current = getCurrentGlobalSettings()
+        val effectiveUrl = if (normalized.isNotBlank()) normalized else current.apkDownloadUrl
         val updated = current.copy(
             apkDownloadUrl = normalized,
-            appUpdatePromptEnabled = promptEnabled && normalized.isNotBlank(),
+            appLatestVersion = cleanVersion,
+            appUpdatePromptEnabled = promptEnabled && effectiveUrl.startsWith("https://"),
             appUpdateMessage = updateMessage.trim().take(500),
-            appUpdateUpdatedAtMs = if (normalized.isNotBlank()) System.currentTimeMillis() else current.appUpdateUpdatedAtMs
+            appUpdateUpdatedAtMs = if (normalized.isNotBlank() || cleanVersion.isNotBlank()) {
+                System.currentTimeMillis()
+            } else {
+                current.appUpdateUpdatedAtMs
+            }
         )
         db.collection("admin_settings").document("global")
             .set(buildSettingsMap(updated, adminUid)).await()

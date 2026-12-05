@@ -86,17 +86,77 @@ class ChannelProducersStudioAndShareTest {
 
     @Test
     fun adminSettings_appUpdatePrompt() {
+        assertTrue(com.example.data.model.AppVersionComparator.isValidVersionFormat("2.5"))
+        assertTrue(com.example.data.model.AppVersionComparator.isValidVersionFormat("v2.10.1"))
+        assertFalse(com.example.data.model.AppVersionComparator.isValidVersionFormat("latest"))
+        assertTrue(com.example.data.model.AppVersionComparator.isUpdateRequired("1.2", "2.5"))
+        assertTrue(com.example.data.model.AppVersionComparator.isUpdateRequired("2.5", "2.10"))
+        assertFalse(com.example.data.model.AppVersionComparator.isUpdateRequired("2.5", "2.5"))
+        assertFalse(com.example.data.model.AppVersionComparator.isUpdateRequired("2.6", "2.5"))
+        assertFalse(com.example.data.model.AppVersionComparator.isUpdateRequired("1.2", ""))
+
         val settings = AdminSettings(
             appUpdatePromptEnabled = true,
+            appLatestVersion = "2.5",
             apkDownloadUrl = "https://example.com/vyora.apk"
         )
-        assertTrue(settings.shouldPromptAppUpdate(dismissedThisLaunch = false))
-        assertFalse(settings.shouldPromptAppUpdate(dismissedThisLaunch = true))
-        assertEquals("https://example.com/vyora.apk", settings.resolvedApkDownloadUrl())
+        assertTrue(settings.shouldPromptAppUpdate(dismissedThisLaunch = false, installedVersion = "1.2"))
+        assertFalse(settings.shouldPromptAppUpdate(dismissedThisLaunch = true, installedVersion = "1.2"))
+        assertFalse(settings.shouldPromptAppUpdate(dismissedThisLaunch = false, installedVersion = "2.5"))
+        assertFalse(settings.shouldPromptAppUpdate(dismissedThisLaunch = false, installedVersion = "3.0"))
 
-        val disabledSettings = settings.copy(appUpdatePromptEnabled = false)
-        assertFalse(disabledSettings.shouldPromptAppUpdate(dismissedThisLaunch = false))
+        // Changing download URL alone when installedVersion == appLatestVersion does not trigger prompt
+        val newUrlSameVersion = settings.copy(apkDownloadUrl = "https://example.com/vyora-mirror.apk")
+        assertFalse(newUrlSameVersion.shouldPromptAppUpdate(dismissedThisLaunch = false, installedVersion = "2.5"))
+        assertEquals("https://example.com/vyora-mirror.apk", newUrlSameVersion.resolvedApkDownloadUrl())
+
+        // Blank latestVersion or disabled prompt stays hidden
+        assertFalse(settings.copy(appLatestVersion = "").shouldPromptAppUpdate(dismissedThisLaunch = false, installedVersion = "1.2"))
+        assertFalse(settings.copy(appUpdatePromptEnabled = false).shouldPromptAppUpdate(dismissedThisLaunch = false, installedVersion = "1.2"))
     }
+
+    @Test
+    fun montageTemplateAndCredits_mandatoryIntroAndFields() {
+        assertEquals(
+            "omran Group للأنتاج الفنى تقدم",
+            com.example.media.MontageCredits.MANDATORY_INTRO_OPENING
+        )
+        assertEquals(
+            com.example.media.MontageStyleTemplate.FILM,
+            com.example.media.MontageStyleTemplate.fromKey("film")
+        )
+        assertEquals(
+            com.example.media.MontageStyleTemplate.SERIES,
+            com.example.media.MontageStyleTemplate.fromKey("series")
+        )
+        assertEquals(
+            com.example.media.MontageStyleTemplate.CLASSIC_CINEMA,
+            com.example.media.MontageStyleTemplate.fromKey("classic_cinema")
+        )
+
+        val credits = com.example.media.MontageCredits(
+            title = "الليلة الأخيرة",
+            leadActor = "أحمد السقا",
+            leadActress = "منى زكي",
+            guests = "خالد الصاوي",
+            honorGuests = "عادل إمام",
+            director = "شريف عرفة",
+            distributor = "شركة النصر للتوزيع",
+            episodeLabel = "الحلقة الأولى"
+        )
+        val introLines = credits.buildIntroCreditLines()
+        assertEquals(3, introLines.size)
+        assertTrue(introLines.any { it.second == "أحمد السقا" })
+        assertTrue(introLines.any { it.second == "منى زكي" })
+
+        val endLines = credits.buildEndCreditLines()
+        assertEquals(6, endLines.size)
+        assertTrue(endLines.any { it.first == "الضيوف" && it.second == "خالد الصاوي" })
+        assertTrue(endLines.any { it.first == "ضيوف الشرف" && it.second == "عادل إمام" })
+        assertTrue(endLines.any { it.first == "المخرج" && it.second == "شريف عرفة" })
+        assertTrue(endLines.any { it.first == "الموزع" && it.second == "شركة النصر للتوزيع" })
+    }
+
 
     @Test
     fun liveStream_audioCallInHelpers() {

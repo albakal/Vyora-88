@@ -3590,6 +3590,28 @@ test("Channel producers, isolated 7-day content studio drafts, audio call-ins, a
       updatedAt: pastTimestamp(),
     })
   );
+  await assertSucceeds(
+    bob.collection("vyora_channels").doc("ch_prod_6m").collection("content_drafts").doc("cdft_montage_1").set({
+      channelId: "ch_prod_6m",
+      ownerUserId: ALICE_UID,
+      createdByUid: BOB_UID,
+      createdByName: "Bob Producer",
+      title: "Full Movie Assembly",
+      draftType: "assembled_montage",
+      mediaUrl: "https://vyora.app/full-movie.mp4",
+      thumbnailUrl: "",
+      audioUrl: "",
+      audioTitle: "قالب فيلم",
+      photoUrls: [],
+      durationSec: 240,
+      retentionDays: 7,
+      expiresAtMs: nowMs + sevenDaysMs,
+      assetId: "ast_d2",
+      status: "saved",
+      createdAt: pastTimestamp(),
+      updatedAt: pastTimestamp(),
+    })
+  );
   await assertFails(
     charlie.collection("vyora_channels").doc("ch_prod_6m").collection("content_drafts").doc("cdft_1").get()
   );

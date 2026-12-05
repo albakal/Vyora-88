@@ -583,6 +583,54 @@ data class WithdrawalRequest(
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
 
+object AppVersionComparator {
+    fun normalize(raw: String): String {
+        return raw.trim()
+            .removePrefix("v")
+            .removePrefix("V")
+            .trim()
+    }
+
+    fun isValidVersionFormat(raw: String): Boolean {
+        val clean = normalize(raw)
+        if (clean.isEmpty()) return false
+        return clean.matches(Regex("^\\d+(\\.\\d+){0,3}$"))
+    }
+
+    fun parseSegments(raw: String): List<Int> {
+        val clean = normalize(raw)
+        if (clean.isEmpty()) return emptyList()
+        return clean.split('.', '-', '_')
+            .mapNotNull { seg ->
+                val digits = seg.takeWhile { it.isDigit() }
+                digits.toIntOrNull()
+            }
+    }
+
+    /**
+     * Returns negative if v1 < v2, zero if equal, positive if v1 > v2.
+     */
+    fun compareVersions(v1: String, v2: String): Int {
+        val p1 = parseSegments(v1)
+        val p2 = parseSegments(v2)
+        val maxLen = maxOf(p1.size, p2.size)
+        for (i in 0 until maxLen) {
+            val a = p1.getOrElse(i) { 0 }
+            val b = p2.getOrElse(i) { 0 }
+            if (a != b) return a.compareTo(b)
+        }
+        return 0
+    }
+
+    fun isUpdateRequired(installedVersion: String, targetLatestVersion: String): Boolean {
+        val targetParts = parseSegments(targetLatestVersion)
+        if (targetParts.isEmpty() || targetParts.all { it == 0 }) return false
+        val installedParts = parseSegments(installedVersion)
+        if (installedParts.isEmpty()) return true
+        return compareVersions(installedVersion, targetLatestVersion) < 0
+    }
+}
+
 @IgnoreExtraProperties
 data class AdminSettings(
     @DocumentId val id: String = "",
@@ -647,6 +695,7 @@ data class AdminSettings(
     val defaultChannelFeatures: List<String> = emptyList(),
     @get:PropertyName("appUpdatePromptEnabled") val appUpdatePromptEnabled: Boolean = true,
     val appUpdateMessage: String = "",
+    val appLatestVersion: String = "",
     val appUpdateUpdatedAtMs: Long = 0L,
     @get:PropertyName("quranRadioEnabled") val quranRadioEnabled: Boolean = true,
     val quranRadioTitle: String = QuranRadioDefaults.DEFAULT_TITLE_AR,
@@ -670,9 +719,18 @@ data class AdminSettings(
         return if (trimmed.startsWith("https://")) trimmed else DEFAULT_APK_DOWNLOAD_URL
     }
 
-    fun shouldPromptAppUpdate(dismissedThisLaunch: Boolean): Boolean {
+    fun resolvedLatestVersion(): String = AppVersionComparator.normalize(appLatestVersion)
+
+    fun shouldPromptAppUpdate(
+        dismissedThisLaunch: Boolean,
+        installedVersion: String = com.example.BuildConfig.VERSION_NAME
+    ): Boolean {
         if (dismissedThisLaunch || !appUpdatePromptEnabled) return false
-        return apkDownloadUrl.trim().startsWith("https://")
+        if (!apkDownloadUrl.trim().startsWith("https://")) return false
+        return AppVersionComparator.isUpdateRequired(
+            installedVersion = installedVersion,
+            targetLatestVersion = appLatestVersion
+        )
     }
 
     fun resolveChannelPriceForDuration(months: Int, packageBasePrice: Long? = null): Long {

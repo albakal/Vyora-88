@@ -1282,6 +1282,9 @@ fun AdminDashboardScreen(
                     var apkDownloadUrlInput by remember(settings.apkDownloadUrl) {
                         mutableStateOf(settings.resolvedApkDownloadUrl())
                     }
+                    var apkLatestVersionInput by remember(settings.appLatestVersion) {
+                        mutableStateOf(settings.appLatestVersion)
+                    }
                     var apkPromptEnabled by remember(settings.appUpdatePromptEnabled) {
                         mutableStateOf(settings.appUpdatePromptEnabled)
                     }
@@ -1338,6 +1341,7 @@ fun AdminDashboardScreen(
                         cloudinaryPreset = settings.cloudinaryUploadPreset
                         selectedStorageTab = if (settings.storageBackend == "worker_s3") "worker_s3" else "cloudinary"
                         apkDownloadUrlInput = settings.resolvedApkDownloadUrl()
+                        apkLatestVersionInput = settings.appLatestVersion
                         apkPromptEnabled = settings.appUpdatePromptEnabled
                         apkUpdateMessageInput = settings.appUpdateMessage
                     }
@@ -2399,6 +2403,25 @@ fun AdminDashboardScreen(
                                                 .fillMaxWidth()
                                                 .testTag("admin_apk_download_url_input")
                                         )
+                                        OutlinedTextField(
+                                            value = apkLatestVersionInput,
+                                            onValueChange = { apkLatestVersionInput = it },
+                                            label = { Text(vString(R.string.admin_apk_latest_version_label)) },
+                                            placeholder = { Text("2.5") },
+                                            singleLine = true,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .testTag("admin_apk_latest_version_input")
+                                        )
+                                        Text(
+                                            text = vString(
+                                                R.string.admin_apk_version_status_line,
+                                                com.example.BuildConfig.VERSION_NAME,
+                                                settings.resolvedLatestVersion().ifBlank { "—" }
+                                            ),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = VyoraTheme.tokens.secondary
+                                        )
                                         Row(
                                             modifier = Modifier.fillMaxWidth(),
                                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -2439,6 +2462,7 @@ fun AdminDashboardScreen(
                                                 } else {
                                                     viewModel.adminUpdateApkDownloadUrl(
                                                         rawUrl = candidate,
+                                                        latestVersion = apkLatestVersionInput.trim(),
                                                         promptEnabled = apkPromptEnabled,
                                                         updateMessage = apkUpdateMessageInput.trim()
                                                     )
@@ -2461,9 +2485,11 @@ fun AdminDashboardScreen(
                                             OutlinedButton(
                                                 onClick = {
                                                     apkDownloadUrlInput = AdminSettings.DEFAULT_APK_DOWNLOAD_URL
+                                                    apkLatestVersionInput = ""
                                                     apkPromptEnabled = false
                                                     viewModel.adminUpdateApkDownloadUrl(
                                                         rawUrl = "",
+                                                        latestVersion = "",
                                                         promptEnabled = false,
                                                         updateMessage = apkUpdateMessageInput.trim()
                                                     )

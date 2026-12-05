@@ -1108,9 +1108,25 @@ private fun VyoraAuthenticatedApp(
             }
         }
 
-        if (adminSettings.shouldPromptAppUpdate(hasDismissedUpdatePrompt)) {
+        val installedAppVersion = remember(context) {
+            runCatching {
+                val pInfo = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+                    context.packageManager.getPackageInfo(
+                        context.packageName,
+                        android.content.pm.PackageManager.PackageInfoFlags.of(0)
+                    )
+                } else {
+                    @Suppress("DEPRECATION")
+                    context.packageManager.getPackageInfo(context.packageName, 0)
+                }
+                pInfo.versionName?.takeIf { it.isNotBlank() } ?: com.example.BuildConfig.VERSION_NAME
+            }.getOrDefault(com.example.BuildConfig.VERSION_NAME)
+        }
+
+        if (adminSettings.shouldPromptAppUpdate(hasDismissedUpdatePrompt, installedAppVersion)) {
             AppUpdateFullScreenOverlay(
                 settings = adminSettings,
+                installedVersion = installedAppVersion,
                 onUpdateNow = {
                     val opened = EarnLogic.openExternalUrl(context, adminSettings.resolvedApkDownloadUrl())
                     if (!opened) {

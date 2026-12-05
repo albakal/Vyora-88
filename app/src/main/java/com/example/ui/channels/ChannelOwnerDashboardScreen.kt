@@ -119,6 +119,7 @@ private enum class OwnerDashboardTab(val labelRes: Int) {
     PROGRAMS(R.string.vyora_tv_tab_programs),
     CINEMA(R.string.vyora_tv_tab_cinema),
     CONTENT_PREP(R.string.vyora_tv_tab_content_prep),
+    MONTAGE(R.string.vyora_tv_tab_montage),
     PRODUCERS(R.string.vyora_tv_tab_producers),
     ADS(R.string.vyora_tv_tab_ads),
     TICKER(R.string.vyora_tv_tab_ticker),
@@ -191,6 +192,7 @@ fun ChannelOwnerDashboardScreen(
                 }
                 if (p != null && p.canAccessContentStudio()) {
                     add(OwnerDashboardTab.CONTENT_PREP)
+                    add(OwnerDashboardTab.MONTAGE)
                 }
             }.ifEmpty { listOf(OwnerDashboardTab.CINEMA) }
         }
@@ -325,6 +327,20 @@ fun ChannelOwnerDashboardScreen(
                         onEnterLiveStream = onEnterLiveStream
                     )
                     OwnerDashboardTab.CONTENT_PREP -> OwnerContentPrepTab(
+                        channel = ch,
+                        drafts = contentDrafts,
+                        isArabic = isArabic,
+                        isUploading = isUploading,
+                        uploadProgress = uploadProgress,
+                        isBusy = isChannelBusy,
+                        isAdminActor = isAdmin,
+                        viewModel = viewModel,
+                        onOpenMontageTab = {
+                            val idx = visibleTabs.indexOf(OwnerDashboardTab.MONTAGE)
+                            if (idx >= 0) selectedTabIndex = idx
+                        }
+                    )
+                    OwnerDashboardTab.MONTAGE -> OwnerMontageTab(
                         channel = ch,
                         drafts = contentDrafts,
                         isArabic = isArabic,

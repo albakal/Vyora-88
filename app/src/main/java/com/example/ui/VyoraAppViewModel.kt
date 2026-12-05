@@ -107,11 +107,16 @@ import com.example.data.repository.VideoRepository
 import com.example.data.repository.WalletAdminRepository
 import com.example.earn.EarnLogic
 import com.example.live.IceCandidatePayload
+import com.example.media.ChannelMontageRenderer
 import com.example.media.CloudAudioRepository
 import com.example.media.CloudSongCategory
 import com.example.media.DownloadedVideoResult
 import com.example.media.FaceFilterPreset
 import com.example.media.LocalNotificationHelper
+import com.example.media.MontageCredits
+import com.example.media.MontageRenderResult
+import com.example.media.MontageSceneInput
+import com.example.media.MontageStyleTemplate
 import com.example.media.PhotoSlideshowMaker
 import com.example.media.SlideshowTransition
 import com.example.media.VideoAudioMixer
@@ -378,6 +383,15 @@ class VyoraAppViewModel(
     fun consumePendingSharedWatchTarget() {
         _pendingSharedWatchTarget.value = null
     }
+
+    private val _isMontageRendering = MutableStateFlow(false)
+    val isMontageRendering: StateFlow<Boolean> = _isMontageRendering.asStateFlow()
+
+    private val _montageRenderProgress = MutableStateFlow(0)
+    val montageRenderProgress: StateFlow<Int> = _montageRenderProgress.asStateFlow()
+
+    private val _assembledMontageResult = MutableStateFlow<MontageRenderResult?>(null)
+    val assembledMontageResult: StateFlow<MontageRenderResult?> = _assembledMontageResult.asStateFlow()
 
     private val recordedAdImpressionsAtMs = HashMap<String, Long>()
     private var swipesSinceLastAd: Int = 0
@@ -3921,6 +3935,7 @@ class VyoraAppViewModel(
 
     fun adminUpdateApkDownloadUrl(
         rawUrl: String,
+        latestVersion: String = "",
         promptEnabled: Boolean = true,
         updateMessage: String = ""
     ) {
@@ -3929,21 +3944,26 @@ class VyoraAppViewModel(
             _toastMessage.value = "رابط التحميل يجب أن يبدأ بـ https://"
             return
         }
+        val cleanVersion = com.example.data.model.AppVersionComparator.normalize(latestVersion)
+        if (cleanVersion.isNotEmpty() && !com.example.data.model.AppVersionComparator.isValidVersionFormat(cleanVersion)) {
+            _toastMessage.value = "يرجى إدخال رقم إصدار صحيح مثل 2.5 أو 1.2.3"
+            return
+        }
         viewModelScope.launch {
-            walletAdminRepo.updateApkDownloadUrl(trimmed, promptEnabled, updateMessage)
+            walletAdminRepo.updateApkDownloadUrl(trimmed, cleanVersion, promptEnabled, updateMessage)
                 .onSuccess {
                     val workerUrl = adminSettings.value.r2SignerBaseUrl
                     if (workerUrl.isNotBlank()) {
                         storageRepo.syncWorkerApkDownloadUrl(workerUrl, trimmed)
                     }
-                    _toastMessage.value = if (trimmed.isEmpty()) {
-                        "تمت استعادة رابط تحميل التطبيق الافتراضي"
+                    _toastMessage.value = if (trimmed.isEmpty() && cleanVersion.isEmpty()) {
+                        "تمت استعادة إعدادات التحديث الافتراضية"
                     } else {
-                        "تم حفظ رابط تحميل التطبيق بنجاح ✓"
+                        "تم حفظ رابط التحميل ورقم الإصدار بنجاح ✓"
                     }
                 }
                 .onFailure { err ->
-                    _toastMessage.value = err.localizedMessage ?: "تعذر حفظ رابط التحميل"
+                    _toastMessage.value = err.localizedMessage ?: "تعذر حفظ إعدادات التحديث"
                 }
         }
     }
@@ -6785,6 +6805,238 @@ class VyoraAppViewModel(
             durationSec = draft.durationSec,
             scheduledStartAtMs = scheduledStartAtMs,
             scheduledEndAtMs = 0L,
+            allowConflictOverride = allowConflictOverride,
+            onDone = onDone
+        )
+    }
+
+    fun clearAssembledMontage() {
+        val oldFile = _assembledMontageResult.value?.outputFile
+        _assembledMontageResult.value = null
+        _montageRenderProgress.value = 0
+        if (oldFile != null) {
+            runCatching { if (oldFile.exists()) oldFile.delete() }
+        }
+    }
+
+    fun assembleChannelMontage(
+        context: Context,
+        scenes: List<MontageSceneInput>,
+        template: MontageStyleTemplate,
+        credits: MontageCredits
+    ) {
+        if (_isMontageRendering.value) return
+        if (scenes.isEmpty()) {
+            _toastMessage.value = "يرجى إضافة مشهد واحد على الأقل للتجميع والمونتاج"
+            return
+        }
+        val appCtx = context.applicationContext
+        viewModelScope.launch {
+            val previousFile = _assembledMontageResult.value?.outputFile
+            _assembledMontageResult.value = null
+            _isMontageRendering.value = true
+            _montageRenderProgress.value = 0
+            try {
+                ChannelMontageRenderer.assembleAndExportMontage(
+                    context = appCtx,
+                    scenes = scenes,
+                    template = template,
+                    credits = credits,
+                    onProgress = { pct -> _montageRenderProgress.value = pct }
+                ).onSuccess { result ->
+                    if (previousFile != null && previousFile.absolutePath != result.outputFile.absolutePath) {
+                        runCatching { if (previousFile.exists()) previousFile.delete() }
+                    }
+                    _assembledMontageResult.value = result
+                    _toastMessage.value = "تم إخراج وتجميع المونتاج الكامل بنجاح ✓"
+                }.onFailure { err ->
+                    _toastMessage.value = err.localizedMessage ?: "تعذر تجميع فيديو المونتاج"
+                }
+            } finally {
+                _isMontageRendering.value = false
+            }
+        }
+    }
+
+    fun saveAssembledMontageToPhone(
+        context: Context,
+        result: MontageRenderResult
+    ) {
+        val appCtx = context.applicationContext
+        viewModelScope.launch {
+            _isChannelBusy.value = true
+            ChannelMontageRenderer.saveMontageFileToPhone(
+                context = appCtx,
+                sourceFile = result.outputFile,
+                displayTitle = result.credits.resolvedTitle()
+            ).onSuccess {
+                _toastMessage.value = "تم حفظ الفيلم الممنتج في معرض الهاتف (Movies/VYORA) ✓"
+            }.onFailure { err ->
+                _toastMessage.value = err.localizedMessage ?: "تعذر حفظ الفيلم على الهاتف"
+            }
+            _isChannelBusy.value = false
+        }
+    }
+
+    fun saveDraftToPhone(
+        context: Context,
+        draft: ChannelContentDraft
+    ) {
+        val appCtx = context.applicationContext
+        viewModelScope.launch {
+            _isChannelBusy.value = true
+            ChannelMontageRenderer.downloadRemoteVideoAndSaveToPhone(
+                context = appCtx,
+                videoUrl = draft.mediaUrl,
+                displayTitle = draft.title
+            ).onSuccess {
+                _toastMessage.value = "تم تنزيل وحفظ المشروع في معرض الهاتف (Movies/VYORA) ✓"
+            }.onFailure { err ->
+                _toastMessage.value = err.localizedMessage ?: "تعذر حفظ المشروع على الهاتف"
+            }
+            _isChannelBusy.value = false
+        }
+    }
+
+    fun keepAssembledMontageAsDraft(
+        context: Context,
+        channel: VyoraChannel,
+        result: MontageRenderResult,
+        onDone: () -> Unit = {}
+    ) {
+        val tv = channelRepo?.tv ?: return
+        val actor = resolveCurrentProfile() ?: run {
+            _toastMessage.value = "يرجى تسجيل الدخول أولاً"
+            return
+        }
+        val appCtx = context.applicationContext
+        viewModelScope.launch {
+            _isTvMediaUploading.value = true
+            _channelVideoUploadProgress.value = 0
+            val tempFilesToClean = mutableListOf<File>()
+            try {
+                val rawUri = Uri.fromFile(result.outputFile)
+                val rawBytes = withContext(Dispatchers.IO) { readUriByteSize(appCtx, rawUri) }
+                val compressedReport = VyoraVideoCompressor.compressForUpload(
+                    context = appCtx,
+                    inputUri = rawUri,
+                    targetShortSide = VyoraVideoCompressor.CHANNEL_SHORT_SIDE_PX,
+                    targetBitrateBps = VyoraVideoCompressor.CHANNEL_TARGET_BITRATE_BPS,
+                    onProgress = { pct ->
+                        _channelVideoUploadProgress.value = (pct * 0.25).toInt().coerceIn(0, 25)
+                    }
+                ).getOrNull()
+                compressedReport?.tempFile?.let { tempFilesToClean.add(it) }
+                val uploadUri = compressedReport?.outputUri ?: rawUri
+
+                var uploadedResult: UploadStatus.Completed? = null
+                var failMsg: String? = null
+                storageRepo.uploadVideoWithThumbnail(appCtx, currentUserId, uploadUri, null)
+                    .collect { st ->
+                        when (st) {
+                            is UploadStatus.Progress -> {
+                                _channelVideoUploadProgress.value = (25 + st.percent * 0.74).toInt().coerceIn(25, 99)
+                            }
+                            is UploadStatus.Completed -> uploadedResult = st
+                            is UploadStatus.Failed -> failMsg = st.message
+                        }
+                    }
+
+                val completed = uploadedResult
+                if (completed == null) {
+                    _toastMessage.value = failMsg ?: "تعذر رفع المونتاج إلى قسم المونتاج"
+                    return@launch
+                }
+
+                val nowMs = System.currentTimeMillis()
+                val expiresAtMs = StorageGovernancePolicy.resolveContentDraftExpiresAtMs(nowMs)
+                val registeredAssetId = if (!completed.wasDeduplicated) {
+                    smartStorageRepo?.registerUploadedAsset(
+                        classification = CloudFileClassification.CHANNEL_CONTENT_DRAFT_7D,
+                        mediaUrl = completed.downloadUrl,
+                        thumbnailUrl = completed.thumbnailUrl,
+                        objectKey = completed.objectKey,
+                        thumbnailObjectKey = completed.thumbnailObjectKey,
+                        provider = completed.provider,
+                        poolId = completed.poolId,
+                        contentHash = completed.contentHash,
+                        originalBytes = maxOf(rawBytes, completed.fileSizeBytes),
+                        compressedBytes = completed.fileSizeBytes,
+                        linkedEntityType = "channel_content_draft",
+                        linkedChannelId = channel.id,
+                        retainUntilMs = expiresAtMs,
+                        expiresAtMs = expiresAtMs
+                    )?.getOrNull().orEmpty()
+                } else ""
+
+                tv.saveChannelContentDraft(
+                    channel = channel,
+                    actor = actor,
+                    title = result.credits.resolvedTitle(),
+                    draftType = "assembled_montage",
+                    mediaUrl = completed.downloadUrl,
+                    thumbnailUrl = completed.thumbnailUrl,
+                    audioUrl = "",
+                    audioTitle = result.template.localizedLabel(true),
+                    durationSec = result.durationSec,
+                    assetId = registeredAssetId
+                ).onSuccess { savedDraft ->
+                    if (registeredAssetId.isNotBlank()) {
+                        runCatching {
+                            com.google.firebase.firestore.FirebaseFirestore
+                                .getInstance(appCtx.getString(R.string.firestore_database_id))
+                                .collection("cloud_media_assets")
+                                .document(registeredAssetId)
+                                .update("linkedEntityId", savedDraft.id)
+                        }
+                    }
+                    _toastMessage.value = "تم الاحتفاظ بالفيلم في قسم المونتاج لمدة 7 أيام قبل الحذف ✓"
+                    onDone()
+                }.onFailure { err ->
+                    if (!completed.wasDeduplicated) {
+                        smartStorageRepo?.purgeMediaUrlsImmediately(
+                            urls = listOf(completed.downloadUrl, completed.thumbnailUrl),
+                            ownerUid = currentUserId,
+                            isAdminActor = _isAdmin.value,
+                            skipReferenceCheck = true
+                        )
+                    }
+                    _toastMessage.value = err.localizedMessage ?: "تعذر حفظ الفيلم في قسم المونتاج"
+                }
+            } finally {
+                tempFilesToClean.forEach { runCatching { it.delete() } }
+                _isTvMediaUploading.value = false
+                _channelVideoUploadProgress.value = 0
+            }
+        }
+    }
+
+    fun publishAssembledMontageToBroadcast(
+        context: Context,
+        channel: VyoraChannel,
+        result: MontageRenderResult,
+        scheduledStartAtMs: Long,
+        allowConflictOverride: Boolean = false,
+        onDone: () -> Unit = {}
+    ) {
+        val creditsSummary = buildString {
+            append("${result.template.localizedLabel(true)} • ${MontageCredits.MANDATORY_INTRO_OPENING}")
+            val lines = result.credits.buildEndCreditLines()
+            if (lines.isNotEmpty()) {
+                append("\n")
+                append(lines.joinToString(" • ") { "${it.first}: ${it.second}" })
+            }
+        }.take(600)
+
+        uploadCloudVideoAndScheduleMovie(
+            context = context,
+            channel = channel,
+            title = result.credits.resolvedTitle(),
+            description = creditsSummary,
+            videoUri = Uri.fromFile(result.outputFile),
+            coverUri = null,
+            sourceType = ChannelMovieSourceType.CLOUD_UPLOADED.key,
+            scheduledStartAtMs = scheduledStartAtMs,
             allowConflictOverride = allowConflictOverride,
             onDone = onDone
         )

@@ -1,12 +1,9 @@
 package com.example.ui.channels
 
 import android.Manifest
-import android.app.DatePickerDialog
-import android.app.TimePickerDialog
 import android.content.pm.PackageManager
 import android.media.MediaMetadataRetriever
 import android.net.Uri
-import android.widget.MediaController
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -25,20 +22,15 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Collections
-import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.LiveTv
 import androidx.compose.material.icons.filled.MovieCreation
 import androidx.compose.material.icons.filled.MusicNote
-import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.VideoFile
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material3.Button
@@ -54,7 +46,6 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -77,8 +68,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -109,10 +98,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
-import java.text.SimpleDateFormat
-import java.util.Calendar
-import java.util.Date
-import java.util.Locale
 
 @Composable
 fun OwnerContentPrepTab(
@@ -123,7 +108,8 @@ fun OwnerContentPrepTab(
     uploadProgress: Int,
     isBusy: Boolean,
     isAdminActor: Boolean,
-    viewModel: VyoraAppViewModel
+    viewModel: VyoraAppViewModel,
+    onOpenMontageTab: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val tokens = VyoraTheme.tokens
@@ -154,7 +140,6 @@ fun OwnerContentPrepTab(
     var secondsPerPhoto by remember(channel.id) { mutableFloatStateOf(2.8f) }
     var transition by remember(channel.id) { mutableStateOf(SlideshowTransition.CROSSFADE) }
     var showSoundPicker by remember { mutableStateOf(false) }
-    var pendingPublishDraft by remember { mutableStateOf<ChannelContentDraft?>(null) }
 
     var pendingCaptureUri by remember { mutableStateOf<Uri?>(null) }
 
@@ -268,8 +253,6 @@ fun OwnerContentPrepTab(
             draftType = "photo_slideshow"
         }
     }
-
-    val nowMs = System.currentTimeMillis()
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -634,123 +617,34 @@ fun OwnerContentPrepTab(
         }
 
         item {
-            Text(
-                text = vString(R.string.content_prep_saved_list_title, drafts.size),
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.Bold
-            )
-        }
-
-        if (drafts.isEmpty()) {
-            item {
-                Card(
-                    shape = MaterialTheme.shapes.medium,
-                    colors = CardDefaults.cardColors(
-                        containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
-                    )
+            Card(
+                shape = MaterialTheme.shapes.medium,
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.dp, tokens.secondary.copy(alpha = 0.35f))
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Text(
-                        text = vString(R.string.content_prep_empty_list),
+                        text = vString(R.string.content_prep_moved_montage_notice, drafts.size),
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(16.dp)
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                }
-            }
-        } else {
-            items(drafts, key = { "draft_${it.id}" }) { draft ->
-                val daysLeft = draft.remainingDays(nowMs)
-                Card(
-                    shape = MaterialTheme.shapes.medium,
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                    border = BorderStroke(1.dp, tokens.primary.copy(alpha = 0.25f)),
-                    modifier = Modifier.testTag("content_prep_draft_card_${draft.id}")
-                ) {
-                    Column(
-                        modifier = Modifier.padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    Button(
+                        onClick = onOpenMontageTab,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = tokens.secondary,
+                            contentColor = tokens.onSecondary
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("content_prep_open_montage_btn")
                     ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            if (draft.thumbnailUrl.startsWith("https://")) {
-                                AsyncImage(
-                                    model = draft.thumbnailUrl,
-                                    contentDescription = draft.title,
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier
-                                        .size(56.dp)
-                                        .clip(RoundedCornerShape(10.dp))
-                                )
-                            } else {
-                                Surface(
-                                    shape = RoundedCornerShape(10.dp),
-                                    color = tokens.primary.copy(alpha = 0.16f),
-                                    modifier = Modifier.size(56.dp)
-                                ) {
-                                    Box(contentAlignment = Alignment.Center) {
-                                        Icon(Icons.Filled.MovieCreation, contentDescription = null, tint = tokens.secondary)
-                                    }
-                                }
-                            }
-                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Text(
-                                    text = draft.title,
-                                    fontWeight = FontWeight.Bold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    text = buildString {
-                                        append("${draft.durationSec}s")
-                                        if (draft.audioTitle.isNotBlank()) append(" • ♪ ${draft.audioTitle}")
-                                        if (draft.createdByName.isNotBlank()) append(" • ${draft.createdByName}")
-                                    },
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                            Surface(
-                                shape = RoundedCornerShape(8.dp),
-                                color = if (daysLeft <= 1) CrimsonError.copy(alpha = 0.16f) else AmberGold.copy(alpha = 0.16f)
-                            ) {
-                                Text(
-                                    text = vString(R.string.content_prep_days_left_badge, daysLeft),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = if (daysLeft <= 1) CrimsonError else AmberGold,
-                                    fontWeight = FontWeight.Bold,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                                )
-                            }
-                            IconButton(
-                                onClick = { viewModel.deleteChannelContentDraft(channel.id, draft.id) },
-                                modifier = Modifier
-                                    .size(48.dp)
-                                    .testTag("content_prep_delete_${draft.id}")
-                            ) {
-                                Icon(Icons.Filled.Delete, contentDescription = vString(R.string.delete), tint = CrimsonError)
-                            }
-                        }
-
-                        Button(
-                            enabled = !isBusy,
-                            onClick = { pendingPublishDraft = draft },
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = EmeraldLive,
-                                contentColor = MaterialTheme.colorScheme.onPrimary
-                            ),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(48.dp)
-                                .testTag("content_prep_publish_${draft.id}")
-                        ) {
-                            Icon(Icons.Filled.LiveTv, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(vString(R.string.content_prep_publish_now_btn), fontWeight = FontWeight.Bold)
-                        }
+                        Icon(Icons.Filled.MovieCreation, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(vString(R.string.content_prep_open_montage_btn), fontWeight = FontWeight.Bold)
                     }
                 }
             }
@@ -783,174 +677,5 @@ fun OwnerContentPrepTab(
             },
             onDismiss = { showSoundPicker = false }
         )
-    }
-
-    pendingPublishDraft?.let { draft ->
-        DraftPublishScheduleDialog(
-            draft = draft,
-            isAdminActor = isAdminActor,
-            isBusy = isBusy,
-            onDismiss = { pendingPublishDraft = null },
-            onConfirm = { startAtMs, overrideConflicts ->
-                viewModel.publishChannelContentDraftToChannel(
-                    channel = channel,
-                    draft = draft,
-                    scheduledStartAtMs = startAtMs,
-                    allowConflictOverride = overrideConflicts,
-                    onDone = { pendingPublishDraft = null }
-                )
-            }
-        )
-    }
-}
-
-@Composable
-private fun DraftPublishScheduleDialog(
-    draft: ChannelContentDraft,
-    isAdminActor: Boolean,
-    isBusy: Boolean,
-    onDismiss: () -> Unit,
-    onConfirm: (startAtMs: Long, allowConflictOverride: Boolean) -> Unit
-) {
-    val context = LocalContext.current
-    val tokens = VyoraTheme.tokens
-    var chosenStartAtMs by remember { mutableLongStateOf(System.currentTimeMillis() + 25_000L) }
-    var overrideConflicts by remember { mutableStateOf(false) }
-    val formatter = remember { SimpleDateFormat("yyyy-MM-dd • HH:mm", Locale.getDefault()) }
-
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
-    ) {
-        Surface(
-            shape = MaterialTheme.shapes.extraLarge,
-            color = MaterialTheme.colorScheme.surface,
-            tonalElevation = 6.dp,
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 20.dp)
-                .widthIn(max = 460.dp)
-        ) {
-            Column(
-                modifier = Modifier.padding(18.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                Text(
-                    text = vString(R.string.content_prep_schedule_dialog_title),
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold
-                )
-                Text(
-                    text = draft.title,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = tokens.secondary,
-                    fontWeight = FontWeight.SemiBold
-                )
-
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Row(
-                        modifier = Modifier.padding(12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Icon(Icons.Filled.Schedule, contentDescription = null, tint = tokens.secondary)
-                        Text(
-                            text = formatter.format(Date(chosenStartAtMs)),
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-                }
-
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    item {
-                        FilterChip(
-                            selected = chosenStartAtMs - System.currentTimeMillis() < 60_000L,
-                            onClick = { chosenStartAtMs = System.currentTimeMillis() + 20_000L },
-                            label = { Text(vString(R.string.content_prep_air_now_btn)) }
-                        )
-                    }
-                    item {
-                        FilterChip(
-                            selected = false,
-                            onClick = { chosenStartAtMs = System.currentTimeMillis() + 15L * 60_000L },
-                            label = { Text("+15m") }
-                        )
-                    }
-                    item {
-                        FilterChip(
-                            selected = false,
-                            onClick = { chosenStartAtMs = System.currentTimeMillis() + 60L * 60_000L },
-                            label = { Text("+1h") }
-                        )
-                    }
-                }
-
-                OutlinedButton(
-                    onClick = {
-                        val cal = Calendar.getInstance().apply { timeInMillis = chosenStartAtMs }
-                        DatePickerDialog(
-                            context,
-                            { _, y, m, d ->
-                                cal.set(Calendar.YEAR, y)
-                                cal.set(Calendar.MONTH, m)
-                                cal.set(Calendar.DAY_OF_MONTH, d)
-                                TimePickerDialog(
-                                    context,
-                                    { _, h, min ->
-                                        cal.set(Calendar.HOUR_OF_DAY, h)
-                                        cal.set(Calendar.MINUTE, min)
-                                        cal.set(Calendar.SECOND, 0)
-                                        chosenStartAtMs = cal.timeInMillis
-                                    },
-                                    cal.get(Calendar.HOUR_OF_DAY),
-                                    cal.get(Calendar.MINUTE),
-                                    true
-                                ).show()
-                            },
-                            cal.get(Calendar.YEAR),
-                            cal.get(Calendar.MONTH),
-                            cal.get(Calendar.DAY_OF_MONTH)
-                        ).show()
-                    },
-                    modifier = Modifier.fillMaxWidth().height(48.dp)
-                ) {
-                    Icon(Icons.Filled.CalendarMonth, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(formatter.format(Date(chosenStartAtMs)))
-                }
-
-                if (isAdminActor) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(vString(R.string.vyora_tv_admin_override_conflict), modifier = Modifier.weight(1f))
-                        Switch(checked = overrideConflicts, onCheckedChange = { overrideConflicts = it })
-                    }
-                }
-
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                    TextButton(onClick = onDismiss) {
-                        Text(vString(R.string.dismiss))
-                    }
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Button(
-                        enabled = !isBusy,
-                        onClick = { onConfirm(chosenStartAtMs, overrideConflicts) },
-                        modifier = Modifier
-                            .height(48.dp)
-                            .testTag("content_prep_confirm_publish_btn")
-                    ) {
-                        Text(vString(R.string.content_prep_schedule_confirm_btn), fontWeight = FontWeight.Bold)
-                    }
-                }
-            }
-        }
     }
 }

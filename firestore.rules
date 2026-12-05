@@ -516,7 +516,7 @@ service cloud.firestore {
              data.createdByUid is string && data.createdByUid.size() >= 1 && data.createdByUid.size() <= 128 &&
              data.get('createdByName', '') is string && data.get('createdByName', '').size() <= 100 &&
              data.title is string && data.title.size() >= 1 && data.title.size() <= 140 &&
-             data.draftType in ['video_montage', 'photo_slideshow', 'camera_capture'] &&
+             data.draftType in ['video_montage', 'photo_slideshow', 'camera_capture', 'assembled_montage'] &&
              data.mediaUrl is string && data.mediaUrl.size() >= 10 && data.mediaUrl.size() <= 2000 && data.mediaUrl.matches('^https://.*') &&
              isHttpsOrBlank(data.get('thumbnailUrl', '')) &&
              isHttpsOrBlank(data.get('audioUrl', '')) &&

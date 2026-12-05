@@ -48,12 +48,14 @@ import com.example.ui.theme.vString
 @Composable
 fun AppUpdateFullScreenOverlay(
     settings: AdminSettings,
+    installedVersion: String,
     onUpdateNow: () -> Unit,
     onSkip: () -> Unit
 ) {
     val tokens = VyoraTheme.tokens
     val bodyMessage = settings.appUpdateMessage.trim()
         .ifBlank { vString(R.string.app_update_overlay_default_body) }
+    val targetVersion = settings.resolvedLatestVersion()
 
     Box(
         modifier = Modifier
@@ -129,6 +131,27 @@ fun AppUpdateFullScreenOverlay(
                     fontWeight = FontWeight.ExtraBold,
                     textAlign = TextAlign.Center
                 )
+
+                if (targetVersion.isNotBlank()) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = tokens.primary.copy(alpha = 0.12f),
+                        border = BorderStroke(1.dp, tokens.primary.copy(alpha = 0.35f)),
+                        modifier = Modifier.testTag("app_update_version_comparison_badge")
+                    ) {
+                        Text(
+                            text = vString(
+                                R.string.app_update_version_compare_badge,
+                                installedVersion.ifBlank { "1.0" },
+                                targetVersion
+                            ),
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = tokens.primary,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)
+                        )
+                    }
+                }
 
                 Text(
                     text = bodyMessage,
