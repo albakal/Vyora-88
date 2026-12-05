@@ -57,9 +57,10 @@ npx wrangler login
 npx wrangler kv namespace create USAGE_KV
 # انسخ الـ id الناتج وفعّل أسطر [[kv_namespaces]] داخل wrangler.toml
 
-# 3. حفظ مفاتيح Backblaze B2 في الأسرار المشفرة فقط
+# 3. حفظ مفاتيح Backblaze B2 والتخزين الاحتياطي في الأسرار المشفرة فقط
 npx wrangler secret put B2_KEY_ID
 npx wrangler secret put B2_APPLICATION_KEY
+npx wrangler secret put VYORA_BACKUP_API_KEY
 # اختياري: رابط Discord / Slack / Webhook للتنبيه عند 70% و 85% و 95%
 npx wrangler secret put ALERT_WEBHOOK_URL
 
@@ -71,4 +72,4 @@ npx wrangler deploy
 1. افتح تطبيق VYORA (`app-release.apk`) بحساب الأدمن.
 2. اذهب إلى: **لوحة تحكم المدير ← الإعدادات ← رابط خادم التوقيع**.
 3. الصق رابط الـ Worker المنشور (`https://vyora-b2-signer.<subdomain>.workers.dev`) واضغط **حفظ**.
-4. سيعمل الرفع وبث الفيديوهات والصور والمراقبة الحية فوراً بدون إعادة بناء APK!
+4. لتفعيل **التخزين الاحتياطي (VYORA Cloud Storage)** تلقائياً عند امتلاء الأساسي: أضف قاعدة من نوع **VYORA Backup** في قسم قواعد التخزين وأدخل رابط الـ Worker، بينما يبقى مفتاح `VYORA_BACKUP_API_KEY` محفوظاً على الخادم فقط ولا يدخل ملفات الـ APK أبداً.

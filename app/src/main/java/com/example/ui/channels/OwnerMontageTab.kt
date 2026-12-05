@@ -149,6 +149,8 @@ fun OwnerMontageTab(
     var episodeLabel by remember(channel.id) { mutableStateOf("") }
     var leadActor by remember(channel.id) { mutableStateOf("") }
     var leadActress by remember(channel.id) { mutableStateOf("") }
+    var actorDraftInput by remember(channel.id) { mutableStateOf("") }
+    var actorsList by remember(channel.id) { mutableStateOf<List<String>>(emptyList()) }
     var guests by remember(channel.id) { mutableStateOf("") }
     var honorGuests by remember(channel.id) { mutableStateOf("") }
     var director by remember(channel.id) { mutableStateOf("") }
@@ -807,6 +809,131 @@ fun OwnerMontageTab(
                             .testTag("montage_field_actress")
                     )
 
+                    // Multi-artist Actors section (sequential appearance during Opening Intro)
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = tokens.secondary.copy(alpha = 0.08f),
+                        border = BorderStroke(1.dp, tokens.secondary.copy(alpha = 0.28f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = vString(R.string.montage_field_actors_title, actorsList.size),
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = tokens.secondary
+                            )
+                            Text(
+                                text = vString(R.string.montage_actors_hint),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                OutlinedTextField(
+                                    value = actorDraftInput,
+                                    onValueChange = { actorDraftInput = it },
+                                    label = { Text(vString(R.string.montage_field_actor_input_label)) },
+                                    singleLine = true,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("montage_field_actors_input")
+                                )
+                                Button(
+                                    enabled = !isRendering && actorDraftInput.trim().isNotBlank(),
+                                    onClick = {
+                                        val entries = actorDraftInput
+                                            .split(",", "،", "\n")
+                                            .map { it.trim() }
+                                            .filter { it.isNotBlank() }
+                                        if (entries.isNotEmpty()) {
+                                            actorsList = (actorsList + entries).distinct()
+                                            actorDraftInput = ""
+                                        }
+                                    },
+                                    modifier = Modifier
+                                        .height(52.dp)
+                                        .testTag("montage_add_actor_btn")
+                                ) {
+                                    Icon(
+                                        Icons.Filled.Add,
+                                        contentDescription = vString(R.string.montage_add_actor_btn),
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text(vString(R.string.montage_add_actor_btn), fontWeight = FontWeight.Bold)
+                                }
+                            }
+
+                            actorsList.forEachIndexed { actorIdx, actorName ->
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = MaterialTheme.colorScheme.surface,
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("montage_actor_chip_$actorIdx")
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Text(
+                                            text = "${actorIdx + 1}. $actorName",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        IconButton(
+                                            enabled = actorIdx > 0 && !isRendering,
+                                            onClick = {
+                                                val mutable = actorsList.toMutableList()
+                                                val item = mutable.removeAt(actorIdx)
+                                                mutable.add(actorIdx - 1, item)
+                                                actorsList = mutable
+                                            },
+                                            modifier = Modifier.size(48.dp)
+                                        ) {
+                                            Icon(Icons.Filled.ArrowUpward, contentDescription = "Move actor up")
+                                        }
+                                        IconButton(
+                                            enabled = actorIdx < actorsList.lastIndex && !isRendering,
+                                            onClick = {
+                                                val mutable = actorsList.toMutableList()
+                                                val item = mutable.removeAt(actorIdx)
+                                                mutable.add(actorIdx + 1, item)
+                                                actorsList = mutable
+                                            },
+                                            modifier = Modifier.size(48.dp)
+                                        ) {
+                                            Icon(Icons.Filled.ArrowDownward, contentDescription = "Move actor down")
+                                        }
+                                        IconButton(
+                                            enabled = !isRendering,
+                                            onClick = { actorsList = actorsList.filterIndexed { i, _ -> i != actorIdx } },
+                                            modifier = Modifier.size(48.dp)
+                                        ) {
+                                            Icon(
+                                                Icons.Filled.Close,
+                                                contentDescription = vString(R.string.delete),
+                                                tint = CrimsonError
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     OutlinedTextField(
                         value = guests,
                         onValueChange = { guests = it },
@@ -847,6 +974,24 @@ fun OwnerMontageTab(
                             .testTag("montage_field_distributor")
                     )
 
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = EmeraldLive.copy(alpha = 0.10f),
+                        border = BorderStroke(1.dp, EmeraldLive.copy(alpha = 0.32f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = vString(
+                                R.string.montage_outro_notice_badge,
+                                workTitle.trim().ifBlank { vString(R.string.montage_field_title) }
+                            ),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = EmeraldLive,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(10.dp)
+                        )
+                    }
+
                     if (isRendering) {
                         LinearProgressIndicator(
                             progress = { (renderProgress / 100f).coerceIn(0f, 1f) },
@@ -863,6 +1008,11 @@ fun OwnerMontageTab(
                     Button(
                         enabled = !isRendering && !isUploading && scenes.isNotEmpty() && workTitle.isNotBlank(),
                         onClick = {
+                            val pendingTypedActors = actorDraftInput
+                                .split(",", "،", "\n")
+                                .map { it.trim() }
+                                .filter { it.isNotBlank() }
+                            val finalActors = (actorsList + pendingTypedActors).distinct()
                             viewModel.assembleChannelMontage(
                                 context = context,
                                 scenes = scenes,
@@ -871,6 +1021,7 @@ fun OwnerMontageTab(
                                     title = workTitle,
                                     leadActor = leadActor,
                                     leadActress = leadActress,
+                                    actors = finalActors,
                                     guests = guests,
                                     honorGuests = honorGuests,
                                     director = director,

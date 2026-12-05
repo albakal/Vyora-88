@@ -11,6 +11,7 @@ import android.util.Log
 import com.example.BuildConfig
 import com.example.R
 import com.example.data.model.CloudStoragePool
+import com.example.data.preferences.DataStoreUploadSessionStore
 import com.example.earn.EarnLogic
 import com.google.firebase.auth.FirebaseAuth
 import kotlinx.coroutines.CancellationException
@@ -53,6 +54,25 @@ sealed interface UploadStatus {
     ) : UploadStatus
     data class Failed(val message: String) : UploadStatus
 }
+
+data class StorageOperationEvent(
+    val eventType: String,
+    val severity: String = "info",
+    val poolId: String = "",
+    val poolLabel: String = "",
+    val provider: String = "",
+    val targetPoolId: String = "",
+    val targetProvider: String = "",
+    val category: String = "",
+    val visibility: String = "public",
+    val fileId: String = "",
+    val sessionId: String = "",
+    val objectKey: String = "",
+    val mediaUrl: String = "",
+    val fileSizeBytes: Long = 0L,
+    val httpCode: Int = 0,
+    val message: String = ""
+)
 
 data class ReusableCloudAsset(
     val assetId: String,
@@ -116,6 +136,7 @@ sealed interface ActiveMediaBackend {
     data class Cloudinary(val cloudName: String, val uploadPreset: String) : ActiveMediaBackend
     data class WorkerS3(val baseUrl: String) : ActiveMediaBackend
     data class Supabase(val endpointUrl: String, val anonKey: String, val bucketName: String) : ActiveMediaBackend
+    data class VyoraBackup(val endpointUrl: String) : ActiveMediaBackend
 }
 
 class StorageHttpException(
@@ -129,8 +150,22 @@ class StorageMediaRepository(
     private val auth: FirebaseAuth = FirebaseAuth.getInstance(),
     private val httpClient: OkHttpClient = defaultHttpClient(),
     private val cloudinaryApiKeyOverride: String? = null,
-    private val cloudinaryApiSecretOverride: String? = null
+    private val cloudinaryApiSecretOverride: String? = null,
+    vyoraClientOverride: VyoraStorageClient? = null
 ) {
+    private val vyoraStorageClient: VyoraStorageClient = vyoraClientOverride ?: VyoraStorageClient(
+        httpClient = httpClient,
+        sessionStore = DataStoreUploadSessionStore(appContext),
+        authHeadersProvider = { endpoint ->
+            if (endpoint.startsWith("http://127.0.0.1") || endpoint.startsWith("http://localhost")) {
+                emptyMap()
+            } else {
+                val token = requireFirebaseIdToken()
+                mapOf("Authorization" to "Bearer $token")
+            }
+        }
+    )
+
     private val recentCloudinaryDeleteTokens = ConcurrentHashMap<String, String>()
     private val recentCloudinaryRefs = ConcurrentHashMap<String, CloudinaryAssetRef>()
     @Volatile
@@ -152,7 +187,13 @@ class StorageMediaRepository(
     private var autoFailoverEnabled: Boolean = true
 
     @Volatile
+    private var lastFailoverActive: Boolean = false
+
+    @Volatile
     private var poolTelemetryCallback: ((poolId: String, bytesAdded: Long, markFull: Boolean) -> Unit)? = null
+
+    @Volatile
+    private var operationLogCallback: ((StorageOperationEvent) -> Unit)? = null
 
     @Volatile
     private var assetLookupHandler: (suspend (contentHash: String, fileSizeBytes: Long, ownerUid: String) -> ReusableCloudAsset?)? = null
@@ -162,6 +203,10 @@ class StorageMediaRepository(
 
     fun setPoolTelemetryCallback(callback: (poolId: String, bytesAdded: Long, markFull: Boolean) -> Unit) {
         poolTelemetryCallback = callback
+    }
+
+    fun setOperationLogCallback(callback: (StorageOperationEvent) -> Unit) {
+        operationLogCallback = callback
     }
 
     fun setAssetDeduplicationHooks(
@@ -228,6 +273,7 @@ class StorageMediaRepository(
             return when (first.provider) {
                 "supabase" -> ActiveMediaBackend.Supabase(first.endpointUrl, first.anonKey, first.bucketName)
                 "worker_s3" -> ActiveMediaBackend.WorkerS3(first.endpointUrl)
+                "vyora_backup" -> ActiveMediaBackend.VyoraBackup(first.endpointUrl)
                 else -> ActiveMediaBackend.Cloudinary(first.cloudName, first.uploadPreset)
             }
         }
@@ -252,8 +298,12 @@ class StorageMediaRepository(
         context: Context,
         userId: String,
         videoUri: Uri,
-        customCoverUri: Uri? = null
+        customCoverUri: Uri? = null,
+        categoryHint: String = "video",
+        visibility: String = "public"
     ): Flow<UploadStatus> = channelFlow {
+        val resolvedCategory = VyoraStorageClient.normalizeCategory(categoryHint.ifBlank { "video" })
+        val resolvedVisibility = VyoraStorageClient.normalizeVisibility(visibility)
         try {
             val ownerUid = resolveOwnerUid(userId)
             send(UploadStatus.Progress(5))
@@ -274,10 +324,29 @@ class StorageMediaRepository(
                 val matchedExisting = runCatching {
                     assetLookupHandler?.invoke(contentHash, measuredSize, ownerUid)
                 }.getOrNull()
-                if (matchedExisting != null && matchedExisting.mediaUrl.startsWith("https://")) {
+                val isSupportedUrl = matchedExisting != null && (
+                    matchedExisting.mediaUrl.startsWith("https://") ||
+                        matchedExisting.mediaUrl.startsWith("http://127.0.0.1") ||
+                        matchedExisting.mediaUrl.startsWith("http://localhost")
+                    )
+                if (matchedExisting != null && isSupportedUrl) {
                     val reachable = runCatching { verifyRemoteUrlExists(matchedExisting.mediaUrl) }.getOrDefault(false)
                     if (reachable) {
                         runCatching { assetDedupHitCallback?.invoke(matchedExisting.assetId) }
+                        emitLog(
+                            StorageOperationEvent(
+                                eventType = "dedup_hit",
+                                severity = "info",
+                                poolId = matchedExisting.poolId,
+                                provider = matchedExisting.provider,
+                                category = resolvedCategory,
+                                visibility = resolvedVisibility,
+                                objectKey = matchedExisting.objectKey,
+                                mediaUrl = matchedExisting.mediaUrl,
+                                fileSizeBytes = measuredSize,
+                                message = "Reused existing asset via SHA-256 deduplication"
+                            )
+                        )
                         send(UploadStatus.Progress(100))
                         send(
                             UploadStatus.Completed(
@@ -299,10 +368,33 @@ class StorageMediaRepository(
 
             val contentType = context.contentResolver.getType(videoUri) ?: "video/mp4"
             val ext = guessVideoExtension(contentType)
+            val configuredPrimary = dynamicStoragePools
+                .filter { it.isConfigured() && it.status != "disabled" }
+                .minByOrNull { it.priority }
             val candidates = resolveCandidatePools(measuredSize)
             if (candidates.isEmpty()) {
                 send(UploadStatus.Failed(appContext.getString(R.string.r2_worker_not_configured)))
                 return@channelFlow
+            }
+
+            val selectedFirst = candidates.first()
+            if (configuredPrimary != null && selectedFirst.id != configuredPrimary.id && configuredPrimary.isThresholdReached(measuredSize)) {
+                lastFailoverActive = true
+                emitLog(
+                    StorageOperationEvent(
+                        eventType = "threshold_alert",
+                        severity = "warning",
+                        poolId = configuredPrimary.id,
+                        poolLabel = configuredPrimary.label,
+                        provider = configuredPrimary.provider,
+                        targetPoolId = selectedFirst.id,
+                        targetProvider = selectedFirst.provider,
+                        category = resolvedCategory,
+                        visibility = resolvedVisibility,
+                        fileSizeBytes = measuredSize,
+                        message = "Primary pool reached ${configuredPrimary.normalizedAlertThresholdPercent()}% threshold; routing to ${selectedFirst.label}"
+                    )
+                )
             }
 
             var lastError: Exception? = null
@@ -313,8 +405,12 @@ class StorageMediaRepository(
                     lastError = IllegalStateException(
                         "حجم الفيديو يتجاوز حد الباقة المجانية في Cloudinary (100 ميجابايت)."
                     )
-                    if (autoFailoverEnabled && poolIndex < candidates.lastIndex) continue
-                    else break
+                    if (autoFailoverEnabled && poolIndex < candidates.lastIndex) {
+                        val nextPool = candidates[poolIndex + 1]
+                        lastFailoverActive = true
+                        emitFailoverLog(pool, nextPool, resolvedCategory, resolvedVisibility, measuredSize, 413, lastError.localizedMessage.orEmpty())
+                        continue
+                    } else break
                 }
 
                 try {
@@ -328,24 +424,46 @@ class StorageMediaRepository(
                         ext = ext,
                         measuredSize = measuredSize,
                         contentHash = contentHash,
+                        category = resolvedCategory,
+                        visibility = resolvedVisibility,
                         onProgress = { pct -> trySend(UploadStatus.Progress(pct)) }
                     )
                     poolTelemetryCallback?.invoke(pool.id, measuredSize, false)
+                    handleSuccessfulPoolOutcome(
+                        pool = pool,
+                        configuredPrimary = configuredPrimary,
+                        category = resolvedCategory,
+                        visibility = resolvedVisibility,
+                        fileId = result.objectKey,
+                        mediaUrl = result.downloadUrl,
+                        sizeBytes = measuredSize
+                    )
                     uploadedResult = result
                     break
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
                     lastError = e
-                    val isQuota = isQuotaOrCapacityError(
-                        httpCode = (e as? StorageHttpException)?.httpCode,
-                        detail = e.localizedMessage
-                    )
+                    val httpCode = (e as? StorageHttpException)?.httpCode ?: 0
+                    val isQuota = isQuotaOrCapacityError(httpCode.takeIf { it > 0 }, e.localizedMessage)
                     if (isQuota) {
                         poolTelemetryCallback?.invoke(pool.id, 0L, true)
                     }
                     Log.w(TAG, "Pool ${pool.label} (${pool.provider}) upload error; failover=${autoFailoverEnabled}", e)
-                    if (!autoFailoverEnabled || poolIndex >= candidates.lastIndex) {
+                    if (autoFailoverEnabled && poolIndex < candidates.lastIndex) {
+                        val nextPool = candidates[poolIndex + 1]
+                        lastFailoverActive = true
+                        emitFailoverLog(
+                            failedPool = pool,
+                            nextPool = nextPool,
+                            category = resolvedCategory,
+                            visibility = resolvedVisibility,
+                            sizeBytes = measuredSize,
+                            httpCode = httpCode,
+                            reason = e.localizedMessage ?: "Pool upload error"
+                        )
+                    } else {
+                        emitFailureLog(pool, resolvedCategory, resolvedVisibility, measuredSize, httpCode, e.localizedMessage ?: "Upload failed")
                         break
                     }
                 }
@@ -375,6 +493,8 @@ class StorageMediaRepository(
         ext: String,
         measuredSize: Long,
         contentHash: String,
+        category: String = "video",
+        visibility: String = "public",
         onProgress: (Int) -> Unit
     ): UploadStatus.Completed {
         val thumbBytes = if (customCoverUri != null) {
@@ -386,6 +506,72 @@ class StorageMediaRepository(
         }
 
         return when (pool.provider) {
+            "vyora_backup" -> {
+                onProgress(10)
+                var lastSentPct = 10
+                val videoName = "video_${System.currentTimeMillis()}.$ext"
+                val videoResult = vyoraStorageClient.upload(
+                    endpointUrl = pool.endpointUrl,
+                    source = VyoraStorageClient.UriSource(context, videoUri, measuredSize),
+                    filename = videoName,
+                    mimeType = contentType,
+                    category = category,
+                    visibility = visibility,
+                    ownerId = ownerUid,
+                    contentHash = contentHash,
+                    forceChunked = true,
+                    onSessionResumed = { sid, resumedBytes ->
+                        emitLog(
+                            StorageOperationEvent(
+                                eventType = "session_resumed",
+                                severity = "info",
+                                poolId = pool.id,
+                                poolLabel = pool.label,
+                                provider = pool.provider,
+                                category = category,
+                                visibility = visibility,
+                                sessionId = sid,
+                                fileSizeBytes = measuredSize,
+                                message = "Resumed chunked upload from byte $resumedBytes"
+                            )
+                        )
+                    },
+                    onProgress = { written, total ->
+                        val pct = (12 + ((written * 68L) / total.coerceAtLeast(1L))).toInt().coerceIn(12, 80)
+                        if (pct >= lastSentPct + 4) {
+                            lastSentPct = pct
+                            onProgress(pct)
+                        }
+                    }
+                )
+                onProgress(85)
+                var thumbKey = ""
+                val thumbCdnUrl = if (thumbBytes != null && thumbBytes.isNotEmpty()) {
+                    runCatching {
+                        val thumbRes = vyoraStorageClient.upload(
+                            endpointUrl = pool.endpointUrl,
+                            source = VyoraStorageClient.ByteArraySource(thumbBytes),
+                            filename = "thumb_${System.currentTimeMillis()}.jpg",
+                            mimeType = "image/jpeg",
+                            category = "image",
+                            visibility = visibility,
+                            ownerId = ownerUid
+                        )
+                        thumbKey = thumbRes.fileId
+                        thumbRes.cdnUrl
+                    }.getOrDefault("")
+                } else ""
+                UploadStatus.Completed(
+                    downloadUrl = videoResult.cdnUrl,
+                    thumbnailUrl = thumbCdnUrl,
+                    contentHash = contentHash,
+                    fileSizeBytes = measuredSize.coerceAtLeast(0L),
+                    objectKey = videoResult.fileId,
+                    thumbnailObjectKey = thumbKey,
+                    poolId = pool.id,
+                    provider = pool.provider
+                )
+            }
             "cloudinary" -> {
                 onProgress(10)
                 var lastSentPct = 10
@@ -551,11 +737,19 @@ class StorageMediaRepository(
         }
     }
 
-    suspend fun uploadImage(userId: String, folder: String, uri: Uri): Result<String> = withContext(Dispatchers.IO) {
+    suspend fun uploadImage(
+        userId: String,
+        folder: String,
+        uri: Uri,
+        categoryHint: String = "",
+        visibility: String = "public"
+    ): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
             val ownerUid = resolveOwnerUid(userId)
             val cleanFolder = folder.trim().trim('/')
             require(cleanFolder.isNotEmpty()) { "Invalid upload folder" }
+            val resolvedCategory = VyoraStorageClient.normalizeCategory(categoryHint.ifBlank { cleanFolder })
+            val resolvedVisibility = VyoraStorageClient.normalizeVisibility(visibility)
 
             val rawBytes = readUriBytes(appContext, uri)
                 ?.takeIf { it.isNotEmpty() }
@@ -566,13 +760,50 @@ class StorageMediaRepository(
             val ext = if (isJpeg) "jpg" else guessExtensionFromUri(appContext, uri)
             val mime = if (isJpeg) "image/jpeg" else (appContext.contentResolver.getType(uri) ?: "image/jpeg")
 
+            val configuredPrimary = dynamicStoragePools
+                .filter { it.isConfigured() && it.status != "disabled" }
+                .minByOrNull { it.priority }
             val candidates = resolveCandidatePools(payload.size.toLong())
             if (candidates.isEmpty()) throw IllegalStateException(appContext.getString(R.string.r2_worker_not_configured))
+
+            val selectedFirst = candidates.first()
+            if (configuredPrimary != null && selectedFirst.id != configuredPrimary.id && configuredPrimary.isThresholdReached(payload.size.toLong())) {
+                lastFailoverActive = true
+                emitLog(
+                    StorageOperationEvent(
+                        eventType = "threshold_alert",
+                        severity = "warning",
+                        poolId = configuredPrimary.id,
+                        poolLabel = configuredPrimary.label,
+                        provider = configuredPrimary.provider,
+                        targetPoolId = selectedFirst.id,
+                        targetProvider = selectedFirst.provider,
+                        category = resolvedCategory,
+                        visibility = resolvedVisibility,
+                        fileSizeBytes = payload.size.toLong(),
+                        message = "Primary pool reached ${configuredPrimary.normalizedAlertThresholdPercent()}% threshold; routing image to ${selectedFirst.label}"
+                    )
+                )
+            }
 
             var lastErr: Exception? = null
             for ((idx, pool) in candidates.withIndex()) {
                 try {
+                    var uploadedFileId = ""
                     val uploadedUrl = when (pool.provider) {
+                        "vyora_backup" -> {
+                            val res = vyoraStorageClient.upload(
+                                endpointUrl = pool.endpointUrl,
+                                source = VyoraStorageClient.ByteArraySource(payload),
+                                filename = "img_${System.currentTimeMillis()}.$ext",
+                                mimeType = mime,
+                                category = resolvedCategory,
+                                visibility = resolvedVisibility,
+                                ownerId = ownerUid
+                            )
+                            uploadedFileId = res.fileId
+                            res.cdnUrl
+                        }
                         "cloudinary" -> uploadBytesToCloudinary(
                             bytes = payload,
                             cloudName = pool.cloudName,
@@ -607,14 +838,31 @@ class StorageMediaRepository(
                         }
                     }
                     poolTelemetryCallback?.invoke(pool.id, payload.size.toLong(), false)
+                    handleSuccessfulPoolOutcome(
+                        pool = pool,
+                        configuredPrimary = configuredPrimary,
+                        category = resolvedCategory,
+                        visibility = resolvedVisibility,
+                        fileId = uploadedFileId,
+                        mediaUrl = uploadedUrl,
+                        sizeBytes = payload.size.toLong()
+                    )
                     return@runCatching uploadedUrl
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
                     lastErr = e
-                    val isQuota = isQuotaOrCapacityError((e as? StorageHttpException)?.httpCode, e.localizedMessage)
+                    val httpCode = (e as? StorageHttpException)?.httpCode ?: 0
+                    val isQuota = isQuotaOrCapacityError(httpCode.takeIf { it > 0 }, e.localizedMessage)
                     if (isQuota) poolTelemetryCallback?.invoke(pool.id, 0L, true)
-                    if (!autoFailoverEnabled || idx >= candidates.lastIndex) break
+                    if (autoFailoverEnabled && idx < candidates.lastIndex) {
+                        val nextPool = candidates[idx + 1]
+                        lastFailoverActive = true
+                        emitFailoverLog(pool, nextPool, resolvedCategory, resolvedVisibility, payload.size.toLong(), httpCode, e.localizedMessage ?: "Pool upload error")
+                    } else {
+                        emitFailureLog(pool, resolvedCategory, resolvedVisibility, payload.size.toLong(), httpCode, e.localizedMessage ?: "Image upload failed")
+                        break
+                    }
                 }
             }
             throw (lastErr ?: IllegalStateException("Image upload failed"))
@@ -628,7 +876,9 @@ class StorageMediaRepository(
         userId: String,
         folder: String,
         uri: Uri,
-        extension: String
+        extension: String,
+        categoryHint: String = "",
+        visibility: String = "public"
     ): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
             val ownerUid = resolveOwnerUid(userId)
@@ -651,14 +901,59 @@ class StorageMediaRepository(
                 "webp" -> "image/webp"
                 else -> "image/jpeg"
             }
+            val inferredCategory = categoryHint.ifBlank {
+                when {
+                    cleanExt in setOf("mp4", "mov", "webm") -> "video"
+                    cleanExt in setOf("m4a", "mp3", "aac", "ogg") -> "audio"
+                    else -> cleanFolder
+                }
+            }.let { VyoraStorageClient.normalizeCategory(it) }
+            val resolvedVisibility = VyoraStorageClient.normalizeVisibility(visibility)
 
+            val configuredPrimary = dynamicStoragePools
+                .filter { it.isConfigured() && it.status != "disabled" }
+                .minByOrNull { it.priority }
             val candidates = resolveCandidatePools(bytes.size.toLong())
             if (candidates.isEmpty()) throw IllegalStateException(appContext.getString(R.string.r2_worker_not_configured))
+
+            val selectedFirst = candidates.first()
+            if (configuredPrimary != null && selectedFirst.id != configuredPrimary.id && configuredPrimary.isThresholdReached(bytes.size.toLong())) {
+                lastFailoverActive = true
+                emitLog(
+                    StorageOperationEvent(
+                        eventType = "threshold_alert",
+                        severity = "warning",
+                        poolId = configuredPrimary.id,
+                        poolLabel = configuredPrimary.label,
+                        provider = configuredPrimary.provider,
+                        targetPoolId = selectedFirst.id,
+                        targetProvider = selectedFirst.provider,
+                        category = inferredCategory,
+                        visibility = resolvedVisibility,
+                        fileSizeBytes = bytes.size.toLong(),
+                        message = "Primary pool reached ${configuredPrimary.normalizedAlertThresholdPercent()}% threshold; routing media to ${selectedFirst.label}"
+                    )
+                )
+            }
 
             var lastErr: Exception? = null
             for ((idx, pool) in candidates.withIndex()) {
                 try {
+                    var uploadedFileId = ""
                     val uploadedUrl = when (pool.provider) {
+                        "vyora_backup" -> {
+                            val res = vyoraStorageClient.upload(
+                                endpointUrl = pool.endpointUrl,
+                                source = VyoraStorageClient.ByteArraySource(bytes),
+                                filename = "media_${System.currentTimeMillis()}.$cleanExt",
+                                mimeType = mimeType,
+                                category = inferredCategory,
+                                visibility = resolvedVisibility,
+                                ownerId = ownerUid
+                            )
+                            uploadedFileId = res.fileId
+                            res.cdnUrl
+                        }
                         "cloudinary" -> {
                             val resourceType = if (cleanExt in setOf("mp4", "mov", "webm", "m4a", "mp3", "aac", "ogg")) {
                                 "video"
@@ -700,14 +995,31 @@ class StorageMediaRepository(
                         }
                     }
                     poolTelemetryCallback?.invoke(pool.id, bytes.size.toLong(), false)
+                    handleSuccessfulPoolOutcome(
+                        pool = pool,
+                        configuredPrimary = configuredPrimary,
+                        category = inferredCategory,
+                        visibility = resolvedVisibility,
+                        fileId = uploadedFileId,
+                        mediaUrl = uploadedUrl,
+                        sizeBytes = bytes.size.toLong()
+                    )
                     return@runCatching uploadedUrl
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
                     lastErr = e
-                    val isQuota = isQuotaOrCapacityError((e as? StorageHttpException)?.httpCode, e.localizedMessage)
+                    val httpCode = (e as? StorageHttpException)?.httpCode ?: 0
+                    val isQuota = isQuotaOrCapacityError(httpCode.takeIf { it > 0 }, e.localizedMessage)
                     if (isQuota) poolTelemetryCallback?.invoke(pool.id, 0L, true)
-                    if (!autoFailoverEnabled || idx >= candidates.lastIndex) break
+                    if (autoFailoverEnabled && idx < candidates.lastIndex) {
+                        val nextPool = candidates[idx + 1]
+                        lastFailoverActive = true
+                        emitFailoverLog(pool, nextPool, inferredCategory, resolvedVisibility, bytes.size.toLong(), httpCode, e.localizedMessage ?: "Pool upload error")
+                    } else {
+                        emitFailureLog(pool, inferredCategory, resolvedVisibility, bytes.size.toLong(), httpCode, e.localizedMessage ?: "Media upload failed")
+                        break
+                    }
                 }
             }
             throw (lastErr ?: IllegalStateException("Media upload failed"))
@@ -736,6 +1048,118 @@ class StorageMediaRepository(
         }
     }
 
+    suspend fun fetchBackupPoolHealth(pool: CloudStoragePool): com.example.data.model.BackupStorageHealthSnapshot =
+        vyoraStorageClient.fetchHealth(pool.endpointUrl, pool.id)
+
+    suspend fun listBackupPoolFiles(
+        pool: CloudStoragePool
+    ): Result<Pair<List<com.example.data.model.BackupRemoteFileItem>, com.example.data.model.BackupStorageHealthSnapshot>> =
+        vyoraStorageClient.listFiles(pool.endpointUrl, pool.id)
+
+    suspend fun deleteBackupPoolFile(pool: CloudStoragePool, fileId: String): CloudDeleteResult =
+        vyoraStorageClient.deleteFile(pool.endpointUrl, fileId)
+
+    suspend fun verifyBackupCdnRange(cdnUrl: String): Result<Int> =
+        vyoraStorageClient.verifyCdnRangePlayback(cdnUrl)
+
+    private fun emitLog(event: StorageOperationEvent) {
+        runCatching { operationLogCallback?.invoke(event) }
+    }
+
+    private fun handleSuccessfulPoolOutcome(
+        pool: CloudStoragePool,
+        configuredPrimary: CloudStoragePool?,
+        category: String,
+        visibility: String,
+        fileId: String,
+        mediaUrl: String,
+        sizeBytes: Long
+    ) {
+        if (configuredPrimary != null && pool.id == configuredPrimary.id && lastFailoverActive) {
+            lastFailoverActive = false
+            emitLog(
+                StorageOperationEvent(
+                    eventType = "primary_restored",
+                    severity = "info",
+                    poolId = pool.id,
+                    poolLabel = pool.label,
+                    provider = pool.provider,
+                    category = category,
+                    visibility = visibility,
+                    fileSizeBytes = sizeBytes,
+                    message = "Primary storage pool ${pool.label} is healthy and under threshold; auto-restored uploads"
+                )
+            )
+        }
+        emitLog(
+            StorageOperationEvent(
+                eventType = "upload_success",
+                severity = "info",
+                poolId = pool.id,
+                poolLabel = pool.label,
+                provider = pool.provider,
+                category = category,
+                visibility = visibility,
+                fileId = fileId,
+                objectKey = fileId,
+                mediaUrl = mediaUrl,
+                fileSizeBytes = sizeBytes,
+                message = "Upload completed on ${pool.label} (${pool.provider})"
+            )
+        )
+    }
+
+    private fun emitFailoverLog(
+        failedPool: CloudStoragePool,
+        nextPool: CloudStoragePool,
+        category: String,
+        visibility: String,
+        sizeBytes: Long,
+        httpCode: Int,
+        reason: String
+    ) {
+        emitLog(
+            StorageOperationEvent(
+                eventType = "failover_switch",
+                severity = "warning",
+                poolId = failedPool.id,
+                poolLabel = failedPool.label,
+                provider = failedPool.provider,
+                targetPoolId = nextPool.id,
+                targetProvider = nextPool.provider,
+                category = category,
+                visibility = visibility,
+                fileSizeBytes = sizeBytes,
+                httpCode = httpCode,
+                message = "Failed over from ${failedPool.label} to ${nextPool.label}: ${reason.take(180)}"
+            )
+        )
+    }
+
+    private fun emitFailureLog(
+        pool: CloudStoragePool,
+        category: String,
+        visibility: String,
+        sizeBytes: Long,
+        httpCode: Int,
+        reason: String
+    ) {
+        emitLog(
+            StorageOperationEvent(
+                eventType = "upload_failed",
+                severity = "error",
+                poolId = pool.id,
+                poolLabel = pool.label,
+                provider = pool.provider,
+                category = category,
+                visibility = visibility,
+                fileSizeBytes = sizeBytes,
+                httpCode = httpCode,
+                message = reason.take(300)
+            )
+        )
+    }
+
     suspend fun syncWorkerApkDownloadUrl(workerBaseUrl: String, apkUrl: String): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
             val baseUrl = normalizeSignerBaseUrl(workerBaseUrl)
@@ -761,7 +1185,10 @@ class StorageMediaRepository(
 
     suspend fun verifyRemoteUrlExists(url: String): Boolean = withContext(Dispatchers.IO) {
         val cleanUrl = url.trim()
-        if (!cleanUrl.startsWith("https://")) return@withContext false
+        if (!cleanUrl.startsWith("https://") &&
+            !cleanUrl.startsWith("http://127.0.0.1") &&
+            !cleanUrl.startsWith("http://localhost")
+        ) return@withContext false
         runCatching {
             val headReq = Request.Builder().url(cleanUrl).head().build()
             httpClient.newCall(headReq).execute().use { resp ->
@@ -809,12 +1236,26 @@ class StorageMediaRepository(
         val resolvedProvider = when {
             cleanUrl.contains("res.cloudinary.com") -> "cloudinary"
             cleanUrl.contains("/storage/v1/object/") -> "supabase"
+            cleanUrl.contains("/v1/backup-storage/cdn/") -> "vyora_backup"
             matchedPool != null -> matchedPool.provider
             providerHint.isNotBlank() -> providerHint.trim().lowercase()
             else -> "worker_s3"
         }
 
         when (resolvedProvider) {
+            "vyora_backup" -> {
+                val baseEndpoint = matchedPool?.endpointUrl?.trimEnd('/').orEmpty().ifBlank {
+                    dynamicStoragePools.firstOrNull { it.provider == "vyora_backup" && it.isConfigured() }?.endpointUrl.orEmpty()
+                }
+                val fileId = objectKey.trim().ifBlank {
+                    VyoraStorageClient.extractFileIdAndNameFromUrl(cleanUrl)?.first.orEmpty()
+                }
+                if (baseEndpoint.isBlank() || fileId.isBlank()) {
+                    CloudDeleteResult(deleted = false, errorMessage = "Missing backup storage endpoint or fileId")
+                } else {
+                    vyoraStorageClient.deleteFile(baseEndpoint, fileId)
+                }
+            }
             "supabase" -> {
                 val baseEndpoint = matchedPool?.endpointUrl?.trimEnd('/').orEmpty().ifBlank {
                     extractSupabaseBaseEndpoint(cleanUrl)
@@ -1717,7 +2158,10 @@ class StorageMediaRepository(
             val configured = pools.filter { it.isConfigured() }.sortedWith(compareBy<CloudStoragePool> { it.priority }.thenBy { it.label })
             val primaryPoolList = if (configured.isNotEmpty()) {
                 if (autoFailover) {
-                    configured.filter { it.isAvailableForUpload(incomingBytes) }
+                    val available = configured.filter { it.isAvailableForUpload(incomingBytes) }
+                    val underThreshold = available.filterNot { it.isThresholdReached(incomingBytes) }
+                    val atOrAboveThreshold = available.filter { it.isThresholdReached(incomingBytes) }
+                    underThreshold + atOrAboveThreshold
                 } else {
                     configured.filter { it.status == "active" }.take(1)
                 }

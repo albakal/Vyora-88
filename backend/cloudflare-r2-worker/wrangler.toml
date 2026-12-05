@@ -29,6 +29,9 @@ USER_DAILY_MAX_UPLOADS = "30"
 PRESIGN_TTL_SECONDS = "300"
 CDN_SIGN_TTL_SECONDS = "120"
 
+# VYORA Cloud Storage backup server (API key MUST be set via `npx wrangler secret put VYORA_BACKUP_API_KEY`)
+VYORA_BACKUP_BASE_URL = "https://ais-pre-e57y3akun5kyelfrtgr2zw-934617219517.europe-west2.run.app"
+
 # Bind your free KV namespace for real-time quota counters, webhook idempotency & merchant config
 # Create with: npx wrangler kv namespace create USAGE_KV
 # [[kv_namespaces]]
@@ -38,6 +41,7 @@ CDN_SIGN_TTL_SECONDS = "120"
 # Store sensitive credentials strictly as Cloudflare Worker Secrets (or via Admin Dashboard -> KV):
 # npx wrangler secret put B2_KEY_ID
 # npx wrangler secret put B2_APPLICATION_KEY
+# npx wrangler secret put VYORA_BACKUP_API_KEY
 # npx wrangler secret put ALERT_WEBHOOK_URL
 # npx wrangler secret put GOOGLE_SERVICE_ACCOUNT_JSON
 # npx wrangler secret put PAYMOB_SECRET_KEY

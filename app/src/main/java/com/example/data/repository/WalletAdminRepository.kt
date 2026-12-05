@@ -8,12 +8,14 @@ import com.example.data.model.AdminRole
 import com.example.data.model.AdminSettings
 import com.example.data.model.AppRevenueEntry
 import com.example.data.model.AppVersionComparator
+import com.example.data.model.BackupStorageHealthSnapshot
 import com.example.data.model.CloudStoragePool
 import com.example.data.model.GiftCatalogEntry
 import com.example.data.model.LiveGiftCatalog
 import com.example.data.model.LiveStream
 import com.example.data.model.ModerationReport
 import com.example.data.model.ModeratorSpecialty
+import com.example.data.model.StorageOperationLog
 import com.example.data.model.TopUpRequest
 import com.example.data.model.UserProfile
 import com.example.data.model.VideoPost
@@ -22,6 +24,7 @@ import com.example.data.model.WalletTransaction
 import com.example.data.model.WithdrawalRequest
 import com.example.data.remote.FirestoreErrorHandler
 import com.example.data.remote.OperationType
+import com.example.data.remote.StorageOperationEvent
 import com.google.firebase.Timestamp
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.DocumentSnapshot
@@ -1318,18 +1321,21 @@ class WalletAdminRepository(
         bucketName: String = "vyora-media",
         capacityGb: Double = 25.0,
         priority: Int = 1,
-        status: String = "active"
+        status: String = "active",
+        alertThresholdPercent: Int = 85
     ): Result<String> = runCatching {
         requireUid()
         val cleanProvider = when (provider.trim().lowercase()) {
             "supabase" -> "supabase"
             "worker_s3" -> "worker_s3"
+            "vyora_backup" -> "vyora_backup"
             else -> "cloudinary"
         }
         val cleanLabel = label.trim().take(80).ifBlank {
             when (cleanProvider) {
                 "supabase" -> "Supabase Free 1GB"
                 "worker_s3" -> "Worker S3 10GB"
+                "vyora_backup" -> "VYORA Cloud Storage (Backup)"
                 else -> "Cloudinary Free 25GB"
             }
         }
@@ -1349,13 +1355,14 @@ class WalletAdminRepository(
                     "Supabase Anon Key and Bucket Name are required"
                 }
             }
-            "worker_s3" -> require(cleanEndpoint.startsWith("https://")) {
-                "Worker URL must start with https://"
+            "worker_s3", "vyora_backup" -> require(cleanEndpoint.startsWith("https://")) {
+                "Endpoint / Worker Proxy URL must start with https://"
             }
         }
 
         val capacityBytes = (capacityGb.coerceIn(0.1, 10_000.0) * 1_000_000_000.0).toLong()
         val safePriority = priority.coerceIn(1, 100)
+        val safeThreshold = alertThresholdPercent.coerceIn(10, 100)
         val safeStatus = if (status in listOf("active", "full", "disabled")) status else "active"
         val resolvedId = poolId.trim().takeIf { it.isNotEmpty() }
             ?: ("pool_" + UUID.randomUUID().toString().replace("-", "").take(14))
@@ -1365,6 +1372,12 @@ class WalletAdminRepository(
         val existingUsed = (existingSnap?.getLong("usedBytes") ?: 0L).coerceAtLeast(0L)
         val existingFiles = (existingSnap?.getLong("filesCount") ?: 0L).coerceAtLeast(0L)
         val existingCreated = existingSnap?.getTimestamp("createdAt")
+        val existingHealthStatus = existingSnap?.getString("lastHealthStatus").orEmpty()
+        val existingHealthError = existingSnap?.getString("lastHealthError").orEmpty()
+        val existingHealthCheckAtMs = existingSnap?.getLong("lastHealthCheckAtMs") ?: 0L
+        val existingRemoteUsed = existingSnap?.getLong("remoteUsedBytes") ?: -1L
+        val existingRemoteCap = existingSnap?.getLong("remoteCapacityBytes") ?: -1L
+        val existingRemoteFiles = existingSnap?.getLong("remoteFilesCount") ?: -1L
 
         val payload = hashMapOf<String, Any>(
             "label" to cleanLabel,
@@ -1379,6 +1392,13 @@ class WalletAdminRepository(
             "filesCount" to existingFiles,
             "status" to safeStatus,
             "priority" to safePriority,
+            "alertThresholdPercent" to safeThreshold,
+            "lastHealthStatus" to existingHealthStatus,
+            "lastHealthError" to existingHealthError,
+            "lastHealthCheckAtMs" to existingHealthCheckAtMs,
+            "remoteUsedBytes" to existingRemoteUsed,
+            "remoteCapacityBytes" to existingRemoteCap,
+            "remoteFilesCount" to existingRemoteFiles,
             "updatedAt" to FieldValue.serverTimestamp(),
             "createdAt" to (existingCreated ?: FieldValue.serverTimestamp())
         )
@@ -1387,6 +1407,113 @@ class WalletAdminRepository(
     }.onFailure { err ->
         if (err is CancellationException) throw err
         FirestoreErrorHandler.handleFirestoreError(err as Exception, OperationType.WRITE, "storage_pools", auth)
+    }
+
+    suspend fun updateStoragePoolPriorityAndThreshold(
+        poolId: String,
+        priority: Int,
+        alertThresholdPercent: Int
+    ): Result<Unit> = runCatching {
+        requireUid()
+        db.collection("storage_pools").document(poolId)
+            .update(
+                mapOf(
+                    "priority" to priority.coerceIn(1, 100),
+                    "alertThresholdPercent" to alertThresholdPercent.coerceIn(10, 100),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+        Unit
+    }.onFailure { err ->
+        if (err is CancellationException) throw err
+        FirestoreErrorHandler.handleFirestoreError(err as Exception, OperationType.UPDATE, "storage_pools/$poolId", auth)
+    }
+
+    suspend fun updateStoragePoolHealthStats(
+        poolId: String,
+        snapshot: BackupStorageHealthSnapshot
+    ): Result<Unit> = runCatching {
+        requireUid()
+        val updates = hashMapOf<String, Any>(
+            "lastHealthStatus" to if (snapshot.reachable) {
+                val cap = snapshot.capacityBytes
+                val used = snapshot.usedBytes
+                if (cap != null && cap > 0L && used != null && used >= (cap * 85L) / 100L) {
+                    "threshold_warning"
+                } else {
+                    "healthy"
+                }
+            } else {
+                if (snapshot.httpStatus > 0) "error" else "unreachable"
+            },
+            "lastHealthError" to snapshot.error.take(300),
+            "lastHealthCheckAtMs" to snapshot.checkedAtMs,
+            "updatedAt" to FieldValue.serverTimestamp()
+        )
+        if (snapshot.reachable) {
+            snapshot.usedBytes?.let { updates["remoteUsedBytes"] = it }
+            snapshot.capacityBytes?.let { updates["remoteCapacityBytes"] = it }
+            snapshot.filesCount?.let { updates["remoteFilesCount"] = it.toLong() }
+        }
+        db.collection("storage_pools").document(poolId).update(updates).await()
+        Unit
+    }.onFailure { err ->
+        if (err is CancellationException) throw err
+        FirestoreErrorHandler.handleFirestoreError(err as Exception, OperationType.UPDATE, "storage_pools/$poolId", auth)
+    }
+
+    suspend fun appendStorageOperationLog(event: StorageOperationEvent): Result<String> = runCatching {
+        val uid = auth.currentUser?.uid ?: return@runCatching ""
+        val logId = "slog_" + UUID.randomUUID().toString().replace("-", "").take(20)
+        val model = StorageOperationLog(
+            id = logId,
+            actorUid = uid,
+            eventType = event.eventType,
+            severity = event.severity.ifBlank { "info" },
+            poolId = event.poolId,
+            poolLabel = event.poolLabel,
+            provider = event.provider,
+            targetPoolId = event.targetPoolId,
+            targetProvider = event.targetProvider,
+            category = event.category,
+            visibility = event.visibility,
+            fileId = event.fileId,
+            sessionId = event.sessionId,
+            objectKey = event.objectKey,
+            mediaUrl = event.mediaUrl,
+            fileSizeBytes = event.fileSizeBytes,
+            httpCode = event.httpCode,
+            message = event.message,
+            createdAtMs = System.currentTimeMillis()
+        )
+        val map = model.toFirestoreMap().apply {
+            put("createdAt", FieldValue.serverTimestamp())
+        }
+        db.collection("storage_operation_logs").document(logId).set(map).await()
+        logId
+    }.onFailure { err ->
+        if (err is CancellationException) throw err
+    }
+
+    fun observeStorageOperationLogs(isAdmin: Boolean, actorUid: String): Flow<List<StorageOperationLog>> {
+        val cleanUid = actorUid.trim()
+        if (!isAdmin && cleanUid.isEmpty()) return kotlinx.coroutines.flow.flowOf(emptyList())
+        val query = if (isAdmin) {
+            db.collection("storage_operation_logs").limit(60)
+        } else {
+            db.collection("storage_operation_logs").whereEqualTo("actorUid", cleanUid).limit(30)
+        }
+        return query.snapshots()
+            .map { snap ->
+                snap.documents.mapNotNull { doc ->
+                    doc.toObject(StorageOperationLog::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                }.sortedByDescending { it.createdAtMs }
+            }
+            .catch { err ->
+                if (err is CancellationException) throw err
+                FirestoreErrorHandler.handleFirestoreError(err as Exception, OperationType.LIST, "storage_operation_logs", auth)
+                emit(emptyList())
+            }
     }
 
     suspend fun toggleStoragePoolStatus(poolId: String, nextStatus: String): Result<Unit> = runCatching {

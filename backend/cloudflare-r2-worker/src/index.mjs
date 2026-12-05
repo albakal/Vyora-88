@@ -21,6 +21,7 @@ import {
   resolveWhatsappTarget,
 } from "./payments.mjs";
 import { resolveServiceAccount } from "./firestoreRest.mjs";
+import { handleVyoraBackupRequest, resolveBackupConfig } from "./vyoraBackupProxy.mjs";
 
 const ALLOWED_FOLDERS = {
   videos: { maxBytes: 80 * 1024 * 1024, exts: new Set(["mp4", "mov", "webm"]), defaultMime: "video/mp4" },
@@ -182,8 +183,8 @@ export function createWorkerHandler(deps = {}) {
           status: 204,
           headers: {
             "Access-Control-Allow-Origin": "*",
-            "Access-Control-Allow-Methods": "GET, POST, HEAD, OPTIONS",
-            "Access-Control-Allow-Headers": "Authorization, Content-Type, Range",
+            "Access-Control-Allow-Methods": "GET, POST, PATCH, DELETE, HEAD, OPTIONS",
+            "Access-Control-Allow-Headers": "Authorization, Content-Type, Range, x-chunk-index, x-chunk-offset",
           },
         });
       }
@@ -192,6 +193,7 @@ export function createWorkerHandler(deps = {}) {
         const payCfg = await resolvePaymentConfig(env);
         const sa = await resolveServiceAccount(env);
         const waTarget = await resolveWhatsappTarget(env);
+        const backupCfg = resolveBackupConfig(env);
         return jsonResponse(200, {
           ok: true,
           service: "vyora-b2-signer",
@@ -200,6 +202,8 @@ export function createWorkerHandler(deps = {}) {
           privateBucket: true,
           firebaseProjectId,
           b2Configured: Boolean(s3.endpointHost && s3.accessKeyId && s3.secretAccessKey),
+          backupStorageConfigured: backupCfg.configured,
+          backupStorageBaseUrl: backupCfg.baseUrl,
           kvBound: Boolean(env.USAGE_KV),
           paymentGatewayConfigured: Boolean(sa && payCfg.hmacSecret && payCfg.secretKey),
           paymentProvider: payCfg.provider,
@@ -538,6 +542,19 @@ export function createWorkerHandler(deps = {}) {
         return outResp;
       }
 
+      // Public backup CDN playback route with HTTP 206 Range streaming (injects X-VYORA-API-Key server-side)
+      if ((request.method === "GET" || request.method === "HEAD") && url.pathname.startsWith("/v1/backup-storage/cdn/")) {
+        return handleVyoraBackupRequest({
+          request,
+          url,
+          env,
+          authUser: null,
+          isAdmin: false,
+          fetcher,
+          jsonResponse,
+        });
+      }
+
       // All upload/usage routes require a valid Firebase Auth ID token
       let authUser;
       try {
@@ -553,6 +570,18 @@ export function createWorkerHandler(deps = {}) {
       } catch (err) {
         const status = err instanceof HttpAuthError ? err.status : 401;
         return jsonResponse(status, { code: "UNAUTHORIZED", error: err.message });
+      }
+
+      if (url.pathname.startsWith("/v1/backup-storage/")) {
+        return handleVyoraBackupRequest({
+          request,
+          url,
+          env,
+          authUser,
+          isAdmin: isVerifiedAdminUser(authUser),
+          fetcher,
+          jsonResponse,
+        });
       }
 
       if (request.method === "GET" && url.pathname === "/v1/usage") {

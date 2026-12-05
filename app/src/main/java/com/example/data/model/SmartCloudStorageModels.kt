@@ -154,6 +154,77 @@ data class StorageCleanupLog(
     @ServerTimestamp val createdAt: Timestamp? = null
 )
 
+@IgnoreExtraProperties
+data class StorageOperationLog(
+    @DocumentId val id: String = "",
+    val actorUid: String = "",
+    val eventType: String = "upload_success", // "upload_success" | "upload_failed" | "failover_switch" | "threshold_alert" | "primary_restored" | "session_resumed" | "health_check" | "remote_delete" | "dedup_hit"
+    val severity: String = "info", // "info" | "warning" | "error"
+    val poolId: String = "",
+    val poolLabel: String = "",
+    val provider: String = "",
+    val targetPoolId: String = "",
+    val targetProvider: String = "",
+    val category: String = "",
+    val visibility: String = "public",
+    val fileId: String = "",
+    val sessionId: String = "",
+    val objectKey: String = "",
+    val mediaUrl: String = "",
+    val fileSizeBytes: Long = 0L,
+    val httpCode: Int = 0,
+    val message: String = "",
+    val createdAtMs: Long = 0L,
+    @ServerTimestamp val createdAt: Timestamp? = null
+) {
+    fun toFirestoreMap(): HashMap<String, Any> = hashMapOf(
+        "actorUid" to actorUid.trim().take(128),
+        "eventType" to eventType.trim().take(48),
+        "severity" to severity.trim().take(24),
+        "poolId" to poolId.trim().take(128),
+        "poolLabel" to poolLabel.trim().take(120),
+        "provider" to provider.trim().take(40),
+        "targetPoolId" to targetPoolId.trim().take(128),
+        "targetProvider" to targetProvider.trim().take(40),
+        "category" to category.trim().take(40),
+        "visibility" to visibility.trim().take(24),
+        "fileId" to fileId.trim().take(128),
+        "sessionId" to sessionId.trim().take(128),
+        "objectKey" to objectKey.trim().take(500),
+        "mediaUrl" to mediaUrl.trim().take(2000),
+        "fileSizeBytes" to fileSizeBytes.coerceAtLeast(0L),
+        "httpCode" to httpCode,
+        "message" to message.trim().take(500),
+        "createdAtMs" to createdAtMs.coerceAtLeast(0L)
+    )
+}
+
+data class BackupRemoteFileItem(
+    val fileId: String = "",
+    val filename: String = "",
+    val mimeType: String = "application/octet-stream",
+    val sizeBytes: Long = 0L,
+    val category: String = "",
+    val visibility: String = "public",
+    val ownerId: String = "",
+    val cdnUrl: String = "",
+    val createdAtRaw: String = ""
+)
+
+data class BackupStorageHealthSnapshot(
+    val poolId: String = "",
+    val baseUrl: String = "",
+    val reachable: Boolean = false,
+    val httpStatus: Int = 0,
+    val latencyMs: Long = 0L,
+    val capacityBytes: Long? = null,
+    val usedBytes: Long? = null,
+    val remainingBytes: Long? = null,
+    val filesCount: Int? = null,
+    val error: String = "",
+    val checkedAtMs: Long = System.currentTimeMillis()
+)
+
 data class ActiveReferenceSnapshot(
     val protectedUrls: Set<String> = emptySet(),
     val activeVideoUrls: Set<String> = emptySet(),

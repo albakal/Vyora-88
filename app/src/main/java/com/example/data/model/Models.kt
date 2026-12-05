@@ -1002,7 +1002,7 @@ object AdTemplateCatalog {
 data class CloudStoragePool(
     @DocumentId val id: String = "",
     val label: String = "",
-    val provider: String = "cloudinary", // "cloudinary" | "supabase" | "worker_s3"
+    val provider: String = "cloudinary", // "cloudinary" | "supabase" | "worker_s3" | "vyora_backup"
     val cloudName: String = "",
     val uploadPreset: String = "",
     val endpointUrl: String = "",
@@ -1013,25 +1013,60 @@ data class CloudStoragePool(
     val filesCount: Long = 0L,
     val status: String = "active", // "active" | "full" | "disabled"
     val priority: Int = 1,
+    val alertThresholdPercent: Int = 85,
+    val lastHealthStatus: String = "", // "" | "healthy" | "threshold_warning" | "unreachable" | "error"
+    val lastHealthError: String = "",
+    val lastHealthCheckAtMs: Long = 0L,
+    val remoteUsedBytes: Long = -1L,
+    val remoteCapacityBytes: Long = -1L,
+    val remoteFilesCount: Long = -1L,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
-    fun remainingBytes(): Long = (capacityBytes - usedBytes).coerceAtLeast(0L)
+    fun effectiveUsedBytes(): Long = if (remoteUsedBytes >= 0L) remoteUsedBytes else usedBytes.coerceAtLeast(0L)
 
-    fun usageFraction(): Float =
-        if (capacityBytes <= 0L) 1f else (usedBytes.toFloat() / capacityBytes.toFloat()).coerceIn(0f, 1f)
+    fun effectiveCapacityBytes(): Long =
+        if (remoteCapacityBytes > 0L) remoteCapacityBytes else capacityBytes.coerceAtLeast(0L)
+
+    fun effectiveFilesCount(): Long =
+        if (remoteFilesCount >= 0L) remoteFilesCount else filesCount.coerceAtLeast(0L)
+
+    fun remainingBytes(): Long {
+        val cap = effectiveCapacityBytes()
+        return if (cap <= 0L) 0L else (cap - effectiveUsedBytes()).coerceAtLeast(0L)
+    }
+
+    fun usageFraction(): Float {
+        val cap = effectiveCapacityBytes()
+        return if (cap <= 0L) 0f else (effectiveUsedBytes().toFloat() / cap.toFloat()).coerceIn(0f, 1f)
+    }
+
+    fun usagePercent(): Double {
+        val cap = effectiveCapacityBytes()
+        return if (cap <= 0L) 0.0 else ((effectiveUsedBytes().toDouble() / cap.toDouble()) * 100.0).coerceIn(0.0, 100.0)
+    }
+
+    fun normalizedAlertThresholdPercent(): Int = alertThresholdPercent.coerceIn(10, 100)
+
+    fun isThresholdReached(incomingBytes: Long = 0L): Boolean {
+        val cap = effectiveCapacityBytes()
+        if (cap <= 0L) return false
+        val thresholdBytes = (cap * normalizedAlertThresholdPercent().toLong()) / 100L
+        return (effectiveUsedBytes() + incomingBytes.coerceAtLeast(0L)) >= thresholdBytes
+    }
 
     fun isConfigured(): Boolean = when (provider) {
         "cloudinary" -> cloudName.isNotBlank() && uploadPreset.isNotBlank()
         "supabase" -> endpointUrl.startsWith("https://") && anonKey.isNotBlank() && bucketName.isNotBlank()
-        "worker_s3" -> endpointUrl.startsWith("https://")
+        "worker_s3", "vyora_backup" -> endpointUrl.startsWith("https://") || endpointUrl.startsWith("http://127.0.0.1") || endpointUrl.startsWith("http://localhost")
         else -> false
     }
 
     fun isAvailableForUpload(incomingBytes: Long = 0L): Boolean {
         if (status != "active" || !isConfigured()) return false
-        if (capacityBytes <= 0L) return true
-        return (usedBytes + incomingBytes.coerceAtLeast(0L)) <= capacityBytes
+        val cap = effectiveCapacityBytes()
+        if (cap <= 0L) return true
+        return (effectiveUsedBytes() + incomingBytes.coerceAtLeast(0L)) <= cap
     }
 }
 

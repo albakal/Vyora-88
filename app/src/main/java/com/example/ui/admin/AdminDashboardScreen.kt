@@ -156,6 +156,10 @@ fun AdminDashboardScreen(
     val storagePools by viewModel.storagePools.collectAsStateWithLifecycle()
     val storageHealthSummary by viewModel.storageHealthSummary.collectAsStateWithLifecycle()
     val isRunningSmartCleanup by viewModel.isRunningSmartCleanup.collectAsStateWithLifecycle()
+    val storageOperationLogs by viewModel.storageOperationLogs.collectAsStateWithLifecycle()
+    val backupHealthSnapshots by viewModel.backupHealthSnapshots.collectAsStateWithLifecycle()
+    val backupRemoteFiles by viewModel.backupRemoteFiles.collectAsStateWithLifecycle()
+    val isRefreshingBackupHealth by viewModel.isRefreshingBackupHealth.collectAsStateWithLifecycle()
     val r2Quota by viewModel.r2QuotaSummary.collectAsStateWithLifecycle()
     val r2UsageError by viewModel.r2UsageError.collectAsStateWithLifecycle()
     val isLoadingR2 by viewModel.isLoadingR2Usage.collectAsStateWithLifecycle()
@@ -1295,6 +1299,7 @@ fun AdminDashboardScreen(
                         mutableStateOf(settings.autoFailoverEnabled)
                     }
                     var showAddPoolDialog by remember { mutableStateOf(false) }
+                    var editingRulePool by remember { mutableStateOf<com.example.data.model.CloudStoragePool?>(null) }
 
                     var newAdminUid by remember { mutableStateOf("") }
                     var newAdminEmail by remember { mutableStateOf("") }
@@ -2096,11 +2101,16 @@ fun AdminDashboardScreen(
                                             )
                                         } else {
                                             storagePools.forEach { pool ->
-                                                val usedMb = (pool.usedBytes / 1_000_000.0)
-                                                val capGb = (pool.capacityBytes / 1_000_000_000.0)
-                                                val statusColor = when (pool.status) {
-                                                    "active" -> EmeraldLive
-                                                    "full" -> AmberGold
+                                                val effUsed = pool.effectiveUsedBytes()
+                                                val effCap = pool.effectiveCapacityBytes()
+                                                val effRemaining = pool.remainingBytes()
+                                                val effFiles = pool.effectiveFilesCount()
+                                                val thresholdReached = pool.isThresholdReached()
+                                                val liveSnapshot = backupHealthSnapshots[pool.id]
+                                                val statusColor = when {
+                                                    pool.status == "full" -> AmberGold
+                                                    thresholdReached -> AmberGold
+                                                    pool.status == "active" -> EmeraldLive
                                                     else -> MaterialTheme.colorScheme.onSurfaceVariant
                                                 }
                                                 Surface(
@@ -2128,41 +2138,101 @@ fun AdminDashboardScreen(
                                                                     overflow = TextOverflow.Ellipsis
                                                                 )
                                                                 Text(
-                                                                    text = "${pool.provider.uppercase()} • P${pool.priority} • ${pool.filesCount} files",
+                                                                    text = "${pool.provider.uppercase()} • P${pool.priority} • $effFiles files • ${vString(R.string.storage_pool_threshold_badge, pool.normalizedAlertThresholdPercent())}",
                                                                     style = MaterialTheme.typography.labelSmall,
                                                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                                                 )
                                                             }
-                                                            Surface(
-                                                                shape = RoundedCornerShape(8.dp),
-                                                                color = statusColor.copy(alpha = 0.2f)
+                                                            Column(
+                                                                horizontalAlignment = Alignment.End,
+                                                                verticalArrangement = Arrangement.spacedBy(4.dp)
                                                             ) {
-                                                                Text(
-                                                                    text = pool.status.uppercase(),
-                                                                    style = MaterialTheme.typography.labelSmall,
-                                                                    color = statusColor,
-                                                                    fontWeight = FontWeight.Bold,
-                                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                                                                )
+                                                                Surface(
+                                                                    shape = RoundedCornerShape(8.dp),
+                                                                    color = statusColor.copy(alpha = 0.2f)
+                                                                ) {
+                                                                    Text(
+                                                                        text = pool.status.uppercase(),
+                                                                        style = MaterialTheme.typography.labelSmall,
+                                                                        color = statusColor,
+                                                                        fontWeight = FontWeight.Bold,
+                                                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                                                    )
+                                                                }
+                                                                if (thresholdReached && pool.status == "active") {
+                                                                    Surface(
+                                                                        shape = RoundedCornerShape(6.dp),
+                                                                        color = AmberGold.copy(alpha = 0.2f)
+                                                                    ) {
+                                                                        Text(
+                                                                            text = vString(R.string.storage_pool_threshold_reached_badge),
+                                                                            style = MaterialTheme.typography.labelSmall,
+                                                                            color = AmberGold,
+                                                                            fontWeight = FontWeight.Bold,
+                                                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                                        )
+                                                                    }
+                                                                }
                                                             }
                                                         }
                                                         LinearProgressIndicator(
                                                             progress = { pool.usageFraction() },
-                                                            color = if (pool.status == "full") AmberGold else VyoraTheme.tokens.secondary,
+                                                            color = if (pool.status == "full" || thresholdReached) AmberGold else VyoraTheme.tokens.secondary,
                                                             modifier = Modifier
                                                                 .fillMaxWidth()
                                                                 .height(6.dp)
                                                         )
                                                         Text(
-                                                            text = String.format(
-                                                                Locale.US,
-                                                                "%.1f MB / %.1f GB",
-                                                                usedMb,
-                                                                capGb
-                                                            ),
+                                                            text = "${VideoCompressionReport.formatBytesCompact(effUsed)} / ${VideoCompressionReport.formatBytesCompact(effCap)} (${String.format(Locale.US, "%.1f", pool.usagePercent())}%)",
                                                             style = MaterialTheme.typography.labelSmall,
                                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                                         )
+                                                        if (pool.provider == "vyora_backup") {
+                                                            if (liveSnapshot != null) {
+                                                                if (liveSnapshot.reachable) {
+                                                                    Text(
+                                                                        text = vString(
+                                                                            R.string.storage_backup_health_ok,
+                                                                            liveSnapshot.latencyMs.toInt(),
+                                                                            liveSnapshot.filesCount ?: effFiles.toInt()
+                                                                        ),
+                                                                        style = MaterialTheme.typography.labelSmall,
+                                                                        color = EmeraldLive,
+                                                                        fontWeight = FontWeight.SemiBold
+                                                                    )
+                                                                    Text(
+                                                                        text = vString(
+                                                                            R.string.storage_backup_health_stats,
+                                                                            liveSnapshot.capacityBytes?.let { VideoCompressionReport.formatBytesCompact(it) }
+                                                                                ?: VideoCompressionReport.formatBytesCompact(effCap),
+                                                                            liveSnapshot.usedBytes?.let { VideoCompressionReport.formatBytesCompact(it) }
+                                                                                ?: VideoCompressionReport.formatBytesCompact(effUsed),
+                                                                            liveSnapshot.remainingBytes?.let { VideoCompressionReport.formatBytesCompact(it) }
+                                                                                ?: VideoCompressionReport.formatBytesCompact(effRemaining)
+                                                                        ),
+                                                                        style = MaterialTheme.typography.labelSmall,
+                                                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                                    )
+                                                                } else {
+                                                                    Text(
+                                                                        text = vString(
+                                                                            R.string.storage_backup_health_error,
+                                                                            liveSnapshot.httpStatus,
+                                                                            liveSnapshot.error.ifBlank { "Unreachable" }
+                                                                        ),
+                                                                        style = MaterialTheme.typography.labelSmall,
+                                                                        color = CrimsonError,
+                                                                        fontWeight = FontWeight.SemiBold
+                                                                    )
+                                                                }
+                                                            } else if (pool.lastHealthError.isNotBlank()) {
+                                                                Text(
+                                                                    text = pool.lastHealthError,
+                                                                    style = MaterialTheme.typography.labelSmall,
+                                                                    color = CrimsonError
+                                                                )
+                                                            }
+                                                        }
                                                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                                             val nextStatus = if (pool.status == "active") "disabled" else "active"
                                                             OutlinedButton(
@@ -2174,7 +2244,21 @@ fun AdminDashboardScreen(
                                                                         vString(R.string.storage_pool_pause_btn)
                                                                     } else {
                                                                         vString(R.string.storage_pool_activate_btn)
-                                                                    }
+                                                                    },
+                                                                    maxLines = 1,
+                                                                    overflow = TextOverflow.Ellipsis
+                                                                )
+                                                            }
+                                                            OutlinedButton(
+                                                                onClick = { editingRulePool = pool },
+                                                                modifier = Modifier
+                                                                    .weight(1f)
+                                                                    .testTag("admin_edit_pool_rules_${pool.id}")
+                                                            ) {
+                                                                Text(
+                                                                    text = vString(R.string.storage_pool_edit_rules_btn),
+                                                                    maxLines = 1,
+                                                                    overflow = TextOverflow.Ellipsis
                                                                 )
                                                             }
                                                             IconButton(
@@ -2182,6 +2266,31 @@ fun AdminDashboardScreen(
                                                                 modifier = Modifier.testTag("admin_delete_storage_pool_${pool.id}")
                                                             ) {
                                                                 Icon(Icons.Filled.Delete, contentDescription = "Delete", tint = CrimsonError)
+                                                            }
+                                                        }
+                                                        if (pool.provider == "vyora_backup") {
+                                                            OutlinedButton(
+                                                                onClick = { viewModel.adminRefreshBackupPoolHealth(pool) },
+                                                                enabled = !isRefreshingBackupHealth,
+                                                                modifier = Modifier
+                                                                    .fillMaxWidth()
+                                                                    .heightIn(min = 44.dp)
+                                                                    .testTag("admin_refresh_backup_health_${pool.id}")
+                                                            ) {
+                                                                Icon(
+                                                                    imageVector = Icons.Filled.Refresh,
+                                                                    contentDescription = null,
+                                                                    tint = VyoraTheme.tokens.secondary,
+                                                                    modifier = Modifier.size(18.dp)
+                                                                )
+                                                                Spacer(modifier = Modifier.width(8.dp))
+                                                                Text(
+                                                                    text = if (isRefreshingBackupHealth) {
+                                                                        vString(R.string.storage_pool_refreshing_btn)
+                                                                    } else {
+                                                                        vString(R.string.storage_pool_refresh_health_btn)
+                                                                    }
+                                                                )
                                                             }
                                                         }
                                                     }
@@ -2205,7 +2314,7 @@ fun AdminDashboardScreen(
                                             AddFreeStoragePoolDialog(
                                                 defaultPriority = (storagePools.maxOfOrNull { it.priority } ?: 0) + 1,
                                                 onDismiss = { showAddPoolDialog = false },
-                                                onSave = { label, provider, cloudName, uploadPreset, endpointUrl, anonKey, bucketName, capGb, priority ->
+                                                onSave = { label, provider, cloudName, uploadPreset, endpointUrl, anonKey, bucketName, capGb, priority, thresholdPct ->
                                                     viewModel.adminSaveStoragePool(
                                                         label = label,
                                                         provider = provider,
@@ -2216,8 +2325,24 @@ fun AdminDashboardScreen(
                                                         bucketName = bucketName,
                                                         capacityGb = capGb,
                                                         priority = priority,
+                                                        alertThresholdPercent = thresholdPct,
                                                         onSaved = { showAddPoolDialog = false }
                                                     )
+                                                }
+                                            )
+                                        }
+
+                                        editingRulePool?.let { targetPool ->
+                                            EditPoolRulesDialog(
+                                                pool = targetPool,
+                                                onDismiss = { editingRulePool = null },
+                                                onSave = { newPriority, newThreshold ->
+                                                    viewModel.adminUpdatePoolPriorityAndThreshold(
+                                                        poolId = targetPool.id,
+                                                        priority = newPriority,
+                                                        alertThresholdPercent = newThreshold
+                                                    )
+                                                    editingRulePool = null
                                                 }
                                             )
                                         }
@@ -2368,6 +2493,185 @@ fun AdminDashboardScreen(
                                                 },
                                                 fontWeight = FontWeight.Bold
                                             )
+                                        }
+                                    }
+                                }
+                            }
+
+                            item {
+                                val activeBackupPool = storagePools.firstOrNull { it.provider == "vyora_backup" && it.isConfigured() }
+                                Card(
+                                    shape = MaterialTheme.shapes.large,
+                                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                                    modifier = Modifier.testTag("admin_backup_files_card")
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(16.dp),
+                                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text(
+                                                text = vString(R.string.storage_backup_files_title, backupRemoteFiles.size),
+                                                style = MaterialTheme.typography.titleSmall,
+                                                fontWeight = FontWeight.Bold,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                            if (activeBackupPool != null) {
+                                                IconButton(
+                                                    onClick = { viewModel.adminRefreshBackupPoolHealth(activeBackupPool) },
+                                                    enabled = !isRefreshingBackupHealth,
+                                                    modifier = Modifier.testTag("admin_refresh_backup_files_btn")
+                                                ) {
+                                                    Icon(Icons.Filled.Refresh, contentDescription = vString(R.string.storage_pool_refresh_health_btn))
+                                                }
+                                            }
+                                        }
+                                        if (backupRemoteFiles.isEmpty()) {
+                                            Text(
+                                                text = vString(R.string.storage_backup_files_empty),
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        } else {
+                                            backupRemoteFiles.take(15).forEach { file ->
+                                                Surface(
+                                                    shape = RoundedCornerShape(10.dp),
+                                                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .testTag("admin_backup_file_${file.fileId}")
+                                                ) {
+                                                    Row(
+                                                        modifier = Modifier.padding(10.dp),
+                                                        verticalAlignment = Alignment.CenterVertically
+                                                    ) {
+                                                        Column(modifier = Modifier.weight(1f)) {
+                                                            Text(
+                                                                text = file.filename.ifBlank { file.fileId },
+                                                                style = MaterialTheme.typography.labelLarge,
+                                                                fontWeight = FontWeight.Bold,
+                                                                maxLines = 1,
+                                                                overflow = TextOverflow.Ellipsis
+                                                            )
+                                                            Text(
+                                                                text = vString(
+                                                                    R.string.storage_backup_file_meta,
+                                                                    file.category.ifBlank { "media" },
+                                                                    file.visibility.ifBlank { "public" },
+                                                                    VideoCompressionReport.formatBytesCompact(file.sizeBytes)
+                                                                ),
+                                                                style = MaterialTheme.typography.labelSmall,
+                                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                            )
+                                                            if (file.cdnUrl.isNotBlank()) {
+                                                                Text(
+                                                                    text = file.cdnUrl,
+                                                                    style = MaterialTheme.typography.labelSmall,
+                                                                    color = VyoraTheme.tokens.secondary,
+                                                                    maxLines = 1,
+                                                                    overflow = TextOverflow.Ellipsis
+                                                                )
+                                                            }
+                                                        }
+                                                        if (activeBackupPool != null) {
+                                                            IconButton(
+                                                                onClick = { viewModel.adminDeleteBackupRemoteFile(activeBackupPool, file.fileId) },
+                                                                modifier = Modifier.testTag("admin_delete_backup_file_${file.fileId}")
+                                                            ) {
+                                                                Icon(Icons.Filled.Delete, contentDescription = "Delete Remote File", tint = CrimsonError)
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            item {
+                                Card(
+                                    shape = MaterialTheme.shapes.large,
+                                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                                    modifier = Modifier.testTag("admin_storage_operation_logs_card")
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(16.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Text(
+                                            text = vString(R.string.storage_operation_logs_title, storageOperationLogs.size),
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                        if (storageOperationLogs.isEmpty()) {
+                                            Text(
+                                                text = vString(R.string.storage_operation_logs_empty),
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        } else {
+                                            storageOperationLogs.take(12).forEach { log ->
+                                                val sevColor = when (log.severity.lowercase()) {
+                                                    "error" -> CrimsonError
+                                                    "warning" -> AmberGold
+                                                    else -> EmeraldLive
+                                                }
+                                                Surface(
+                                                    shape = RoundedCornerShape(10.dp),
+                                                    color = sevColor.copy(alpha = 0.08f),
+                                                    modifier = Modifier.fillMaxWidth()
+                                                ) {
+                                                    Column(
+                                                        modifier = Modifier.padding(10.dp),
+                                                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                                                    ) {
+                                                        Row(
+                                                            modifier = Modifier.fillMaxWidth(),
+                                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                                            verticalAlignment = Alignment.CenterVertically
+                                                        ) {
+                                                            Text(
+                                                                text = log.eventType.uppercase(),
+                                                                style = MaterialTheme.typography.labelSmall,
+                                                                color = sevColor,
+                                                                fontWeight = FontWeight.Bold
+                                                            )
+                                                            val codeTag = if (log.httpCode > 0) "HTTP ${log.httpCode}" else log.provider
+                                                            Text(
+                                                                text = codeTag,
+                                                                style = MaterialTheme.typography.labelSmall,
+                                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                            )
+                                                        }
+                                                        val transition = if (log.targetPoolId.isNotBlank()) {
+                                                            "${log.poolLabel.ifBlank { log.poolId }} → ${log.targetProvider.ifBlank { log.targetPoolId }}"
+                                                        } else {
+                                                            log.poolLabel.ifBlank { log.poolId }
+                                                        }
+                                                        if (transition.isNotBlank()) {
+                                                            Text(
+                                                                text = transition,
+                                                                style = MaterialTheme.typography.labelMedium,
+                                                                fontWeight = FontWeight.SemiBold,
+                                                                maxLines = 1,
+                                                                overflow = TextOverflow.Ellipsis
+                                                            )
+                                                        }
+                                                        Text(
+                                                            text = log.message,
+                                                            style = MaterialTheme.typography.bodySmall,
+                                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                            maxLines = 2,
+                                                            overflow = TextOverflow.Ellipsis
+                                                        )
+                                                    }
+                                                }
+                                            }
                                         }
                                     }
                                 }
@@ -3302,7 +3606,8 @@ private fun AddFreeStoragePoolDialog(
         anonKey: String,
         bucketName: String,
         capacityGb: Double,
-        priority: Int
+        priority: Int,
+        alertThresholdPercent: Int
     ) -> Unit
 ) {
     var provider by remember { mutableStateOf("cloudinary") }
@@ -3314,6 +3619,7 @@ private fun AddFreeStoragePoolDialog(
     var bucketName by remember { mutableStateOf("vyora-media") }
     var capacityGb by remember { mutableStateOf("25") }
     var priority by remember { mutableStateOf(defaultPriority.toString()) }
+    var thresholdPct by remember { mutableStateOf("85") }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -3326,7 +3632,7 @@ private fun AddFreeStoragePoolDialog(
                             selected = provider == "cloudinary",
                             onClick = {
                                 provider = "cloudinary"
-                                if (capacityGb == "1" || capacityGb == "10") capacityGb = "25"
+                                if (capacityGb == "1" || capacityGb == "10" || capacityGb == "50") capacityGb = "25"
                             },
                             label = { Text("Cloudinary (25GB)") }
                         )
@@ -3336,7 +3642,7 @@ private fun AddFreeStoragePoolDialog(
                             selected = provider == "supabase",
                             onClick = {
                                 provider = "supabase"
-                                if (capacityGb == "25" || capacityGb == "10") capacityGb = "1"
+                                if (capacityGb == "25" || capacityGb == "10" || capacityGb == "50") capacityGb = "1"
                             },
                             label = { Text("Supabase (1GB)") }
                         )
@@ -3346,9 +3652,20 @@ private fun AddFreeStoragePoolDialog(
                             selected = provider == "worker_s3",
                             onClick = {
                                 provider = "worker_s3"
-                                if (capacityGb == "25" || capacityGb == "1") capacityGb = "10"
+                                if (capacityGb == "25" || capacityGb == "1" || capacityGb == "50") capacityGb = "10"
                             },
                             label = { Text("Worker S3 (10GB)") }
+                        )
+                    }
+                    item {
+                        FilterChip(
+                            selected = provider == "vyora_backup",
+                            onClick = {
+                                provider = "vyora_backup"
+                                if (capacityGb == "25" || capacityGb == "1" || capacityGb == "10") capacityGb = "50"
+                                if (label.isBlank()) label = "VYORA Backup Server"
+                            },
+                            label = { Text(vString(R.string.storage_mode_vyora_backup)) }
                         )
                     }
                 }
@@ -3356,7 +3673,7 @@ private fun AddFreeStoragePoolDialog(
                     value = label,
                     onValueChange = { label = it },
                     label = { Text(vString(R.string.storage_pool_label_input)) },
-                    placeholder = { Text("Account #2 (Free No Card)") },
+                    placeholder = { Text("Account #2 / Backup Pool") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -3401,6 +3718,21 @@ private fun AddFreeStoragePoolDialog(
                             modifier = Modifier.fillMaxWidth()
                         )
                     }
+                    "vyora_backup" -> {
+                        OutlinedTextField(
+                            value = endpointUrl,
+                            onValueChange = { endpointUrl = it },
+                            label = { Text(vString(R.string.r2_admin_worker_url_label)) },
+                            placeholder = { Text("https://vyora-signer.workers.dev") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Text(
+                            text = vString(R.string.storage_backup_secret_note),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = VyoraTheme.tokens.secondary
+                        )
+                    }
                     else -> {
                         OutlinedTextField(
                             value = endpointUrl,
@@ -3429,6 +3761,14 @@ private fun AddFreeStoragePoolDialog(
                         singleLine = true,
                         modifier = Modifier.weight(1f)
                     )
+                    OutlinedTextField(
+                        value = thresholdPct,
+                        onValueChange = { ch -> thresholdPct = ch.filter { it.isDigit() } },
+                        label = { Text(vString(R.string.storage_pool_threshold_label)) },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
                 }
             }
         },
@@ -3444,10 +3784,69 @@ private fun AddFreeStoragePoolDialog(
                         anonKey,
                         bucketName,
                         capacityGb.toDoubleOrNull() ?: 25.0,
-                        priority.toIntOrNull() ?: defaultPriority
+                        priority.toIntOrNull() ?: defaultPriority,
+                        (thresholdPct.toIntOrNull() ?: 85).coerceIn(10, 100)
                     )
                 },
                 modifier = Modifier.testTag("save_storage_pool_dialog_btn")
+            ) {
+                Text(vString(R.string.save_changes))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(vString(R.string.dismiss))
+            }
+        }
+    )
+}
+
+@Composable
+private fun EditPoolRulesDialog(
+    pool: com.example.data.model.CloudStoragePool,
+    onDismiss: () -> Unit,
+    onSave: (priority: Int, alertThresholdPercent: Int) -> Unit
+) {
+    var priority by remember(pool.id) { mutableStateOf(pool.priority.toString()) }
+    var thresholdPct by remember(pool.id) { mutableStateOf(pool.normalizedAlertThresholdPercent().toString()) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(vString(R.string.storage_pool_edit_dialog_title), fontWeight = FontWeight.Bold) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = pool.label.ifBlank { pool.provider },
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold
+                )
+                OutlinedTextField(
+                    value = priority,
+                    onValueChange = { ch -> priority = ch.filter { it.isDigit() } },
+                    label = { Text(vString(R.string.storage_pool_priority_label)) },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = thresholdPct,
+                    onValueChange = { ch -> thresholdPct = ch.filter { it.isDigit() } },
+                    label = { Text(vString(R.string.storage_pool_threshold_label)) },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    onSave(
+                        (priority.toIntOrNull() ?: pool.priority).coerceAtLeast(1),
+                        (thresholdPct.toIntOrNull() ?: pool.normalizedAlertThresholdPercent()).coerceIn(10, 100)
+                    )
+                },
+                modifier = Modifier.testTag("save_pool_rules_dialog_btn")
             ) {
                 Text(vString(R.string.save_changes))
             }

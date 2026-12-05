@@ -379,6 +379,12 @@ service cloud.firestore {
     function isValidStorageCleanupLog(data) {
       return data is map;
     }
+    function isValidStorageOperationLog(data) {
+      return data is map &&
+        data.actorUid is string && data.actorUid != '' &&
+        data.eventType is string && data.eventType != '' &&
+        data.severity in ['info', 'warning', 'error'];
+    }
     function isValidEarnConfig(data) {
       return data is map;
     }
@@ -1502,6 +1508,15 @@ service cloud.firestore {
       allow create: if isSignedIn() && isValidId(logId) &&
                        incoming().triggeredByUid == request.auth.uid &&
                        isValidStorageCleanupLog(incoming());
+      allow update, delete: if false;
+    }
+    match /storage_operation_logs/{logId} {
+      allow get, list: if isSignedIn() && isValidId(logId) &&
+                          (existing().actorUid == request.auth.uid || isAdmin());
+      allow create: if isSignedIn() && isValidId(logId) &&
+                       incoming().actorUid == request.auth.uid &&
+                       isValidStorageOperationLog(incoming()) &&
+                       isValidTimestamp(incoming().createdAt);
       allow update, delete: if false;
     }
     match /support_faq/{faqId} {

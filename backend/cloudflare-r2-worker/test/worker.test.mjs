@@ -818,6 +818,304 @@ test("serves /watch video web watch landing page with HTML5 player, XSS escaping
   assert.equal(xssHtml.includes("javascript:alert"), false);
 });
 
+test("VYORA backup proxy injects X-VYORA-API-Key server-side for small uploads, chunked uploads, 206 CDN, real health & ownership", async () => {
+  const kv = createMemoryKv();
+  const seenUpstream = [];
+  const sessions = new Map();
+  const filesDb = new Map();
+
+  const worker = createWorkerHandler({
+    nowMs: 1_750_000_000_000,
+    verifySignatureOverride: async () => true,
+    fetcher: async (url, init) => {
+      const u = new URL(String(url));
+      const headers = new Headers(init?.headers || {});
+      seenUpstream.push({
+        method: init?.method || "GET",
+        path: u.pathname,
+        apiKey: headers.get("X-VYORA-API-Key"),
+        chunkIndex: headers.get("x-chunk-index"),
+        chunkOffset: headers.get("x-chunk-offset"),
+        range: headers.get("Range"),
+      });
+      if (headers.get("X-VYORA-API-Key") !== "secret_backup_key_only_on_server") {
+        return new Response(JSON.stringify({ error: "Unauthorized" }), { status: 401 });
+      }
+      if (init?.method === "POST" && u.pathname === "/api/worker/upload") {
+        const fileId = "f_img_1";
+        filesDb.set(fileId, {
+          fileId,
+          filename: "avatar.jpg",
+          mimeType: "image/jpeg",
+          size: 11,
+          category: "avatar",
+          visibility: "public",
+          ownerId: "user_alice_001",
+          bytes: Buffer.from("JPEG_BINARY"),
+        });
+        return new Response(
+          JSON.stringify({ ok: true, fileId, filename: "avatar.jpg", cdnUrl: "https://backup.run.app/cdn/f_img_1/avatar.jpg" }),
+          { status: 201, headers: { "Content-Type": "application/json" } }
+        );
+      }
+      if (init?.method === "POST" && u.pathname === "/api/uploads/init") {
+        const body = JSON.parse(init.body);
+        const sid = "sess_001";
+        sessions.set(sid, { ...body, receivedChunks: [], receivedBytes: 0, buffers: [] });
+        return new Response(JSON.stringify({ sessionId: sid, uploadedBytes: 0, nextChunkIndex: 0 }), {
+          status: 201,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (init?.method === "GET" && u.pathname === "/api/uploads/sess_001") {
+        const s = sessions.get("sess_001");
+        return new Response(
+          JSON.stringify({ sessionId: "sess_001", uploadedBytes: s.receivedBytes, uploadedChunks: s.receivedChunks }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+      if (init?.method === "PATCH" && u.pathname === "/api/uploads/sess_001") {
+        const s = sessions.get("sess_001");
+        const buf = Buffer.from(await new Response(init.body).arrayBuffer());
+        const idx = Number(headers.get("x-chunk-index"));
+        s.receivedChunks.push(idx);
+        s.buffers[idx] = buf;
+        s.receivedBytes += buf.length;
+        return new Response(JSON.stringify({ ok: true, chunkIndex: idx, receivedBytes: s.receivedBytes }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (init?.method === "POST" && u.pathname === "/api/uploads/sess_001/complete") {
+        const s = sessions.get("sess_001");
+        const merged = Buffer.concat(s.buffers);
+        const fileId = "f_vid_1";
+        filesDb.set(fileId, {
+          fileId,
+          filename: s.filename,
+          mimeType: s.mimeType,
+          size: merged.length,
+          category: s.category,
+          visibility: s.visibility,
+          ownerId: s.ownerId,
+          bytes: merged,
+        });
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            fileId,
+            filename: s.filename,
+            size: merged.length,
+            cdnUrl: `https://backup.run.app/cdn/${fileId}/${s.filename}`,
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+      if (init?.method === "GET" && u.pathname === "/api/files") {
+        const items = [...filesDb.values()].map(({ bytes, ...meta }) => meta);
+        return new Response(
+          JSON.stringify({
+            files: items,
+            capacityBytes: 10_000_000_000,
+            usedBytes: items.reduce((a, b) => a + b.size, 0),
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+      if (init?.method === "GET" && u.pathname.startsWith("/cdn/f_vid_1/")) {
+        const f = filesDb.get("f_vid_1");
+        const r = headers.get("Range");
+        if (r === "bytes=2-5") {
+          return new Response(f.bytes.slice(2, 6), {
+            status: 206,
+            headers: {
+              "Content-Type": "video/mp4",
+              "Content-Range": `bytes 2-5/${f.bytes.length}`,
+              "Content-Length": "4",
+            },
+          });
+        }
+        return new Response(f.bytes, { status: 200, headers: { "Content-Type": "video/mp4" } });
+      }
+      if (init?.method === "DELETE" && u.pathname.startsWith("/api/files/")) {
+        const fid = u.pathname.split("/").pop();
+        filesDb.delete(fid);
+        return new Response(JSON.stringify({ ok: true, deleted: fid }), { status: 200 });
+      }
+      return new Response("Not Found", { status: 404 });
+    },
+  });
+
+  const backupEnv = baseB2Env(kv, {
+    VYORA_BACKUP_BASE_URL: "https://backup.run.app",
+    VYORA_BACKUP_API_KEY: "secret_backup_key_only_on_server",
+  });
+
+  const aliceToken = buildTestJwt({ sub: "user_alice_001", email: "alice@example.com", email_verified: true });
+  const bobToken = buildTestJwt({ sub: "user_bob_002", email: "bob@example.com", email_verified: true });
+  const adminToken = buildTestJwt({ sub: "admin_1", email: "omranyehya210@gmail.com", email_verified: true });
+
+  // Reject missing secret cleanly
+  const noSecretRes = await worker.fetch(
+    new Request("https://vyora-b2.workers.dev/v1/backup-storage/health", {
+      headers: { Authorization: `Bearer ${aliceToken}` },
+    }),
+    baseB2Env(kv, { VYORA_BACKUP_BASE_URL: "https://backup.run.app" }),
+    { waitUntil() {} }
+  );
+  assert.equal(noSecretRes.status, 503);
+
+  // Small multipart upload
+  const form = new FormData();
+  form.append("file", new Blob(["JPEG_BINARY"], { type: "image/jpeg" }), "avatar.jpg");
+  form.append("category", "avatar");
+  const smallRes = await worker.fetch(
+    new Request("https://vyora-b2.workers.dev/v1/backup-storage/worker/upload", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${aliceToken}` },
+      body: form,
+    }),
+    backupEnv,
+    { waitUntil() {} }
+  );
+  assert.equal(smallRes.status, 201);
+  const smallJson = await smallRes.json();
+  assert.equal(smallJson.fileId, "f_img_1");
+  assert.equal(smallJson.cdnUrl, "https://vyora-b2.workers.dev/v1/backup-storage/cdn/f_img_1/avatar.jpg");
+
+  // Chunked upload: init (even if client passes spoofed ownerId, Worker enforces authUser.uid)
+  const initRes = await worker.fetch(
+    new Request("https://vyora-b2.workers.dev/v1/backup-storage/uploads/init", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${aliceToken}`, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        filename: "clip.mp4",
+        mimeType: "video/mp4",
+        size: 10,
+        category: "video",
+        visibility: "public",
+        ownerId: "spoofed_uid",
+        chunkSize: 65536,
+      }),
+    }),
+    backupEnv,
+    { waitUntil() {} }
+  );
+  assert.equal(initRes.status, 201);
+
+  const patch0 = await worker.fetch(
+    new Request("https://vyora-b2.workers.dev/v1/backup-storage/uploads/sess_001", {
+      method: "PATCH",
+      headers: {
+        Authorization: `Bearer ${aliceToken}`,
+        "x-chunk-index": "0",
+        "x-chunk-offset": "0",
+      },
+      body: "01234",
+    }),
+    backupEnv,
+    { waitUntil() {} }
+  );
+  assert.equal(patch0.status, 200);
+
+  const statusRes = await worker.fetch(
+    new Request("https://vyora-b2.workers.dev/v1/backup-storage/uploads/sess_001", {
+      headers: { Authorization: `Bearer ${aliceToken}` },
+    }),
+    backupEnv,
+    { waitUntil() {} }
+  );
+  const statusJson = await statusRes.json();
+  assert.equal(statusJson.uploadedBytes, 5);
+
+  const patch1 = await worker.fetch(
+    new Request("https://vyora-b2.workers.dev/v1/backup-storage/uploads/sess_001", {
+      method: "PATCH",
+      headers: {
+        Authorization: `Bearer ${aliceToken}`,
+        "x-chunk-index": "1",
+        "x-chunk-offset": "5",
+      },
+      body: "56789",
+    }),
+    backupEnv,
+    { waitUntil() {} }
+  );
+  assert.equal(patch1.status, 200);
+
+  const completeRes = await worker.fetch(
+    new Request("https://vyora-b2.workers.dev/v1/backup-storage/uploads/sess_001/complete", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${aliceToken}` },
+    }),
+    backupEnv,
+    { waitUntil() {} }
+  );
+  assert.equal(completeRes.status, 200);
+  const completeJson = await completeRes.json();
+  assert.equal(completeJson.fileId, "f_vid_1");
+
+  // CDN Range 206 playback
+  const cdnRes = await worker.fetch(
+    new Request("https://vyora-b2.workers.dev/v1/backup-storage/cdn/f_vid_1/clip.mp4", {
+      headers: { Range: "bytes=2-5" },
+    }),
+    backupEnv,
+    { waitUntil() {} }
+  );
+  assert.equal(cdnRes.status, 206);
+  assert.equal(await cdnRes.text(), "2345");
+
+  // Real health check
+  const healthRes = await worker.fetch(
+    new Request("https://vyora-b2.workers.dev/v1/backup-storage/health", {
+      headers: { Authorization: `Bearer ${adminToken}` },
+    }),
+    backupEnv,
+    { waitUntil() {} }
+  );
+  const healthJson = await healthRes.json();
+  assert.equal(healthJson.reachable, true);
+  assert.equal(healthJson.filesCount, 2);
+  assert.equal(healthJson.usedBytes, 21);
+  assert.equal(healthJson.capacityBytes, 10_000_000_000);
+  assert.equal(healthJson.remainingBytes, 10_000_000_000 - 21);
+
+  // Ownership check: Bob sees 0 files and cannot delete Alice's file
+  const bobListRes = await worker.fetch(
+    new Request("https://vyora-b2.workers.dev/v1/backup-storage/files", {
+      headers: { Authorization: `Bearer ${bobToken}` },
+    }),
+    backupEnv,
+    { waitUntil() {} }
+  );
+  const bobListJson = await bobListRes.json();
+  assert.equal(bobListJson.files.length, 0);
+
+  const bobDelRes = await worker.fetch(
+    new Request("https://vyora-b2.workers.dev/v1/backup-storage/files/f_vid_1", {
+      method: "DELETE",
+      headers: { Authorization: `Bearer ${bobToken}` },
+    }),
+    backupEnv,
+    { waitUntil() {} }
+  );
+  assert.equal(bobDelRes.status, 403);
+
+  // Alice deletes her file cleanly
+  const aliceDelRes = await worker.fetch(
+    new Request("https://vyora-b2.workers.dev/v1/backup-storage/files/f_vid_1", {
+      method: "DELETE",
+      headers: { Authorization: `Bearer ${aliceToken}` },
+    }),
+    backupEnv,
+    { waitUntil() {} }
+  );
+  assert.equal(aliceDelRes.status, 200);
+  assert.ok(seenUpstream.every((x) => x.apiKey === "secret_backup_key_only_on_server"));
+});
+
+
 
 
 

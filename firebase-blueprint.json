@@ -483,7 +483,7 @@
       "type": "object",
       "properties": {
         "label": { "type": "string" },
-        "provider": { "type": "string", "enum": ["cloudinary", "supabase", "worker_s3"] },
+        "provider": { "type": "string", "enum": ["cloudinary", "supabase", "worker_s3", "vyora_backup"] },
         "cloudName": { "type": "string" },
         "uploadPreset": { "type": "string" },
         "endpointUrl": { "type": "string" },
@@ -494,6 +494,13 @@
         "filesCount": { "type": "integer" },
         "status": { "type": "string", "enum": ["active", "full", "disabled"] },
         "priority": { "type": "integer" },
+        "alertThresholdPercent": { "type": "integer" },
+        "lastHealthStatus": { "type": "string" },
+        "lastHealthError": { "type": "string" },
+        "lastHealthCheckAtMs": { "type": "integer" },
+        "remoteUsedBytes": { "type": "integer" },
+        "remoteCapacityBytes": { "type": "integer" },
+        "remoteFilesCount": { "type": "integer" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -1114,6 +1121,33 @@
       },
       "required": ["triggeredBy", "triggeredByUid", "startedAtMs", "completedAtMs"]
     },
+    "StorageOperationLog": {
+      "title": "StorageOperationLog",
+      "description": "Immutable operational audit log for cloud storage uploads, threshold alerts, failovers, recovery, and errors.",
+      "type": "object",
+      "properties": {
+        "actorUid": { "type": "string" },
+        "eventType": { "type": "string" },
+        "severity": { "type": "string", "enum": ["info", "warning", "error"] },
+        "poolId": { "type": "string" },
+        "poolLabel": { "type": "string" },
+        "provider": { "type": "string" },
+        "targetPoolId": { "type": "string" },
+        "targetProvider": { "type": "string" },
+        "category": { "type": "string" },
+        "visibility": { "type": "string" },
+        "fileId": { "type": "string" },
+        "sessionId": { "type": "string" },
+        "objectKey": { "type": "string" },
+        "mediaUrl": { "type": "string" },
+        "fileSizeBytes": { "type": "integer" },
+        "httpCode": { "type": "integer" },
+        "message": { "type": "string" },
+        "createdAtMs": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["actorUid", "eventType", "severity", "createdAt"]
+    },
     "ChannelProducer": {
       "title": "ChannelProducer",
       "description": "Delegated channel program producer with role title, specialty, and granular permissions.",
@@ -1386,6 +1420,10 @@
     "/storage_cleanup_logs/{logId}": {
       "schema": { "$ref": "#/entities/StorageCleanupLog" },
       "description": "Immutable audit logs of automated and manual storage cleanup runs."
+    },
+    "/storage_operation_logs/{logId}": {
+      "schema": { "$ref": "#/entities/StorageOperationLog" },
+      "description": "Immutable audit logs of cloud upload, failover, threshold alert, and error events."
     }
   }
 }

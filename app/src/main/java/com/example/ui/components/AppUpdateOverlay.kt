@@ -7,6 +7,8 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -17,8 +19,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.SystemUpdate
@@ -28,22 +32,26 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.model.AdminSettings
-import com.example.ui.theme.VyoraTheme
 import com.example.ui.theme.vString
+
+private val UpdateActionBlue = Color(0xFF1976D2)
+private val SkipActionBlueDarkBg = Color(0xFF4DA6FF)
+private val SkipActionBlueLightBg = Color(0xFF0D5BD9)
 
 @Composable
 fun AppUpdateFullScreenOverlay(
@@ -52,23 +60,18 @@ fun AppUpdateFullScreenOverlay(
     onUpdateNow: () -> Unit,
     onSkip: () -> Unit
 ) {
-    val tokens = VyoraTheme.tokens
     val bodyMessage = settings.appUpdateMessage.trim()
         .ifBlank { vString(R.string.app_update_overlay_default_body) }
     val targetVersion = settings.resolvedLatestVersion()
+    val isDarkSurface = MaterialTheme.colorScheme.surface.luminance() < 0.5f
+    val skipBlueText = if (isDarkSurface) SkipActionBlueDarkBg else SkipActionBlueLightBg
+    val skipBlueBg = UpdateActionBlue.copy(alpha = if (isDarkSurface) 0.18f else 0.10f)
+    val skipBlueBorder = if (isDarkSurface) SkipActionBlueDarkBg else UpdateActionBlue
 
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(
-                Brush.verticalGradient(
-                    colors = listOf(
-                        MaterialTheme.colorScheme.background.copy(alpha = 0.96f),
-                        MaterialTheme.colorScheme.surface.copy(alpha = 0.98f),
-                        tokens.primary.copy(alpha = 0.22f)
-                    )
-                )
-            )
+            .background(Color.Black.copy(alpha = 0.65f))
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
@@ -76,129 +79,143 @@ fun AppUpdateFullScreenOverlay(
             )
             .systemBarsPadding()
             .navigationBarsPadding()
-            .padding(24.dp)
+            .padding(horizontal = 20.dp, vertical = 16.dp)
             .testTag("app_update_fullscreen_overlay"),
         contentAlignment = Alignment.Center
     ) {
         Card(
-            shape = RoundedCornerShape(28.dp),
+            shape = RoundedCornerShape(22.dp),
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-            border = BorderStroke(1.5.dp, tokens.primary.copy(alpha = 0.45f)),
-            elevation = CardDefaults.cardElevation(defaultElevation = 12.dp),
+            border = BorderStroke(1.5.dp, UpdateActionBlue.copy(alpha = 0.65f)),
+            elevation = CardDefaults.cardElevation(defaultElevation = 10.dp),
             modifier = Modifier
                 .fillMaxWidth()
-                .widthIn(max = 520.dp)
+                .widthIn(max = 380.dp)
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 24.dp, vertical = 28.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(16.dp)
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp, vertical = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Surface(
-                    shape = CircleShape,
-                    color = tokens.primary.copy(alpha = 0.16f),
-                    border = BorderStroke(1.5.dp, tokens.primary.copy(alpha = 0.5f)),
-                    modifier = Modifier.size(84.dp)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.Filled.SystemUpdate,
-                            contentDescription = vString(R.string.app_update_overlay_title),
-                            tint = tokens.primary,
-                            modifier = Modifier.size(42.dp)
-                        )
-                    }
-                }
-
-                Surface(
-                    shape = RoundedCornerShape(999.dp),
-                    color = tokens.secondary.copy(alpha = 0.16f)
-                ) {
-                    Text(
-                        text = vString(R.string.app_name),
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.ExtraBold,
-                        color = tokens.secondary,
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
-                    )
-                }
-
-                Text(
-                    text = vString(R.string.app_update_overlay_title),
-                    style = MaterialTheme.typography.headlineSmall,
-                    fontWeight = FontWeight.ExtraBold,
-                    textAlign = TextAlign.Center
-                )
-
-                if (targetVersion.isNotBlank()) {
                     Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = tokens.primary.copy(alpha = 0.12f),
-                        border = BorderStroke(1.dp, tokens.primary.copy(alpha = 0.35f)),
-                        modifier = Modifier.testTag("app_update_version_comparison_badge")
+                        shape = CircleShape,
+                        color = UpdateActionBlue.copy(alpha = 0.16f),
+                        border = BorderStroke(1.dp, UpdateActionBlue.copy(alpha = 0.5f)),
+                        modifier = Modifier.size(46.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Filled.SystemUpdate,
+                                contentDescription = vString(R.string.app_update_overlay_title),
+                                tint = skipBlueText,
+                                modifier = Modifier.size(24.dp)
+                            )
+                        }
+                    }
+
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         Text(
-                            text = vString(
-                                R.string.app_update_version_compare_badge,
-                                installedVersion.ifBlank { "1.0" },
-                                targetVersion
-                            ),
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = tokens.primary,
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)
+                            text = vString(R.string.app_update_overlay_title),
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.ExtraBold,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
                         )
+                        if (targetVersion.isNotBlank()) {
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = UpdateActionBlue.copy(alpha = 0.14f),
+                                modifier = Modifier.testTag("app_update_version_comparison_badge")
+                            ) {
+                                Text(
+                                    text = vString(
+                                        R.string.app_update_version_compare_badge,
+                                        installedVersion.ifBlank { "1.0" },
+                                        targetVersion
+                                    ),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = skipBlueText,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                )
+                            }
+                        }
                     }
                 }
 
                 Text(
                     text = bodyMessage,
-                    style = MaterialTheme.typography.bodyMedium,
+                    style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    textAlign = TextAlign.Center
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis
                 )
 
-                Spacer(modifier = Modifier.height(4.dp))
-
-                Button(
-                    onClick = onUpdateNow,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = tokens.primary,
-                        contentColor = tokens.onPrimary
-                    ),
-                    shape = RoundedCornerShape(16.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(54.dp)
-                        .testTag("app_update_now_button")
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(
-                        imageVector = Icons.Filled.Download,
-                        contentDescription = null,
-                        modifier = Modifier.size(20.dp)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = vString(R.string.app_update_now_btn),
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
+                    Button(
+                        onClick = onUpdateNow,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = UpdateActionBlue,
+                            contentColor = Color.White
+                        ),
+                        shape = RoundedCornerShape(14.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                        modifier = Modifier
+                            .weight(1.25f)
+                            .height(48.dp)
+                            .testTag("app_update_now_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Download,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = vString(R.string.app_update_now_btn),
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
 
-                TextButton(
-                    onClick = onSkip,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(48.dp)
-                        .testTag("app_update_skip_button")
-                ) {
-                    Text(
-                        text = vString(R.string.app_update_skip_btn),
-                        style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+                    OutlinedButton(
+                        onClick = onSkip,
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            containerColor = skipBlueBg,
+                            contentColor = skipBlueText
+                        ),
+                        border = BorderStroke(1.5.dp, skipBlueBorder),
+                        shape = RoundedCornerShape(14.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .testTag("app_update_skip_button")
+                    ) {
+                        Text(
+                            text = vString(R.string.app_update_skip_btn),
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
             }
         }

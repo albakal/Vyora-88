@@ -58,10 +58,13 @@ import com.example.data.model.LiveStream
 import com.example.data.model.ModerationReport
 import com.example.data.model.PendingChannelPurchaseDraft
 import com.example.data.model.QuranRadioDefaults
+import com.example.data.model.BackupRemoteFileItem
+import com.example.data.model.BackupStorageHealthSnapshot
 import com.example.data.model.SoundTrack
 import com.example.data.model.StorageCleanupLog
 import com.example.data.model.StorageGovernancePolicy
 import com.example.data.model.StorageHealthSummary
+import com.example.data.model.StorageOperationLog
 import com.example.data.model.SupportFaqEntry
 import com.example.data.model.SupportMessage
 import com.example.data.model.SupportTicket
@@ -88,6 +91,7 @@ import com.example.data.remote.LicensedMovieItem
 import com.example.data.remote.PaymentGatewayRepository
 import com.example.data.remote.R2QuotaSummary
 import com.example.data.remote.StorageMediaRepository
+import com.example.data.remote.StorageOperationEvent
 import com.example.util.SharedVideoDeepLink
 import com.example.data.remote.SupportAiRepository
 import com.example.data.remote.SupportLibraryDefaults
@@ -657,6 +661,22 @@ class VyoraAppViewModel(
     private val _isRunningSmartCleanup = MutableStateFlow(false)
     val isRunningSmartCleanup: StateFlow<Boolean> = _isRunningSmartCleanup.asStateFlow()
 
+    val storageOperationLogs: StateFlow<List<StorageOperationLog>> = _isAdmin
+        .flatMapLatest { admin ->
+            walletAdminRepo.observeStorageOperationLogs(isAdmin = admin, actorUid = currentUserId)
+        }
+        .catch { e -> if (e is CancellationException) throw e }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    private val _backupHealthSnapshots = MutableStateFlow<Map<String, BackupStorageHealthSnapshot>>(emptyMap())
+    val backupHealthSnapshots: StateFlow<Map<String, BackupStorageHealthSnapshot>> = _backupHealthSnapshots.asStateFlow()
+
+    private val _backupRemoteFiles = MutableStateFlow<List<BackupRemoteFileItem>>(emptyList())
+    val backupRemoteFiles: StateFlow<List<BackupRemoteFileItem>> = _backupRemoteFiles.asStateFlow()
+
+    private val _isRefreshingBackupHealth = MutableStateFlow(false)
+    val isRefreshingBackupHealth: StateFlow<Boolean> = _isRefreshingBackupHealth.asStateFlow()
+
     // --- Agencies System Flows ---
     val myManagedAgencies: StateFlow<List<Agency>> =
         (agencyRepo?.observeManagedAgencies(currentUserId) ?: flowOf(emptyList()))
@@ -833,6 +853,11 @@ class VyoraAppViewModel(
                     bytesAdded = bytesAdded,
                     markFull = markFull
                 )
+            }
+        }
+        storageRepo.setOperationLogCallback { event ->
+            viewModelScope.launch {
+                walletAdminRepo.appendStorageOperationLog(event)
             }
         }
         storageRepo.setAssetDeduplicationHooks(
@@ -3891,6 +3916,7 @@ class VyoraAppViewModel(
         bucketName: String = "vyora-media",
         capacityGb: Double = 25.0,
         priority: Int = 1,
+        alertThresholdPercent: Int = 85,
         onSaved: () -> Unit = {}
     ) {
         viewModelScope.launch {
@@ -3904,13 +3930,105 @@ class VyoraAppViewModel(
                 anonKey = anonKey,
                 bucketName = bucketName,
                 capacityGb = capacityGb,
-                priority = priority
-            ).onSuccess {
+                priority = priority,
+                alertThresholdPercent = alertThresholdPercent
+            ).onSuccess { savedId ->
                 _toastMessage.value = appContext?.getString(R.string.storage_pool_saved_toast)
                     ?: "تم حفظ قاعدة التخزين السحابية المجانية"
+                if (provider == "vyora_backup" && endpointUrl.startsWith("https://")) {
+                    adminRefreshBackupPoolHealth(
+                        CloudStoragePool(
+                            id = savedId,
+                            label = label,
+                            provider = provider,
+                            endpointUrl = endpointUrl,
+                            priority = priority,
+                            alertThresholdPercent = alertThresholdPercent
+                        )
+                    )
+                }
                 onSaved()
             }.onFailure { err ->
                 _toastMessage.value = err.localizedMessage ?: "Unable to save storage pool"
+            }
+        }
+    }
+
+    fun adminUpdatePoolPriorityAndThreshold(
+        poolId: String,
+        priority: Int,
+        alertThresholdPercent: Int
+    ) {
+        viewModelScope.launch {
+            walletAdminRepo.updateStoragePoolPriorityAndThreshold(poolId, priority, alertThresholdPercent)
+                .onSuccess {
+                    _toastMessage.value = appContext?.getString(R.string.storage_pool_saved_toast)
+                        ?: "تم تحديث أولوية وحد التنبيه لقاعدة التخزين"
+                }
+                .onFailure { err ->
+                    _toastMessage.value = err.localizedMessage ?: "Unable to update pool settings"
+                }
+        }
+    }
+
+    fun adminRefreshBackupPoolHealth(pool: CloudStoragePool) {
+        if (pool.provider != "vyora_backup" || !pool.isConfigured()) return
+        viewModelScope.launch {
+            _isRefreshingBackupHealth.value = true
+            try {
+                val health = storageRepo.fetchBackupPoolHealth(pool)
+                _backupHealthSnapshots.value = _backupHealthSnapshots.value + (pool.id to health)
+                walletAdminRepo.updateStoragePoolHealthStats(pool.id, health)
+                walletAdminRepo.appendStorageOperationLog(
+                    StorageOperationEvent(
+                        eventType = "health_check",
+                        severity = if (health.reachable) "info" else "error",
+                        poolId = pool.id,
+                        poolLabel = pool.label,
+                        provider = pool.provider,
+                        httpCode = health.httpStatus,
+                        message = if (health.reachable) {
+                            "Backup server reachable (${health.latencyMs}ms, files=${health.filesCount ?: 0})"
+                        } else {
+                            health.error.ifBlank { "Backup server unreachable (HTTP ${health.httpStatus})" }
+                        }
+                    )
+                )
+                if (health.reachable) {
+                    storageRepo.listBackupPoolFiles(pool)
+                        .onSuccess { (items, _) ->
+                            _backupRemoteFiles.value = items
+                        }
+                } else {
+                    _backupRemoteFiles.value = emptyList()
+                }
+            } finally {
+                _isRefreshingBackupHealth.value = false
+            }
+        }
+    }
+
+    fun adminDeleteBackupRemoteFile(pool: CloudStoragePool, fileId: String) {
+        viewModelScope.launch {
+            val res = storageRepo.deleteBackupPoolFile(pool, fileId)
+            if (res.deleted) {
+                walletAdminRepo.appendStorageOperationLog(
+                    StorageOperationEvent(
+                        eventType = "remote_delete",
+                        severity = "info",
+                        poolId = pool.id,
+                        poolLabel = pool.label,
+                        provider = pool.provider,
+                        fileId = fileId,
+                        httpCode = res.httpCode,
+                        message = "Deleted remote backup file $fileId"
+                    )
+                )
+                adminRefreshBackupPoolHealth(pool)
+                _toastMessage.value = appContext?.getString(R.string.backup_remote_file_deleted_toast)
+                    ?: "تم حذف الملف من التخزين الاحتياطي"
+            } else {
+                _toastMessage.value = res.errorMessage.ifBlank { "تعذر حذف الملف من الخادم" }
             }
         }
     }
@@ -7021,7 +7139,7 @@ class VyoraAppViewModel(
     ) {
         val creditsSummary = buildString {
             append("${result.template.localizedLabel(true)} • ${MontageCredits.MANDATORY_INTRO_OPENING}")
-            val lines = result.credits.buildEndCreditLines()
+            val lines = result.credits.buildIntroCreditLines()
             if (lines.isNotEmpty()) {
                 append("\n")
                 append(lines.joinToString(" • ") { "${it.first}: ${it.second}" })

@@ -138,6 +138,7 @@ class ChannelProducersStudioAndShareTest {
             title = "الليلة الأخيرة",
             leadActor = "أحمد السقا",
             leadActress = "منى زكي",
+            actors = listOf("أحمد فهمي", "كريم عبد العزيز", "نيللي كريم"),
             guests = "خالد الصاوي",
             honorGuests = "عادل إمام",
             director = "شريف عرفة",
@@ -145,16 +146,30 @@ class ChannelProducersStudioAndShareTest {
             episodeLabel = "الحلقة الأولى"
         )
         val introLines = credits.buildIntroCreditLines()
-        assertEquals(3, introLines.size)
         assertTrue(introLines.any { it.second == "أحمد السقا" })
         assertTrue(introLines.any { it.second == "منى زكي" })
+        assertTrue(introLines.any { it.first == "تمثيل" && it.second == "أحمد فهمي" })
+        assertTrue(introLines.any { it.first == "تمثيل" && it.second == "كريم عبد العزيز" })
+        assertTrue(introLines.any { it.first == "تمثيل" && it.second == "نيللي كريم" })
+        assertTrue(introLines.any { it.first == "الضيوف" && it.second == "خالد الصاوي" })
+        assertTrue(introLines.any { it.first == "ضيوف الشرف" && it.second == "عادل إمام" })
+        assertTrue(introLines.any { it.first == "المخرج" && it.second == "شريف عرفة" })
+        assertTrue(introLines.any { it.first == "الموزع" && it.second == "شركة النصر للتوزيع" })
 
-        val endLines = credits.buildEndCreditLines()
-        assertEquals(6, endLines.size)
-        assertTrue(endLines.any { it.first == "الضيوف" && it.second == "خالد الصاوي" })
-        assertTrue(endLines.any { it.first == "ضيوف الشرف" && it.second == "عادل إمام" })
-        assertTrue(endLines.any { it.first == "المخرج" && it.second == "شريف عرفة" })
-        assertTrue(endLines.any { it.first == "الموزع" && it.second == "شركة النصر للتوزيع" })
+        val slides = credits.buildIntroSlides(com.example.media.MontageStyleTemplate.FILM)
+        assertEquals(com.example.media.MontageCredits.MANDATORY_INTRO_OPENING, slides.first().primaryText)
+        assertTrue(slides.any { it.secondaryText == "تمثيل" && it.primaryText == "أحمد فهمي" })
+        assertTrue(slides.any { it.secondaryText == "تمثيل" && it.primaryText == "كريم عبد العزيز" })
+        assertTrue(slides.any { it.secondaryText == "تمثيل" && it.primaryText == "نيللي كريم" })
+        assertTrue(
+            com.example.media.ChannelMontageRenderer.resolveIntroDurationMs(
+                credits,
+                com.example.media.MontageStyleTemplate.FILM
+            ) > 4500L
+        )
+
+        val endSlate = credits.buildEndSlateLines()
+        assertEquals(listOf("كنتم مع", "الليلة الأخيرة", "النهاية"), endSlate)
     }
 
 

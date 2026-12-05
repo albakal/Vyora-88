@@ -126,4 +126,53 @@ class CloudStoragePoolFailoverTest {
         assertFalse(StorageMediaRepository.isQuotaOrCapacityError(404, "Not found"))
         assertFalse(StorageMediaRepository.isQuotaOrCapacityError(500, "Temporary network timeout"))
     }
+
+    @Test
+    fun `orderCandidatePools routes around primary at alertThresholdPercent and auto-returns when under threshold`() {
+        val primaryAt85 = CloudStoragePool(
+            id = "p1_primary",
+            label = "Cloudinary Primary",
+            provider = "cloudinary",
+            cloudName = "demo_primary",
+            uploadPreset = "preset_primary",
+            usedBytes = 860_000_000L,
+            capacityBytes = 1_000_000_000L,
+            status = "active",
+            priority = 1,
+            alertThresholdPercent = 85
+        )
+        val vyoraBackup = CloudStoragePool(
+            id = "p2_backup",
+            label = "VYORA Backup Server",
+            provider = "vyora_backup",
+            endpointUrl = "https://vyora-worker.example.workers.dev",
+            usedBytes = 100_000_000L,
+            capacityBytes = 50_000_000_000L,
+            status = "active",
+            priority = 2,
+            alertThresholdPercent = 90
+        )
+
+        assertTrue(primaryAt85.isThresholdReached(10_000_000L))
+        assertFalse(vyoraBackup.isThresholdReached(10_000_000L))
+
+        val rerouted = StorageMediaRepository.orderCandidatePools(
+            pools = listOf(vyoraBackup, primaryAt85),
+            incomingBytes = 10_000_000L,
+            autoFailover = true
+        )
+        // Under-threshold backup is tried first; primary remains last resort before 100% hard cap
+        assertEquals(listOf("p2_backup", "p1_primary"), rerouted.map { it.id })
+
+        // Once primary drops cleanly below alertThresholdPercent (e.g. cleanup/expansion), uploads automatically return to P1
+        val primaryHealthyAgain = primaryAt85.copy(usedBytes = 400_000_000L)
+        assertFalse(primaryHealthyAgain.isThresholdReached(10_000_000L))
+
+        val recovered = StorageMediaRepository.orderCandidatePools(
+            pools = listOf(vyoraBackup, primaryHealthyAgain),
+            incomingBytes = 10_000_000L,
+            autoFailover = true
+        )
+        assertEquals(listOf("p1_primary", "p2_backup"), recovered.map { it.id })
+    }
 }

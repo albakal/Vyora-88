@@ -3102,6 +3102,50 @@ test("Smart Cloud Storage Governance: 7d live replays, 48h channel movies, core 
     alice.collection("storage_cleanup_logs").doc("cln_smart_1").update({ deletedCount: 99 })
   );
   await assertFails(alice.collection("storage_cleanup_logs").doc("cln_smart_1").delete());
+
+  // 6. VYORA backup pool & immutable storage_operation_logs
+  await assertSucceeds(
+    superAdmin.collection("storage_pools").doc("pool_vyora_backup").set({
+      label: "VYORA Cloud Backup",
+      provider: "vyora_backup",
+      endpointUrl: "https://vyora-b2.workers.dev/v1/backup-storage",
+      usedBytes: 0,
+      capacityBytes: 10000000000,
+      filesCount: 0,
+      status: "active",
+      priority: 2,
+      alertThresholdPercent: 85,
+      lastHealthStatus: "healthy",
+      lastHealthError: "",
+      lastHealthCheckAtMs: nowMs,
+      createdAt: pastTimestamp(),
+      updatedAt: pastTimestamp(),
+    })
+  );
+  await assertSucceeds(
+    alice.collection("storage_operation_logs").doc("oplog_1").set({
+      actorUid: ALICE_UID,
+      eventType: "failover_switch",
+      severity: "warning",
+      poolId: "pool_smart_1",
+      provider: "worker_s3",
+      targetPoolId: "pool_vyora_backup",
+      targetProvider: "vyora_backup",
+      category: "video",
+      visibility: "public",
+      fileSizeBytes: 5000000,
+      httpCode: 429,
+      message: "Switched upload to backup pool after threshold/full",
+      createdAtMs: nowMs,
+      createdAt: pastTimestamp(),
+    })
+  );
+  await assertFails(bob.collection("storage_operation_logs").doc("oplog_1").get());
+  await assertSucceeds(superAdmin.collection("storage_operation_logs").doc("oplog_1").get());
+  await assertFails(
+    alice.collection("storage_operation_logs").doc("oplog_1").update({ message: "tampered" })
+  );
+  await assertFails(alice.collection("storage_operation_logs").doc("oplog_1").delete());
 });
 
 test("Channel-isolated live broadcast supports gifts, clean broadcaster close, and schedule sortOrder batch", async () => {

@@ -107,10 +107,18 @@ enum class MontageStyleTemplate(
     }
 }
 
+data class MontageIntroSlide(
+    val primaryText: String,
+    val secondaryText: String = "",
+    val tertiaryText: String = "",
+    val isMandatoryBrand: Boolean = false
+)
+
 data class MontageCredits(
     val title: String = "",
     val leadActor: String = "",
     val leadActress: String = "",
+    val actors: List<String> = emptyList(),
     val guests: String = "",
     val honorGuests: String = "",
     val director: String = "",
@@ -119,24 +127,98 @@ data class MontageCredits(
 ) {
     companion object {
         const val MANDATORY_INTRO_OPENING = "omran Group للأنتاج الفنى تقدم"
+        const val OUTRO_WITH_PREFIX = "كنتم مع"
+        const val OUTRO_END_WORD = "النهاية"
     }
 
     fun resolvedTitle(): String = title.trim().ifBlank { "إنتاج خاص" }
 
+    fun resolvedActors(): List<String> = actors
+        .flatMap { it.split(",", "،", "\n") }
+        .map { it.trim() }
+        .filter { it.isNotBlank() }
+        .distinct()
+
     fun buildIntroCreditLines(): List<Pair<String, String>> = buildList {
         leadActor.trim().takeIf { it.isNotBlank() }?.let { add("بطولة الفنان" to it) }
-        leadActress.trim().takeIf { it.isNotBlank() }?.let { add("بمشاركة الفنانة" to it) }
-        director.trim().takeIf { it.isNotBlank() }?.let { add("إخراج" to it) }
-    }
-
-    fun buildEndCreditLines(): List<Pair<String, String>> = buildList {
-        leadActor.trim().takeIf { it.isNotBlank() }?.let { add("بطولة الفنان" to it) }
         leadActress.trim().takeIf { it.isNotBlank() }?.let { add("بطولة الفنانة" to it) }
+        resolvedActors().forEach { add("تمثيل" to it) }
         guests.trim().takeIf { it.isNotBlank() }?.let { add("الضيوف" to it) }
         honorGuests.trim().takeIf { it.isNotBlank() }?.let { add("ضيوف الشرف" to it) }
         director.trim().takeIf { it.isNotBlank() }?.let { add("المخرج" to it) }
         distributor.trim().takeIf { it.isNotBlank() }?.let { add("الموزع" to it) }
     }
+
+    /**
+     * All acting credits and production details are shown sequentially in the Opening Intro ONLY.
+     */
+    fun buildIntroSlides(template: MontageStyleTemplate): List<MontageIntroSlide> = buildList {
+        // 1. Mandatory production house intro
+        add(
+            MontageIntroSlide(
+                primaryText = MANDATORY_INTRO_OPENING,
+                secondaryText = when (template) {
+                    MontageStyleTemplate.FILM -> "عمل سينمائي متكامل"
+                    MontageStyleTemplate.SERIES -> episodeLabel.trim().ifBlank { "مسلسل تلفزيوني" }
+                    MontageStyleTemplate.CLASSIC_CINEMA -> "عرض كلاسيكي خاص"
+                },
+                isMandatoryBrand = true
+            )
+        )
+        // 2. Work title card
+        add(
+            MontageIntroSlide(
+                primaryText = resolvedTitle(),
+                secondaryText = if (template == MontageStyleTemplate.SERIES && episodeLabel.isNotBlank()) {
+                    episodeLabel.trim()
+                } else {
+                    template.badgeAr
+                }
+            )
+        )
+        // 3. Lead Actor & Lead Actress
+        leadActor.trim().takeIf { it.isNotBlank() }?.let {
+            add(MontageIntroSlide(primaryText = it, secondaryText = "بطولة الفنان"))
+        }
+        leadActress.trim().takeIf { it.isNotBlank() }?.let {
+            add(MontageIntroSlide(primaryText = it, secondaryText = "بطولة الفنانة"))
+        }
+        // 4. Sequential Actors list (each artist appears sequentially one after another)
+        resolvedActors().forEach { actorName ->
+            add(MontageIntroSlide(primaryText = actorName, secondaryText = "تمثيل"))
+        }
+        // 5. Guests & Honor Guests
+        val g = guests.trim()
+        val h = honorGuests.trim()
+        if (g.isNotBlank() || h.isNotBlank()) {
+            add(
+                MontageIntroSlide(
+                    primaryText = if (g.isNotBlank()) "الضيوف: $g" else "ضيوف الشرف: $h",
+                    secondaryText = if (g.isNotBlank() && h.isNotBlank()) "ضيوف الشرف: $h" else ""
+                )
+            )
+        }
+        // 6. Director & Distributor (in Opening Intro only)
+        val dir = director.trim()
+        val dist = distributor.trim()
+        if (dir.isNotBlank() || dist.isNotBlank()) {
+            add(
+                MontageIntroSlide(
+                    primaryText = if (dir.isNotBlank()) "إخراج: $dir" else "توزيع: $dist",
+                    secondaryText = if (dir.isNotBlank() && dist.isNotBlank()) "توزيع: $dist" else ""
+                )
+            )
+        }
+    }
+
+    /**
+     * Ending slate shows ONLY: "كنتم مع" -> Film Title -> "النهاية".
+     */
+    fun buildEndSlateLines(): List<String> = listOf(
+        OUTRO_WITH_PREFIX,
+        resolvedTitle(),
+        OUTRO_END_WORD
+    )
 }
 
 data class MontageSceneInput(
@@ -220,10 +302,11 @@ object ChannelMontageRenderer {
                 preparedSceneFiles.add(normalizedSceneFile)
             }
 
-            // 2. Render Mandatory Intro Card & Styled End Credits Card (45% -> 62%)
+            // 2. Render Mandatory Sequential Intro Card & Minimal End Slate (45% -> 62%)
             onProgress(48)
             val introFile = File(workDir, "intro_${System.currentTimeMillis()}.mp4").also { tempFiles.add(it) }
             val outroFile = File(workDir, "outro_${System.currentTimeMillis()}.mp4").also { tempFiles.add(it) }
+            val introDurationMs = resolveIntroDurationMs(credits, template)
 
             withContext(Dispatchers.Default) {
                 renderTitleCardMp4(
@@ -231,7 +314,7 @@ object ChannelMontageRenderer {
                     isIntro = true,
                     template = template,
                     credits = credits,
-                    durationMs = INTRO_DURATION_MS
+                    durationMs = introDurationMs
                 )
                 onProgress(55)
                 renderTitleCardMp4(
@@ -808,95 +891,120 @@ object ChannelMontageRenderer {
         canvas.drawRoundRect(RectF(36f, 36f, WIDTH - 36f, HEIGHT - 36f), 20f, 20f, borderPaint)
 
         if (isIntro) {
-            if (progress < 0.48f) {
-                // Phase 1: Mandatory Production Presenter Slate
-                val alpha = ((progress / 0.20f).coerceIn(0f, 1f) * 255).toInt().coerceIn(0, 255)
+            val slides = credits.buildIntroSlides(template)
+            val totalSlides = slides.size.coerceAtLeast(1)
+            val rawIdx = (progress * totalSlides).toInt().coerceIn(0, totalSlides - 1)
+            val sliceStart = rawIdx.toFloat() / totalSlides
+            val sliceLen = 1f / totalSlides
+            val localP = ((progress - sliceStart) / sliceLen).coerceIn(0f, 1f)
+            val fadeIn = (localP / 0.22f).coerceIn(0f, 1f)
+            val fadeOut = ((1f - localP) / 0.14f).coerceIn(0f, 1f)
+            val alpha = (fadeIn * fadeOut * 255f).toInt().coerceIn(0, 255)
+            val slide = slides[rawIdx]
+
+            if (slide.isMandatoryBrand) {
                 drawCenteredRtlText(
                     canvas = canvas,
-                    text = MontageCredits.MANDATORY_INTRO_OPENING,
-                    centerY = HEIGHT * 0.43f,
+                    text = slide.primaryText,
+                    centerY = HEIGHT * 0.40f,
                     textSizePx = 54f,
                     color = accentColor,
                     alpha = alpha,
                     bold = true
                 )
+                if (slide.secondaryText.isNotBlank()) {
+                    drawCenteredRtlText(
+                        canvas = canvas,
+                        text = slide.secondaryText,
+                        centerY = HEIGHT * 0.55f,
+                        textSizePx = 28f,
+                        color = Color.argb(230, 240, 240, 245),
+                        alpha = alpha,
+                        bold = false
+                    )
+                }
+            } else if (slide.secondaryText.isNotBlank() && !slide.primaryText.contains(":")) {
+                // Role label above + Artist/Work Name below
                 drawCenteredRtlText(
                     canvas = canvas,
-                    text = when (template) {
-                        MontageStyleTemplate.FILM -> "عمل سينمائي متكامل"
-                        MontageStyleTemplate.SERIES -> credits.episodeLabel.ifBlank { "مسلسل تلفزيوني" }
-                        MontageStyleTemplate.CLASSIC_CINEMA -> "عرض كلاسيكي خاص"
-                    },
-                    centerY = HEIGHT * 0.56f,
-                    textSizePx = 28f,
-                    color = Color.argb(220, 240, 240, 245),
+                    text = slide.secondaryText,
+                    centerY = HEIGHT * 0.34f,
+                    textSizePx = 30f,
+                    color = accentColor,
                     alpha = alpha,
                     bold = false
                 )
-            } else {
-                // Phase 2: Film / Series Title & Lead Cast
-                val localP = ((progress - 0.48f) / 0.22f).coerceIn(0f, 1f)
-                val alpha = (localP * 255).toInt().coerceIn(0, 255)
                 drawCenteredRtlText(
                     canvas = canvas,
-                    text = credits.resolvedTitle(),
-                    centerY = HEIGHT * 0.22f,
-                    textSizePx = 58f,
+                    text = slide.primaryText,
+                    centerY = HEIGHT * 0.47f,
+                    textSizePx = 56f,
                     color = Color.WHITE,
                     alpha = alpha,
                     bold = true
                 )
-                val lines = credits.buildIntroCreditLines()
-                var y = HEIGHT * 0.42f
-                lines.forEach { (role, person) ->
+            } else {
+                drawCenteredRtlText(
+                    canvas = canvas,
+                    text = slide.primaryText,
+                    centerY = HEIGHT * 0.38f,
+                    textSizePx = 42f,
+                    color = Color.WHITE,
+                    alpha = alpha,
+                    bold = true
+                )
+                if (slide.secondaryText.isNotBlank()) {
                     drawCenteredRtlText(
                         canvas = canvas,
-                        text = "$role: $person",
-                        centerY = y,
-                        textSizePx = 32f,
+                        text = slide.secondaryText,
+                        centerY = HEIGHT * 0.54f,
+                        textSizePx = 34f,
                         color = accentColor,
                         alpha = alpha,
                         bold = true
                     )
-                    y += 72f
                 }
             }
         } else {
-            // Outro: Full Rolling / Structured End Credits Slate
-            val alpha = ((progress / 0.20f).coerceIn(0f, 1f) * 255).toInt().coerceIn(0, 255)
+            // Outro: Strictly "كنتم مع" + Work Title + "النهاية" ONLY
+            val endLines = credits.buildEndSlateLines()
+            val headerAlpha = ((progress / 0.20f).coerceIn(0f, 1f) * 255).toInt().coerceIn(0, 255)
+            val titleAlpha = (((progress - 0.12f) / 0.22f).coerceIn(0f, 1f) * 255).toInt().coerceIn(0, 255)
+            val endAlpha = (((progress - 0.42f) / 0.24f).coerceIn(0f, 1f) * 255).toInt().coerceIn(0, 255)
+
             drawCenteredRtlText(
                 canvas = canvas,
-                text = "النهاية • ${credits.resolvedTitle()}",
-                centerY = 74f,
-                textSizePx = 42f,
+                text = endLines.getOrElse(0) { MontageCredits.OUTRO_WITH_PREFIX },
+                centerY = HEIGHT * 0.26f,
+                textSizePx = 36f,
                 color = accentColor,
-                alpha = alpha,
+                alpha = headerAlpha,
+                bold = false
+            )
+            drawCenteredRtlText(
+                canvas = canvas,
+                text = endLines.getOrElse(1) { credits.resolvedTitle() },
+                centerY = HEIGHT * 0.40f,
+                textSizePx = 56f,
+                color = Color.WHITE,
+                alpha = titleAlpha,
                 bold = true
             )
-            val lines = credits.buildEndCreditLines()
-            var y = 165f
-            lines.forEach { (role, person) ->
-                drawCenteredRtlText(
-                    canvas = canvas,
-                    text = "$role: $person",
-                    centerY = y,
-                    textSizePx = 27f,
-                    color = Color.WHITE,
-                    alpha = alpha,
-                    bold = false
-                )
-                y += 66f
-            }
             drawCenteredRtlText(
                 canvas = canvas,
-                text = "إنتاج: omran Group للأنتاج الفنى",
-                centerY = HEIGHT - 102f,
-                textSizePx = 26f,
+                text = endLines.getOrElse(2) { MontageCredits.OUTRO_END_WORD },
+                centerY = HEIGHT * 0.62f,
+                textSizePx = 46f,
                 color = accentColor,
-                alpha = alpha,
+                alpha = endAlpha,
                 bold = true
             )
         }
+    }
+
+    internal fun resolveIntroDurationMs(credits: MontageCredits, template: MontageStyleTemplate): Long {
+        val slidesCount = credits.buildIntroSlides(template).size
+        return (slidesCount * 1900L).coerceIn(INTRO_DURATION_MS, 24_000L)
     }
 
     private fun drawCenteredRtlText(
