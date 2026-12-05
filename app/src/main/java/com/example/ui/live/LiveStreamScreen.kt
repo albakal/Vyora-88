@@ -57,6 +57,7 @@ import androidx.compose.material.icons.filled.Radio
 import androidx.compose.material.icons.filled.RecordVoiceOver
 import androidx.compose.material.icons.filled.SportsEsports
 import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -1114,7 +1115,10 @@ fun LiveRoomScreen(
                         }
                     }
                 } else if (activeStream.allowAudioCallIns && !isCoHost && !hasRequestedJoin && stageHasRoom) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
                         Button(
                             onClick = {
                                 if (hasAudioOnlyPermission) {
@@ -1124,14 +1128,34 @@ fun LiveRoomScreen(
                                 }
                             },
                             colors = ButtonDefaults.buttonColors(containerColor = EmeraldLive, contentColor = Color.Black),
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
                             modifier = Modifier
+                                .weight(1f)
                                 .height(36.dp)
                                 .testTag("live_request_audio_callin_btn")
                         ) {
-                            Icon(Icons.Filled.Mic, contentDescription = null, modifier = Modifier.size(15.dp))
-                            Spacer(modifier = Modifier.width(5.dp))
-                            Text(vString(R.string.live_audio_callin_request_btn), style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                            Icon(Icons.Filled.Mic, contentDescription = null, modifier = Modifier.size(14.dp))
+                            Spacer(modifier = Modifier.width(3.dp))
+                            Text(vString(R.string.live_audio_callin_request_btn), style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, maxLines = 1)
+                        }
+                        Button(
+                            onClick = {
+                                if (hasSpeakerPermissions) {
+                                    viewModel.requestJoinLiveAsSpeaker(streamId)
+                                } else {
+                                    speakerPermLauncher.launch(arrayOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO))
+                                }
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = tokens.primary, contentColor = tokens.onPrimary),
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(36.dp)
+                                .testTag("live_request_video_callin_btn")
+                        ) {
+                            Icon(Icons.Filled.Videocam, contentDescription = null, modifier = Modifier.size(14.dp))
+                            Spacer(modifier = Modifier.width(3.dp))
+                            Text(vString(R.string.live_request_join_btn), style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, maxLines = 1)
                         }
                     }
                 } else if (isAudioOnlyRole) {

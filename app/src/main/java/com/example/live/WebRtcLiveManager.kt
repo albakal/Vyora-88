@@ -383,10 +383,10 @@ class WebRtcLiveManager(
                 }
                 capturer.initialize(surfaceTextureHelper, appContext, videoSource?.capturerObserver)
                 try {
-                    capturer.startCapture(720, 1280, 30)
-                } catch (captureErr: Exception) {
-                    Log.w(TAG, "720p capture failed, falling back to 480x640@24fps", captureErr)
                     capturer.startCapture(480, 640, 24)
+                } catch (captureErr: Exception) {
+                    Log.w(TAG, "480p capture failed, falling back to 360x480@20fps", captureErr)
+                    capturer.startCapture(360, 480, 20)
                 }
                 localVideoTrack = peerConnectionFactory.createVideoTrack("vyora_video_0", videoSource).apply {
                     setEnabled(true)
@@ -446,16 +446,13 @@ class WebRtcLiveManager(
 
     fun attachLocalRenderer(renderer: SurfaceViewRenderer) {
         if (isReleased) return
-        if (localRenderer !== renderer) {
-            localRenderer = renderer
-            runCatching {
-                renderer.init(eglBase.eglBaseContext, null)
-            }
-            runCatching {
-                renderer.setMirror(currentFrontCamera)
-                renderer.setEnableHardwareScaler(true)
-                localVideoTrack?.addSink(renderer)
-            }
+        localRenderer = renderer
+        runCatching {
+            renderer.init(eglBase.eglBaseContext, null)
+            renderer.setMirror(currentFrontCamera)
+            renderer.setEnableHardwareScaler(true)
+            localVideoTrack?.removeSink(renderer)
+            localVideoTrack?.addSink(renderer)
         }
     }
 
@@ -469,16 +466,14 @@ class WebRtcLiveManager(
 
     fun attachRemoteRenderer(speakerId: String, renderer: SurfaceViewRenderer) {
         if (isReleased || speakerId.isBlank()) return
-        if (remoteRenderers[speakerId] !== renderer) {
-            remoteRenderers[speakerId] = renderer
-            runCatching {
-                renderer.init(eglBase.eglBaseContext, null)
-            }
-            runCatching {
-                renderer.setMirror(false)
-                renderer.setEnableHardwareScaler(true)
-                remoteVideoTrackMap[speakerId]?.addSink(renderer)
-            }
+        remoteRenderers[speakerId] = renderer
+        runCatching {
+            renderer.init(eglBase.eglBaseContext, null)
+            renderer.setMirror(false)
+            renderer.setEnableHardwareScaler(true)
+            val track = remoteVideoTrackMap[speakerId]
+            track?.removeSink(renderer)
+            track?.addSink(renderer)
         }
     }
 
@@ -641,10 +636,10 @@ class WebRtcLiveManager(
         }
         if (activeCount == 0) return
         val (maxBitrateBps, maxFramerate, scaleDown) = when {
-            activeCount <= 2 -> Triple(1_100_000, 30, 1.0)
-            activeCount <= 4 -> Triple(750_000, 24, 1.25)
-            activeCount <= 8 -> Triple(480_000, 20, 1.5)
-            else -> Triple(320_000, 15, 2.0)
+            activeCount <= 2 -> Triple(850_000, 24, 1.0)
+            activeCount <= 4 -> Triple(550_000, 20, 1.25)
+            activeCount <= 8 -> Triple(380_000, 15, 1.5)
+            else -> Triple(280_000, 12, 2.0)
         }
         connectionsSnapshot.forEach { pc ->
             runCatching {

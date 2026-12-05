@@ -40,6 +40,7 @@ import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MicOff
 import androidx.compose.material.icons.filled.RecordVoiceOver
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Button
@@ -608,19 +609,39 @@ fun ChannelEmbeddedLivePlayerCard(
                         Text(vString(R.string.live_audio_callin_requested_pending))
                     }
                 } else if (stream!!.allowAudioCallIns && stageHasRoom) {
-                    OutlinedButton(
-                        onClick = {
-                            if (hasAudioPerm) viewModel.requestJoinLiveAsAudioCaller(streamId)
-                            else audioRequestLauncher.launch(Manifest.permission.RECORD_AUDIO)
-                        },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(48.dp)
-                            .testTag("channel_embedded_request_audio_callin_btn")
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Icon(Icons.Filled.Mic, contentDescription = null, tint = EmeraldLive, modifier = Modifier.size(18.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(vString(R.string.live_audio_callin_request_btn), fontWeight = FontWeight.Bold)
+                        OutlinedButton(
+                            onClick = {
+                                if (hasAudioPerm) viewModel.requestJoinLiveAsAudioCaller(streamId)
+                                else audioRequestLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("channel_embedded_request_audio_callin_btn")
+                        ) {
+                            Icon(Icons.Filled.Mic, contentDescription = null, tint = EmeraldLive, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(vString(R.string.live_audio_callin_request_btn), style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, maxLines = 1)
+                        }
+                        Button(
+                            onClick = {
+                                if (hasFullPerms) viewModel.requestJoinLiveAsSpeaker(streamId)
+                                else coHostPermLauncher.launch(arrayOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO))
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = EmeraldLive, contentColor = Color.Black),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("channel_embedded_request_video_callin_btn")
+                        ) {
+                            Icon(Icons.Filled.Videocam, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(vString(R.string.live_request_join_btn), style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, maxLines = 1)
+                        }
                     }
                 }
             }
