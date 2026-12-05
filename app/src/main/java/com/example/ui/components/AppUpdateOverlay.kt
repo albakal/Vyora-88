@@ -155,9 +155,9 @@ fun AppUpdateFullScreenOverlay(
 
                 Text(
                     text = bodyMessage,
-                    style = MaterialTheme.typography.bodySmall,
+                    style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 3,
+                    maxLines = 6,
                     overflow = TextOverflow.Ellipsis
                 )
 
