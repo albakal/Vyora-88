@@ -139,6 +139,33 @@ function isDisallowedPrivateHost(hostname, allowLocalTest) {
   return false;
 }
 
+const KNOWN_ENDPOINT_SUFFIXES = [
+  "/v1/backup-storage/worker/upload",
+  "/v1/backup-storage/uploads/init",
+  "/v1/backup-storage/uploads",
+  "/v1/backup-storage/files",
+  "/v1/backup-storage/health",
+  "/v1/backup-storage",
+  "/api/worker/upload",
+  "/api/uploads/init",
+  "/api/uploads",
+  "/api/files",
+  "/api/health",
+  "/api",
+];
+
+function stripKnownEndpointSuffix(pathname) {
+  let path = String(pathname || "").replace(/\/+$/, "");
+  const lower = path.toLowerCase();
+  for (const suffix of KNOWN_ENDPOINT_SUFFIXES) {
+    if (lower.endsWith(suffix)) {
+      path = path.slice(0, path.length - suffix.length).replace(/\/+$/, "");
+      break;
+    }
+  }
+  return path;
+}
+
 export function normalizeBackupServiceUrl(rawUrl, env = {}) {
   const trimmed = String(rawUrl || "").trim().slice(0, 500);
   if (!trimmed) return "";
@@ -150,7 +177,8 @@ export function normalizeBackupServiceUrl(rawUrl, env = {}) {
     if (!isHttps && !isLocalHttp) return "";
     if (parsed.username || parsed.password) return "";
     if (isDisallowedPrivateHost(parsed.hostname, allowLocalTest)) return "";
-    return `${parsed.protocol}//${parsed.host}${parsed.pathname}`.replace(/\/+$/, "");
+    const cleanPath = stripKnownEndpointSuffix(parsed.pathname);
+    return `${parsed.protocol}//${parsed.host}${cleanPath}`.replace(/\/+$/, "");
   } catch {
     return "";
   }
@@ -334,21 +362,106 @@ function buildCdnHeaders(upstreamHeaders, fallbackMime = "application/octet-stre
   return headers;
 }
 
+function isHtmlLikeResponse(resp, text = "") {
+  const ct = String(resp?.headers?.get("content-type") || "").toLowerCase();
+  if (ct.includes("text/html") || ct.includes("application/xhtml+xml")) {
+    return true;
+  }
+  const snippet = String(text || "").trimStart().slice(0, 256).toLowerCase();
+  return (
+    snippet.startsWith("<!doctype") ||
+    snippet.startsWith("<html") ||
+    snippet.startsWith("<head") ||
+    snippet.startsWith("<body") ||
+    snippet.startsWith("<script")
+  );
+}
+
+function summarizeUpstreamText(text = "") {
+  return String(text || "")
+    .replace(/<[^>]+>/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 140);
+}
+
 async function readUpstreamPayload(resp) {
   const ct = String(resp.headers.get("content-type") || "").toLowerCase();
   const text = await resp.text();
-  if (ct.includes("application/json")) {
-    try {
-      return { json: JSON.parse(text), text };
-    } catch {
-      return { json: null, text };
-    }
+  const isHtml = isHtmlLikeResponse(resp, text);
+  if (isHtml) {
+    return { json: null, text, isHtml: true, contentType: ct };
   }
   try {
-    return { json: JSON.parse(text), text };
+    const parsed = JSON.parse(text);
+    return { json: parsed, text, isHtml: false, contentType: ct };
   } catch {
-    return { json: null, text };
+    return { json: null, text, isHtml: false, contentType: ct };
   }
+}
+
+function buildUpstreamError({ resp, json, text, isHtml, fallbackCode = "BACKUP_UPSTREAM_ERROR", requireJson = true }) {
+  if (resp.status >= 300 && resp.status < 400) {
+    const location = resp.headers.get("location") || "";
+    const looksLikeAuthRedirect = /accounts\.google\.com|login|signin|sso|auth/i.test(location);
+    return {
+      status: 502,
+      code: "UPSTREAM_AUTH_REDIRECT",
+      upstreamStatus: resp.status,
+      error: looksLikeAuthRedirect
+        ? `Storage server redirected to login/auth page (${location}). Disable interactive auth protection on the storage backend or verify Service URL.`
+        : `Storage server responded with redirect HTTP ${resp.status}${location ? ` -> ${location}` : ""} instead of JSON.`,
+    };
+  }
+  if (isHtml) {
+    const summary = summarizeUpstreamText(text);
+    return {
+      status: 502,
+      code: "UPSTREAM_RETURNED_HTML",
+      upstreamStatus: resp.status,
+      error: `Storage server returned an HTML page instead of JSON (HTTP ${resp.status})${summary ? `: ${summary}` : ""}. Verify Service URL points to the storage API and API key is valid.`,
+    };
+  }
+  if (!resp.ok) {
+    const statusOut = resp.status >= 400 ? resp.status : 502;
+    const summary = summarizeUpstreamText(text);
+    const msg =
+      (json && typeof json === "object" && (json.error || json.message)) ||
+      (summary ? `HTTP ${resp.status}: ${summary}` : `HTTP ${resp.status}`);
+    return {
+      status: statusOut,
+      code: (json && typeof json === "object" && json.code) || fallbackCode,
+      upstreamStatus: resp.status,
+      error: String(msg),
+    };
+  }
+  if (requireJson && (!json || typeof json !== "object")) {
+    const summary = summarizeUpstreamText(text);
+    return {
+      status: 502,
+      code: "UPSTREAM_INVALID_JSON",
+      upstreamStatus: resp.status,
+      error: `Storage server returned non-JSON response (HTTP ${resp.status})${summary ? `: ${summary}` : ""}`,
+    };
+  }
+  if (json && typeof json === "object" && !Array.isArray(json) && json.ok === false) {
+    return {
+      status: 502,
+      code: json.code || fallbackCode,
+      upstreamStatus: resp.status,
+      error: String(json.error || json.message || "Storage server reported failure"),
+    };
+  }
+  return null;
+}
+
+function upstreamApiHeaders(apiKey, extra = {}) {
+  return {
+    "X-VYORA-API-Key": apiKey,
+    Accept: "application/json",
+    "X-Requested-With": "XMLHttpRequest",
+    ...extra,
+  };
 }
 
 export async function handleAdminSaveBackupPool({ request, env, isAdmin, jsonResponse }) {
@@ -502,6 +615,7 @@ export async function handleVyoraBackupRequest({
       upstreamResp = await fetcher(upstreamUrl, {
         method: request.method,
         headers: upstreamHeaders,
+        redirect: "manual",
       });
     } catch (err) {
       return jsonResponse(502, {
@@ -510,6 +624,12 @@ export async function handleVyoraBackupRequest({
       });
     }
 
+    if (upstreamResp.status >= 300 && upstreamResp.status < 400) {
+      return jsonResponse(502, {
+        code: "UPSTREAM_AUTH_REDIRECT",
+        error: "Backup CDN redirected instead of streaming media object",
+      });
+    }
     if (upstreamResp.status === 404 || upstreamResp.status === 410) {
       return jsonResponse(404, { code: "OBJECT_NOT_FOUND", error: "Backup media object not found" });
     }
@@ -520,6 +640,13 @@ export async function handleVyoraBackupRequest({
           "Content-Range": upstreamResp.headers.get("content-range") || "bytes */*",
           "Access-Control-Allow-Origin": "*",
         },
+      });
+    }
+    const upstreamCt = String(upstreamResp.headers.get("content-type") || "").toLowerCase();
+    if (upstreamCt.includes("text/html") || upstreamCt.includes("application/xhtml+xml")) {
+      return jsonResponse(502, {
+        code: "UPSTREAM_RETURNED_HTML",
+        error: "Backup CDN returned an HTML page instead of media bytes",
       });
     }
     if (!upstreamResp.ok && upstreamResp.status !== 206) {
@@ -557,22 +684,52 @@ export async function handleVyoraBackupRequest({
   // Health & real remote capacity inspection
   if (request.method === "GET" && path === "/v1/backup-storage/health") {
     const startMs = Date.now();
+    const publicBaseLabel = cfg.isCustomPool ? maskServiceUrl(cfg.baseUrl) : cfg.baseUrl;
     try {
-      const resp = await fetcher(`${cfg.baseUrl}/api/files`, {
+      let resp = await fetcher(`${cfg.baseUrl}/api/files`, {
         method: "GET",
-        headers: {
-          "X-VYORA-API-Key": cfg.apiKey,
-          Accept: "application/json",
-        },
+        headers: upstreamApiHeaders(cfg.apiKey),
+        redirect: "manual",
       });
+      let payload = await readUpstreamPayload(resp);
+      let isHealthOnlyFallback = false;
+
+      // If /api/files returned 404 or HTML, probe /api/health once (never mask 401/403 auth errors)
+      if ((resp.status === 404 || payload.isHtml) && resp.status !== 401 && resp.status !== 403) {
+        const healthProbeResp = await fetcher(`${cfg.baseUrl}/api/health`, {
+          method: "GET",
+          headers: upstreamApiHeaders(cfg.apiKey),
+          redirect: "manual",
+        });
+        const healthProbePayload = await readUpstreamPayload(healthProbeResp);
+        if (
+          healthProbeResp.ok &&
+          !healthProbePayload.isHtml &&
+          healthProbePayload.json &&
+          typeof healthProbePayload.json === "object"
+        ) {
+          resp = healthProbeResp;
+          payload = healthProbePayload;
+          isHealthOnlyFallback = true;
+        }
+      }
+
       const latencyMs = Math.max(1, Date.now() - startMs);
-      const { json, text } = await readUpstreamPayload(resp);
-      const publicBaseLabel = cfg.isCustomPool ? maskServiceUrl(cfg.baseUrl) : cfg.baseUrl;
-      if (!resp.ok || !json) {
+      const errInfo = buildUpstreamError({
+        resp,
+        json: payload.json,
+        text: payload.text,
+        isHtml: payload.isHtml,
+        fallbackCode: "BACKUP_HEALTH_ERROR",
+        requireJson: true,
+      });
+
+      if (errInfo) {
         return jsonResponse(200, {
           ok: false,
           reachable: false,
-          httpStatus: resp.status,
+          code: errInfo.code,
+          httpStatus: errInfo.upstreamStatus,
           latencyMs,
           poolId: cfg.poolId,
           baseUrl: publicBaseLabel,
@@ -580,12 +737,28 @@ export async function handleVyoraBackupRequest({
           usedBytes: null,
           remainingBytes: null,
           filesCount: null,
-          error:
-            (json && (json.error || json.message)) ||
-            `Upstream HTTP ${resp.status}${text ? `: ${text.replace(/<[^>]+>/g, " ").trim().slice(0, 140)}` : ""}`,
+          error: errInfo.error,
         });
       }
-      const normalized = normalizeFilesResponse(json, env);
+
+      if (isHealthOnlyFallback) {
+        const stats = normalizeFilesResponse(payload.json, env);
+        return jsonResponse(200, {
+          ok: true,
+          reachable: true,
+          httpStatus: resp.status,
+          latencyMs,
+          poolId: cfg.poolId,
+          baseUrl: publicBaseLabel,
+          capacityBytes: stats.capacityBytes,
+          usedBytes: parseNumber(payload.json.usedBytes ?? payload.json.used_bytes),
+          remainingBytes: stats.remainingBytes,
+          filesCount: parseNumber(payload.json.filesCount ?? payload.json.count),
+          error: "",
+        });
+      }
+
+      const normalized = normalizeFilesResponse(payload.json, env);
       return jsonResponse(200, {
         ok: true,
         reachable: true,
@@ -603,10 +776,11 @@ export async function handleVyoraBackupRequest({
       return jsonResponse(200, {
         ok: false,
         reachable: false,
+        code: "BACKUP_UPSTREAM_UNREACHABLE",
         httpStatus: 0,
         latencyMs: Math.max(1, Date.now() - startMs),
         poolId: cfg.poolId,
-        baseUrl: cfg.isCustomPool ? maskServiceUrl(cfg.baseUrl) : cfg.baseUrl,
+        baseUrl: publicBaseLabel,
         capacityBytes: null,
         usedBytes: null,
         remainingBytes: null,
@@ -623,20 +797,27 @@ export async function handleVyoraBackupRequest({
     try {
       const resp = await fetcher(targetUrl, {
         method: "GET",
-        headers: {
-          "X-VYORA-API-Key": cfg.apiKey,
-          Accept: "application/json",
-        },
+        headers: upstreamApiHeaders(cfg.apiKey),
+        redirect: "manual",
       });
-      const { json, text } = await readUpstreamPayload(resp);
-      if (!resp.ok || !json) {
-        return jsonResponse(resp.status >= 400 ? resp.status : 502, {
-          code: "BACKUP_FILES_ERROR",
-          httpStatus: resp.status,
-          error: (json && (json.error || json.message)) || `Backup server returned HTTP ${resp.status}: ${text.slice(0, 160)}`,
+      const payload = await readUpstreamPayload(resp);
+      const errInfo = buildUpstreamError({
+        resp,
+        json: payload.json,
+        text: payload.text,
+        isHtml: payload.isHtml,
+        fallbackCode: "BACKUP_FILES_ERROR",
+        requireJson: true,
+      });
+      if (errInfo) {
+        return jsonResponse(errInfo.status, {
+          ok: false,
+          code: errInfo.code,
+          httpStatus: errInfo.upstreamStatus,
+          error: errInfo.error,
         });
       }
-      const normalized = normalizeFilesResponse(json, env);
+      const normalized = normalizeFilesResponse(payload.json, env);
       const visibleFiles = isAdmin
         ? normalized.files
         : normalized.files.filter((f) => f.ownerId === authUser.uid);
@@ -657,6 +838,7 @@ export async function handleVyoraBackupRequest({
       });
     } catch (err) {
       return jsonResponse(502, {
+        ok: false,
         code: "BACKUP_UPSTREAM_UNREACHABLE",
         error: err?.message || "Backup storage server unreachable",
       });
@@ -667,49 +849,73 @@ export async function handleVyoraBackupRequest({
   if (request.method === "DELETE" && path.startsWith("/v1/backup-storage/files/")) {
     const fileId = decodeURIComponent(path.slice("/v1/backup-storage/files/".length)).trim();
     if (!fileId || fileId.includes("/") || fileId.includes("..")) {
-      return jsonResponse(400, { code: "INVALID_FILE_ID", error: "Invalid fileId" });
+      return jsonResponse(400, { ok: false, code: "INVALID_FILE_ID", error: "Invalid fileId" });
     }
     if (!isAdmin) {
       try {
         const listResp = await fetcher(`${cfg.baseUrl}/api/files`, {
           method: "GET",
-          headers: { "X-VYORA-API-Key": cfg.apiKey, Accept: "application/json" },
+          headers: upstreamApiHeaders(cfg.apiKey),
+          redirect: "manual",
         });
-        const { json } = await readUpstreamPayload(listResp);
-        if (!listResp.ok || !json) {
-          return jsonResponse(502, { code: "OWNERSHIP_CHECK_FAILED", error: "Unable to verify file ownership" });
+        const listPayload = await readUpstreamPayload(listResp);
+        const listErr = buildUpstreamError({
+          resp: listResp,
+          json: listPayload.json,
+          text: listPayload.text,
+          isHtml: listPayload.isHtml,
+          fallbackCode: "OWNERSHIP_CHECK_FAILED",
+          requireJson: true,
+        });
+        if (listErr) {
+          return jsonResponse(listErr.status === 401 || listErr.status === 403 ? listErr.status : 502, {
+            ok: false,
+            code: listErr.code === "BACKUP_UPSTREAM_ERROR" ? "OWNERSHIP_CHECK_FAILED" : listErr.code,
+            error: listErr.error || "Unable to verify file ownership",
+          });
         }
-        const normalized = normalizeFilesResponse(json, env);
+        const normalized = normalizeFilesResponse(listPayload.json, env);
         const match = normalized.files.find((f) => f.fileId === fileId);
         if (match && match.ownerId && match.ownerId !== authUser.uid) {
-          return jsonResponse(403, { code: "FORBIDDEN", error: "Cannot delete another user's backup file" });
+          return jsonResponse(403, { ok: false, code: "FORBIDDEN", error: "Cannot delete another user's backup file" });
         }
         if (!match) {
-          return jsonResponse(404, { code: "OBJECT_NOT_FOUND", error: "File not found" });
+          return jsonResponse(404, { ok: false, code: "OBJECT_NOT_FOUND", error: "File not found" });
         }
       } catch (err) {
-        return jsonResponse(502, { code: "BACKUP_UPSTREAM_UNREACHABLE", error: err?.message || "Upstream unreachable" });
+        return jsonResponse(502, { ok: false, code: "BACKUP_UPSTREAM_UNREACHABLE", error: err?.message || "Upstream unreachable" });
       }
     }
 
     try {
       const delResp = await fetcher(`${cfg.baseUrl}/api/files/${encodeURIComponent(fileId)}`, {
         method: "DELETE",
-        headers: { "X-VYORA-API-Key": cfg.apiKey },
+        headers: upstreamApiHeaders(cfg.apiKey),
+        redirect: "manual",
       });
-      const { json, text } = await readUpstreamPayload(delResp);
+      const delPayload = await readUpstreamPayload(delResp);
       if (delResp.status === 404 || delResp.status === 410) {
-        return jsonResponse(404, { code: "OBJECT_NOT_FOUND", error: "File already removed" });
+        return jsonResponse(404, { ok: false, code: "OBJECT_NOT_FOUND", error: "File already removed" });
       }
-      if (!delResp.ok) {
-        return jsonResponse(delResp.status, {
-          code: "BACKUP_DELETE_FAILED",
-          error: (json && (json.error || json.message)) || text.slice(0, 160) || `HTTP ${delResp.status}`,
+      const delErr = buildUpstreamError({
+        resp: delResp,
+        json: delPayload.json,
+        text: delPayload.text,
+        isHtml: delPayload.isHtml,
+        fallbackCode: "BACKUP_DELETE_FAILED",
+        requireJson: Boolean(delPayload.text.trim()),
+      });
+      if (delErr) {
+        return jsonResponse(delErr.status, {
+          ok: false,
+          code: delErr.code,
+          httpStatus: delErr.upstreamStatus,
+          error: delErr.error,
         });
       }
-      return jsonResponse(200, { ok: true, poolId: cfg.poolId, fileId, deleted: true, upstream: json || null });
+      return jsonResponse(200, { ok: true, poolId: cfg.poolId, fileId, deleted: true, upstream: delPayload.json || null });
     } catch (err) {
-      return jsonResponse(502, { code: "BACKUP_UPSTREAM_UNREACHABLE", error: err?.message || "Delete failed" });
+      return jsonResponse(502, { ok: false, code: "BACKUP_UPSTREAM_UNREACHABLE", error: err?.message || "Delete failed" });
     }
   }
 
@@ -718,6 +924,7 @@ export async function handleVyoraBackupRequest({
     const contentType = request.headers.get("content-type") || "";
     if (!contentType.toLowerCase().includes("multipart/form-data")) {
       return jsonResponse(400, {
+        ok: false,
         code: "INVALID_CONTENT_TYPE",
         error: "Expected multipart/form-data",
       });
@@ -725,28 +932,45 @@ export async function handleVyoraBackupRequest({
     try {
       const upstreamResp = await fetcher(`${cfg.baseUrl}/api/worker/upload`, {
         method: "POST",
-        headers: {
-          "X-VYORA-API-Key": cfg.apiKey,
+        headers: upstreamApiHeaders(cfg.apiKey, {
           "Content-Type": contentType,
           ...(request.headers.get("content-length")
             ? { "Content-Length": request.headers.get("content-length") }
             : {}),
-        },
+        }),
+        redirect: "manual",
         body: request.body,
       });
-      const { json, text } = await readUpstreamPayload(upstreamResp);
-      if (!upstreamResp.ok) {
-        return jsonResponse(upstreamResp.status, {
-          code: "BACKUP_UPLOAD_FAILED",
-          httpStatus: upstreamResp.status,
-          error: (json && (json.error || json.message)) || `HTTP ${upstreamResp.status}: ${text.slice(0, 160)}`,
+      const payload = await readUpstreamPayload(upstreamResp);
+      const errInfo = buildUpstreamError({
+        resp: upstreamResp,
+        json: payload.json,
+        text: payload.text,
+        isHtml: payload.isHtml,
+        fallbackCode: "BACKUP_UPLOAD_FAILED",
+        requireJson: true,
+      });
+      if (errInfo) {
+        return jsonResponse(errInfo.status, {
+          ok: false,
+          code: errInfo.code,
+          httpStatus: errInfo.upstreamStatus,
+          error: errInfo.error,
         });
       }
-      const data = json && typeof json === "object" ? json : {};
+      const data = payload.json;
       const fileObj = data.file && typeof data.file === "object" ? data.file : data;
       const fileId = String(fileObj.fileId || fileObj.id || data.fileId || "").trim();
       const filename = String(fileObj.filename || fileObj.name || data.filename || "media.bin").trim();
       const rawCdnUrl = String(fileObj.cdnUrl || data.cdnUrl || data.url || "").trim();
+      if (!fileId && !rawCdnUrl) {
+        return jsonResponse(502, {
+          ok: false,
+          code: "BACKUP_INVALID_UPLOAD_RESPONSE",
+          httpStatus: upstreamResp.status,
+          error: "Upstream upload endpoint returned JSON without fileId or cdnUrl",
+        });
+      }
       const proxyCdnUrl = fileId ? buildBackupCdnUrl(url, fileId, filename, cfg.poolId, cfg.isCustomPool) : rawCdnUrl;
       return jsonResponse(upstreamResp.status, {
         ...data,
@@ -760,6 +984,7 @@ export async function handleVyoraBackupRequest({
       });
     } catch (err) {
       return jsonResponse(502, {
+        ok: false,
         code: "BACKUP_UPSTREAM_UNREACHABLE",
         error: err?.message || "Failed to proxy multipart upload",
       });
@@ -772,7 +997,7 @@ export async function handleVyoraBackupRequest({
     try {
       body = await request.json();
     } catch {
-      return jsonResponse(400, { code: "INVALID_JSON", error: "Invalid JSON body" });
+      return jsonResponse(400, { ok: false, code: "INVALID_JSON", error: "Invalid JSON body" });
     }
     const initPayload = {
       filename: String(body?.filename || "upload.mp4").trim().slice(0, 180),
@@ -786,23 +1011,46 @@ export async function handleVyoraBackupRequest({
     try {
       const resp = await fetcher(`${cfg.baseUrl}/api/uploads/init`, {
         method: "POST",
-        headers: {
-          "X-VYORA-API-Key": cfg.apiKey,
+        headers: upstreamApiHeaders(cfg.apiKey, {
           "Content-Type": "application/json",
-        },
+        }),
+        redirect: "manual",
         body: JSON.stringify(initPayload),
       });
-      const { json, text } = await readUpstreamPayload(resp);
-      if (!resp.ok) {
-        return jsonResponse(resp.status, {
-          code: "BACKUP_INIT_FAILED",
-          httpStatus: resp.status,
-          error: (json && (json.error || json.message)) || `HTTP ${resp.status}: ${text.slice(0, 160)}`,
+      const payload = await readUpstreamPayload(resp);
+      const errInfo = buildUpstreamError({
+        resp,
+        json: payload.json,
+        text: payload.text,
+        isHtml: payload.isHtml,
+        fallbackCode: "BACKUP_INIT_FAILED",
+        requireJson: true,
+      });
+      if (errInfo) {
+        return jsonResponse(errInfo.status, {
+          ok: false,
+          code: errInfo.code,
+          httpStatus: errInfo.upstreamStatus,
+          error: errInfo.error,
         });
       }
-      return jsonResponse(resp.status, json || { ok: true });
+      const sid = String(payload.json.sessionId || payload.json.id || "").trim();
+      if (!sid) {
+        return jsonResponse(502, {
+          ok: false,
+          code: "BACKUP_INVALID_INIT_RESPONSE",
+          httpStatus: resp.status,
+          error: "Upstream upload init response did not include sessionId",
+        });
+      }
+      return jsonResponse(resp.status, {
+        ...payload.json,
+        ok: true,
+        sessionId: sid,
+      });
     } catch (err) {
       return jsonResponse(502, {
+        ok: false,
         code: "BACKUP_UPSTREAM_UNREACHABLE",
         error: err?.message || "Failed to initialize chunked upload",
       });
@@ -818,25 +1066,36 @@ export async function handleVyoraBackupRequest({
       : decodeURIComponent(rest).trim();
 
     if (!sessionId || sessionId.includes("/") || sessionId.includes("..")) {
-      return jsonResponse(400, { code: "INVALID_SESSION_ID", error: "Invalid upload sessionId" });
+      return jsonResponse(400, { ok: false, code: "INVALID_SESSION_ID", error: "Invalid upload sessionId" });
     }
 
     if (request.method === "GET" && !isComplete) {
       try {
         const resp = await fetcher(`${cfg.baseUrl}/api/uploads/${encodeURIComponent(sessionId)}`, {
           method: "GET",
-          headers: { "X-VYORA-API-Key": cfg.apiKey, Accept: "application/json" },
+          headers: upstreamApiHeaders(cfg.apiKey),
+          redirect: "manual",
         });
-        const { json, text } = await readUpstreamPayload(resp);
-        if (!resp.ok) {
-          return jsonResponse(resp.status, {
-            code: "BACKUP_SESSION_STATUS_FAILED",
-            error: (json && (json.error || json.message)) || `HTTP ${resp.status}: ${text.slice(0, 160)}`,
+        const payload = await readUpstreamPayload(resp);
+        const errInfo = buildUpstreamError({
+          resp,
+          json: payload.json,
+          text: payload.text,
+          isHtml: payload.isHtml,
+          fallbackCode: "BACKUP_SESSION_STATUS_FAILED",
+          requireJson: true,
+        });
+        if (errInfo) {
+          return jsonResponse(errInfo.status, {
+            ok: false,
+            code: errInfo.code,
+            httpStatus: errInfo.upstreamStatus,
+            error: errInfo.error,
           });
         }
-        return jsonResponse(resp.status, json || { ok: true });
+        return jsonResponse(resp.status, { ...payload.json, ok: true });
       } catch (err) {
-        return jsonResponse(502, { code: "BACKUP_UPSTREAM_UNREACHABLE", error: err?.message || "Session check failed" });
+        return jsonResponse(502, { ok: false, code: "BACKUP_UPSTREAM_UNREACHABLE", error: err?.message || "Session check failed" });
       }
     }
 
@@ -845,6 +1104,7 @@ export async function handleVyoraBackupRequest({
       const chunkOffset = request.headers.get("x-chunk-offset") ?? "";
       if (chunkIndex === "" || chunkOffset === "") {
         return jsonResponse(400, {
+          ok: false,
           code: "MISSING_CHUNK_HEADERS",
           error: "x-chunk-index and x-chunk-offset headers are required",
         });
@@ -852,28 +1112,37 @@ export async function handleVyoraBackupRequest({
       try {
         const resp = await fetcher(`${cfg.baseUrl}/api/uploads/${encodeURIComponent(sessionId)}`, {
           method: "PATCH",
-          headers: {
-            "X-VYORA-API-Key": cfg.apiKey,
+          headers: upstreamApiHeaders(cfg.apiKey, {
             "x-chunk-index": chunkIndex,
             "x-chunk-offset": chunkOffset,
             "Content-Type": request.headers.get("content-type") || "application/octet-stream",
             ...(request.headers.get("content-length")
               ? { "Content-Length": request.headers.get("content-length") }
               : {}),
-          },
+          }),
+          redirect: "manual",
           body: request.body,
         });
-        const { json, text } = await readUpstreamPayload(resp);
-        if (!resp.ok) {
-          return jsonResponse(resp.status, {
-            code: "BACKUP_CHUNK_FAILED",
-            httpStatus: resp.status,
-            error: (json && (json.error || json.message)) || `HTTP ${resp.status}: ${text.slice(0, 160)}`,
+        const payload = await readUpstreamPayload(resp);
+        const errInfo = buildUpstreamError({
+          resp,
+          json: payload.json,
+          text: payload.text,
+          isHtml: payload.isHtml,
+          fallbackCode: "BACKUP_CHUNK_FAILED",
+          requireJson: Boolean(payload.text.trim()),
+        });
+        if (errInfo) {
+          return jsonResponse(errInfo.status, {
+            ok: false,
+            code: errInfo.code,
+            httpStatus: errInfo.upstreamStatus,
+            error: errInfo.error,
           });
         }
-        return jsonResponse(resp.status, json || { ok: true });
+        return jsonResponse(resp.status === 204 ? 200 : resp.status, payload.json || { ok: true });
       } catch (err) {
-        return jsonResponse(502, { code: "BACKUP_UPSTREAM_UNREACHABLE", error: err?.message || "Chunk upload failed" });
+        return jsonResponse(502, { ok: false, code: "BACKUP_UPSTREAM_UNREACHABLE", error: err?.message || "Chunk upload failed" });
       }
     }
 
@@ -882,25 +1151,42 @@ export async function handleVyoraBackupRequest({
         const rawBody = await request.text();
         const resp = await fetcher(`${cfg.baseUrl}/api/uploads/${encodeURIComponent(sessionId)}/complete`, {
           method: "POST",
-          headers: {
-            "X-VYORA-API-Key": cfg.apiKey,
+          headers: upstreamApiHeaders(cfg.apiKey, {
             "Content-Type": "application/json",
-          },
+          }),
+          redirect: "manual",
           body: rawBody && rawBody.trim() ? rawBody : "{}",
         });
-        const { json, text } = await readUpstreamPayload(resp);
-        if (!resp.ok) {
-          return jsonResponse(resp.status, {
-            code: "BACKUP_COMPLETE_FAILED",
-            httpStatus: resp.status,
-            error: (json && (json.error || json.message)) || `HTTP ${resp.status}: ${text.slice(0, 160)}`,
+        const payload = await readUpstreamPayload(resp);
+        const errInfo = buildUpstreamError({
+          resp,
+          json: payload.json,
+          text: payload.text,
+          isHtml: payload.isHtml,
+          fallbackCode: "BACKUP_COMPLETE_FAILED",
+          requireJson: true,
+        });
+        if (errInfo) {
+          return jsonResponse(errInfo.status, {
+            ok: false,
+            code: errInfo.code,
+            httpStatus: errInfo.upstreamStatus,
+            error: errInfo.error,
           });
         }
-        const data = json && typeof json === "object" ? json : {};
+        const data = payload.json;
         const fileObj = data.file && typeof data.file === "object" ? data.file : data;
         const fileId = String(fileObj.fileId || fileObj.id || data.fileId || "").trim();
         const filename = String(fileObj.filename || fileObj.name || data.filename || "video.mp4").trim();
         const rawCdnUrl = String(fileObj.cdnUrl || data.cdnUrl || data.url || "").trim();
+        if (!fileId && !rawCdnUrl) {
+          return jsonResponse(502, {
+            ok: false,
+            code: "BACKUP_INVALID_COMPLETE_RESPONSE",
+            httpStatus: resp.status,
+            error: "Upstream upload complete response did not include fileId or cdnUrl",
+          });
+        }
         const proxyCdnUrl = fileId ? buildBackupCdnUrl(url, fileId, filename, cfg.poolId, cfg.isCustomPool) : rawCdnUrl;
         return jsonResponse(resp.status, {
           ...data,
@@ -913,7 +1199,7 @@ export async function handleVyoraBackupRequest({
           rawCdnUrl,
         });
       } catch (err) {
-        return jsonResponse(502, { code: "BACKUP_UPSTREAM_UNREACHABLE", error: err?.message || "Upload complete failed" });
+        return jsonResponse(502, { ok: false, code: "BACKUP_UPSTREAM_UNREACHABLE", error: err?.message || "Upload complete failed" });
       }
     }
   }

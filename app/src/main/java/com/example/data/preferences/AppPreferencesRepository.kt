@@ -28,7 +28,10 @@ data class AppPreferences(
     val notifiedNotificationIds: Set<String> = emptySet(),
     val lastNotifiedEpochMs: Long = 0L,
     val pendingAccountSignOutUid: String = "",
-    val activeThemeId: String = "vyora_default"
+    val activeThemeId: String = "vyora_default",
+    val installedApkDownloadUrl: String = "",
+    val pendingApkDownloadUrl: String = "",
+    val installedApkUpdateTimeMs: Long = 0L
 )
 
 class AppPreferencesRepository(private val context: Context) {
@@ -47,6 +50,9 @@ class AppPreferencesRepository(private val context: Context) {
     private val keyLastNotifiedEpochMs = longPreferencesKey("last_notified_epoch_ms")
     private val keyPendingAccountSignOutUid = stringPreferencesKey("pending_account_sign_out_uid")
     private val keyActiveThemeId = stringPreferencesKey("active_theme_id")
+    private val keyInstalledApkDownloadUrl = stringPreferencesKey("installed_apk_download_url")
+    private val keyPendingApkDownloadUrl = stringPreferencesKey("pending_apk_download_url")
+    private val keyInstalledApkUpdateTimeMs = longPreferencesKey("installed_apk_update_time_ms")
 
     val preferencesFlow: Flow<AppPreferences> = context.dataStore.data.map { prefs ->
         AppPreferences(
@@ -64,7 +70,10 @@ class AppPreferencesRepository(private val context: Context) {
             notifiedNotificationIds = prefs[keyNotifiedNotificationIds] ?: emptySet(),
             lastNotifiedEpochMs = prefs[keyLastNotifiedEpochMs] ?: 0L,
             pendingAccountSignOutUid = prefs[keyPendingAccountSignOutUid].orEmpty(),
-            activeThemeId = prefs[keyActiveThemeId].orEmpty().ifBlank { "vyora_default" }
+            activeThemeId = prefs[keyActiveThemeId].orEmpty().ifBlank { "vyora_default" },
+            installedApkDownloadUrl = prefs[keyInstalledApkDownloadUrl].orEmpty(),
+            pendingApkDownloadUrl = prefs[keyPendingApkDownloadUrl].orEmpty(),
+            installedApkUpdateTimeMs = prefs[keyInstalledApkUpdateTimeMs] ?: 0L
         )
     }
 
@@ -157,5 +166,37 @@ class AppPreferencesRepository(private val context: Context) {
     suspend fun setActiveThemeId(themeId: String) {
         val clean = themeId.trim().lowercase().ifBlank { "vyora_default" }.take(40)
         context.dataStore.edit { it[keyActiveThemeId] = clean }
+    }
+
+    suspend fun syncInstalledApkState(packageUpdateTimeMs: Long, builtInDefaultUrl: String) {
+        val normDefault = com.example.data.model.AppUpdateUrlComparator.normalizeUrl(builtInDefaultUrl)
+        context.dataStore.edit { prefs ->
+            val currentStoredUrl = prefs[keyInstalledApkDownloadUrl].orEmpty()
+            val prevUpdateTimeMs = prefs[keyInstalledApkUpdateTimeMs] ?: 0L
+            val pendingUrl = prefs[keyPendingApkDownloadUrl].orEmpty()
+
+            if (currentStoredUrl.isBlank()) {
+                prefs[keyInstalledApkDownloadUrl] = normDefault
+                if (packageUpdateTimeMs > 0L) {
+                    prefs[keyInstalledApkUpdateTimeMs] = packageUpdateTimeMs
+                }
+            } else if (packageUpdateTimeMs > 0L && prevUpdateTimeMs > 0L && packageUpdateTimeMs > prevUpdateTimeMs) {
+                if (pendingUrl.startsWith("https://")) {
+                    prefs[keyInstalledApkDownloadUrl] = pendingUrl
+                    prefs.remove(keyPendingApkDownloadUrl)
+                }
+                prefs[keyInstalledApkUpdateTimeMs] = packageUpdateTimeMs
+            } else if (packageUpdateTimeMs > 0L && prevUpdateTimeMs == 0L) {
+                prefs[keyInstalledApkUpdateTimeMs] = packageUpdateTimeMs
+            }
+        }
+    }
+
+    suspend fun setPendingApkUpdateUrl(targetUrl: String) {
+        val norm = com.example.data.model.AppUpdateUrlComparator.normalizeUrl(targetUrl)
+        if (!norm.startsWith("https://")) return
+        context.dataStore.edit { prefs ->
+            prefs[keyPendingApkDownloadUrl] = norm
+        }
     }
 }

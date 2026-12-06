@@ -12,6 +12,7 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -19,6 +20,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -107,6 +109,7 @@ import com.example.data.model.LiveGift
 import com.example.data.model.LiveGiftCatalog
 import com.example.data.model.LiveGiftItem
 import com.example.data.model.LiveStream
+import com.example.data.model.LiveBattle
 import com.example.data.repository.LivePeerSignaling
 import com.example.live.WebRtcConnectionState
 import com.example.live.WebRtcLiveManager
@@ -473,6 +476,8 @@ fun LiveRoomScreen(
     var showSpeakersSheet by remember { mutableStateOf(false) }
     var sendingGiftId by remember { mutableStateOf<String?>(null) }
     var kickCandidateComment by remember { mutableStateOf<LiveComment?>(null) }
+    val activeBattle by viewModel.observeActiveBattle(streamId).collectAsStateWithLifecycle(initialValue = null)
+    var showBattleStartDialog by remember { mutableStateOf(false) }
 
     val activeStream = stream
     val myUid = viewModel.currentUserId
@@ -829,6 +834,192 @@ fun LiveRoomScreen(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(top = 110.dp, bottom = 240.dp)
+            )
+        }
+
+        // PK Battle Header & Tapping Overlay
+        if (activeBattle != null) {
+            val battle = activeBattle!!
+            val totalScore = (battle.score1 + battle.score2).coerceAtLeast(1L)
+            val p1Ratio = (battle.score1.toFloat() / totalScore.toFloat()).coerceIn(0.05f, 0.95f)
+            val isHost1User = myUid == battle.host1Id || (isHost && battle.host1Id.isBlank())
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 70.dp, start = 12.dp, end = 12.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Surface(
+                    color = Color.Black.copy(alpha = 0.75f),
+                    shape = RoundedCornerShape(16.dp),
+                    border = BorderStroke(2.dp, Color(0xFFFFD700)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(10.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                VyoraAvatar(avatarUrl = battle.host1AvatarUrl, name = battle.host1Username, size = 32.dp)
+                                Column {
+                                    Text(text = battle.host1Username.ifBlank { "Host 1" }, color = Color.White, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Bold)
+                                    Text(text = "${battle.score1} pts", color = Color(0xFFFFD700), style = MaterialTheme.typography.labelSmall)
+                                }
+                            }
+
+                            Surface(
+                                color = Color(0xFFEF4444),
+                                shape = RoundedCornerShape(12.dp)
+                            ) {
+                                Text(
+                                    text = if (battle.isEnded()) "انتهت المعركة ⚔️" else "⚔️ VS (${battle.remainingSec}s)",
+                                    color = Color.White,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                )
+                            }
+
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Column(horizontalAlignment = Alignment.End) {
+                                    Text(text = battle.host2Username.ifBlank { "Host 2" }, color = Color.White, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Bold)
+                                    Text(text = "${battle.score2} pts", color = Color(0xFFFFD700), style = MaterialTheme.typography.labelSmall)
+                                }
+                                VyoraAvatar(avatarUrl = battle.host2AvatarUrl, name = battle.host2Username, size = 32.dp)
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(8.dp)
+                                .clip(RoundedCornerShape(4.dp))
+                                .background(Color.DarkGray)
+                        ) {
+                            Box(modifier = Modifier.fillMaxHeight().weight(p1Ratio).background(Color(0xFF3B82F6)))
+                            Box(modifier = Modifier.fillMaxHeight().weight(1f - p1Ratio).background(Color(0xFFEF4444)))
+                        }
+                    }
+                }
+            }
+
+            if (!battle.isEnded()) {
+                Box(
+                    modifier = Modifier.fillMaxSize().padding(bottom = 120.dp, end = 16.dp),
+                    contentAlignment = Alignment.BottomEnd
+                ) {
+                    IconButton(
+                        onClick = { viewModel.sendBattleTap(streamId, battle.id, isHost1User) },
+                        modifier = Modifier
+                            .size(72.dp)
+                            .clip(CircleShape)
+                            .background(Brush.radialGradient(listOf(Color(0xFFFFD700), Color(0xFFEF4444))))
+                            .border(2.dp, Color.White, CircleShape)
+                            .testTag("battle_tap_btn")
+                    ) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text(text = "👆", fontSize = 24.sp)
+                            Text(text = "كبّس!", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+            }
+
+            if (battle.isEnded()) {
+                Box(
+                    modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.6f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Surface(
+                        color = Color(0xFF1E293B),
+                        shape = RoundedCornerShape(20.dp),
+                        border = BorderStroke(2.dp, Color(0xFFFFD700)),
+                        modifier = Modifier.padding(32.dp)
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(24.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Text(text = "🏆 انتهت المعركة!", color = Color(0xFFFFD700), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                            val winnerName = if (battle.score1 >= battle.score2) battle.host1Username else battle.host2Username
+                            Text(text = "الفائز: @$winnerName 🎉", color = Color.White, style = MaterialTheme.typography.bodyLarge)
+                            Text(text = "النقاط: ${maxOf(battle.score1, battle.score2)} نقطة", color = Color.Green, style = MaterialTheme.typography.bodyMedium)
+                            if (isHost) {
+                                Button(
+                                    onClick = {
+                                        viewModel.endLiveBattle(streamId, battle.id, if (battle.score1 >= battle.score2) battle.host1Id else battle.host2Id)
+                                    },
+                                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFFFD700), contentColor = Color.Black)
+                                ) {
+                                    Text("إغلاق المعركة", fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (isHost && activeBattle == null && activeStream?.coHostIds?.isNotEmpty() == true) {
+            Box(
+                modifier = Modifier.fillMaxSize().padding(top = 70.dp, end = 16.dp),
+                contentAlignment = Alignment.TopEnd
+            ) {
+                Button(
+                    onClick = { showBattleStartDialog = true },
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFEF4444)),
+                    modifier = Modifier.testTag("start_pk_battle_btn")
+                ) {
+                    Text("⚔️ تحدي PK", color = Color.White, fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+
+        if (showBattleStartDialog && activeStream != null) {
+            AlertDialog(
+                onDismissRequest = { showBattleStartDialog = false },
+                title = { Text("بدء تحدي مباشر (PK)") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("اختر مشاركاً لبدء معركة التكبيس:")
+                        activeStream.coHostIds.forEach { coId ->
+                            val coName = activeStream.coHostNames[coId] ?: "Guest"
+                            val coAvatar = activeStream.coHostAvatars[coId].orEmpty()
+                            Surface(
+                                onClick = {
+                                    showBattleStartDialog = false
+                                    viewModel.startLiveBattle(streamId, coId, coName, coAvatar)
+                                },
+                                shape = RoundedCornerShape(12.dp),
+                                color = Color.DarkGray.copy(alpha = 0.5f),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    VyoraAvatar(avatarUrl = coAvatar, name = coName, size = 36.dp)
+                                    Text(text = "@$coName", color = Color.White, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        }
+                    }
+                },
+                confirmButton = {},
+                dismissButton = {
+                    TextButton(onClick = { showBattleStartDialog = false }) {
+                        Text("إلغاء")
+                    }
+                }
             )
         }
 

@@ -1277,8 +1277,15 @@
     <string name="app_update_now_btn">تحديث الآن</string>
     <string name="app_update_skip_btn">تخطي</string>
     <string name="app_update_version_compare_badge">إصدارك: %1$s ← الأحدث: %2$s</string>
-    <string name="admin_apk_prompt_toggle">إظهار نافذة التحديث بملء الشاشة عند فتح التطبيق</string>
+    <string name="app_update_new_link_badge">يتوفر رابط إصدار أحدث</string>
+    <string name="app_update_mandatory_badge_label">تحديث إجباري — مطلوب للاستمرار</string>
+    <string name="admin_apk_prompt_toggle">إظهار رسالة التحديث للمستخدمين عند تغيير رابط التحميل</string>
     <string name="admin_apk_force_mandatory_toggle">إجبار المستخدمين على التحديث (إخفاء زر التخطي)</string>
+    <string name="admin_apk_policy_section_label">نوع رسالة التحديث للمستخدمين:</string>
+    <string name="admin_apk_device_url_label">رابط النسخة الحالية على الجهاز: %1$s</string>
+    <string name="admin_apk_dashboard_url_label">الرابط المفعّل في لوحة التحكم: %1$s</string>
+    <string name="admin_apk_urls_differ_status">تم تغيير الرابط — ستظهر رسالة التحديث للمستخدمين</string>
+    <string name="admin_apk_urls_match_status">الرابطان متطابقان — لا يظهر إشعار التحديث على هذا الجهاز</string>
     <string name="admin_apk_update_msg_label">رسالة التحديث للمستخدمين (اختياري)</string>
     <string name="admin_apk_latest_version_label">رقم أحدث إصدار (مثال: 2.5)</string>
     <string name="admin_apk_min_version_label">الحد الأدنى المطلوب للتشغيل (مثال: 2.0)</string>
@@ -1286,9 +1293,9 @@
     <string name="admin_apk_version_min_status_line">الأحدث: v%1$s • الحد الأدنى: v%2$s • جهازك: v%3$s</string>
     <string name="admin_apk_policy_mandatory_label">تحديث إجباري (بدون تخطي)</string>
     <string name="admin_apk_policy_optional_label">تحديث اختياري (إتاحة التخطي)</string>
-    <string name="admin_apk_test_api_btn">فحص نقطة اتصال التحقق (API)</string>
+    <string name="admin_apk_test_api_btn">فحص نقطة اتصال التحديث (API)</string>
     <string name="admin_apk_testing_api_btn">جاري فحص السيرفر…</string>
-    <string name="admin_apk_api_result_toast">استجابة السيرفر: تحديث=%1$s، إجباري=%2$s (الأحدث: v%3$s، الأدنى: v%4$s)</string>
+    <string name="admin_apk_api_result_toast">استجابة السيرفر: تحديث=%1$s، إجباري=%2$s</string>
     <string name="watch_shared_video_title">فيديو مشارك عبر منصة VYORA</string>
     <string name="watch_shared_download_cta">تنزيل تطبيق VYORA</string>
     <string name="storage_mode_vyora_backup">التخزين الاحتياطي VYORA</string>

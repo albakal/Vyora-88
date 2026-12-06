@@ -1100,17 +1100,39 @@ class StorageMediaRepository(
             val req = Request.Builder()
                 .url("$baseUrl/v1/admin/backup-pools")
                 .addHeader("Authorization", "Bearer $idToken")
+                .addHeader("Accept", "application/json")
+                .addHeader("X-Requested-With", "XMLHttpRequest")
                 .post(payload.toString().toRequestBody(JSON_MEDIA_TYPE))
                 .build()
             httpClient.newCall(req).execute().use { resp ->
+                val raw = resp.body?.string().orEmpty()
+                val ct = resp.header("Content-Type")
+                if (VyoraStorageClient.isHtmlResponse(ct, raw)) {
+                    throw StorageHttpException(
+                        resp.code,
+                        raw,
+                        VyoraStorageClient.diagnoseResponseError(
+                            resp.code,
+                            ct,
+                            raw,
+                            resp.priorResponse != null,
+                            resp.request.url.toString(),
+                            "sync backup pool"
+                        )
+                    )
+                }
                 if (resp.isSuccessful) {
+                    val parsed = runCatching { JSONObject(raw) }.getOrNull()
+                        ?: throw StorageHttpException(resp.code, raw, "Invalid JSON response from Worker (/v1/admin/backup-pools)")
+                    if (parsed.has("ok") && !parsed.optBoolean("ok", true)) {
+                        throw StorageHttpException(resp.code, raw, parseWorkerErrorMessage(resp.code, raw))
+                    }
                     true
                 } else if (resp.code == 404 || resp.code == 405 || resp.code == 501) {
                     // Older Worker deployment does not yet expose /v1/admin/backup-pools; use direct encrypted mode seamlessly
                     false
                 } else {
-                    val raw = resp.body?.string().orEmpty()
-                    throw IllegalStateException(parseWorkerErrorMessage(resp.code, raw))
+                    throw StorageHttpException(resp.code, raw, parseWorkerErrorMessage(resp.code, raw))
                 }
             }
         }
@@ -1856,12 +1878,15 @@ class StorageMediaRepository(
         val req = Request.Builder()
             .url("$baseUrl/v1/uploads/sign")
             .addHeader("Authorization", "Bearer $idToken")
+            .addHeader("Accept", "application/json")
+            .addHeader("X-Requested-With", "XMLHttpRequest")
             .post(payload.toString().toRequestBody(JSON_MEDIA_TYPE))
             .build()
 
         httpClient.newCall(req).execute().use { resp ->
             val raw = resp.body?.string().orEmpty()
-            if (!resp.isSuccessful) {
+            val ct = resp.header("Content-Type")
+            if (!resp.isSuccessful || VyoraStorageClient.isHtmlResponse(ct, raw)) {
                 throw StorageHttpException(resp.code, raw, parseWorkerErrorMessage(resp.code, raw))
             }
             return parseSignedUploadResponse(raw, contentType)
@@ -2022,10 +2047,17 @@ class StorageMediaRepository(
             .build()
 
         fun normalizeSignerBaseUrl(rawUrl: String): String {
-            val clean = rawUrl.trim().trimEnd('/')
+            var clean = rawUrl.trim().substringBefore('?').substringBefore('#').trimEnd('/')
             if (clean.isEmpty()) return ""
             require(clean.startsWith("https://")) {
                 "Media storage Worker URL must use https://"
+            }
+            val lower = clean.lowercase()
+            for (suffix in listOf("/v1/uploads/sign", "/v1/backup-storage/worker/upload", "/v1/backup-storage/health", "/v1/backup-storage", "/health")) {
+                if (lower.endsWith(suffix)) {
+                    clean = clean.dropLast(suffix.length).trimEnd('/')
+                    break
+                }
             }
             return clean
         }
@@ -2293,6 +2325,9 @@ class StorageMediaRepository(
         }
 
         fun parseWorkerErrorMessage(httpCode: Int, rawBody: String): String {
+            if (VyoraStorageClient.isHtmlResponse(null, rawBody)) {
+                return "نقطة النهاية أعادت صفحة HTML بدلاً من JSON (HTTP $httpCode). تحقق من رابط الخادم وصلاحيات المصادقة."
+            }
             val parsed = runCatching { JSONObject(rawBody) }.getOrNull()
             val code = parsed?.optString("code", "").orEmpty()
             val error = parsed?.optString("error", "").orEmpty()

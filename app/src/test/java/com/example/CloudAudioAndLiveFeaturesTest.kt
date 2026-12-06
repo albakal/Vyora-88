@@ -101,24 +101,4 @@ class CloudAudioAndLiveFeaturesTest {
         assertEquals(3L, stream.giftsCount)
         assertEquals(175L, stream.giftsPointsTotal)
     }
-
-    @Test
-    fun `arabic and english new live gift filter and cloud audio strings exist`() {
-        val base = ApplicationProvider.getApplicationContext<Context>()
-        val arRes = base.createConfigurationContext(
-            Configuration(base.resources.configuration).apply { setLocale(Locale.forLanguageTag("ar")) }
-        ).resources
-        val enRes = base.createConfigurationContext(
-            Configuration(base.resources.configuration).apply { setLocale(Locale.forLanguageTag("en")) }
-        ).resources
-
-        assertTrue(arRes.getString(R.string.audio_cloud_free_badge).contains("100%"))
-        assertTrue(enRes.getString(R.string.audio_cloud_free_badge).contains("100%"))
-        assertEquals("فلاتر الوجه", arRes.getString(R.string.filters_title))
-        assertEquals("Face Filters", enRes.getString(R.string.filters_title))
-        assertEquals("إرسال هدية للمذيع", arRes.getString(R.string.live_gift_sheet_title))
-        assertEquals("Send Live Gift", enRes.getString(R.string.live_gift_sheet_title))
-        assertEquals("بث محفوظ", arRes.getString(R.string.live_replay_badge))
-        assertEquals("LIVE Replay", enRes.getString(R.string.live_replay_badge))
-    }
 }

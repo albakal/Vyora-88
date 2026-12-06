@@ -384,6 +384,36 @@ class VyoraAppViewModel(
     private val _isCheckingAppVersion = MutableStateFlow(false)
     val isCheckingAppVersion: StateFlow<Boolean> = _isCheckingAppVersion.asStateFlow()
 
+    val currentDeviceDownloadUrl: StateFlow<String> = (
+        prefsRepo?.preferencesFlow?.map { prefs ->
+            com.example.data.model.AppUpdateUrlComparator.normalizeUrl(prefs.installedApkDownloadUrl)
+                .ifBlank {
+                    com.example.data.model.AppUpdateUrlComparator.normalizeUrl(AdminSettings.DEFAULT_APK_DOWNLOAD_URL)
+                }
+        } ?: kotlinx.coroutines.flow.flowOf(
+            com.example.data.model.AppUpdateUrlComparator.normalizeUrl(AdminSettings.DEFAULT_APK_DOWNLOAD_URL)
+        )
+    ).stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.Eagerly,
+        initialValue = com.example.data.model.AppUpdateUrlComparator.normalizeUrl(AdminSettings.DEFAULT_APK_DOWNLOAD_URL)
+    )
+
+    fun syncInstalledApkDownloadState(packageUpdateTimeMs: Long) {
+        viewModelScope.launch {
+            prefsRepo?.syncInstalledApkState(
+                packageUpdateTimeMs = packageUpdateTimeMs,
+                builtInDefaultUrl = AdminSettings.DEFAULT_APK_DOWNLOAD_URL
+            )
+        }
+    }
+
+    fun recordPendingApkUpdateDownload(targetUrl: String) {
+        viewModelScope.launch {
+            prefsRepo?.setPendingApkUpdateUrl(targetUrl)
+        }
+    }
+
     fun dismissAppUpdateOverlayThisLaunch() {
         _hasDismissedUpdatePromptThisLaunch.value = true
     }
@@ -1485,6 +1515,33 @@ class VyoraAppViewModel(
     fun observeLiveComments(streamId: String) = liveRepo.observeLiveComments(streamId)
     fun observeLiveGifts(streamId: String): Flow<List<LiveGift>> = liveRepo.observeLiveGifts(streamId)
     fun observeLiveStream(streamId: String) = liveRepo.observeStream(streamId)
+    fun observeActiveBattle(streamId: String) = liveRepo.observeActiveBattle(streamId)
+
+    fun startLiveBattle(streamId: String, host2Id: String, host2Username: String, host2AvatarUrl: String) {
+        viewModelScope.launch {
+            val user = currentUserProfile.value ?: return@launch
+            liveRepo.startBattle(streamId, user, host2Id, host2Username, host2AvatarUrl)
+                .onFailure { err ->
+                    _toastMessage.value = err.localizedMessage ?: "Failed to start battle"
+                }
+        }
+    }
+
+    private var lastTapTimestampMs = 0L
+    fun sendBattleTap(streamId: String, battleId: String, isHost1: Boolean) {
+        val now = System.currentTimeMillis()
+        if (now - lastTapTimestampMs < 50L) return
+        lastTapTimestampMs = now
+        viewModelScope.launch {
+            liveRepo.sendTap(streamId, battleId, isHost1)
+        }
+    }
+
+    fun endLiveBattle(streamId: String, battleId: String, winnerId: String) {
+        viewModelScope.launch {
+            liveRepo.endBattle(streamId, battleId, winnerId)
+        }
+    }
 
     fun observeUserProfile(userId: String): Flow<UserProfile?> =
         if (userId.isBlank()) flowOf(null) else userRepo.observeUser(userId)
@@ -4219,27 +4276,13 @@ class VyoraAppViewModel(
         updateMessage: String = "",
         forceMandatory: Boolean = false
     ) {
-        val trimmed = rawUrl.trim()
-        if (trimmed.isNotEmpty() && !trimmed.startsWith("https://")) {
-            _toastMessage.value = "رابط التحميل يجب أن يبدأ بـ https://"
+        val trimmed = com.example.data.model.AppUpdateUrlComparator.normalizeUrl(rawUrl)
+        if (trimmed.isNotEmpty() && !com.example.data.model.AppUpdateUrlComparator.isValidHttpsUrl(trimmed)) {
+            _toastMessage.value = "رابط التحميل يجب أن يكون رابط https:// صحيح"
             return
         }
         val cleanVersion = com.example.data.model.AppVersionComparator.normalize(latestVersion)
-        if (cleanVersion.isNotEmpty() && !com.example.data.model.AppVersionComparator.isValidVersionFormat(cleanVersion)) {
-            _toastMessage.value = "يرجى إدخال رقم إصدار صحيح مثل 2.5 أو 1.2.3"
-            return
-        }
         val cleanMinVersion = com.example.data.model.AppVersionComparator.normalize(minSupportedVersion)
-        if (cleanMinVersion.isNotEmpty() && !com.example.data.model.AppVersionComparator.isValidVersionFormat(cleanMinVersion)) {
-            _toastMessage.value = "يرجى إدخال رقم حد أدنى صحيح مثل 2.0 أو 1.0.0"
-            return
-        }
-        if (cleanVersion.isNotEmpty() && cleanMinVersion.isNotEmpty() &&
-            com.example.data.model.AppVersionComparator.compareVersions(cleanMinVersion, cleanVersion) > 0
-        ) {
-            _toastMessage.value = "الحد الأدنى للإصدار لا يمكن أن يكون أكبر من أحدث إصدار"
-            return
-        }
         viewModelScope.launch {
             walletAdminRepo.updateApkDownloadUrl(
                 rawUrl = trimmed,
@@ -4264,13 +4307,11 @@ class VyoraAppViewModel(
                     if (syncRes.isFailure) {
                         workerSyncWarning = true
                     }
-                    storageRepo.syncWorkerApkDownloadUrl(workerUrl, trimmed)
                 }
                 _toastMessage.value = when {
                     workerSyncWarning -> "تم الحفظ في قاعدة البيانات، تعذرت مزامنة الخادم مؤقتاً"
-                    trimmed.isEmpty() && cleanVersion.isEmpty() && cleanMinVersion.isEmpty() ->
-                        "تمت استعادة إعدادات التحديث الافتراضية"
-                    else -> "تم حفظ إعدادات الإصدار وفرضية التحديث بنجاح ✓"
+                    trimmed.isEmpty() -> "تمت استعادة رابط التحديث الافتراضي"
+                    else -> "تم حفظ رابط التحديث وإعدادات الرسالة بنجاح ✓"
                 }
             }.onFailure { err ->
                 _toastMessage.value = err.localizedMessage ?: "تعذر حفظ إعدادات التحديث"
@@ -4278,33 +4319,40 @@ class VyoraAppViewModel(
         }
     }
 
-    fun checkAppVersionViaApi(installedVersion: String) {
+    fun checkAppVersionViaApi(
+        currentDownloadUrl: String,
+        installedVersion: String = ""
+    ) {
         viewModelScope.launch {
             _isCheckingAppVersion.value = true
             try {
                 val workerUrl = adminSettings.value.resolvedAppUpdateWorkerBaseUrl()
                 val result = appVersionRepo.checkAppVersionApi(
                     workerBaseUrl = workerUrl,
+                    currentDownloadUrl = currentDownloadUrl,
                     currentVersion = installedVersion,
                     fallbackSettings = adminSettings.value
                 )
                 _appVersionCheckResult.value = result
             } catch (e: Exception) {
                 val settings = adminSettings.value
-                val clean = com.example.data.model.AppVersionComparator.normalize(installedVersion)
-                val outdated = settings.isVersionOutdated(clean)
-                val isMandatory = outdated && settings.isMandatoryUpdate(clean)
+                val cleanUrl = com.example.data.model.AppUpdateUrlComparator.normalizeUrl(currentDownloadUrl)
+                    .ifBlank { AdminSettings.DEFAULT_APK_DOWNLOAD_URL }
+                val hasNewUrl = settings.hasNewDownloadUrl(cleanUrl)
+                val updateReq = settings.appUpdatePromptEnabled && hasNewUrl
+                val isMandatory = updateReq && settings.isMandatoryUpdate()
                 _appVersionCheckResult.value = AppVersionCheckResponse(
                     ok = true,
-                    updateRequired = settings.appUpdatePromptEnabled && outdated,
+                    updateRequired = updateReq,
                     isMandatory = isMandatory,
                     latestVersion = settings.resolvedAppLatestVersion(),
                     minSupportedVersion = settings.resolvedMinSupportedVersion(),
-                    currentVersion = clean,
-                    downloadUrl = settings.apkDownloadUrl,
+                    currentVersion = com.example.data.model.AppVersionComparator.normalize(installedVersion),
+                    currentDownloadUrl = cleanUrl,
+                    downloadUrl = settings.resolvedApkDownloadUrl(),
                     message = settings.appUpdateMessage,
                     promptEnabled = settings.appUpdatePromptEnabled,
-                    policy = if (isMandatory) "mandatory" else if (outdated) "optional" else "up_to_date",
+                    policy = if (isMandatory) "mandatory" else if (updateReq) "optional" else "up_to_date",
                     checkedViaApi = false
                 )
             } finally {
@@ -4314,7 +4362,8 @@ class VyoraAppViewModel(
     }
 
     fun testAppVersionCheckApi(
-        installedVersion: String,
+        currentDownloadUrl: String,
+        installedVersion: String = "",
         onResult: ((AppVersionCheckResponse) -> Unit)? = null
     ) {
         viewModelScope.launch {
@@ -4323,18 +4372,18 @@ class VyoraAppViewModel(
                 val workerUrl = adminSettings.value.resolvedAppUpdateWorkerBaseUrl()
                 val result = appVersionRepo.checkAppVersionApi(
                     workerBaseUrl = workerUrl,
+                    currentDownloadUrl = currentDownloadUrl,
                     currentVersion = installedVersion,
                     fallbackSettings = adminSettings.value
                 )
                 _appVersionCheckResult.value = result
                 val source = if (result.checkedViaApi) "السيرفر (API)" else "البيانات المحلية"
                 val policyDesc = when (result.policy) {
-                    "mandatory" -> "إجباري بدون تخطي"
-                    "optional" -> "اختياري مع تخطي"
-                    else -> "التطبيق محدث لأحدث إصدار"
+                    "mandatory" -> "تحديث إجباري بدون تخطي"
+                    "optional" -> "تحديث اختياري مع تخطي"
+                    else -> if (!result.promptEnabled) "الرسالة متوقفة من الإعدادات" else "الرابط مطابق للنسخة الحالية"
                 }
-                val minStr = if (result.minSupportedVersion.isNotBlank()) " | الأدنى: ${result.minSupportedVersion}" else ""
-                _toastMessage.value = "استجابة الفحص ($source): $policyDesc | الأحدث: ${result.latestVersion}$minStr"
+                _toastMessage.value = "استجابة الفحص ($source): $policyDesc"
                 onResult?.invoke(result)
             } catch (e: Exception) {
                 _toastMessage.value = "فشل الاتصال بنقطة التحقق: ${e.localizedMessage}"

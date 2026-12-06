@@ -1284,8 +1284,15 @@
     <string name="app_update_now_btn">Update Now</string>
     <string name="app_update_skip_btn">Skip</string>
     <string name="app_update_version_compare_badge">Current v%1$s → Latest v%2$s</string>
-    <string name="admin_apk_prompt_toggle">Show full-screen update prompt on app launch</string>
+    <string name="app_update_new_link_badge">New release available</string>
+    <string name="app_update_mandatory_badge_label">Mandatory update — required to continue</string>
+    <string name="admin_apk_prompt_toggle">Show update prompt to users when download URL changes</string>
     <string name="admin_apk_force_mandatory_toggle">Force Mandatory Update (Hide Skip Button)</string>
+    <string name="admin_apk_policy_section_label">Update message behavior:</string>
+    <string name="admin_apk_device_url_label">Device current link: %1$s</string>
+    <string name="admin_apk_dashboard_url_label">Dashboard link: %1$s</string>
+    <string name="admin_apk_urls_differ_status">Links differ — update prompt will trigger for older devices</string>
+    <string name="admin_apk_urls_match_status">Links match — device is already on the current download link</string>
     <string name="admin_apk_update_msg_label">Update Prompt Message (Optional)</string>
     <string name="admin_apk_latest_version_label">Latest App Version (e.g. 2.5)</string>
     <string name="admin_apk_min_version_label">Minimum Required Version (e.g. 2.0)</string>
@@ -1293,9 +1300,9 @@
     <string name="admin_apk_version_min_status_line">Latest: v%1$s • Minimum Required: v%2$s • This Device: v%3$s</string>
     <string name="admin_apk_policy_mandatory_label">Mandatory (Skip disabled)</string>
     <string name="admin_apk_policy_optional_label">Optional (Skip allowed)</string>
-    <string name="admin_apk_test_api_btn">Test Version API</string>
+    <string name="admin_apk_test_api_btn">Test Update Check (API)</string>
     <string name="admin_apk_testing_api_btn">Checking API…</string>
-    <string name="admin_apk_api_result_toast">API Response: Required=%1$s, Mandatory=%2$s (Latest: v%3$s, Min: v%4$s)</string>
+    <string name="admin_apk_api_result_toast">API Response: Required=%1$s, Mandatory=%2$s</string>
     <string name="watch_shared_video_title">Shared Video on VYORA</string>
     <string name="watch_shared_download_cta">Download VYORA App</string>
     <string name="storage_mode_vyora_backup">VYORA Backup</string>

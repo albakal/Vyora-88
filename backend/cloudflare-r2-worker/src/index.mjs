@@ -20,7 +20,12 @@ import {
   resolvePaymentConfig,
   resolveWhatsappTarget,
 } from "./payments.mjs";
-import { resolveServiceAccount } from "./firestoreRest.mjs";
+import {
+  getFirestoreAccessToken,
+  getFirestoreDoc,
+  resolveDatabaseId,
+  resolveServiceAccount,
+} from "./firestoreRest.mjs";
 import {
   handleAdminDeleteBackupPool,
   handleAdminSaveBackupPool,
@@ -77,13 +82,49 @@ function compareVersions(v1, v2) {
   return 0;
 }
 
-function isVerifiedAdminUser(authUser) {
-  return Boolean(
-    authUser &&
-    authUser.emailVerified &&
-    typeof authUser.email === "string" &&
-    ADMIN_EMAILS.has(authUser.email.trim().toLowerCase())
-  );
+function isVerifiedAdminUser(authUser, env = {}) {
+  if (!authUser || !authUser.emailVerified || typeof authUser.email !== "string") {
+    return false;
+  }
+  const email = authUser.email.trim().toLowerCase();
+  if (ADMIN_EMAILS.has(email)) return true;
+  const extraRaw = String(env?.ADMIN_EMAILS || "").trim();
+  if (!extraRaw) return false;
+  const extraSet = extraRaw
+    .split(",")
+    .map((e) => e.trim().toLowerCase())
+    .filter(Boolean);
+  return extraSet.includes(email);
+}
+
+async function resolveIsVerifiedAdmin(authUser, env, firebaseProjectId, deps = {}, fetcher = fetch) {
+  if (!authUser) return false;
+  if (isVerifiedAdminUser(authUser, env)) return true;
+  if (!authUser.uid) return false;
+
+  const sa = await resolveServiceAccount(env);
+  if (!sa) return false;
+  try {
+    const accessToken = await getFirestoreAccessToken(env, {
+      fetcher,
+      accessTokenOverride: deps.firestoreAccessTokenOverride,
+      nowMs: deps.nowMs,
+    });
+    const doc = await getFirestoreDoc({
+      projectId: firebaseProjectId,
+      databaseId: resolveDatabaseId(env),
+      accessToken,
+      path: `admins/${authUser.uid}`,
+      fetcher,
+    });
+    if (!doc || !doc.data) return false;
+    if (doc.data.role === "super_admin") return true;
+    const perms = doc.data.permissions;
+    if (!Array.isArray(perms)) return true;
+    return perms.includes("settings");
+  } catch {
+    return false;
+  }
 }
 
 function normalizeHttpsUrl(rawUrl) {
@@ -93,6 +134,22 @@ function normalizeHttpsUrl(rawUrl) {
     const parsed = new URL(trimmed);
     if (parsed.protocol !== "https:") return "";
     return parsed.toString();
+  } catch {
+    return "";
+  }
+}
+
+function normalizeCompareDownloadUrl(rawUrl) {
+  const trimmed = String(rawUrl || "").trim().split("#")[0].trim().slice(0, 500);
+  if (!trimmed) return "";
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== "https:") return "";
+    let serialized = `${parsed.protocol}//${parsed.host.toLowerCase()}${parsed.pathname}${parsed.search}`;
+    if (!parsed.search && serialized.endsWith("/")) {
+      serialized = serialized.slice(0, -1);
+    }
+    return serialized;
   } catch {
     return "";
   }
@@ -151,6 +208,11 @@ async function resolveAppVersionConfig(env) {
   }
   if (!updateMessage && env?.APP_UPDATE_MESSAGE) {
     updateMessage = String(env.APP_UPDATE_MESSAGE).trim();
+  }
+  if (env?.APP_PROMPT_ENABLED === "false" || env?.APP_PROMPT_ENABLED === false) {
+    if (!(env?.USAGE_KV && typeof env.USAGE_KV.get === "function")) {
+      promptEnabled = false;
+    }
   }
 
   return {
@@ -272,7 +334,8 @@ export function createWorkerHandler(deps = {}) {
           headers: {
             "Access-Control-Allow-Origin": "*",
             "Access-Control-Allow-Methods": "GET, POST, PATCH, DELETE, HEAD, OPTIONS",
-            "Access-Control-Allow-Headers": "Authorization, Content-Type, Range, x-chunk-index, x-chunk-offset",
+            "Access-Control-Allow-Headers":
+              "Authorization, Content-Type, Accept, Range, X-Requested-With, X-VYORA-API-Key, X-VYORA-Pool-Id, X-VYORA-Custom-Pool, x-chunk-index, x-chunk-offset",
           },
         });
       }
@@ -351,10 +414,26 @@ export function createWorkerHandler(deps = {}) {
           url.searchParams.get("current_version") ||
           url.searchParams.get("version") ||
           "";
-        if (!reqVersion && request.method === "POST") {
+        let reqDownloadUrl =
+          url.searchParams.get("current_download_url") ||
+          url.searchParams.get("current_url") ||
+          url.searchParams.get("currentDownloadUrl") ||
+          url.searchParams.get("device_download_url") ||
+          "";
+        if (request.method === "POST" && (!reqVersion || !reqDownloadUrl)) {
           try {
             const body = await request.json();
-            reqVersion = body?.current_version || body?.version || "";
+            if (!reqVersion) {
+              reqVersion = body?.current_version || body?.version || "";
+            }
+            if (!reqDownloadUrl) {
+              reqDownloadUrl =
+                body?.current_download_url ||
+                body?.current_url ||
+                body?.currentDownloadUrl ||
+                body?.device_download_url ||
+                "";
+            }
           } catch {
             // ignore
           }
@@ -362,12 +441,13 @@ export function createWorkerHandler(deps = {}) {
         const clientVersion = normalizeVersion(reqVersion);
         const config = await resolveAppVersionConfig(env);
 
-        const hasLatest = Boolean(config.latestVersion);
-        const isOutdated = hasLatest && compareVersions(clientVersion, config.latestVersion) < 0;
-        const hasMin = Boolean(config.minSupportedVersion);
-        const isBelowMin = hasMin && compareVersions(clientVersion, config.minSupportedVersion) < 0;
-        const updateRequired = config.promptEnabled && (isOutdated || isBelowMin);
-        const isMandatory = updateRequired && (config.forceMandatory || isBelowMin);
+        const normalizedClientUrl =
+          normalizeCompareDownloadUrl(reqDownloadUrl) ||
+          normalizeCompareDownloadUrl(DEFAULT_APK_DOWNLOAD_URL);
+        const normalizedTargetUrl = normalizeCompareDownloadUrl(config.downloadUrl);
+        const urlChanged = Boolean(normalizedTargetUrl) && normalizedClientUrl !== normalizedTargetUrl;
+        const updateRequired = Boolean(config.promptEnabled) && urlChanged;
+        const isMandatory = updateRequired && Boolean(config.forceMandatory);
         const kvConfigured = Boolean(env?.USAGE_KV && typeof env.USAGE_KV.get === "function");
 
         return jsonResponse(200, {
@@ -375,6 +455,8 @@ export function createWorkerHandler(deps = {}) {
           kv_configured: kvConfigured,
           update_required: updateRequired,
           is_mandatory: isMandatory,
+          url_changed: urlChanged,
+          current_download_url: normalizedClientUrl,
           latest_version: config.latestVersion,
           min_supported_version: config.minSupportedVersion,
           current_version: clientVersion,
@@ -706,31 +788,34 @@ export function createWorkerHandler(deps = {}) {
       }
 
       if (url.pathname === "/v1/backup-storage/pools" && request.method === "POST") {
+        const isAdmin = await resolveIsVerifiedAdmin(authUser, env, firebaseProjectId, deps, fetcher);
         return handleAdminSaveBackupPool({
           request,
           env,
-          isAdmin: isVerifiedAdminUser(authUser),
+          isAdmin,
           jsonResponse,
         });
       }
 
       if (url.pathname.startsWith("/v1/backup-storage/pools/") && request.method === "DELETE") {
+        const isAdmin = await resolveIsVerifiedAdmin(authUser, env, firebaseProjectId, deps, fetcher);
         const poolId = decodeURIComponent(url.pathname.slice("/v1/backup-storage/pools/".length));
         return handleAdminDeleteBackupPool({
           poolId,
           env,
-          isAdmin: isVerifiedAdminUser(authUser),
+          isAdmin,
           jsonResponse,
         });
       }
 
       if (url.pathname.startsWith("/v1/backup-storage/")) {
+        const isAdmin = await resolveIsVerifiedAdmin(authUser, env, firebaseProjectId, deps, fetcher);
         return handleVyoraBackupRequest({
           request,
           url,
           env,
           authUser,
-          isAdmin: isVerifiedAdminUser(authUser),
+          isAdmin,
           fetcher,
           jsonResponse,
         });
@@ -743,7 +828,7 @@ export function createWorkerHandler(deps = {}) {
       }
 
       if (request.method === "POST" && url.pathname === "/v1/admin/apk-url") {
-        if (!isVerifiedAdminUser(authUser)) {
+        if (!(await resolveIsVerifiedAdmin(authUser, env, firebaseProjectId, deps, fetcher))) {
           return jsonResponse(403, { code: "FORBIDDEN", error: "Admin privileges required" });
         }
         let body;
@@ -802,7 +887,7 @@ export function createWorkerHandler(deps = {}) {
         request.method === "POST" &&
         (url.pathname === "/v1/admin/app-version" || url.pathname === "/v1/admin/version-config")
       ) {
-        if (!isVerifiedAdminUser(authUser)) {
+        if (!(await resolveIsVerifiedAdmin(authUser, env, firebaseProjectId, deps, fetcher))) {
           return jsonResponse(403, { code: "FORBIDDEN", error: "Admin privileges required" });
         }
         let body;
@@ -868,40 +953,42 @@ export function createWorkerHandler(deps = {}) {
       }
 
       if (request.method === "GET" && url.pathname === "/v1/admin/payment-config") {
-        if (!isVerifiedAdminUser(authUser)) {
+        if (!(await resolveIsVerifiedAdmin(authUser, env, firebaseProjectId, deps, fetcher))) {
           return jsonResponse(403, { code: "FORBIDDEN", error: "Admin privileges required" });
         }
         return handleAdminPaymentConfigGet(env, jsonResponse);
       }
 
       if (request.method === "POST" && url.pathname === "/v1/admin/payment-config") {
-        if (!isVerifiedAdminUser(authUser)) {
+        if (!(await resolveIsVerifiedAdmin(authUser, env, firebaseProjectId, deps, fetcher))) {
           return jsonResponse(403, { code: "FORBIDDEN", error: "Admin privileges required" });
         }
         return handleAdminPaymentConfigSave(request, env, jsonResponse);
       }
 
       if (request.method === "POST" && url.pathname === "/v1/admin/backup-pools") {
+        const isAdmin = await resolveIsVerifiedAdmin(authUser, env, firebaseProjectId, deps, fetcher);
         return handleAdminSaveBackupPool({
           request,
           env,
-          isAdmin: isVerifiedAdminUser(authUser),
+          isAdmin,
           jsonResponse,
         });
       }
 
       if (request.method === "DELETE" && url.pathname.startsWith("/v1/admin/backup-pools/")) {
+        const isAdmin = await resolveIsVerifiedAdmin(authUser, env, firebaseProjectId, deps, fetcher);
         const poolId = decodeURIComponent(url.pathname.slice("/v1/admin/backup-pools/".length));
         return handleAdminDeleteBackupPool({
           poolId,
           env,
-          isAdmin: isVerifiedAdminUser(authUser),
+          isAdmin,
           jsonResponse,
         });
       }
 
       if (request.method === "POST" && url.pathname === "/v1/admin/support-whatsapp") {
-        if (!isVerifiedAdminUser(authUser)) {
+        if (!(await resolveIsVerifiedAdmin(authUser, env, firebaseProjectId, deps, fetcher))) {
           return jsonResponse(403, { code: "FORBIDDEN", error: "Admin privileges required" });
         }
         return handleAdminWhatsappSave(request, env, jsonResponse);
@@ -920,12 +1007,13 @@ export function createWorkerHandler(deps = {}) {
       }
 
       if (request.method === "GET" && url.pathname === "/v1/payments/order-status") {
+        const isAdmin = await resolveIsVerifiedAdmin(authUser, env, firebaseProjectId, deps, fetcher);
         return handlePaymentOrderStatus({
           url,
           env,
           authUser,
           firebaseProjectId,
-          isAdmin: isVerifiedAdminUser(authUser),
+          isAdmin,
           jsonResponse,
           deps,
         });

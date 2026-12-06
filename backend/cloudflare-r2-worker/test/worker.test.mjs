@@ -1115,7 +1115,7 @@ test("VYORA backup proxy injects X-VYORA-API-Key server-side for small uploads, 
   assert.ok(seenUpstream.every((x) => x.apiKey === "secret_backup_key_only_on_server"));
 });
 
-test("serves /v1/app/version-check API endpoint with latest version, min version, and mandatory policy", async () => {
+test("serves /v1/app/version-check API endpoint comparing device download URL vs dashboard URL with show/hide & mandatory policy", async () => {
   const kv = createMemoryKv();
   const worker = createWorkerHandler({
     nowMs: 1_750_000_000_000,
@@ -1129,9 +1129,9 @@ test("serves /v1/app/version-check API endpoint with latest version, min version
 
   const env = baseB2Env(kv);
 
-  // 1. Initial check when no version configured in KV
+  // 1. Initial check when device uses default APK URL and KV has no custom URL -> up_to_date
   const initRes = await worker.fetch(
-    new Request("https://vyora-b2.workers.dev/v1/app/version-check?current_version=2.0"),
+    new Request("https://vyora-b2.workers.dev/v1/app/version-check"),
     env,
     { waitUntil() {} }
   );
@@ -1139,8 +1139,9 @@ test("serves /v1/app/version-check API endpoint with latest version, min version
   const initJson = await initRes.json();
   assert.equal(initJson.ok, true);
   assert.equal(initJson.update_required, false);
+  assert.equal(initJson.policy, "up_to_date");
 
-  // 2. Admin configures latest=2.5, min=2.0, force_mandatory=false
+  // 2. Admin saves new download URL with prompt_enabled=true and force_mandatory=false (optional)
   const setRes = await worker.fetch(
     new Request("https://vyora-b2.workers.dev/v1/admin/app-version", {
       method: "POST",
@@ -1149,10 +1150,8 @@ test("serves /v1/app/version-check API endpoint with latest version, min version
         "Content-Type": "application/json",
       },
       body: JSON.stringify({
-        latest_version: "2.5",
-        min_supported_version: "2.0",
-        force_mandatory: false,
         apk_download_url: "https://example.com/vyora_v2_5.apk",
+        force_mandatory: false,
         update_message: "تحسينات جديدة وسرعة فائقة",
         prompt_enabled: true,
       }),
@@ -1162,53 +1161,46 @@ test("serves /v1/app/version-check API endpoint with latest version, min version
   );
   assert.equal(setRes.status, 200);
   const setJson = await setRes.json();
-  assert.equal(setJson.latestVersion, "2.5");
-  assert.equal(setJson.minSupportedVersion, "2.0");
+  assert.equal(setJson.downloadUrl, "https://example.com/vyora_v2_5.apk");
 
-  // 3. User with version 2.1 (>= min 2.0, < latest 2.5, force=false) -> update available with SKIP
-  const u21Res = await worker.fetch(
-    new Request("https://vyora-b2.workers.dev/v1/app/version-check?current_version=2.1"),
+  // 3. User with older device URL gets optional update (Skip allowed)
+  const oldDeviceRes = await worker.fetch(
+    new Request(
+      "https://vyora-b2.workers.dev/v1/app/version-check?current_download_url=" +
+        encodeURIComponent("https://example.com/vyora_v1_0.apk")
+    ),
     env,
     { waitUntil() {} }
   );
-  assert.equal(u21Res.status, 200);
-  const u21Json = await u21Res.json();
-  assert.equal(u21Json.ok, true);
-  assert.equal(u21Json.update_required, true);
-  assert.equal(u21Json.is_mandatory, false);
-  assert.equal(u21Json.policy, "optional");
-  assert.equal(u21Json.latest_version, "2.5");
-  assert.equal(u21Json.min_supported_version, "2.0");
-  assert.equal(u21Json.download_url, "https://example.com/vyora_v2_5.apk");
+  assert.equal(oldDeviceRes.status, 200);
+  const oldDeviceJson = await oldDeviceRes.json();
+  assert.equal(oldDeviceJson.ok, true);
+  assert.equal(oldDeviceJson.url_changed, true);
+  assert.equal(oldDeviceJson.update_required, true);
+  assert.equal(oldDeviceJson.is_mandatory, false);
+  assert.equal(oldDeviceJson.policy, "optional");
+  assert.equal(oldDeviceJson.download_url, "https://example.com/vyora_v2_5.apk");
 
-  // 4. User with version 1.9 (< min 2.0) -> MUST be mandatory even though force_mandatory=false!
-  const u19Res = await worker.fetch(
+  // 4. User whose device already matches the dashboard URL (even with trailing slash / host case diff) -> up_to_date!
+  const matchedDeviceRes = await worker.fetch(
     new Request("https://vyora-b2.workers.dev/v1/app/version-check", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ current_version: "1.9" }),
+      body: JSON.stringify({
+        current_download_url: "https://EXAMPLE.com/vyora_v2_5.apk/",
+      }),
     }),
     env,
     { waitUntil() {} }
   );
-  assert.equal(u19Res.status, 200);
-  const u19Json = await u19Res.json();
-  assert.equal(u19Json.update_required, true);
-  assert.equal(u19Json.is_mandatory, true);
-  assert.equal(u19Json.policy, "mandatory");
+  assert.equal(matchedDeviceRes.status, 200);
+  const matchedDeviceJson = await matchedDeviceRes.json();
+  assert.equal(matchedDeviceJson.url_changed, false);
+  assert.equal(matchedDeviceJson.update_required, false);
+  assert.equal(matchedDeviceJson.is_mandatory, false);
+  assert.equal(matchedDeviceJson.policy, "up_to_date");
 
-  // 5. User with version 2.5 (up to date) -> update_required is false!
-  const u25Res = await worker.fetch(
-    new Request("https://vyora-b2.workers.dev/v1/app/version-check?current_version=2.5"),
-    env,
-    { waitUntil() {} }
-  );
-  const u25Json = await u25Res.json();
-  assert.equal(u25Json.update_required, false);
-  assert.equal(u25Json.is_mandatory, false);
-  assert.equal(u25Json.policy, "up_to_date");
-
-  // 6. Admin enables force_mandatory=true -> user with 2.1 is now forced (mandatory)!
+  // 5. Admin enables force_mandatory=true -> old device URL now receives mandatory update!
   await worker.fetch(
     new Request("https://vyora-b2.workers.dev/v1/admin/app-version", {
       method: "POST",
@@ -1217,28 +1209,31 @@ test("serves /v1/app/version-check API endpoint with latest version, min version
         "Content-Type": "application/json",
       },
       body: JSON.stringify({
-        latest_version: "2.5",
-        min_supported_version: "2.0",
+        apk_download_url: "https://example.com/vyora_v2_5.apk",
         force_mandatory: true,
+        prompt_enabled: true,
       }),
     }),
     env,
     { waitUntil() {} }
   );
 
-  const u21ForcedRes = await worker.fetch(
-    new Request("https://vyora-b2.workers.dev/v1/app/version-check?current_version=2.1"),
+  const forcedRes = await worker.fetch(
+    new Request(
+      "https://vyora-b2.workers.dev/v1/app/version-check?current_download_url=" +
+        encodeURIComponent("https://example.com/vyora_v1_0.apk")
+    ),
     env,
     { waitUntil() {} }
   );
-  const u21ForcedJson = await u21ForcedRes.json();
-  assert.equal(u21ForcedJson.update_required, true);
-  assert.equal(u21ForcedJson.is_mandatory, true);
-  assert.equal(u21ForcedJson.policy, "mandatory");
-  assert.equal(u21ForcedJson.kv_configured, true);
+  const forcedJson = await forcedRes.json();
+  assert.equal(forcedJson.update_required, true);
+  assert.equal(forcedJson.is_mandatory, true);
+  assert.equal(forcedJson.policy, "mandatory");
+  assert.equal(forcedJson.kv_configured, true);
 
-  // 7. Admin updates download_url using download_url field and sets only min_supported_version=2.0
-  const minOnlyRes = await worker.fetch(
+  // 6. Admin disables prompt_enabled=false -> message hidden even though URLs differ
+  await worker.fetch(
     new Request("https://vyora-b2.workers.dev/v1/admin/app-version", {
       method: "POST",
       headers: {
@@ -1246,25 +1241,29 @@ test("serves /v1/app/version-check API endpoint with latest version, min version
         "Content-Type": "application/json",
       },
       body: JSON.stringify({
-        latest_version: "",
-        min_supported_version: "2.0",
-        download_url: "https://example.com/vyora_min_patch.apk",
-        force_mandatory: false,
+        apk_download_url: "https://example.com/vyora_v2_5.apk",
+        force_mandatory: true,
+        prompt_enabled: false,
       }),
     }),
     env,
     { waitUntil() {} }
   );
-  assert.equal(minOnlyRes.status, 200);
-  const minOnlyCheck = await worker.fetch(
-    new Request("https://vyora-b2.workers.dev/v1/app/version-check?current_version=1.8"),
+
+  const hiddenRes = await worker.fetch(
+    new Request(
+      "https://vyora-b2.workers.dev/v1/app/version-check?current_download_url=" +
+        encodeURIComponent("https://example.com/vyora_v1_0.apk")
+    ),
     env,
     { waitUntil() {} }
   );
-  const minOnlyJson = await minOnlyCheck.json();
-  assert.equal(minOnlyJson.update_required, true);
-  assert.equal(minOnlyJson.is_mandatory, true);
-  assert.equal(minOnlyJson.download_url, "https://example.com/vyora_min_patch.apk");
+  const hiddenJson = await hiddenRes.json();
+  assert.equal(hiddenJson.url_changed, true);
+  assert.equal(hiddenJson.prompt_enabled, false);
+  assert.equal(hiddenJson.update_required, false);
+  assert.equal(hiddenJson.is_mandatory, false);
+  assert.equal(hiddenJson.policy, "up_to_date");
 });
 
 test("VYORA backup proxy supports multiple isolated encrypted pools in KV while preserving legacy pool", async () => {
@@ -1531,6 +1530,290 @@ test("VYORA backup proxy supports multiple isolated encrypted pools in KV while 
   );
   assert.equal(deletedPoolHealth.status, 404);
 });
+
+test("upload, chunk, files, health, and CDN proxy endpoints strictly reject HTTP 200 HTML & auth redirects with valid JSON", async () => {
+  const kv = createMemoryKv();
+  let mode = "html200";
+  const worker = createWorkerHandler({
+    nowMs: 1_750_000_000_000,
+    verifySignatureOverride: async () => true,
+    fetcher: async (url) => {
+      const u = new URL(String(url));
+      if (mode === "redirect302") {
+        return new Response("", {
+          status: 302,
+          headers: { Location: "https://accounts.google.com/v3/signin?continue=https://backup.run.app" },
+        });
+      }
+      if (mode === "health_fallback" && u.pathname === "/api/files") {
+        return new Response("<!doctype html><html><body>SPA</body></html>", {
+          status: 200,
+          headers: { "Content-Type": "text/html; charset=utf-8" },
+        });
+      }
+      if (mode === "health_fallback" && u.pathname === "/api/health") {
+        return new Response(JSON.stringify({ ok: true, usedBytes: 120, filesCount: 3 }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (mode === "missing_fields_json") {
+        return new Response(JSON.stringify({ ok: true, message: "unexpected empty payload" }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      return new Response("<!doctype html><html><head><title>App</title></head><body>SPA</body></html>", {
+        status: 200,
+        headers: { "Content-Type": "text/html; charset=utf-8" },
+      });
+    },
+  });
+
+  const env = baseB2Env(kv, {
+    VYORA_BACKUP_BASE_URL: "https://backup.run.app",
+    VYORA_BACKUP_API_KEY: "secret_backup_key_only_on_server",
+  });
+  const userToken = buildTestJwt({ sub: "user_alice_001", email: "alice@example.com", email_verified: true });
+  const adminToken = buildTestJwt({ sub: "admin_1", email: "omranyehya210@gmail.com", email_verified: true });
+
+  // 1. Multipart upload receiving HTTP 200 HTML must return 502 JSON error, NEVER { ok: true }
+  const form = new FormData();
+  form.append("file", new Blob(["JPEG_BINARY"], { type: "image/jpeg" }), "avatar.jpg");
+  const upHtmlRes = await worker.fetch(
+    new Request("https://vyora-b2.workers.dev/v1/backup-storage/worker/upload", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${userToken}` },
+      body: form,
+    }),
+    env,
+    { waitUntil() {} }
+  );
+  assert.equal(upHtmlRes.status, 502);
+  assert.match(upHtmlRes.headers.get("Content-Type") || "", /^application\/json/i);
+  const upHtmlJson = await upHtmlRes.json();
+  assert.equal(upHtmlJson.ok, false);
+  assert.equal(upHtmlJson.code, "UPSTREAM_RETURNED_HTML");
+
+  // 2. Chunked init, chunk patch, and complete receiving HTTP 200 HTML must return 502 JSON error
+  const initHtmlRes = await worker.fetch(
+    new Request("https://vyora-b2.workers.dev/v1/backup-storage/uploads/init", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${userToken}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ filename: "clip.mp4", size: 100 }),
+    }),
+    env,
+    { waitUntil() {} }
+  );
+  assert.equal(initHtmlRes.status, 502);
+  assert.equal((await initHtmlRes.json()).code, "UPSTREAM_RETURNED_HTML");
+
+  const patchHtmlRes = await worker.fetch(
+    new Request("https://vyora-b2.workers.dev/v1/backup-storage/uploads/sess_html", {
+      method: "PATCH",
+      headers: {
+        Authorization: `Bearer ${userToken}`,
+        "x-chunk-index": "0",
+        "x-chunk-offset": "0",
+      },
+      body: "01234",
+    }),
+    env,
+    { waitUntil() {} }
+  );
+  assert.equal(patchHtmlRes.status, 502);
+  assert.equal((await patchHtmlRes.json()).code, "UPSTREAM_RETURNED_HTML");
+
+  const completeHtmlRes = await worker.fetch(
+    new Request("https://vyora-b2.workers.dev/v1/backup-storage/uploads/sess_html/complete", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${userToken}` },
+    }),
+    env,
+    { waitUntil() {} }
+  );
+  assert.equal(completeHtmlRes.status, 502);
+  assert.equal((await completeHtmlRes.json()).code, "UPSTREAM_RETURNED_HTML");
+
+  // 3. Files, health, and CDN receiving HTML must return structured JSON diagnostics
+  const filesHtmlRes = await worker.fetch(
+    new Request("https://vyora-b2.workers.dev/v1/backup-storage/files", {
+      headers: { Authorization: `Bearer ${adminToken}` },
+    }),
+    env,
+    { waitUntil() {} }
+  );
+  assert.equal(filesHtmlRes.status, 502);
+  assert.equal((await filesHtmlRes.json()).code, "UPSTREAM_RETURNED_HTML");
+
+  const healthHtmlRes = await worker.fetch(
+    new Request("https://vyora-b2.workers.dev/v1/backup-storage/health", {
+      headers: { Authorization: `Bearer ${adminToken}` },
+    }),
+    env,
+    { waitUntil() {} }
+  );
+  assert.equal(healthHtmlRes.status, 200);
+  const healthHtmlJson = await healthHtmlRes.json();
+  assert.equal(healthHtmlJson.reachable, false);
+  assert.equal(healthHtmlJson.code, "UPSTREAM_RETURNED_HTML");
+
+  const cdnHtmlRes = await worker.fetch(
+    new Request("https://vyora-b2.workers.dev/v1/backup-storage/cdn/f_1/clip.mp4"),
+    env,
+    { waitUntil() {} }
+  );
+  assert.equal(cdnHtmlRes.status, 502);
+  assert.equal((await cdnHtmlRes.json()).code, "UPSTREAM_RETURNED_HTML");
+
+  // 4. 302 redirect to Google SSO login page is caught cleanly
+  mode = "redirect302";
+  const form2 = new FormData();
+  form2.append("file", new Blob(["JPEG_BINARY"], { type: "image/jpeg" }), "avatar.jpg");
+  const redirUpRes = await worker.fetch(
+    new Request("https://vyora-b2.workers.dev/v1/backup-storage/worker/upload", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${userToken}` },
+      body: form2,
+    }),
+    env,
+    { waitUntil() {} }
+  );
+  assert.equal(redirUpRes.status, 502);
+  const redirUpJson = await redirUpRes.json();
+  assert.equal(redirUpJson.code, "UPSTREAM_AUTH_REDIRECT");
+  assert.match(redirUpJson.error, /accounts\.google\.com/i);
+
+  // 5. Missing fileId/cdnUrl in 200 JSON response is rejected with 502
+  mode = "missing_fields_json";
+  const form3 = new FormData();
+  form3.append("file", new Blob(["JPEG_BINARY"], { type: "image/jpeg" }), "avatar.jpg");
+  const missingFieldsRes = await worker.fetch(
+    new Request("https://vyora-b2.workers.dev/v1/backup-storage/worker/upload", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${userToken}` },
+      body: form3,
+    }),
+    env,
+    { waitUntil() {} }
+  );
+  assert.equal(missingFieldsRes.status, 502);
+  assert.equal((await missingFieldsRes.json()).code, "BACKUP_INVALID_UPLOAD_RESPONSE");
+
+  // 6. Health probe falls back to /api/health if /api/files serves HTML
+  mode = "health_fallback";
+  const healthOkRes = await worker.fetch(
+    new Request("https://vyora-b2.workers.dev/v1/backup-storage/health", {
+      headers: { Authorization: `Bearer ${adminToken}` },
+    }),
+    env,
+    { waitUntil() {} }
+  );
+  const healthOkJson = await healthOkRes.json();
+  assert.equal(healthOkJson.reachable, true);
+  assert.equal(healthOkJson.filesCount, 3);
+});
+
+test("Worker normalizes pasted endpoint suffixes, supports Firestore admins/{uid} permissions, and exposes custom CORS headers", async () => {
+  const kv = createMemoryKv();
+  const firestoreAdmins = new Map([
+    [
+      "admins/uid_settings_admin",
+      {
+        updateTime: "2026-12-06T00:00:00Z",
+        fields: {
+          role: { stringValue: "moderator" },
+          permissions: { arrayValue: { values: [{ stringValue: "settings" }] } },
+        },
+      },
+    ],
+    [
+      "admins/uid_reports_only",
+      {
+        updateTime: "2026-12-06T00:00:00Z",
+        fields: {
+          role: { stringValue: "moderator" },
+          permissions: { arrayValue: { values: [{ stringValue: "reports" }] } },
+        },
+      },
+    ],
+  ]);
+
+  const worker = createWorkerHandler({
+    nowMs: 1_750_000_000_000,
+    verifySignatureOverride: async () => true,
+    firestoreAccessTokenOverride: "mock_sa_token",
+    fetcher: async (url) => {
+      const u = String(url);
+      if (u.includes("firestore.googleapis.com/v1/")) {
+        const rel = decodeURIComponent(u.split("/documents/")[1]);
+        const found = firestoreAdmins.get(rel);
+        if (!found) return new Response("{}", { status: 404 });
+        return new Response(JSON.stringify({ name: rel, ...found }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      return new Response(JSON.stringify({ files: [], usedBytes: 0 }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    },
+  });
+
+  const saJson = JSON.stringify({
+    client_email: "sa@tikto-514706-13d4b.iam.gserviceaccount.com",
+    private_key: "-----BEGIN PRIVATE KEY-----\nTEST\n-----END PRIVATE KEY-----",
+  });
+  const env = baseB2Env(kv, { GOOGLE_SERVICE_ACCOUNT_JSON: saJson });
+
+  // CORS preflight includes custom VYORA headers
+  const preflight = await worker.fetch(
+    new Request("https://vyora-b2.workers.dev/v1/backup-storage/worker/upload", { method: "OPTIONS" }),
+    env,
+    { waitUntil() {} }
+  );
+  assert.equal(preflight.status, 204);
+  const allowHeaders = (preflight.headers.get("Access-Control-Allow-Headers") || "").toLowerCase();
+  assert.ok(allowHeaders.includes("x-vyora-api-key"));
+  assert.ok(allowHeaders.includes("x-vyora-pool-id"));
+  assert.ok(allowHeaders.includes("x-vyora-custom-pool"));
+
+  // Moderator without 'settings' permission gets 403
+  const reportsToken = buildTestJwt({ sub: "uid_reports_only", email: "mod1@example.com", email_verified: true });
+  const denied = await worker.fetch(
+    new Request("https://vyora-b2.workers.dev/v1/admin/backup-pools", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${reportsToken}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ poolId: "pool_pasted", serviceUrl: "https://node.vyora.example/api/worker/upload", apiKey: "key_123456" }),
+    }),
+    env,
+    { waitUntil() {} }
+  );
+  assert.equal(denied.status, 403);
+
+  // Admin with 'settings' permission in Firestore succeeds and strips /api/worker/upload suffix cleanly
+  const settingsToken = buildTestJwt({ sub: "uid_settings_admin", email: "mod2@example.com", email_verified: true });
+  const saved = await worker.fetch(
+    new Request("https://vyora-b2.workers.dev/v1/admin/backup-pools", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${settingsToken}`, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        poolId: "pool_pasted",
+        serviceUrl: "https://node.vyora.example/api/worker/upload?debug=1",
+        apiKey: "key_123456",
+      }),
+    }),
+    env,
+    { waitUntil() {} }
+  );
+  assert.equal(saved.status, 200);
+  const { decryptPoolSecret } = await import("../src/vyoraBackupProxy.mjs");
+  const rawKv = await kv.get("backup_pool:pool_pasted", { type: "json" });
+  const decryptedUrl = await decryptPoolSecret(env, "pool_pasted", rawKv.encryptedServiceUrl);
+  assert.equal(decryptedUrl, "https://node.vyora.example");
+});
+
 
 
 

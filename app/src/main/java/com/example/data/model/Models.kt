@@ -336,6 +336,31 @@ data class LiveStream(
 }
 
 @IgnoreExtraProperties
+data class LiveBattle(
+    @DocumentId val id: String = "",
+    val streamId: String = "",
+    val host1Id: String = "",
+    val host1Username: String = "",
+    val host1AvatarUrl: String = "",
+    val host2Id: String = "",
+    val host2Username: String = "",
+    val host2AvatarUrl: String = "",
+    val score1: Long = 0L,
+    val score2: Long = 0L,
+    val taps1: Long = 0L,
+    val taps2: Long = 0L,
+    val durationSec: Long = 180L,
+    val remainingSec: Long = 180L,
+    val status: String = "active", // "active", "ended"
+    val winnerId: String = "",
+    val startedAtMs: Long = 0L,
+    @ServerTimestamp val createdAt: Timestamp? = null
+) {
+    @Exclude
+    fun isEnded(): Boolean = status == "ended" || remainingSec <= 0L
+}
+
+@IgnoreExtraProperties
 data class LiveComment(
     @DocumentId val id: String = "",
     val streamId: String = "",
@@ -631,6 +656,56 @@ object AppVersionComparator {
     }
 }
 
+object AppUpdateUrlComparator {
+    fun normalizeUrl(raw: String): String {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return ""
+        val withoutFragment = trimmed.substringBefore('#').trim()
+        val withLowerScheme = when {
+            withoutFragment.startsWith("https://", ignoreCase = true) ->
+                "https://" + withoutFragment.substring(8)
+            withoutFragment.startsWith("http://", ignoreCase = true) ->
+                "http://" + withoutFragment.substring(7)
+            else -> withoutFragment
+        }
+        val schemeLen = when {
+            withLowerScheme.startsWith("https://") -> 8
+            withLowerScheme.startsWith("http://") -> 7
+            else -> 0
+        }
+        val slashIdx = if (schemeLen > 0) withLowerScheme.indexOf('/', startIndex = schemeLen) else -1
+        val normalizedHost = if (slashIdx > 0) {
+            withLowerScheme.substring(0, slashIdx).lowercase() + withLowerScheme.substring(slashIdx)
+        } else if (schemeLen > 0) {
+            withLowerScheme.lowercase()
+        } else {
+            withLowerScheme
+        }
+        return if (!normalizedHost.contains('?') && normalizedHost.endsWith('/')) {
+            normalizedHost.dropLast(1)
+        } else {
+            normalizedHost
+        }
+    }
+
+    fun isValidHttpsUrl(raw: String): Boolean {
+        val norm = normalizeUrl(raw)
+        if (!norm.startsWith("https://")) return false
+        val afterScheme = norm.removePrefix("https://")
+        val host = afterScheme.substringBefore('/').substringBefore('?').substringBefore(':')
+        return host.isNotBlank() && host.contains('.')
+    }
+
+    fun isDifferentDownloadUrl(currentDeviceUrl: String, targetDownloadUrl: String): Boolean {
+        val target = normalizeUrl(targetDownloadUrl)
+        if (!target.startsWith("https://")) return false
+        val current = normalizeUrl(currentDeviceUrl).ifBlank {
+            normalizeUrl(AdminSettings.DEFAULT_APK_DOWNLOAD_URL)
+        }
+        return current != target
+    }
+}
+
 @IgnoreExtraProperties
 data class AdminSettings(
     @DocumentId val id: String = "",
@@ -717,8 +792,8 @@ data class AdminSettings(
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
     fun resolvedApkDownloadUrl(): String {
-        val trimmed = apkDownloadUrl.trim()
-        return if (trimmed.startsWith("https://")) trimmed else DEFAULT_APK_DOWNLOAD_URL
+        val trimmed = AppUpdateUrlComparator.normalizeUrl(apkDownloadUrl)
+        return if (trimmed.startsWith("https://")) trimmed else AppUpdateUrlComparator.normalizeUrl(DEFAULT_APK_DOWNLOAD_URL)
     }
 
     fun resolvedLatestVersion(): String = AppVersionComparator.normalize(appLatestVersion)
@@ -727,32 +802,24 @@ data class AdminSettings(
 
     fun resolvedMinSupportedVersion(): String = AppVersionComparator.normalize(appMinSupportedVersion)
 
-    fun isVersionOutdated(installedVersion: String): Boolean {
-        return isVersionBelowMinimum(installedVersion) || AppVersionComparator.isUpdateRequired(
-            installedVersion = installedVersion,
-            targetLatestVersion = appLatestVersion
+    fun hasNewDownloadUrl(currentDeviceDownloadUrl: String = DEFAULT_APK_DOWNLOAD_URL): Boolean {
+        val explicitTarget = AppUpdateUrlComparator.normalizeUrl(apkDownloadUrl)
+        if (!explicitTarget.startsWith("https://")) return false
+        return AppUpdateUrlComparator.isDifferentDownloadUrl(
+            currentDeviceUrl = currentDeviceDownloadUrl,
+            targetDownloadUrl = explicitTarget
         )
     }
 
-    fun isVersionBelowMinimum(installedVersion: String): Boolean {
-        val minParts = AppVersionComparator.parseSegments(appMinSupportedVersion)
-        if (minParts.isEmpty() || minParts.all { it == 0 }) return false
-        return AppVersionComparator.compareVersions(installedVersion, appMinSupportedVersion) < 0
-    }
-
-    fun isMandatoryUpdate(installedVersion: String): Boolean {
-        return appUpdateForceMandatory || isVersionBelowMinimum(installedVersion)
-    }
+    fun isMandatoryUpdate(): Boolean = appUpdateForceMandatory
 
     fun shouldPromptAppUpdate(
         dismissedThisLaunch: Boolean,
-        installedVersion: String = com.example.BuildConfig.VERSION_NAME
+        currentDeviceDownloadUrl: String = DEFAULT_APK_DOWNLOAD_URL
     ): Boolean {
         if (!appUpdatePromptEnabled) return false
-        val mandatory = isMandatoryUpdate(installedVersion)
-        if (dismissedThisLaunch && !mandatory) return false
-        if (!apkDownloadUrl.trim().startsWith("https://")) return false
-        return isVersionOutdated(installedVersion)
+        if (dismissedThisLaunch && !appUpdateForceMandatory) return false
+        return hasNewDownloadUrl(currentDeviceDownloadUrl)
     }
 
     fun resolveChannelPriceForDuration(months: Int, packageBasePrice: Long? = null): Long {
@@ -817,6 +884,7 @@ data class AppVersionCheckResponse(
     val latestVersion: String = "",
     val minSupportedVersion: String = "",
     val currentVersion: String = "",
+    val currentDownloadUrl: String = "",
     val downloadUrl: String = "",
     val message: String = "",
     val promptEnabled: Boolean = true,
@@ -824,7 +892,7 @@ data class AppVersionCheckResponse(
     val checkedViaApi: Boolean = true
 ) {
     fun resolvedDownloadUrl(): String {
-        val trimmed = downloadUrl.trim()
+        val trimmed = AppUpdateUrlComparator.normalizeUrl(downloadUrl)
         return if (trimmed.startsWith("https://")) trimmed else AdminSettings.DEFAULT_APK_DOWNLOAD_URL
     }
 }

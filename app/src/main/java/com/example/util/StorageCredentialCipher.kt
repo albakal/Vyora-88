@@ -101,6 +101,33 @@ object StorageCredentialCipher {
         return "${clean.take(6)}••••${clean.takeLast(4)}"
     }
 
+    private val KNOWN_ENDPOINT_SUFFIXES = listOf(
+        "/v1/backup-storage/worker/upload",
+        "/v1/backup-storage/uploads/init",
+        "/v1/backup-storage/uploads",
+        "/v1/backup-storage/files",
+        "/v1/backup-storage/health",
+        "/v1/backup-storage",
+        "/api/worker/upload",
+        "/api/uploads/init",
+        "/api/uploads",
+        "/api/files",
+        "/api/health",
+        "/api"
+    )
+
+    fun stripKnownEndpointSuffix(path: String): String {
+        var current = path.trimEnd('/')
+        val lower = current.lowercase()
+        for (suffix in KNOWN_ENDPOINT_SUFFIXES) {
+            if (lower.endsWith(suffix)) {
+                current = current.dropLast(suffix.length).trimEnd('/')
+                break
+            }
+        }
+        return current
+    }
+
     fun normalizeAndValidateServiceUrl(
         rawUrl: String,
         allowLocalhost: Boolean = false
@@ -121,7 +148,9 @@ object StorageCredentialCipher {
             require(scheme == "https") { "Service URL must start with https://" }
             require(!isDisallowedInternalHost(host)) { "Private or loopback host is not allowed for remote storage" }
         }
-        return clean
+        val portSuffix = if (uri.port > 0) ":${uri.port}" else ""
+        val cleanPath = stripKnownEndpointSuffix(uri.rawPath.orEmpty())
+        return "$scheme://$host$portSuffix$cleanPath".trimEnd('/')
     }
 
     private fun isDisallowedInternalHost(host: String): Boolean {

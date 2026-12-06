@@ -1108,7 +1108,7 @@ private fun VyoraAuthenticatedApp(
             }
         }
 
-        val installedAppVersion = remember(context) {
+        val packageInfoSnapshot = remember(context) {
             runCatching {
                 val pInfo = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
                     context.packageManager.getPackageInfo(
@@ -1119,24 +1119,34 @@ private fun VyoraAuthenticatedApp(
                     @Suppress("DEPRECATION")
                     context.packageManager.getPackageInfo(context.packageName, 0)
                 }
-                pInfo.versionName?.takeIf { it.isNotBlank() } ?: com.example.BuildConfig.VERSION_NAME
-            }.getOrDefault(com.example.BuildConfig.VERSION_NAME)
+                val ver = pInfo.versionName?.takeIf { it.isNotBlank() } ?: com.example.BuildConfig.VERSION_NAME
+                ver to pInfo.lastUpdateTime
+            }.getOrDefault(com.example.BuildConfig.VERSION_NAME to 0L)
+        }
+        val installedAppVersion = packageInfoSnapshot.first
+        val installedPackageUpdateTimeMs = packageInfoSnapshot.second
+
+        LaunchedEffect(installedPackageUpdateTimeMs) {
+            viewModel.syncInstalledApkDownloadState(installedPackageUpdateTimeMs)
         }
 
+        val currentDeviceDownloadUrl by viewModel.currentDeviceDownloadUrl.collectAsStateWithLifecycle()
         val appVersionCheckResult by viewModel.appVersionCheckResult.collectAsStateWithLifecycle()
 
         LaunchedEffect(
+            currentDeviceDownloadUrl,
             installedAppVersion,
             adminSettings.resolvedAppUpdateWorkerBaseUrl(),
-            adminSettings.appLatestVersion,
-            adminSettings.appMinSupportedVersion,
             adminSettings.appUpdateForceMandatory,
             adminSettings.appUpdatePromptEnabled,
             adminSettings.apkDownloadUrl,
             adminSettings.appUpdateMessage,
             adminSettings.appUpdateUpdatedAtMs
         ) {
-            viewModel.checkAppVersionViaApi(installedAppVersion)
+            viewModel.checkAppVersionViaApi(
+                currentDownloadUrl = currentDeviceDownloadUrl,
+                installedVersion = installedAppVersion
+            )
         }
 
         val showUpdateOverlay = if (appVersionCheckResult != null) {
@@ -1149,7 +1159,7 @@ private fun VyoraAuthenticatedApp(
                 !hasDismissedUpdatePrompt
             }
         } else {
-            adminSettings.shouldPromptAppUpdate(hasDismissedUpdatePrompt, installedAppVersion)
+            adminSettings.shouldPromptAppUpdate(hasDismissedUpdatePrompt, currentDeviceDownloadUrl)
         }
 
         if (showUpdateOverlay) {
@@ -1159,6 +1169,7 @@ private fun VyoraAuthenticatedApp(
                 apiResult = appVersionCheckResult,
                 onUpdateNow = {
                     val targetUrl = appVersionCheckResult?.resolvedDownloadUrl() ?: adminSettings.resolvedApkDownloadUrl()
+                    viewModel.recordPendingApkUpdateDownload(targetUrl)
                     val opened = EarnLogic.openExternalUrl(context, targetUrl)
                     if (!opened) {
                         viewModel.showToast(context.getString(R.string.admin_apk_url_invalid))

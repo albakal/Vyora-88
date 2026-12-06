@@ -29,16 +29,21 @@ class AppVersionRepository(
 
     suspend fun checkAppVersionApi(
         workerBaseUrl: String,
-        currentVersion: String,
+        currentDownloadUrl: String,
+        currentVersion: String = "",
         fallbackSettings: AdminSettings? = null
     ): AppVersionCheckResponse = withContext(Dispatchers.IO) {
         val cleanCurrentVersion = AppVersionComparator.normalize(currentVersion)
+        val cleanCurrentUrl = com.example.data.model.AppUpdateUrlComparator.normalizeUrl(currentDownloadUrl)
+            .ifBlank { com.example.data.model.AppUpdateUrlComparator.normalizeUrl(AdminSettings.DEFAULT_APK_DOWNLOAD_URL) }
         val cleanBaseUrl = workerBaseUrl.trim().trimEnd('/')
 
         if (cleanBaseUrl.startsWith("https://")) {
             try {
+                val encodedUrl = URLEncoder.encode(cleanCurrentUrl, "UTF-8")
                 val encodedVersion = URLEncoder.encode(cleanCurrentVersion, "UTF-8")
-                val requestUrl = "$cleanBaseUrl/v1/app/version-check?current_version=$encodedVersion"
+                val requestUrl =
+                    "$cleanBaseUrl/v1/app/version-check?current_download_url=$encodedUrl&current_version=$encodedVersion"
                 val request = Request.Builder()
                     .url(requestUrl)
                     .addHeader("Accept", "application/json")
@@ -52,26 +57,29 @@ class AppVersionRepository(
                             val json = JSONObject(bodyString)
                             if (json.optBoolean("ok", true)) {
                                 val kvConfigured = json.optBoolean("kv_configured", true)
-                                val latest = json.optString("latest_version", "")
-                                val minSupported = json.optString("min_supported_version", "")
-                                val fallbackHasVersions = fallbackSettings != null &&
-                                    (fallbackSettings.resolvedLatestVersion().isNotBlank() ||
-                                        fallbackSettings.resolvedMinSupportedVersion().isNotBlank()) &&
-                                    fallbackSettings.appUpdateUpdatedAtMs > 0L
+                                val fallbackHasCustomUrl = fallbackSettings != null &&
+                                    (fallbackSettings.apkDownloadUrl.trim().startsWith("https://") ||
+                                        fallbackSettings.appUpdateUpdatedAtMs > 0L)
 
-                                if (!kvConfigured && fallbackHasVersions) {
+                                if (!kvConfigured && fallbackHasCustomUrl) {
                                     Log.w(TAG, "checkAppVersionApi worker has no KV configured; falling back to Firestore AdminSettings")
-                                } else if (latest.isBlank() && minSupported.isBlank() && fallbackHasVersions) {
-                                    Log.w(TAG, "checkAppVersionApi worker returned empty versions; falling back to Firestore AdminSettings")
                                 } else {
+                                    val latest = json.optString("latest_version", "")
+                                    val minSupported = json.optString("min_supported_version", "")
                                     val updateReq = json.optBoolean("update_required", false)
                                     val mandatory = json.optBoolean("is_mandatory", false)
                                     val downloadUrl = json.optString("download_url", "")
                                     val message = json.optString("message", "")
                                     val prompt = json.optBoolean("prompt_enabled", true)
-                                    val policy = json.optString("policy", if (mandatory) "mandatory" else if (updateReq) "optional" else "up_to_date")
+                                    val policy = json.optString(
+                                        "policy",
+                                        if (mandatory) "mandatory" else if (updateReq) "optional" else "up_to_date"
+                                    )
 
-                                    Log.d(TAG, "checkAppVersionApi SUCCESS: updateReq=$updateReq, mandatory=$mandatory, latest=$latest, min=$minSupported")
+                                    Log.d(
+                                        TAG,
+                                        "checkAppVersionApi SUCCESS: updateReq=$updateReq, mandatory=$mandatory, currentUrl=$cleanCurrentUrl, targetUrl=$downloadUrl"
+                                    )
                                     return@withContext AppVersionCheckResponse(
                                         ok = true,
                                         updateRequired = updateReq,
@@ -79,6 +87,7 @@ class AppVersionRepository(
                                         latestVersion = latest,
                                         minSupportedVersion = minSupported,
                                         currentVersion = cleanCurrentVersion,
+                                        currentDownloadUrl = cleanCurrentUrl,
                                         downloadUrl = downloadUrl,
                                         message = message,
                                         promptEnabled = prompt,
@@ -99,23 +108,25 @@ class AppVersionRepository(
 
         // Graceful fallback to AdminSettings (synced from Firestore)
         if (fallbackSettings != null) {
-            val latest = fallbackSettings.resolvedAppLatestVersion()
-            val minSupported = fallbackSettings.resolvedMinSupportedVersion()
             val promptEnabled = fallbackSettings.appUpdatePromptEnabled
-            val isOutdated = fallbackSettings.isVersionOutdated(cleanCurrentVersion)
-            val updateRequired = promptEnabled && isOutdated
-            val isMandatory = updateRequired && fallbackSettings.isMandatoryUpdate(cleanCurrentVersion)
+            val urlChanged = fallbackSettings.hasNewDownloadUrl(cleanCurrentUrl)
+            val updateRequired = promptEnabled && urlChanged
+            val isMandatory = updateRequired && fallbackSettings.isMandatoryUpdate()
             val policy = if (isMandatory) "mandatory" else if (updateRequired) "optional" else "up_to_date"
 
-            Log.d(TAG, "checkAppVersionApi fallback used: updateReq=$updateRequired, mandatory=$isMandatory, latest=$latest")
+            Log.d(
+                TAG,
+                "checkAppVersionApi fallback used: updateReq=$updateRequired, mandatory=$isMandatory, currentUrl=$cleanCurrentUrl, targetUrl=${fallbackSettings.apkDownloadUrl}"
+            )
             return@withContext AppVersionCheckResponse(
                 ok = true,
                 updateRequired = updateRequired,
                 isMandatory = isMandatory,
-                latestVersion = latest,
-                minSupportedVersion = minSupported,
+                latestVersion = fallbackSettings.resolvedAppLatestVersion(),
+                minSupportedVersion = fallbackSettings.resolvedMinSupportedVersion(),
                 currentVersion = cleanCurrentVersion,
-                downloadUrl = fallbackSettings.apkDownloadUrl,
+                currentDownloadUrl = cleanCurrentUrl,
+                downloadUrl = fallbackSettings.resolvedApkDownloadUrl(),
                 message = fallbackSettings.appUpdateMessage,
                 promptEnabled = promptEnabled,
                 policy = policy,
@@ -130,6 +141,7 @@ class AppVersionRepository(
             latestVersion = cleanCurrentVersion,
             minSupportedVersion = cleanCurrentVersion,
             currentVersion = cleanCurrentVersion,
+            currentDownloadUrl = cleanCurrentUrl,
             downloadUrl = AdminSettings.DEFAULT_APK_DOWNLOAD_URL,
             message = "",
             promptEnabled = false,
@@ -140,8 +152,8 @@ class AppVersionRepository(
 
     suspend fun syncWorkerVersionConfig(
         workerBaseUrl: String,
-        latestVersion: String,
-        minSupportedVersion: String,
+        latestVersion: String = "",
+        minSupportedVersion: String = "",
         downloadUrl: String,
         forceMandatory: Boolean,
         promptEnabled: Boolean,
@@ -156,11 +168,12 @@ class AppVersionRepository(
             val token = auth.currentUser?.getIdToken(false)?.await()?.token
                 ?: throw IllegalStateException("Missing admin auth token")
 
+            val normUrl = com.example.data.model.AppUpdateUrlComparator.normalizeUrl(downloadUrl)
             val payload = JSONObject().apply {
                 put("latest_version", AppVersionComparator.normalize(latestVersion))
                 put("min_supported_version", AppVersionComparator.normalize(minSupportedVersion))
-                put("apk_download_url", downloadUrl.trim())
-                put("download_url", downloadUrl.trim())
+                put("apk_download_url", normUrl)
+                put("download_url", normUrl)
                 put("force_mandatory", forceMandatory)
                 put("prompt_enabled", promptEnabled)
                 put("message", message.trim())

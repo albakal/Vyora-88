@@ -65,9 +65,7 @@ fun AppUpdateFullScreenOverlay(
 ) {
     val bodyMessage = (apiResult?.message?.takeIf { it.isNotBlank() } ?: settings.appUpdateMessage.trim())
         .ifBlank { vString(R.string.app_update_overlay_default_body) }
-    val targetVersion = apiResult?.latestVersion?.takeIf { it.isNotBlank() } ?: settings.resolvedLatestVersion()
-    val minVersion = apiResult?.minSupportedVersion?.takeIf { it.isNotBlank() } ?: settings.resolvedMinSupportedVersion()
-    val isMandatory = apiResult?.isMandatory ?: settings.isMandatoryUpdate(installedVersion)
+    val isMandatory = apiResult?.isMandatory ?: settings.isMandatoryUpdate()
     val isDarkSurface = MaterialTheme.colorScheme.surface.luminance() < 0.5f
     val skipBlueText = if (isDarkSurface) SkipActionBlueDarkBg else SkipActionBlueLightBg
     val skipBlueBg = UpdateActionBlue.copy(alpha = if (isDarkSurface) 0.18f else 0.10f)
@@ -142,24 +140,18 @@ fun AppUpdateFullScreenOverlay(
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis
                         )
-                        if (targetVersion.isNotBlank()) {
-                            Surface(
-                                shape = RoundedCornerShape(8.dp),
-                                color = UpdateActionBlue.copy(alpha = 0.14f),
-                                modifier = Modifier.testTag("app_update_version_comparison_badge")
-                            ) {
-                                Text(
-                                    text = vString(
-                                        R.string.app_update_version_compare_badge,
-                                        installedVersion.ifBlank { "1.0" },
-                                        targetVersion
-                                    ),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.Bold,
-                                    color = skipBlueText,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                                )
-                            }
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = UpdateActionBlue.copy(alpha = 0.14f),
+                            modifier = Modifier.testTag("app_update_version_comparison_badge")
+                        ) {
+                            Text(
+                                text = vString(R.string.app_update_new_link_badge),
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = skipBlueText,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                            )
                         }
                         if (isMandatory) {
                             Surface(
@@ -169,11 +161,7 @@ fun AppUpdateFullScreenOverlay(
                                 modifier = Modifier.testTag("app_update_mandatory_badge")
                             ) {
                                 Text(
-                                    text = if (minVersion.isNotBlank()) {
-                                        "تحديث إجباري (الحد الأدنى للتشغيل v$minVersion)"
-                                    } else {
-                                        "تحديث إجباري مطلوب للتشغيل"
-                                    },
+                                    text = vString(R.string.app_update_mandatory_badge_label),
                                     style = MaterialTheme.typography.labelSmall,
                                     fontWeight = FontWeight.Bold,
                                     color = Color(0xFFE53935),

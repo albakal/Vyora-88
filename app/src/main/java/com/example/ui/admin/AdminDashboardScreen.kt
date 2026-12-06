@@ -177,6 +177,7 @@ fun AdminDashboardScreen(
     val gatewayConfigStatus by viewModel.gatewayConfigStatus.collectAsStateWithLifecycle()
     val isCheckingAppVersion by viewModel.isCheckingAppVersion.collectAsStateWithLifecycle()
     val appVersionCheckResult by viewModel.appVersionCheckResult.collectAsStateWithLifecycle()
+    val currentDeviceDownloadUrl by viewModel.currentDeviceDownloadUrl.collectAsStateWithLifecycle()
 
     var selectedTab by remember { mutableIntStateOf(0) }
     var userSearch by remember { mutableStateOf("") }
@@ -1294,12 +1295,6 @@ fun AdminDashboardScreen(
                     var apkDownloadUrlInput by remember(settings.apkDownloadUrl) {
                         mutableStateOf(settings.resolvedApkDownloadUrl())
                     }
-                    var apkLatestVersionInput by remember(settings.appLatestVersion) {
-                        mutableStateOf(settings.appLatestVersion)
-                    }
-                    var apkMinSupportedVersionInput by remember(settings.appMinSupportedVersion) {
-                        mutableStateOf(settings.appMinSupportedVersion)
-                    }
                     var apkPromptEnabled by remember(settings.appUpdatePromptEnabled) {
                         mutableStateOf(settings.appUpdatePromptEnabled)
                     }
@@ -1361,8 +1356,6 @@ fun AdminDashboardScreen(
                         cloudinaryPreset = settings.cloudinaryUploadPreset
                         selectedStorageTab = if (settings.storageBackend == "worker_s3") "worker_s3" else "cloudinary"
                         apkDownloadUrlInput = settings.resolvedApkDownloadUrl()
-                        apkLatestVersionInput = settings.appLatestVersion
-                        apkMinSupportedVersionInput = settings.appMinSupportedVersion
                         apkPromptEnabled = settings.appUpdatePromptEnabled
                         apkForceMandatory = settings.appUpdateForceMandatory
                         apkUpdateMessageInput = settings.appUpdateMessage
@@ -2816,42 +2809,67 @@ fun AdminDashboardScreen(
                                                 .fillMaxWidth()
                                                 .testTag("admin_apk_download_url_input")
                                         )
-                                        OutlinedTextField(
-                                            value = apkLatestVersionInput,
-                                            onValueChange = { apkLatestVersionInput = it },
-                                            label = { Text(vString(R.string.admin_apk_latest_version_label)) },
-                                            placeholder = { Text("2.5") },
-                                            singleLine = true,
+                                        val hasUrlDiff = com.example.data.model.AppUpdateUrlComparator.isDifferentDownloadUrl(
+                                            currentDeviceUrl = currentDeviceDownloadUrl,
+                                            targetDownloadUrl = apkDownloadUrlInput.trim().ifBlank { settings.resolvedApkDownloadUrl() }
+                                        )
+                                        Surface(
+                                            shape = MaterialTheme.shapes.small,
+                                            color = (if (hasUrlDiff) VyoraTheme.tokens.secondary else EmeraldLive).copy(alpha = 0.12f),
                                             modifier = Modifier
                                                 .fillMaxWidth()
-                                                .testTag("admin_apk_latest_version_input")
-                                        )
-                                        OutlinedTextField(
-                                            value = apkMinSupportedVersionInput,
-                                            onValueChange = { apkMinSupportedVersionInput = it },
-                                            label = { Text(vString(R.string.admin_apk_min_version_label)) },
-                                            placeholder = { Text("2.0") },
-                                            singleLine = true,
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .testTag("admin_apk_min_version_input")
-                                        )
-                                        Text(
-                                            text = vString(
-                                                R.string.admin_apk_version_min_status_line,
-                                                settings.resolvedLatestVersion().ifBlank { "—" },
-                                                settings.resolvedMinSupportedVersion().ifBlank { "—" },
-                                                com.example.BuildConfig.VERSION_NAME
-                                            ),
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = VyoraTheme.tokens.secondary
-                                        )
+                                                .testTag("admin_apk_url_comparison_card")
+                                        ) {
+                                            Column(
+                                                modifier = Modifier.padding(10.dp),
+                                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                                            ) {
+                                                Text(
+                                                    text = vString(R.string.admin_apk_device_url_label, currentDeviceDownloadUrl),
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    maxLines = 2,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                                Text(
+                                                    text = vString(R.string.admin_apk_dashboard_url_label, settings.resolvedApkDownloadUrl()),
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    maxLines = 2,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                                Text(
+                                                    text = if (hasUrlDiff) {
+                                                        vString(R.string.admin_apk_urls_differ_status)
+                                                    } else {
+                                                        vString(R.string.admin_apk_urls_match_status)
+                                                    },
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = if (hasUrlDiff) VyoraTheme.tokens.secondary else EmeraldLive
+                                                )
+                                            }
+                                        }
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text(
+                                                text = vString(R.string.admin_apk_prompt_toggle),
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                            Switch(
+                                                checked = apkPromptEnabled,
+                                                onCheckedChange = { apkPromptEnabled = it },
+                                                modifier = Modifier.testTag("admin_apk_prompt_switch")
+                                            )
+                                        }
                                         Column(
                                             modifier = Modifier.fillMaxWidth(),
                                             verticalArrangement = Arrangement.spacedBy(6.dp)
                                         ) {
                                             Text(
-                                                text = "فرضية التحديث للمستخدمين:",
+                                                text = vString(R.string.admin_apk_policy_section_label),
                                                 style = MaterialTheme.typography.labelMedium,
                                                 fontWeight = FontWeight.Bold
                                             )
@@ -2887,22 +2905,6 @@ fun AdminDashboardScreen(
                                                 )
                                             }
                                         }
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.SpaceBetween,
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            Text(
-                                                text = vString(R.string.admin_apk_prompt_toggle),
-                                                style = MaterialTheme.typography.bodyMedium,
-                                                modifier = Modifier.weight(1f)
-                                            )
-                                            Switch(
-                                                checked = apkPromptEnabled,
-                                                onCheckedChange = { apkPromptEnabled = it },
-                                                modifier = Modifier.testTag("admin_apk_prompt_switch")
-                                            )
-                                        }
                                         OutlinedTextField(
                                             value = apkUpdateMessageInput,
                                             onValueChange = { apkUpdateMessageInput = it },
@@ -2921,7 +2923,10 @@ fun AdminDashboardScreen(
                                         )
                                         OutlinedButton(
                                             onClick = {
-                                                viewModel.testAppVersionCheckApi(com.example.BuildConfig.VERSION_NAME)
+                                                viewModel.testAppVersionCheckApi(
+                                                    currentDownloadUrl = currentDeviceDownloadUrl,
+                                                    installedVersion = com.example.BuildConfig.VERSION_NAME
+                                                )
                                             },
                                             enabled = !isCheckingAppVersion,
                                             modifier = Modifier
@@ -2962,20 +2967,25 @@ fun AdminDashboardScreen(
                                                         color = EmeraldLive
                                                     )
                                                     Text(
-                                                        text = "• سياسة التحديث: " + when (res.policy) {
-                                                            "mandatory" -> "إجباري بدون زر تخطي"
-                                                            "optional" -> "اختياري مع زر تخطي"
-                                                            else -> "التطبيق مطابق لأحدث إصدار"
+                                                        text = "• حالة الرسالة: " + when {
+                                                            !res.promptEnabled -> "موقفة من لوحة التحكم"
+                                                            res.policy == "mandatory" -> "إجباري بدون زر تخطي"
+                                                            res.policy == "optional" -> "اختياري مع زر تخطي"
+                                                            else -> "متطابق — لا يوجد رابط جديد"
                                                         },
                                                         style = MaterialTheme.typography.bodySmall
                                                     )
-                                                    Text(
-                                                        text = "• أحدث إصدار: ${res.latestVersion.ifBlank { "—" }} | الحد الأدنى: ${res.minSupportedVersion.ifBlank { "—" }}",
-                                                        style = MaterialTheme.typography.bodySmall
-                                                    )
+                                                    if (res.currentDownloadUrl.isNotBlank()) {
+                                                        Text(
+                                                            text = "• رابط الجهاز الحالي: ${res.currentDownloadUrl}",
+                                                            style = MaterialTheme.typography.bodySmall,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis
+                                                        )
+                                                    }
                                                     if (res.downloadUrl.isNotBlank()) {
                                                         Text(
-                                                            text = "• رابط التنزيل: ${res.downloadUrl}",
+                                                            text = "• رابط التنزيل الجديد: ${res.downloadUrl}",
                                                             style = MaterialTheme.typography.bodySmall,
                                                             maxLines = 1,
                                                             overflow = TextOverflow.Ellipsis
@@ -2987,13 +2997,11 @@ fun AdminDashboardScreen(
                                         Button(
                                             onClick = {
                                                 val candidate = apkDownloadUrlInput.trim()
-                                                if (candidate.isNotEmpty() && !candidate.startsWith("https://")) {
+                                                if (candidate.isNotEmpty() && !com.example.data.model.AppUpdateUrlComparator.isValidHttpsUrl(candidate)) {
                                                     viewModel.showToast(invalidUrlMsg)
                                                 } else {
                                                     viewModel.adminUpdateApkDownloadUrl(
                                                         rawUrl = candidate,
-                                                        latestVersion = apkLatestVersionInput.trim(),
-                                                        minSupportedVersion = apkMinSupportedVersionInput.trim(),
                                                         promptEnabled = apkPromptEnabled,
                                                         updateMessage = apkUpdateMessageInput.trim(),
                                                         forceMandatory = apkForceMandatory
@@ -3017,14 +3025,10 @@ fun AdminDashboardScreen(
                                             OutlinedButton(
                                                 onClick = {
                                                     apkDownloadUrlInput = AdminSettings.DEFAULT_APK_DOWNLOAD_URL
-                                                    apkLatestVersionInput = ""
-                                                    apkMinSupportedVersionInput = ""
                                                     apkPromptEnabled = false
                                                     apkForceMandatory = false
                                                     viewModel.adminUpdateApkDownloadUrl(
                                                         rawUrl = "",
-                                                        latestVersion = "",
-                                                        minSupportedVersion = "",
                                                         promptEnabled = false,
                                                         updateMessage = apkUpdateMessageInput.trim(),
                                                         forceMandatory = false

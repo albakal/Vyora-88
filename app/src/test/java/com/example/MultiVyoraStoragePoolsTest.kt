@@ -2,6 +2,7 @@ package com.example
 
 import com.example.data.model.CloudStoragePool
 import com.example.data.preferences.InMemoryUploadSessionStore
+import com.example.data.remote.StorageHttpException
 import com.example.data.remote.StorageMediaRepository
 import com.example.data.remote.VyoraStorageClient
 import com.example.util.StorageCredentialCipher
@@ -329,6 +330,116 @@ class MultiVyoraStoragePoolsTest {
         )
     }
 
+    @Test
+    fun `URL normalization strips pasted endpoint paths and client rejects HTTP 200 HTML across upload, chunked upload, and health check`() = runBlocking {
+        // 1. Strip pasted upload/health/files subpaths & query strings
+        assertEquals(
+            "https://node2.vyora-cdn.example",
+            StorageCredentialCipher.normalizeAndValidateServiceUrl("https://node2.vyora-cdn.example/api/worker/upload?debug=1")
+        )
+        assertEquals(
+            "https://vyora-worker.example.workers.dev",
+            StorageMediaRepository.normalizeSignerBaseUrl("https://vyora-worker.example.workers.dev/v1/backup-storage/health?poolId=p1")
+        )
+
+        val httpClient = OkHttpClient.Builder().build()
+        val client = VyoraStorageClient(
+            httpClient = httpClient,
+            sessionStore = InMemoryUploadSessionStore(),
+            smallFileThresholdBytes = 8L,
+            defaultChunkSizeBytes = 16_384L,
+            authHeadersProvider = { mapOf("Authorization" to "Bearer fb_test_token") }
+        )
+        val pastedDirectRoutes = client.resolveRoutes(
+            VyoraStorageClient.VyoraConnectionSpec(
+                endpointUrl = "https://node.vyora.example/api/worker/upload",
+                apiKey = "key_1234"
+            )
+        )
+        assertTrue(pastedDirectRoutes.isDirectMode)
+        assertEquals("https://node.vyora.example/api/worker/upload", pastedDirectRoutes.directUploadUrl)
+        assertEquals("https://node.vyora.example/api/health", pastedDirectRoutes.healthUrl)
+
+        val pastedWorkerRoutes = client.resolveRoutes(
+            VyoraStorageClient.VyoraConnectionSpec(
+                endpointUrl = "https://worker.vyora.example/v1/backup-storage/worker/upload",
+                poolId = "p_custom",
+                isCustomWorkerPool = true
+            )
+        )
+        assertFalse(pastedWorkerRoutes.isDirectMode)
+        assertEquals("https://worker.vyora.example/v1/backup-storage/worker/upload?poolId=p_custom&customPool=1", pastedWorkerRoutes.directUploadUrl)
+
+        // 2. HTML-returning server (simulates SPA index.html / SSO wall returning HTTP 200 HTML)
+        val htmlServer = HtmlTrapServer().also { it.start() }
+        try {
+            val htmlSpec = VyoraStorageClient.VyoraConnectionSpec(
+                endpointUrl = htmlServer.baseUrl,
+                directServiceUrl = htmlServer.baseUrl,
+                apiKey = "secret_key_123"
+            )
+
+            // Multipart upload rejecting HTTP 200 HTML
+            try {
+                client.upload(
+                    endpointUrl = htmlServer.baseUrl,
+                    source = VyoraStorageClient.ByteArraySource("1234".toByteArray()),
+                    filename = "img.jpg",
+                    mimeType = "image/jpeg",
+                    category = "image",
+                    connectionSpec = htmlSpec
+                )
+                fail("Expected upload against HTML endpoint to throw StorageHttpException")
+            } catch (e: StorageHttpException) {
+                assertEquals(200, e.httpCode)
+                assertTrue(e.localizedMessage.orEmpty().contains("HTML", ignoreCase = true))
+            }
+
+            // Chunked init rejecting HTTP 200 HTML
+            try {
+                client.upload(
+                    endpointUrl = htmlServer.baseUrl,
+                    source = VyoraStorageClient.ByteArraySource(ByteArray(32) { 1 }),
+                    filename = "vid.mp4",
+                    mimeType = "video/mp4",
+                    category = "video",
+                    forceChunked = true,
+                    connectionSpec = htmlSpec
+                )
+                fail("Expected chunked upload against HTML endpoint to throw StorageHttpException")
+            } catch (e: StorageHttpException) {
+                assertEquals(200, e.httpCode)
+                assertTrue(e.localizedMessage.orEmpty().contains("HTML", ignoreCase = true))
+            }
+
+            // Health check detects HTML instead of JSON and probes /api/health
+            val healthSnap = client.fetchHealth(htmlServer.baseUrl, "p_html", connectionSpec = htmlSpec)
+            assertFalse(healthSnap.reachable)
+            assertEquals(200, healthSnap.httpStatus)
+            assertTrue(healthSnap.error.contains("HTML", ignoreCase = true))
+            assertTrue(htmlServer.seenPaths.contains("/api/files"))
+            assertTrue(htmlServer.seenPaths.contains("/api/health"))
+            assertTrue(htmlServer.seenAcceptHeaders.all { it.contains("application/json") })
+
+            // If /api/health returns valid JSON while /api/files returns HTML, health succeeds cleanly
+            htmlServer.returnValidJsonOnHealth = true
+            val recoveredHealth = client.fetchHealth(htmlServer.baseUrl, "p_html", connectionSpec = htmlSpec)
+            assertTrue(recoveredHealth.reachable)
+            assertEquals(2, recoveredHealth.filesCount)
+
+            // listFiles and deleteFile must also reject HTTP 200 HTML
+            val listRes = client.listFiles(htmlServer.baseUrl, "p_html", connectionSpec = htmlSpec)
+            assertTrue(listRes.isFailure)
+            assertTrue(listRes.exceptionOrNull() is StorageHttpException)
+
+            val delRes = client.deleteFile(htmlServer.baseUrl, "f_1", connectionSpec = htmlSpec)
+            assertFalse(delRes.deleted)
+            assertTrue(delRes.errorMessage.contains("HTML", ignoreCase = true))
+        } finally {
+            htmlServer.stop()
+        }
+    }
+
     private class KeyProtectedVyoraNodeServer(
         private val requiredApiKey: String
     ) {
@@ -399,6 +510,42 @@ class MultiVyoraStoragePoolsTest {
             ex.responseHeaders.add("Content-Type", "application/json; charset=utf-8")
             ex.sendResponseHeaders(code, bytes.size.toLong())
             ex.responseBody.use { it.write(bytes) }
+        }
+    }
+
+    private class HtmlTrapServer {
+        private var server: HttpServer? = null
+        var baseUrl: String = ""
+            private set
+        var returnValidJsonOnHealth: Boolean = false
+        val seenPaths = CopyOnWriteArrayList<String>()
+        val seenAcceptHeaders = CopyOnWriteArrayList<String>()
+
+        fun start() {
+            val s = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+            s.executor = Executors.newCachedThreadPool()
+            s.createContext("/") { ex ->
+                seenPaths.add(ex.requestURI.path ?: "/")
+                seenAcceptHeaders.add(ex.requestHeaders.getFirst("Accept").orEmpty())
+                if (returnValidJsonOnHealth && ex.requestURI.path == "/api/health") {
+                    val body = """{"ok":true,"filesCount":2,"usedBytes":1024,"capacityBytes":100000}""".toByteArray(Charsets.UTF_8)
+                    ex.responseHeaders.add("Content-Type", "application/json; charset=utf-8")
+                    ex.sendResponseHeaders(200, body.size.toLong())
+                    ex.responseBody.use { it.write(body) }
+                } else {
+                    val html = "<!doctype html><html><head><title>VYORA</title></head><body>SPA</body></html>".toByteArray(Charsets.UTF_8)
+                    ex.responseHeaders.add("Content-Type", "text/html; charset=utf-8")
+                    ex.sendResponseHeaders(200, html.size.toLong())
+                    ex.responseBody.use { it.write(html) }
+                }
+            }
+            s.start()
+            server = s
+            baseUrl = "http://127.0.0.1:${s.address.port}"
+        }
+
+        fun stop() {
+            runCatching { server?.stop(0) }
         }
     }
 }

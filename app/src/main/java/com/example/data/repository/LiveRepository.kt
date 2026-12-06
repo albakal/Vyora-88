@@ -4,6 +4,7 @@ import android.content.Context
 import com.example.R
 import com.example.data.model.AgencyCalculator
 import com.example.data.model.GiftSplitCalculator
+import com.example.data.model.LiveBattle
 import com.example.data.model.LiveComment
 import com.example.data.model.LiveGift
 import com.example.data.model.LiveGiftItem
@@ -1097,5 +1098,86 @@ class LiveRepository(
     }.onFailure { err ->
         if (err is CancellationException) throw err
         FirestoreErrorHandler.handleFirestoreError(err as Exception, OperationType.UPDATE, "live_streams/$streamId", auth)
+    }
+
+    fun observeActiveBattle(streamId: String): Flow<LiveBattle?> =
+        db.collection("live_streams").document(streamId).collection("battles")
+            .whereEqualTo("status", "active")
+            .limit(1)
+            .snapshots()
+            .map { snap ->
+                val doc = snap.documents.firstOrNull() ?: return@map null
+                doc.toObject(LiveBattle::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+            }
+            .catch { emit(null) }
+
+    suspend fun startBattle(
+        streamId: String,
+        host1: UserProfile,
+        host2Id: String,
+        host2Username: String,
+        host2AvatarUrl: String
+    ): Result<String> = runCatching {
+        val uid = requireUid()
+        val battleId = UUID.randomUUID().toString().replace("-", "")
+        val battleRef = db.collection("live_streams").document(streamId).collection("battles").document(battleId)
+        
+        battleRef.set(
+            mapOf(
+                "id" to battleId,
+                "streamId" to streamId,
+                "host1Id" to uid,
+                "host1Username" to host1.username.ifBlank { "Host 1" }.take(50),
+                "host1AvatarUrl" to host1.avatarUrl.take(2000),
+                "host2Id" to host2Id,
+                "host2Username" to host2Username.take(50),
+                "host2AvatarUrl" to host2AvatarUrl.take(2000),
+                "score1" to 0L,
+                "score2" to 0L,
+                "taps1" to 0L,
+                "taps2" to 0L,
+                "durationSec" to 180L,
+                "remainingSec" to 180L,
+                "status" to "active",
+                "winnerId" to "",
+                "startedAtMs" to System.currentTimeMillis(),
+                "createdAt" to FieldValue.serverTimestamp()
+            )
+        ).await()
+        battleId
+    }
+
+    suspend fun sendTap(streamId: String, battleId: String, isHost1: Boolean): Result<Unit> = runCatching {
+        val scoreField = if (isHost1) "score1" else "score2"
+        val tapField = if (isHost1) "taps1" else "taps2"
+        db.collection("live_streams").document(streamId).collection("battles").document(battleId)
+            .update(
+                mapOf(
+                    scoreField to FieldValue.increment(1),
+                    tapField to FieldValue.increment(1)
+                )
+            ).await()
+        Unit
+    }
+
+    suspend fun recordBattleGift(streamId: String, battleId: String, host1Earned: Boolean, points: Long): Result<Unit> = runCatching {
+        if (points <= 0L) return@runCatching
+        val scoreField = if (host1Earned) "score1" else "score2"
+        db.collection("live_streams").document(streamId).collection("battles").document(battleId)
+            .update(scoreField, FieldValue.increment(points))
+            .await()
+        Unit
+    }
+
+    suspend fun endBattle(streamId: String, battleId: String, winnerId: String): Result<Unit> = runCatching {
+        db.collection("live_streams").document(streamId).collection("battles").document(battleId)
+            .update(
+                mapOf(
+                    "status" to "ended",
+                    "remainingSec" to 0L,
+                    "winnerId" to winnerId
+                )
+            ).await()
+        Unit
     }
 }

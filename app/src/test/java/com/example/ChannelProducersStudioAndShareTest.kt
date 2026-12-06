@@ -86,33 +86,55 @@ class ChannelProducersStudioAndShareTest {
 
     @Test
     fun adminSettings_appUpdatePrompt() {
-        assertTrue(com.example.data.model.AppVersionComparator.isValidVersionFormat("2.5"))
-        assertTrue(com.example.data.model.AppVersionComparator.isValidVersionFormat("v2.10.1"))
-        assertFalse(com.example.data.model.AppVersionComparator.isValidVersionFormat("latest"))
-        assertTrue(com.example.data.model.AppVersionComparator.isUpdateRequired("1.2", "2.5"))
-        assertTrue(com.example.data.model.AppVersionComparator.isUpdateRequired("2.5", "2.10"))
-        assertFalse(com.example.data.model.AppVersionComparator.isUpdateRequired("2.5", "2.5"))
-        assertFalse(com.example.data.model.AppVersionComparator.isUpdateRequired("2.6", "2.5"))
-        assertFalse(com.example.data.model.AppVersionComparator.isUpdateRequired("1.2", ""))
-
         val settings = AdminSettings(
             appUpdatePromptEnabled = true,
-            appLatestVersion = "2.5",
-            apkDownloadUrl = "https://example.com/vyora.apk"
+            appUpdateForceMandatory = false,
+            apkDownloadUrl = "https://example.com/vyora-v2.apk"
         )
-        assertTrue(settings.shouldPromptAppUpdate(dismissedThisLaunch = false, installedVersion = "1.2"))
-        assertFalse(settings.shouldPromptAppUpdate(dismissedThisLaunch = true, installedVersion = "1.2"))
-        assertFalse(settings.shouldPromptAppUpdate(dismissedThisLaunch = false, installedVersion = "2.5"))
-        assertFalse(settings.shouldPromptAppUpdate(dismissedThisLaunch = false, installedVersion = "3.0"))
+        assertTrue(
+            settings.shouldPromptAppUpdate(
+                dismissedThisLaunch = false,
+                currentDeviceDownloadUrl = "https://example.com/vyora-v1.apk"
+            )
+        )
+        assertFalse(
+            settings.shouldPromptAppUpdate(
+                dismissedThisLaunch = true,
+                currentDeviceDownloadUrl = "https://example.com/vyora-v1.apk"
+            )
+        )
+        assertFalse(
+            settings.shouldPromptAppUpdate(
+                dismissedThisLaunch = false,
+                currentDeviceDownloadUrl = "https://example.com/vyora-v2.apk"
+            )
+        )
 
-        // Changing download URL alone when installedVersion == appLatestVersion does not trigger prompt
-        val newUrlSameVersion = settings.copy(apkDownloadUrl = "https://example.com/vyora-mirror.apk")
-        assertFalse(newUrlSameVersion.shouldPromptAppUpdate(dismissedThisLaunch = false, installedVersion = "2.5"))
-        assertEquals("https://example.com/vyora-mirror.apk", newUrlSameVersion.resolvedApkDownloadUrl())
+        // Changing dashboard download URL triggers prompt even when app version didn't change
+        val mirroredUrl = settings.copy(apkDownloadUrl = "https://example.com/vyora-mirror.apk")
+        assertTrue(
+            mirroredUrl.shouldPromptAppUpdate(
+                dismissedThisLaunch = false,
+                currentDeviceDownloadUrl = "https://example.com/vyora-v2.apk"
+            )
+        )
+        assertEquals("https://example.com/vyora-mirror.apk", mirroredUrl.resolvedApkDownloadUrl())
 
-        // Blank latestVersion or disabled prompt stays hidden
-        assertFalse(settings.copy(appLatestVersion = "").shouldPromptAppUpdate(dismissedThisLaunch = false, installedVersion = "1.2"))
-        assertFalse(settings.copy(appUpdatePromptEnabled = false).shouldPromptAppUpdate(dismissedThisLaunch = false, installedVersion = "1.2"))
+        // Blank dashboard URL or disabled prompt stays hidden
+        assertFalse(
+            settings.copy(apkDownloadUrl = "")
+                .shouldPromptAppUpdate(
+                    dismissedThisLaunch = false,
+                    currentDeviceDownloadUrl = "https://example.com/vyora-v1.apk"
+                )
+        )
+        assertFalse(
+            settings.copy(appUpdatePromptEnabled = false)
+                .shouldPromptAppUpdate(
+                    dismissedThisLaunch = false,
+                    currentDeviceDownloadUrl = "https://example.com/vyora-v1.apk"
+                )
+        )
     }
 
     @Test

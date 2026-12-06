@@ -896,27 +896,21 @@ class WalletAdminRepository(
         forceMandatory: Boolean = false
     ): Result<Unit> = runCatching {
         val adminUid = requireUid()
-        val normalized = rawUrl.trim().take(500)
+        val normalized = com.example.data.model.AppUpdateUrlComparator.normalizeUrl(rawUrl).take(500)
         require(normalized.isEmpty() || normalized.startsWith("https://")) {
             "APK download URL must start with https://"
         }
         val cleanVersion = AppVersionComparator.normalize(latestVersion).take(32)
         val cleanMinVersion = AppVersionComparator.normalize(minSupportedVersion).take(32)
         val current = getCurrentGlobalSettings()
-        val effectiveUrl = if (normalized.isNotBlank()) normalized else current.apkDownloadUrl
-        val effectivePrompt = promptEnabled && effectiveUrl.startsWith("https://")
         val updated = current.copy(
             apkDownloadUrl = normalized,
             appLatestVersion = cleanVersion,
             appMinSupportedVersion = cleanMinVersion,
-            appUpdatePromptEnabled = effectivePrompt,
-            appUpdateForceMandatory = forceMandatory && effectivePrompt,
+            appUpdatePromptEnabled = promptEnabled,
+            appUpdateForceMandatory = forceMandatory,
             appUpdateMessage = updateMessage.trim().take(500),
-            appUpdateUpdatedAtMs = if (normalized.isNotBlank() || cleanVersion.isNotBlank() || cleanMinVersion.isNotBlank()) {
-                System.currentTimeMillis()
-            } else {
-                current.appUpdateUpdatedAtMs
-            }
+            appUpdateUpdatedAtMs = System.currentTimeMillis()
         )
         db.collection("admin_settings").document("global")
             .set(buildSettingsMap(updated, adminUid)).await()

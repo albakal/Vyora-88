@@ -1,8 +1,8 @@
 package com.example
 
 import com.example.data.model.AdminSettings
+import com.example.data.model.AppUpdateUrlComparator
 import com.example.data.model.AppVersionCheckResponse
-import com.example.data.model.AppVersionComparator
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -11,52 +11,74 @@ import org.junit.Test
 class AppVersionCheckTest {
 
     @Test
-    fun adminSettings_minimumSupportedVersionForcesMandatoryUpdate() {
+    fun adminSettings_triggersUpdateWhenDownloadUrlDiffersAndHonorsPromptToggle() {
+        val currentDeviceUrl = "https://cdn.example.com/vyora-v1.apk"
         val settings = AdminSettings(
             appUpdatePromptEnabled = true,
-            appLatestVersion = "2.5",
-            appMinSupportedVersion = "2.0",
             appUpdateForceMandatory = false,
-            apkDownloadUrl = "https://example.com/vyora-v2.5.apk"
+            apkDownloadUrl = "https://cdn.example.com/vyora-v2.apk"
         )
 
-        // Installed 1.9 is below minSupportedVersion (2.0) -> mandatory even when dismissed
-        assertTrue(settings.isVersionBelowMinimum("1.9"))
-        assertTrue(settings.isMandatoryUpdate("1.9"))
-        assertTrue(settings.shouldPromptAppUpdate(dismissedThisLaunch = false, installedVersion = "1.9"))
-        assertTrue(settings.shouldPromptAppUpdate(dismissedThisLaunch = true, installedVersion = "1.9"))
+        // Different download URL triggers optional prompt (dismissible via Skip)
+        assertTrue(settings.hasNewDownloadUrl(currentDeviceUrl))
+        assertFalse(settings.isMandatoryUpdate())
+        assertTrue(settings.shouldPromptAppUpdate(dismissedThisLaunch = false, currentDeviceDownloadUrl = currentDeviceUrl))
+        assertFalse(settings.shouldPromptAppUpdate(dismissedThisLaunch = true, currentDeviceDownloadUrl = currentDeviceUrl))
 
-        // Installed 2.1 is >= min (2.0) and < latest (2.5) -> optional update with skip
-        assertFalse(settings.isVersionBelowMinimum("2.1"))
-        assertFalse(settings.isMandatoryUpdate("2.1"))
-        assertTrue(settings.shouldPromptAppUpdate(dismissedThisLaunch = false, installedVersion = "2.1"))
-        assertFalse(settings.shouldPromptAppUpdate(dismissedThisLaunch = true, installedVersion = "2.1"))
+        // Once user device URL matches dashboard URL -> no prompt
+        assertFalse(settings.hasNewDownloadUrl("https://cdn.example.com/vyora-v2.apk"))
+        assertFalse(
+            settings.shouldPromptAppUpdate(
+                dismissedThisLaunch = false,
+                currentDeviceDownloadUrl = "https://cdn.example.com/vyora-v2.apk"
+            )
+        )
 
-        // Installed 2.5 matches latest -> no prompt
-        assertFalse(settings.shouldPromptAppUpdate(dismissedThisLaunch = false, installedVersion = "2.5"))
+        // Turning off prompt toggle hides message even if URLs differ
+        val hiddenPrompt = settings.copy(appUpdatePromptEnabled = false)
+        assertFalse(hiddenPrompt.shouldPromptAppUpdate(dismissedThisLaunch = false, currentDeviceDownloadUrl = currentDeviceUrl))
     }
 
     @Test
-    fun adminSettings_forceMandatoryOverridesOptionalVersion() {
+    fun adminSettings_forceMandatoryBlocksSkipWhenUrlDiffers() {
+        val currentDeviceUrl = AdminSettings.DEFAULT_APK_DOWNLOAD_URL
         val forced = AdminSettings(
             appUpdatePromptEnabled = true,
-            appLatestVersion = "2.5",
-            appMinSupportedVersion = "2.0",
             appUpdateForceMandatory = true,
-            apkDownloadUrl = "https://example.com/vyora-v2.5.apk"
+            apkDownloadUrl = "https://cdn.example.com/vyora-v3.apk"
         )
 
-        // Even though 2.2 >= min (2.0), forceMandatory=true prevents skipping
-        assertTrue(forced.isMandatoryUpdate("2.2"))
-        assertTrue(forced.shouldPromptAppUpdate(dismissedThisLaunch = true, installedVersion = "2.2"))
+        assertTrue(forced.isMandatoryUpdate())
+        assertTrue(forced.shouldPromptAppUpdate(dismissedThisLaunch = false, currentDeviceDownloadUrl = currentDeviceUrl))
+        assertTrue(forced.shouldPromptAppUpdate(dismissedThisLaunch = true, currentDeviceDownloadUrl = currentDeviceUrl))
+
+        // Turning off prompt toggle hides even when mandatory flag was preserved
+        assertFalse(
+            forced.copy(appUpdatePromptEnabled = false)
+                .shouldPromptAppUpdate(dismissedThisLaunch = false, currentDeviceDownloadUrl = currentDeviceUrl)
+        )
     }
 
     @Test
-    fun appVersionComparator_handlesMultiSegmentVersions() {
-        assertTrue(AppVersionComparator.compareVersions("2.0", "2.10") < 0)
-        assertTrue(AppVersionComparator.compareVersions("1.9.5", "2.0") < 0)
-        assertEquals(0, AppVersionComparator.compareVersions("v2.5.0", "2.5"))
-        assertTrue(AppVersionComparator.compareVersions("2.6", "2.5.9") > 0)
+    fun appUpdateUrlComparator_normalizesTrailingSlashHostCaseAndFragments() {
+        assertEquals(
+            "https://cdn.example.com/releases/VYORA.apk",
+            AppUpdateUrlComparator.normalizeUrl("  HTTPS://CDN.Example.COM/releases/VYORA.apk/#top ")
+        )
+        assertFalse(
+            AppUpdateUrlComparator.isDifferentDownloadUrl(
+                currentDeviceUrl = "https://CDN.Example.com/releases/VYORA.apk/",
+                targetDownloadUrl = "https://cdn.example.com/releases/VYORA.apk"
+            )
+        )
+        assertTrue(
+            AppUpdateUrlComparator.isDifferentDownloadUrl(
+                currentDeviceUrl = "https://cdn.example.com/releases/VYORA-1.apk",
+                targetDownloadUrl = "https://cdn.example.com/releases/VYORA-2.apk"
+            )
+        )
+        assertTrue(AppUpdateUrlComparator.isValidHttpsUrl("https://cdn.example.com/vyora.apk"))
+        assertFalse(AppUpdateUrlComparator.isValidHttpsUrl("http://cdn.example.com/vyora.apk"))
     }
 
     @Test

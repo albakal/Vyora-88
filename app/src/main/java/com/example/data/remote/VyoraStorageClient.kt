@@ -17,8 +17,6 @@ import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
-import org.json.JSONArray
-import org.json.JSONObject
 import java.io.IOException
 import java.io.InputStream
 import java.net.URLEncoder
@@ -86,16 +84,19 @@ class VyoraStorageClient(
         resolveRoutes(VyoraConnectionSpec(endpointUrl = rawEndpointUrl))
 
     internal fun resolveRoutes(spec: VyoraConnectionSpec): EndpointRoutes {
-        val clean = spec.endpointUrl.trim().trimEnd('/')
-        val cleanDirect = spec.directServiceUrl.trim().trimEnd('/')
+        val clean = spec.endpointUrl.trim().substringBefore('?').substringBefore('#').trimEnd('/')
+        val cleanDirect = spec.directServiceUrl.trim().substringBefore('?').substringBefore('#').trimEnd('/')
+        val cleanLower = clean.lowercase()
+        val hasDirectApiSuffix = DIRECT_API_SUFFIXES.any { cleanLower.endsWith(it) }
         val directApiMode = cleanDirect.isNotEmpty() ||
-            clean.endsWith("/api") ||
-            clean.startsWith("http://127.0.0.1") ||
-            clean.startsWith("http://localhost")
+            hasDirectApiSuffix ||
+            spec.apiKey.isNotBlank() ||
+            cleanLower.startsWith("http://127.0.0.1") ||
+            cleanLower.startsWith("http://localhost")
         return if (directApiMode) {
             val rootSource = cleanDirect.ifEmpty { clean }
             require(rootSource.isNotEmpty()) { "Backup storage service URL is empty" }
-            val root = rootSource.removeSuffix("/api").trimEnd('/')
+            val root = stripSuffixes(rootSource, DIRECT_API_SUFFIXES + WORKER_PROXY_SUFFIXES)
             EndpointRoutes(
                 logicalBase = root,
                 directUploadUrl = "$root/api/worker/upload",
@@ -103,18 +104,15 @@ class VyoraStorageClient(
                 sessionUrl = { sid -> "$root/api/uploads/${urlEncode(sid)}" },
                 completeUrl = { sid -> "$root/api/uploads/${urlEncode(sid)}/complete" },
                 filesUrl = "$root/api/files",
-                healthUrl = null,
+                healthUrl = "$root/api/health",
                 deleteFileUrl = { fid -> "$root/api/files/${urlEncode(fid)}" },
                 cdnFileUrl = { fid, fname -> "$root/cdn/${urlEncode(fid)}/${urlEncode(fname)}" },
                 isDirectMode = true
             )
         } else {
             require(clean.isNotEmpty()) { "Backup storage endpoint URL is empty" }
-            val proxyBase = if (clean.endsWith("/v1/backup-storage")) {
-                clean
-            } else {
-                "$clean/v1/backup-storage"
-            }
+            val workerRoot = stripSuffixes(clean, WORKER_PROXY_SUFFIXES)
+            val proxyBase = "$workerRoot/v1/backup-storage"
             val customPoolId = spec.poolId.trim()
             val useCustomPool = spec.isCustomWorkerPool && customPoolId.isNotEmpty()
             val poolQuery = if (useCustomPool) {
@@ -144,21 +142,27 @@ class VyoraStorageClient(
     }
 
     internal suspend fun buildRequestHeaders(spec: VyoraConnectionSpec, isDirectMode: Boolean): Map<String, String> {
-        return if (isDirectMode) {
+        val headers = linkedMapOf(
+            "Accept" to "application/json",
+            "X-Requested-With" to "XMLHttpRequest"
+        )
+        if (isDirectMode) {
             if (spec.apiKey.isNotBlank()) {
-                mapOf("X-VYORA-API-Key" to spec.apiKey.trim())
-            } else {
-                emptyMap()
+                headers["X-VYORA-API-Key"] = spec.apiKey.trim()
             }
         } else {
-            val base = authHeadersProvider(spec.endpointUrl).toMutableMap()
+            val cleanBase = stripSuffixes(
+                spec.endpointUrl.trim().substringBefore('?').substringBefore('#').trimEnd('/'),
+                WORKER_PROXY_SUFFIXES
+            )
+            headers.putAll(authHeadersProvider(cleanBase))
             val cleanPoolId = spec.poolId.trim()
             if (spec.isCustomWorkerPool && cleanPoolId.isNotEmpty()) {
-                base["X-VYORA-Pool-Id"] = cleanPoolId
-                base["X-VYORA-Custom-Pool"] = "1"
+                headers["X-VYORA-Pool-Id"] = cleanPoolId
+                headers["X-VYORA-Custom-Pool"] = "1"
             }
-            base
         }
+        return headers
     }
 
     suspend fun upload(
@@ -253,15 +257,24 @@ class VyoraStorageClient(
 
         httpClient.newCall(reqBuilder.build()).execute().use { resp ->
             val raw = resp.body?.string().orEmpty()
-            if (!resp.isSuccessful) {
+            val contentType = resp.header("Content-Type")
+            val hadRedirect = resp.priorResponse != null
+            if (!resp.isSuccessful || isHtmlResponse(contentType, raw)) {
                 throw StorageHttpException(
                     httpCode = resp.code,
                     rawBody = raw,
-                    message = parseServerError(resp.code, raw)
+                    message = diagnoseResponseError(
+                        httpCode = resp.code,
+                        contentType = contentType,
+                        rawBody = raw,
+                        hadRedirect = hadRedirect,
+                        finalUrl = resp.request.url.toString(),
+                        operationName = "upload"
+                    )
                 )
             }
             onProgress(bytes.size.toLong(), bytes.size.toLong())
-            parseCompletedUploadJson(raw, routes, filename, bytes.size.toLong(), category, visibility)
+            parseCompletedUploadJson(raw, resp.code, contentType, hadRedirect, resp.request.url.toString(), routes, filename, bytes.size.toLong(), category, visibility)
         }
     }
 
@@ -314,40 +327,57 @@ class VyoraStorageClient(
         }
 
         if (sessionId.isEmpty()) {
-            val initPayload = JSONObject().apply {
-                put("filename", filename)
-                put("mimeType", mimeType)
-                put("size", totalBytes)
-                put("category", category)
-                put("visibility", visibility)
+            val initPayloadMap = linkedMapOf<String, Any?>(
+                "filename" to filename,
+                "mimeType" to mimeType,
+                "size" to totalBytes,
+                "category" to category,
+                "visibility" to visibility,
+                "chunkSize" to activeChunkSize
+            ).apply {
                 if (ownerId.isNotBlank()) put("ownerId", ownerId)
-                put("chunkSize", activeChunkSize)
             }
             val initReq = Request.Builder()
                 .url(routes.initUrl)
-                .post(initPayload.toString().toRequestBody(JSON_MEDIA_TYPE))
+                .post(VyoraJson.encodeObject(initPayloadMap).toRequestBody(JSON_MEDIA_TYPE))
                 .apply { headers.forEach { (k, v) -> addHeader(k, v) } }
                 .build()
 
             val initJson = httpClient.newCall(initReq).execute().use { resp ->
                 val raw = resp.body?.string().orEmpty()
-                if (!resp.isSuccessful) {
+                val ct = resp.header("Content-Type")
+                val hadRedirect = resp.priorResponse != null
+                if (!resp.isSuccessful || isHtmlResponse(ct, raw)) {
+                    throw StorageHttpException(
+                        resp.code,
+                        raw,
+                        diagnoseResponseError(resp.code, ct, raw, hadRedirect, resp.request.url.toString(), "upload init")
+                    )
+                }
+                val parsed = VyoraJson.parseObject(raw)
+                    ?: throw StorageHttpException(
+                        resp.code,
+                        raw,
+                        diagnoseResponseError(resp.code, ct, raw, hadRedirect, resp.request.url.toString(), "upload init")
+                    )
+                if (parsed.has("ok") && !parsed.optBoolean("ok", true)) {
                     throw StorageHttpException(resp.code, raw, parseServerError(resp.code, raw))
                 }
-                runCatching { JSONObject(raw) }.getOrNull()
-                    ?: throw StorageHttpException(resp.code, raw, "Invalid upload init JSON")
+                parsed to raw
             }
-            sessionId = initJson.optString("sessionId", "")
-                .ifBlank { initJson.optString("id", "") }
+            val parsedInit = initJson.first
+            val rawInit = initJson.second
+            sessionId = parsedInit.optString("sessionId", "")
+                .ifBlank { parsedInit.optString("id", "") }
                 .trim()
             if (sessionId.isEmpty()) {
-                throw IllegalStateException("Upload server did not return sessionId")
+                throw StorageHttpException(200, rawInit, "Upload server did not return sessionId")
             }
-            val serverChunk = initJson.optLong("chunkSize", 0L)
+            val serverChunk = parsedInit.optLong("chunkSize", 0L)
             if (serverChunk >= 16_384L) {
                 activeChunkSize = serverChunk
             }
-            resumeOffset = initJson.optLong("uploadedBytes", 0L).coerceIn(0L, totalBytes)
+            resumeOffset = parsedInit.optLong("uploadedBytes", 0L).coerceIn(0L, totalBytes)
             sessionStore.saveSession(
                 PersistedChunkUploadSession(
                     fingerprint = fingerprint,
@@ -421,10 +451,16 @@ class VyoraStorageClient(
 
         val completed = httpClient.newCall(completeReq).execute().use { resp ->
             val raw = resp.body?.string().orEmpty()
-            if (!resp.isSuccessful) {
-                throw StorageHttpException(resp.code, raw, parseServerError(resp.code, raw))
+            val ct = resp.header("Content-Type")
+            val hadRedirect = resp.priorResponse != null
+            if (!resp.isSuccessful || isHtmlResponse(ct, raw)) {
+                throw StorageHttpException(
+                    resp.code,
+                    raw,
+                    diagnoseResponseError(resp.code, ct, raw, hadRedirect, resp.request.url.toString(), "upload complete")
+                )
             }
-            parseCompletedUploadJson(raw, routes, filename, totalBytes, category, visibility)
+            parseCompletedUploadJson(raw, resp.code, ct, hadRedirect, resp.request.url.toString(), routes, filename, totalBytes, category, visibility)
         }
 
         sessionStore.removeSession(fingerprint)
@@ -452,10 +488,24 @@ class VyoraStorageClient(
                     .build()
 
                 httpClient.newCall(req).execute().use { resp ->
-                    if (resp.isSuccessful) return
                     val raw = resp.body?.string().orEmpty()
-                    val ex = StorageHttpException(resp.code, raw, parseServerError(resp.code, raw))
-                    if (resp.code in setOf(400, 401, 402, 403, 404, 413, 429, 507)) {
+                    val ct = resp.header("Content-Type")
+                    val hadRedirect = resp.priorResponse != null
+                    if (resp.isSuccessful && !isHtmlResponse(ct, raw)) {
+                        if (raw.isNotBlank()) {
+                            val json = VyoraJson.parseObject(raw)
+                            if (json != null && json.has("ok") && !json.optBoolean("ok", true)) {
+                                throw StorageHttpException(resp.code, raw, parseServerError(resp.code, raw))
+                            }
+                        }
+                        return
+                    }
+                    val ex = StorageHttpException(
+                        resp.code,
+                        raw,
+                        diagnoseResponseError(resp.code, ct, raw, hadRedirect, resp.request.url.toString(), "chunk upload")
+                    )
+                    if (resp.code in setOf(400, 401, 402, 403, 404, 413, 429, 507) || isHtmlResponse(ct, raw)) {
                         throw ex
                     }
                     lastErr = ex
@@ -463,7 +513,7 @@ class VyoraStorageClient(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: StorageHttpException) {
-                if (e.httpCode in setOf(400, 401, 402, 403, 404, 413, 429, 507)) throw e
+                if (e.httpCode in setOf(400, 401, 402, 403, 404, 413, 429, 507) || isHtmlResponse(null, e.rawBody)) throw e
                 lastErr = e
             } catch (e: Exception) {
                 lastErr = e
@@ -485,7 +535,8 @@ class VyoraStorageClient(
             httpClient.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) return@use null
                 val raw = resp.body?.string().orEmpty()
-                val json = JSONObject(raw)
+                if (isHtmlResponse(resp.header("Content-Type"), raw)) return@use null
+                val json = VyoraJson.parseObject(raw) ?: return@use null
                 val offset = json.optLong("uploadedBytes", -1L)
                 if (offset >= 0L) offset else {
                     json.optLong("receivedBytes", -1L).takeIf { it >= 0L }
@@ -502,43 +553,75 @@ class VyoraStorageClient(
         withContext(Dispatchers.IO) {
             val spec = connectionSpec ?: VyoraConnectionSpec(endpointUrl = endpointUrl, poolId = poolId)
             val routes = resolveRoutes(spec)
-            val targetUrl = routes.healthUrl ?: routes.filesUrl
+            val primaryUrl = if (routes.isDirectMode) routes.filesUrl else (routes.healthUrl ?: routes.filesUrl)
             val startMs = System.currentTimeMillis()
-            val headers = runCatching { buildRequestHeaders(spec, routes.isDirectMode) }.getOrDefault(emptyMap())
             try {
+                val headers = buildRequestHeaders(spec, routes.isDirectMode)
                 val req = Request.Builder()
-                    .url(targetUrl)
+                    .url(primaryUrl)
                     .get()
                     .apply { headers.forEach { (k, v) -> addHeader(k, v) } }
                     .build()
                 httpClient.newCall(req).execute().use { resp ->
-                    val raw = resp.body?.string().orEmpty()
+                    var finalCode = resp.code
+                    var finalRaw = resp.body?.string().orEmpty()
+                    var finalCt = resp.header("Content-Type")
+                    var finalHadRedirect = resp.priorResponse != null
+                    var finalReqUrl = resp.request.url.toString()
+                    var usedDirectHealthFallback = false
+
+                    // In direct mode, if /api/files returned 404 or HTML, probe /api/health once (never hide 401/403 auth errors)
+                    if (routes.isDirectMode &&
+                        routes.healthUrl != null &&
+                        finalCode != 401 &&
+                        finalCode != 403 &&
+                        (!resp.isSuccessful && finalCode == 404 || isHtmlResponse(finalCt, finalRaw))
+                    ) {
+                        val healthReq = Request.Builder()
+                            .url(routes.healthUrl)
+                            .get()
+                            .apply { headers.forEach { (k, v) -> addHeader(k, v) } }
+                            .build()
+                        httpClient.newCall(healthReq).execute().use { hResp ->
+                            val hRaw = hResp.body?.string().orEmpty()
+                            val hCt = hResp.header("Content-Type")
+                            if (hResp.isSuccessful && !isHtmlResponse(hCt, hRaw) && VyoraJson.parseObject(hRaw) != null) {
+                                finalCode = hResp.code
+                                finalRaw = hRaw
+                                finalCt = hCt
+                                finalHadRedirect = hResp.priorResponse != null
+                                finalReqUrl = hResp.request.url.toString()
+                                usedDirectHealthFallback = true
+                            }
+                        }
+                    }
+
                     val latency = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
-                    if (!resp.isSuccessful) {
+                    if (finalCode !in 200..299 || isHtmlResponse(finalCt, finalRaw)) {
                         return@withContext BackupStorageHealthSnapshot(
                             poolId = poolId,
                             baseUrl = routes.logicalBase,
                             reachable = false,
-                            httpStatus = resp.code,
+                            httpStatus = finalCode,
                             latencyMs = latency,
-                            error = parseServerError(resp.code, raw),
+                            error = diagnoseResponseError(finalCode, finalCt, finalRaw, finalHadRedirect, finalReqUrl, "health check"),
                             checkedAtMs = System.currentTimeMillis()
                         )
                     }
-                    val root = runCatching { JSONObject(raw) }.getOrNull()
-                    if (root == null) {
+                    val root = VyoraJson.parseObject(finalRaw)
+                    if (root == null && VyoraJson.parseArray(finalRaw) == null) {
                         return@withContext BackupStorageHealthSnapshot(
                             poolId = poolId,
                             baseUrl = routes.logicalBase,
                             reachable = false,
-                            httpStatus = resp.code,
+                            httpStatus = finalCode,
                             latencyMs = latency,
-                            error = "Invalid JSON response from storage server",
+                            error = diagnoseResponseError(finalCode, finalCt, finalRaw, finalHadRedirect, finalReqUrl, "health check"),
                             checkedAtMs = System.currentTimeMillis()
                         )
                     }
-                    if (routes.healthUrl != null && root.has("reachable")) {
-                        val reachable = root.optBoolean("reachable", false)
+                    if ((!routes.isDirectMode || usedDirectHealthFallback) && root != null && (root.has("reachable") || usedDirectHealthFallback)) {
+                        val reachable = if (root.has("reachable")) root.optBoolean("reachable", false) else root.optBoolean("ok", true)
                         val cap = root.optLongOrNull("capacityBytes")
                         val used = root.optLongOrNull("usedBytes")
                         val rem = root.optLongOrNull("remainingBytes")
@@ -548,7 +631,7 @@ class VyoraStorageClient(
                             poolId = poolId,
                             baseUrl = root.optString("baseUrl", routes.logicalBase),
                             reachable = reachable,
-                            httpStatus = root.optInt("httpStatus", resp.code),
+                            httpStatus = root.optInt("httpStatus", finalCode),
                             latencyMs = root.optLong("latencyMs", latency),
                             capacityBytes = cap,
                             usedBytes = used,
@@ -558,12 +641,12 @@ class VyoraStorageClient(
                             checkedAtMs = System.currentTimeMillis()
                         )
                     }
-                    val parsedFiles = parseFilesJson(raw, routes)
+                    val parsedFiles = parseFilesJson(finalRaw, routes, poolId, finalCode, latency)
                     BackupStorageHealthSnapshot(
                         poolId = poolId,
                         baseUrl = routes.logicalBase,
                         reachable = true,
-                        httpStatus = resp.code,
+                        httpStatus = finalCode,
                         latencyMs = latency,
                         capacityBytes = parsedFiles.second.capacityBytes,
                         usedBytes = parsedFiles.second.usedBytes,
@@ -580,7 +663,7 @@ class VyoraStorageClient(
                     poolId = poolId,
                     baseUrl = routes.logicalBase,
                     reachable = false,
-                    httpStatus = 0,
+                    httpStatus = (e as? StorageHttpException)?.httpCode ?: 0,
                     latencyMs = (System.currentTimeMillis() - startMs).coerceAtLeast(1L),
                     error = e.localizedMessage ?: "Connection failed",
                     checkedAtMs = System.currentTimeMillis()
@@ -605,9 +688,15 @@ class VyoraStorageClient(
                 .build()
             httpClient.newCall(req).execute().use { resp ->
                 val raw = resp.body?.string().orEmpty()
+                val ct = resp.header("Content-Type")
+                val hadRedirect = resp.priorResponse != null
                 val latency = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
-                if (!resp.isSuccessful) {
-                    throw StorageHttpException(resp.code, raw, parseServerError(resp.code, raw))
+                if (!resp.isSuccessful || isHtmlResponse(ct, raw)) {
+                    throw StorageHttpException(
+                        resp.code,
+                        raw,
+                        diagnoseResponseError(resp.code, ct, raw, hadRedirect, resp.request.url.toString(), "list files")
+                    )
                 }
                 val (items, snap) = parseFilesJson(raw, routes, poolId, resp.code, latency)
                 items to snap
@@ -626,28 +715,46 @@ class VyoraStorageClient(
         }
         val spec = connectionSpec ?: VyoraConnectionSpec(endpointUrl = endpointUrl)
         val routes = resolveRoutes(spec)
-        val headers = runCatching { buildRequestHeaders(spec, routes.isDirectMode) }.getOrDefault(emptyMap())
-        val req = Request.Builder()
-            .url(routes.deleteFileUrl(cleanId))
-            .delete()
-            .apply { headers.forEach { (k, v) -> addHeader(k, v) } }
-            .build()
         runCatching {
+            val headers = buildRequestHeaders(spec, routes.isDirectMode)
+            val req = Request.Builder()
+                .url(routes.deleteFileUrl(cleanId))
+                .delete()
+                .apply { headers.forEach { (k, v) -> addHeader(k, v) } }
+                .build()
             httpClient.newCall(req).execute().use { resp ->
                 val raw = resp.body?.string().orEmpty()
+                val ct = resp.header("Content-Type")
+                val hadRedirect = resp.priorResponse != null
                 when {
-                    resp.isSuccessful -> CloudDeleteResult(deleted = true, httpCode = resp.code)
                     resp.code == 404 || resp.code == 410 ->
                         CloudDeleteResult(deleted = true, alreadyGone = true, httpCode = resp.code)
+                    resp.isSuccessful && !isHtmlResponse(ct, raw) -> {
+                        if (raw.isNotBlank()) {
+                            val json = VyoraJson.parseObject(raw)
+                            if (json != null && json.has("ok") && !json.optBoolean("ok", true)) {
+                                return@use CloudDeleteResult(
+                                    deleted = false,
+                                    httpCode = resp.code,
+                                    errorMessage = parseServerError(resp.code, raw)
+                                )
+                            }
+                        }
+                        CloudDeleteResult(deleted = true, httpCode = resp.code)
+                    }
                     else -> CloudDeleteResult(
                         deleted = false,
                         httpCode = resp.code,
-                        errorMessage = parseServerError(resp.code, raw)
+                        errorMessage = diagnoseResponseError(resp.code, ct, raw, hadRedirect, resp.request.url.toString(), "delete file")
                     )
                 }
             }
         }.getOrElse { err ->
-            CloudDeleteResult(deleted = false, errorMessage = err.localizedMessage ?: "Delete failed")
+            CloudDeleteResult(
+                deleted = false,
+                httpCode = (err as? StorageHttpException)?.httpCode ?: 0,
+                errorMessage = err.localizedMessage ?: "Delete failed"
+            )
         }
     }
 
@@ -659,11 +766,16 @@ class VyoraStorageClient(
                 .get()
                 .build()
             httpClient.newCall(req).execute().use { resp ->
-                if (resp.code == 206 || resp.isSuccessful) {
+                val ct = resp.header("Content-Type")
+                if ((resp.code == 206 || resp.isSuccessful) && !isHtmlResponse(ct, "")) {
                     resp.code
                 } else {
                     val raw = resp.body?.string().orEmpty()
-                    throw StorageHttpException(resp.code, raw, parseServerError(resp.code, raw))
+                    throw StorageHttpException(
+                        resp.code,
+                        raw,
+                        diagnoseResponseError(resp.code, ct, raw, resp.priorResponse != null, resp.request.url.toString(), "CDN playback")
+                    )
                 }
             }
         }
@@ -671,14 +783,32 @@ class VyoraStorageClient(
 
     private fun parseCompletedUploadJson(
         rawBody: String,
+        httpCode: Int,
+        contentType: String?,
+        hadRedirect: Boolean,
+        finalUrl: String,
         routes: EndpointRoutes,
         fallbackFilename: String,
         fallbackSize: Long,
         category: String,
         visibility: String
     ): VyoraUploadResult {
-        val root = runCatching { JSONObject(rawBody) }.getOrNull()
-            ?: throw IllegalStateException("Invalid upload response JSON")
+        if (isHtmlResponse(contentType, rawBody)) {
+            throw StorageHttpException(
+                httpCode = httpCode,
+                rawBody = rawBody,
+                message = diagnoseResponseError(httpCode, contentType, rawBody, hadRedirect, finalUrl, "upload")
+            )
+        }
+        val root = VyoraJson.parseObject(rawBody)
+            ?: throw StorageHttpException(
+                httpCode = httpCode,
+                rawBody = rawBody,
+                message = diagnoseResponseError(httpCode, contentType, rawBody, hadRedirect, finalUrl, "upload")
+            )
+        if (root.has("ok") && !root.optBoolean("ok", true)) {
+            throw StorageHttpException(httpCode, rawBody, parseServerError(httpCode, rawBody))
+        }
         val fileObj = root.optJSONObject("file") ?: root
         val fileId = fileObj.optString("fileId", "").ifBlank {
             fileObj.optString("id", "").ifBlank { root.optString("fileId", "") }
@@ -696,7 +826,13 @@ class VyoraStorageClient(
         } else {
             rawCdn
         }
-        require(effectiveCdn.isNotBlank()) { "Backup storage did not return a valid CDN URL" }
+        if (effectiveCdn.isBlank()) {
+            throw StorageHttpException(
+                httpCode = httpCode,
+                rawBody = rawBody,
+                message = "Backup storage returned JSON without a valid fileId or CDN URL"
+            )
+        }
         val size = fileObj.optLong("size", 0L).takeIf { it > 0L } ?: fallbackSize
         return VyoraUploadResult(
             fileId = fileId,
@@ -716,12 +852,23 @@ class VyoraStorageClient(
         httpCode: Int = 200,
         latencyMs: Long = 0L
     ): Pair<List<BackupRemoteFileItem>, BackupStorageHealthSnapshot> {
-        val root = runCatching { JSONObject(rawBody) }.getOrNull()
-        val array: JSONArray? = when {
+        val root = VyoraJson.parseObject(rawBody)
+        val topLevelArray = if (root == null) VyoraJson.parseArray(rawBody) else null
+        if (root == null && topLevelArray == null) {
+            throw StorageHttpException(
+                httpCode = httpCode,
+                rawBody = rawBody,
+                message = diagnoseResponseError(httpCode, null, rawBody, false, routes.filesUrl, "list files")
+            )
+        }
+        if (root != null && root.has("ok") && !root.optBoolean("ok", true)) {
+            throw StorageHttpException(httpCode, rawBody, parseServerError(httpCode, rawBody))
+        }
+        val array: VyoraJsonArray? = when {
             root != null && root.has("files") -> root.optJSONArray("files")
             root != null && root.has("items") -> root.optJSONArray("items")
             root != null && root.has("data") -> root.optJSONArray("data")
-            else -> runCatching { JSONArray(rawBody) }.getOrNull()
+            else -> topLevelArray
         }
         val items = mutableListOf<BackupRemoteFileItem>()
         if (array != null) {
@@ -828,8 +975,74 @@ class VyoraStorageClient(
             }
         }
 
+        private val DIRECT_API_SUFFIXES = listOf(
+            "/api/worker/upload",
+            "/api/uploads/init",
+            "/api/uploads",
+            "/api/files",
+            "/api/health",
+            "/api"
+        )
+
+        private val WORKER_PROXY_SUFFIXES = listOf(
+            "/v1/backup-storage/worker/upload",
+            "/v1/backup-storage/uploads/init",
+            "/v1/backup-storage/uploads",
+            "/v1/backup-storage/files",
+            "/v1/backup-storage/health",
+            "/v1/backup-storage",
+            "/worker/upload",
+            "/uploads/init"
+        )
+
+        private fun stripSuffixes(raw: String, suffixes: List<String>): String {
+            var current = raw.trim().trimEnd('/')
+            val lower = current.lowercase()
+            for (suffix in suffixes) {
+                if (lower.endsWith(suffix)) {
+                    current = current.dropLast(suffix.length).trimEnd('/')
+                    break
+                }
+            }
+            return current
+        }
+
+        fun isHtmlResponse(contentType: String?, rawBody: String): Boolean {
+            val ct = contentType.orEmpty().lowercase()
+            if (ct.contains("text/html") || ct.contains("application/xhtml+xml")) return true
+            val snippet = rawBody.trimStart().take(256).lowercase()
+            return snippet.startsWith("<!doctype") ||
+                snippet.startsWith("<html") ||
+                snippet.startsWith("<head") ||
+                snippet.startsWith("<body") ||
+                snippet.startsWith("<script")
+        }
+
+        fun diagnoseResponseError(
+            httpCode: Int,
+            contentType: String?,
+            rawBody: String,
+            hadRedirect: Boolean,
+            finalUrl: String,
+            operationName: String = "request"
+        ): String {
+            val isHtml = isHtmlResponse(contentType, rawBody)
+            if (hadRedirect && (finalUrl.contains("accounts.google.com", ignoreCase = true) ||
+                    finalUrl.contains("/login", ignoreCase = true) ||
+                    finalUrl.contains("auth", ignoreCase = true) ||
+                    isHtml)
+            ) {
+                return "HTTP $httpCode: Endpoint redirected to a login/HTML page ($finalUrl) instead of returning JSON during $operationName. Verify Service URL & auth permissions."
+            }
+            if (isHtml) {
+                val stripped = rawBody.replace(Regex("<[^>]+>"), " ").replace(Regex("\\s+"), " ").trim().take(100)
+                return "Server returned HTML page instead of JSON (HTTP $httpCode, $operationName). Check Service URL / Worker endpoint${if (stripped.isNotBlank()) ": $stripped" else ""}"
+            }
+            return parseServerError(httpCode, rawBody)
+        }
+
         private fun parseServerError(httpCode: Int, rawBody: String): String {
-            val json = runCatching { JSONObject(rawBody) }.getOrNull()
+            val json = VyoraJson.parseObject(rawBody)
             val msg = json?.optString("error", "").orEmpty()
                 .ifBlank { json?.optString("message", "").orEmpty() }
             if (msg.isNotBlank()) return "HTTP $httpCode: $msg"
@@ -860,16 +1073,6 @@ class VyoraStorageClient(
                 total += read
             }
             return total
-        }
-
-        private fun JSONObject.optLongOrNull(key: String): Long? {
-            if (!has(key) || isNull(key)) return null
-            return runCatching { getLong(key) }.getOrNull()?.takeIf { it >= 0L }
-        }
-
-        private fun JSONObject.optIntOrNull(key: String): Int? {
-            if (!has(key) || isNull(key)) return null
-            return runCatching { getInt(key) }.getOrNull()?.takeIf { it >= 0 }
         }
     }
 }
