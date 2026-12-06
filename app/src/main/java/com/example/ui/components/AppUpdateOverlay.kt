@@ -145,8 +145,16 @@ fun AppUpdateFullScreenOverlay(
                             color = UpdateActionBlue.copy(alpha = 0.14f),
                             modifier = Modifier.testTag("app_update_version_comparison_badge")
                         ) {
+                            val latestV = apiResult?.latestVersion?.takeIf { it.isNotBlank() } ?: settings.resolvedAppLatestVersion()
+                            val displayVersionText = if (latestV.isNotBlank() && installedVersion.isNotBlank()) {
+                                vString(R.string.app_update_version_compare_badge, installedVersion, latestV)
+                            } else if (latestV.isNotBlank()) {
+                                "Latest v$latestV"
+                            } else {
+                                vString(R.string.app_update_new_link_badge)
+                            }
                             Text(
-                                text = vString(R.string.app_update_new_link_badge),
+                                text = displayVersionText,
                                 style = MaterialTheme.typography.labelSmall,
                                 fontWeight = FontWeight.Bold,
                                 color = skipBlueText,
