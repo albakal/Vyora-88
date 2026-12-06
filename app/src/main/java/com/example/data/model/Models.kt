@@ -811,14 +811,26 @@ data class AdminSettings(
         )
     }
 
-    fun isMandatoryUpdate(): Boolean = appUpdateForceMandatory
+    fun isMandatoryUpdate(currentVersion: String = ""): Boolean {
+        val minSup = resolvedMinSupportedVersion()
+        val cleanVer = AppVersionComparator.normalize(currentVersion)
+        if (minSup.isNotBlank() && cleanVer.isNotBlank()) {
+            return AppVersionComparator.compareVersions(cleanVer, minSup) < 0
+        }
+        if (minSup.isNotBlank() && cleanVer.isBlank()) {
+            return true
+        }
+        return appUpdateForceMandatory
+    }
 
     fun shouldPromptAppUpdate(
         dismissedThisLaunch: Boolean,
-        currentDeviceDownloadUrl: String = DEFAULT_APK_DOWNLOAD_URL
+        currentDeviceDownloadUrl: String = DEFAULT_APK_DOWNLOAD_URL,
+        currentVersion: String = ""
     ): Boolean {
         if (!appUpdatePromptEnabled) return false
-        if (dismissedThisLaunch && !appUpdateForceMandatory) return false
+        val mandatory = isMandatoryUpdate(currentVersion)
+        if (dismissedThisLaunch && !mandatory) return false
         return hasNewDownloadUrl(currentDeviceDownloadUrl)
     }
 
@@ -894,6 +906,15 @@ data class AppVersionCheckResponse(
     fun resolvedDownloadUrl(): String {
         val trimmed = AppUpdateUrlComparator.normalizeUrl(downloadUrl)
         return if (trimmed.startsWith("https://")) trimmed else AdminSettings.DEFAULT_APK_DOWNLOAD_URL
+    }
+
+    fun isActuallyMandatory(fallbackInstalledVersion: String = ""): Boolean {
+        if (!isMandatory) return false
+        val minSup = AppVersionComparator.normalize(minSupportedVersion)
+        if (minSup.isBlank()) return isMandatory
+        val clientV = AppVersionComparator.normalize(currentVersion.ifBlank { fallbackInstalledVersion })
+        if (clientV.isBlank()) return isMandatory
+        return AppVersionComparator.compareVersions(clientV, minSup) < 0
     }
 }
 

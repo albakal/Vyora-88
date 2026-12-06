@@ -67,23 +67,28 @@ class AppVersionRepository(
                                     val latest = json.optString("latest_version", "")
                                     val minSupported = json.optString("min_supported_version", "")
                                     val updateReq = json.optBoolean("update_required", false)
-                                    val mandatory = json.optBoolean("is_mandatory", false)
+                                    val rawMandatory = json.optBoolean("is_mandatory", false)
+                                    val isMandatory = if (minSupported.isNotBlank() && cleanCurrentVersion.isNotBlank()) {
+                                        rawMandatory && AppVersionComparator.compareVersions(cleanCurrentVersion, minSupported) < 0
+                                    } else {
+                                        rawMandatory
+                                    }
                                     val downloadUrl = json.optString("download_url", "")
                                     val message = json.optString("message", "")
                                     val prompt = json.optBoolean("prompt_enabled", true)
                                     val policy = json.optString(
                                         "policy",
-                                        if (mandatory) "mandatory" else if (updateReq) "optional" else "up_to_date"
+                                        if (isMandatory) "mandatory" else if (updateReq) "optional" else "up_to_date"
                                     )
 
                                     Log.d(
                                         TAG,
-                                        "checkAppVersionApi SUCCESS: updateReq=$updateReq, mandatory=$mandatory, currentUrl=$cleanCurrentUrl, targetUrl=$downloadUrl"
+                                        "checkAppVersionApi SUCCESS: updateReq=$updateReq, mandatory=$isMandatory, currentUrl=$cleanCurrentUrl, targetUrl=$downloadUrl"
                                     )
                                     return@withContext AppVersionCheckResponse(
                                         ok = true,
                                         updateRequired = updateReq,
-                                        isMandatory = mandatory,
+                                        isMandatory = isMandatory,
                                         latestVersion = latest,
                                         minSupportedVersion = minSupported,
                                         currentVersion = cleanCurrentVersion,
@@ -111,7 +116,7 @@ class AppVersionRepository(
             val promptEnabled = fallbackSettings.appUpdatePromptEnabled
             val urlChanged = fallbackSettings.hasNewDownloadUrl(cleanCurrentUrl)
             val updateRequired = promptEnabled && urlChanged
-            val isMandatory = updateRequired && fallbackSettings.isMandatoryUpdate()
+            val isMandatory = updateRequired && fallbackSettings.isMandatoryUpdate(cleanCurrentVersion)
             val policy = if (isMandatory) "mandatory" else if (updateRequired) "optional" else "up_to_date"
 
             Log.d(

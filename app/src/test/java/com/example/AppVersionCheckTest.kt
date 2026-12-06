@@ -60,6 +60,53 @@ class AppVersionCheckTest {
     }
 
     @Test
+    fun adminSettings_minSupportedVersionEnforcesMandatoryOnlyWhenVersionIsLower() {
+        val settings = AdminSettings(
+            appUpdatePromptEnabled = true,
+            appUpdateForceMandatory = true,
+            appMinSupportedVersion = "1.5",
+            apkDownloadUrl = "https://cdn.example.com/vyora-v2.apk"
+        )
+
+        // User on 1.9 (>= 1.5): NOT mandatory update (can skip)
+        assertFalse(settings.isMandatoryUpdate("1.9"))
+        assertFalse(
+            settings.shouldPromptAppUpdate(
+                dismissedThisLaunch = true,
+                currentDeviceDownloadUrl = "https://cdn.example.com/vyora-v1.apk",
+                currentVersion = "1.9"
+            )
+        )
+
+        // User on 1.2 (< 1.5): Mandatory update
+        assertTrue(settings.isMandatoryUpdate("1.2"))
+        assertTrue(
+            settings.shouldPromptAppUpdate(
+                dismissedThisLaunch = true,
+                currentDeviceDownloadUrl = "https://cdn.example.com/vyora-v1.apk",
+                currentVersion = "1.2"
+            )
+        )
+
+        // AppVersionCheckResponse isActuallyMandatory
+        val res19 = AppVersionCheckResponse(
+            updateRequired = true,
+            isMandatory = true,
+            minSupportedVersion = "1.5",
+            currentVersion = "1.9"
+        )
+        assertFalse(res19.isActuallyMandatory())
+
+        val res12 = AppVersionCheckResponse(
+            updateRequired = true,
+            isMandatory = true,
+            minSupportedVersion = "1.5",
+            currentVersion = "1.2"
+        )
+        assertTrue(res12.isActuallyMandatory())
+    }
+
+    @Test
     fun appUpdateUrlComparator_normalizesTrailingSlashHostCaseAndFragments() {
         assertEquals(
             "https://cdn.example.com/releases/VYORA.apk",

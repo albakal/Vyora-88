@@ -447,7 +447,20 @@ export function createWorkerHandler(deps = {}) {
         const normalizedTargetUrl = normalizeCompareDownloadUrl(config.downloadUrl);
         const urlChanged = Boolean(normalizedTargetUrl) && normalizedClientUrl !== normalizedTargetUrl;
         const updateRequired = Boolean(config.promptEnabled) && urlChanged;
-        const isMandatory = updateRequired && Boolean(config.forceMandatory);
+        const minSupported = config.minSupportedVersion;
+        const hasMinSupported = Boolean(minSupported);
+        const hasClientVersion = Boolean(clientVersion);
+
+        let isMandatory = false;
+        if (updateRequired) {
+          if (hasMinSupported && hasClientVersion) {
+            isMandatory = compareVersions(clientVersion, minSupported) < 0;
+          } else if (hasMinSupported && !hasClientVersion) {
+            isMandatory = true;
+          } else {
+            isMandatory = Boolean(config.forceMandatory);
+          }
+        }
         const kvConfigured = Boolean(env?.USAGE_KV && typeof env.USAGE_KV.get === "function");
 
         return jsonResponse(200, {

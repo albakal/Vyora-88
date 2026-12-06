@@ -4340,7 +4340,7 @@ class VyoraAppViewModel(
                     .ifBlank { AdminSettings.DEFAULT_APK_DOWNLOAD_URL }
                 val hasNewUrl = settings.hasNewDownloadUrl(cleanUrl)
                 val updateReq = settings.appUpdatePromptEnabled && hasNewUrl
-                val isMandatory = updateReq && settings.isMandatoryUpdate()
+                val isMandatory = updateReq && settings.isMandatoryUpdate(installedVersion)
                 _appVersionCheckResult.value = AppVersionCheckResponse(
                     ok = true,
                     updateRequired = updateReq,

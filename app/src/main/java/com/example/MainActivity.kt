@@ -1153,13 +1153,13 @@ private fun VyoraAuthenticatedApp(
             val res = appVersionCheckResult!!
             if (!res.updateRequired) {
                 false
-            } else if (res.isMandatory) {
+            } else if (res.isActuallyMandatory(installedAppVersion)) {
                 true
             } else {
                 !hasDismissedUpdatePrompt
             }
         } else {
-            adminSettings.shouldPromptAppUpdate(hasDismissedUpdatePrompt, currentDeviceDownloadUrl)
+            adminSettings.shouldPromptAppUpdate(hasDismissedUpdatePrompt, currentDeviceDownloadUrl, installedAppVersion)
         }
 
         if (showUpdateOverlay) {

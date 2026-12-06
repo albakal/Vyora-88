@@ -1264,6 +1264,56 @@ test("serves /v1/app/version-check API endpoint comparing device download URL vs
   assert.equal(hiddenJson.update_required, false);
   assert.equal(hiddenJson.is_mandatory, false);
   assert.equal(hiddenJson.policy, "up_to_date");
+
+  // 7. Admin sets min_supported_version=1.5 with force_mandatory=true
+  await worker.fetch(
+    new Request("https://vyora-b2.workers.dev/v1/admin/app-version", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${adminToken}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        apk_download_url: "https://example.com/vyora_v2_5.apk",
+        min_supported_version: "1.5",
+        latest_version: "2.5",
+        force_mandatory: true,
+        prompt_enabled: true,
+      }),
+    }),
+    env,
+    { waitUntil() {} }
+  );
+
+  // Client on version 1.9 (higher than min_supported 1.5) -> optional update (is_mandatory: false)
+  const user19Res = await worker.fetch(
+    new Request(
+      "https://vyora-b2.workers.dev/v1/app/version-check?current_download_url=" +
+        encodeURIComponent("https://example.com/vyora_v1_0.apk") +
+        "&current_version=1.9"
+    ),
+    env,
+    { waitUntil() {} }
+  );
+  const user19Json = await user19Res.json();
+  assert.equal(user19Json.update_required, true);
+  assert.equal(user19Json.is_mandatory, false);
+  assert.equal(user19Json.policy, "optional");
+
+  // Client on version 1.2 (lower than min_supported 1.5) -> mandatory update (is_mandatory: true)
+  const user12Res = await worker.fetch(
+    new Request(
+      "https://vyora-b2.workers.dev/v1/app/version-check?current_download_url=" +
+        encodeURIComponent("https://example.com/vyora_v1_0.apk") +
+        "&current_version=1.2"
+    ),
+    env,
+    { waitUntil() {} }
+  );
+  const user12Json = await user12Res.json();
+  assert.equal(user12Json.update_required, true);
+  assert.equal(user12Json.is_mandatory, true);
+  assert.equal(user12Json.policy, "mandatory");
 });
 
 test("VYORA backup proxy supports multiple isolated encrypted pools in KV while preserving legacy pool", async () => {

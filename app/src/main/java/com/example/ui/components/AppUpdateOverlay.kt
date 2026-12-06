@@ -64,8 +64,8 @@ fun AppUpdateFullScreenOverlay(
     onSkip: () -> Unit
 ) {
     val bodyMessage = (apiResult?.message?.takeIf { it.isNotBlank() } ?: settings.appUpdateMessage.trim())
-        .ifBlank { vString(R.string.app_update_overlay_default_body) }
-    val isMandatory = apiResult?.isMandatory ?: settings.isMandatoryUpdate()
+    val isMandatory = apiResult?.isActuallyMandatory(installedVersion)
+        ?: settings.isMandatoryUpdate(installedVersion)
     val isDarkSurface = MaterialTheme.colorScheme.surface.luminance() < 0.5f
     val skipBlueText = if (isDarkSurface) SkipActionBlueDarkBg else SkipActionBlueLightBg
     val skipBlueBg = UpdateActionBlue.copy(alpha = if (isDarkSurface) 0.18f else 0.10f)
