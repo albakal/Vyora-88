@@ -21,7 +21,12 @@ import {
   resolveWhatsappTarget,
 } from "./payments.mjs";
 import { resolveServiceAccount } from "./firestoreRest.mjs";
-import { handleVyoraBackupRequest, resolveBackupConfig } from "./vyoraBackupProxy.mjs";
+import {
+  handleAdminDeleteBackupPool,
+  handleAdminSaveBackupPool,
+  handleVyoraBackupRequest,
+  resolveBackupConfig,
+} from "./vyoraBackupProxy.mjs";
 
 const ALLOWED_FOLDERS = {
   videos: { maxBytes: 80 * 1024 * 1024, exts: new Set(["mp4", "mov", "webm"]), defaultMime: "video/mp4" },
@@ -36,10 +41,41 @@ const DEFAULT_APK_DOWNLOAD_URL =
 const DEFAULT_APP_ADS_TXT =
   "google.com, pub-3888834309797169, DIRECT, f08c47fec0942fa0\n";
 const APK_DOWNLOAD_URL_KV_KEY = "config:apk_download_url";
+const APP_LATEST_VERSION_KV_KEY = "config:app_latest_version";
+const APP_MIN_VERSION_KV_KEY = "config:app_min_supported_version";
+const APP_FORCE_MANDATORY_KV_KEY = "config:app_force_mandatory";
+const APP_UPDATE_MESSAGE_KV_KEY = "config:app_update_message";
+const APP_PROMPT_ENABLED_KV_KEY = "config:app_prompt_enabled";
+
 const ADMIN_EMAILS = new Set([
   "mahmoudomran324@gmail.com",
   "omranyehya210@gmail.com",
 ]);
+
+function normalizeVersion(raw) {
+  return String(raw || "").trim().replace(/[^0-9.]/g, "").slice(0, 32);
+}
+
+function parseVersionSegments(raw) {
+  const norm = normalizeVersion(raw);
+  if (!norm) return [];
+  return norm.split(".").map((part) => {
+    const num = parseInt(part, 10);
+    return Number.isFinite(num) ? num : 0;
+  });
+}
+
+function compareVersions(v1, v2) {
+  const p1 = parseVersionSegments(v1);
+  const p2 = parseVersionSegments(v2);
+  const maxLen = Math.max(p1.length, p2.length);
+  for (let i = 0; i < maxLen; i++) {
+    const a = p1[i] ?? 0;
+    const b = p2[i] ?? 0;
+    if (a !== b) return a < b ? -1 : 1;
+  }
+  return 0;
+}
 
 function isVerifiedAdminUser(authUser) {
   return Boolean(
@@ -73,6 +109,58 @@ async function resolveApkDownloadUrl(env) {
   }
   const fromEnv = normalizeHttpsUrl(env?.APK_DOWNLOAD_URL);
   return fromEnv || DEFAULT_APK_DOWNLOAD_URL;
+}
+
+async function resolveAppVersionConfig(env) {
+  let downloadUrl = await resolveApkDownloadUrl(env);
+  let latestVersion = "";
+  let minSupportedVersion = "";
+  let forceMandatory = false;
+  let updateMessage = "";
+  let promptEnabled = true;
+
+  if (env?.USAGE_KV && typeof env.USAGE_KV.get === "function") {
+    try {
+      const kvLatest = await env.USAGE_KV.get(APP_LATEST_VERSION_KV_KEY);
+      if (kvLatest) latestVersion = normalizeVersion(kvLatest);
+      const kvMin = await env.USAGE_KV.get(APP_MIN_VERSION_KV_KEY);
+      if (kvMin) minSupportedVersion = normalizeVersion(kvMin);
+      const kvForce = await env.USAGE_KV.get(APP_FORCE_MANDATORY_KV_KEY);
+      if (kvForce !== null && kvForce !== undefined) {
+        forceMandatory = kvForce === "true" || kvForce === true;
+      }
+      const kvMsg = await env.USAGE_KV.get(APP_UPDATE_MESSAGE_KV_KEY);
+      if (typeof kvMsg === "string") updateMessage = kvMsg.trim();
+      const kvPrompt = await env.USAGE_KV.get(APP_PROMPT_ENABLED_KV_KEY);
+      if (kvPrompt !== null && kvPrompt !== undefined) {
+        promptEnabled = kvPrompt !== "false" && kvPrompt !== false;
+      }
+    } catch {
+      // fallback
+    }
+  }
+
+  if (!latestVersion && env?.APP_LATEST_VERSION) {
+    latestVersion = normalizeVersion(env.APP_LATEST_VERSION);
+  }
+  if (!minSupportedVersion && env?.APP_MIN_VERSION) {
+    minSupportedVersion = normalizeVersion(env.APP_MIN_VERSION);
+  }
+  if (!forceMandatory && (env?.APP_FORCE_MANDATORY === "true" || env?.APP_FORCE_MANDATORY === true)) {
+    forceMandatory = true;
+  }
+  if (!updateMessage && env?.APP_UPDATE_MESSAGE) {
+    updateMessage = String(env.APP_UPDATE_MESSAGE).trim();
+  }
+
+  return {
+    downloadUrl,
+    latestVersion,
+    minSupportedVersion,
+    forceMandatory,
+    updateMessage,
+    promptEnabled,
+  };
 }
 
 function escapeHtml(str) {
@@ -209,6 +297,7 @@ export function createWorkerHandler(deps = {}) {
           paymentProvider: payCfg.provider,
           whatsappProxyConfigured: Boolean(waTarget && waTarget.value),
           apkDownloadUrl: await resolveApkDownloadUrl(env),
+          versionConfig: await resolveAppVersionConfig(env),
         });
       }
 
@@ -249,6 +338,50 @@ export function createWorkerHandler(deps = {}) {
         return jsonResponse(200, {
           ok: true,
           apkDownloadUrl: await resolveApkDownloadUrl(env),
+        });
+      }
+
+      if (
+        (request.method === "GET" || request.method === "POST") &&
+        (url.pathname === "/v1/app/version-check" ||
+          url.pathname === "/api/app/version-check" ||
+          url.pathname === "/v1/version-check")
+      ) {
+        let reqVersion =
+          url.searchParams.get("current_version") ||
+          url.searchParams.get("version") ||
+          "";
+        if (!reqVersion && request.method === "POST") {
+          try {
+            const body = await request.json();
+            reqVersion = body?.current_version || body?.version || "";
+          } catch {
+            // ignore
+          }
+        }
+        const clientVersion = normalizeVersion(reqVersion);
+        const config = await resolveAppVersionConfig(env);
+
+        const hasLatest = Boolean(config.latestVersion);
+        const isOutdated = hasLatest && compareVersions(clientVersion, config.latestVersion) < 0;
+        const hasMin = Boolean(config.minSupportedVersion);
+        const isBelowMin = hasMin && compareVersions(clientVersion, config.minSupportedVersion) < 0;
+        const updateRequired = config.promptEnabled && (isOutdated || isBelowMin);
+        const isMandatory = updateRequired && (config.forceMandatory || isBelowMin);
+        const kvConfigured = Boolean(env?.USAGE_KV && typeof env.USAGE_KV.get === "function");
+
+        return jsonResponse(200, {
+          ok: true,
+          kv_configured: kvConfigured,
+          update_required: updateRequired,
+          is_mandatory: isMandatory,
+          latest_version: config.latestVersion,
+          min_supported_version: config.minSupportedVersion,
+          current_version: clientVersion,
+          download_url: config.downloadUrl,
+          message: config.updateMessage,
+          prompt_enabled: config.promptEnabled,
+          policy: isMandatory ? "mandatory" : (updateRequired ? "optional" : "up_to_date"),
         });
       }
 
@@ -572,6 +705,25 @@ export function createWorkerHandler(deps = {}) {
         return jsonResponse(status, { code: "UNAUTHORIZED", error: err.message });
       }
 
+      if (url.pathname === "/v1/backup-storage/pools" && request.method === "POST") {
+        return handleAdminSaveBackupPool({
+          request,
+          env,
+          isAdmin: isVerifiedAdminUser(authUser),
+          jsonResponse,
+        });
+      }
+
+      if (url.pathname.startsWith("/v1/backup-storage/pools/") && request.method === "DELETE") {
+        const poolId = decodeURIComponent(url.pathname.slice("/v1/backup-storage/pools/".length));
+        return handleAdminDeleteBackupPool({
+          poolId,
+          env,
+          isAdmin: isVerifiedAdminUser(authUser),
+          jsonResponse,
+        });
+      }
+
       if (url.pathname.startsWith("/v1/backup-storage/")) {
         return handleVyoraBackupRequest({
           request,
@@ -624,8 +776,95 @@ export function createWorkerHandler(deps = {}) {
         }
         if (env.USAGE_KV) {
           await env.USAGE_KV.put(APK_DOWNLOAD_URL_KV_KEY, normalized);
+          if (body?.latestVersion || body?.latest_version) {
+            await env.USAGE_KV.put(APP_LATEST_VERSION_KV_KEY, normalizeVersion(body?.latestVersion || body?.latest_version));
+          }
+          if (body?.minSupportedVersion || body?.min_supported_version) {
+            await env.USAGE_KV.put(APP_MIN_VERSION_KV_KEY, normalizeVersion(body?.minSupportedVersion || body?.min_supported_version));
+          }
+          if (body?.forceMandatory !== undefined || body?.force_mandatory !== undefined) {
+            const isForced = Boolean(body?.forceMandatory ?? body?.force_mandatory);
+            await env.USAGE_KV.put(APP_FORCE_MANDATORY_KV_KEY, isForced ? "true" : "false");
+          }
+          if (body?.updateMessage !== undefined || body?.update_message !== undefined) {
+            await env.USAGE_KV.put(APP_UPDATE_MESSAGE_KV_KEY, String(body?.updateMessage ?? body?.update_message ?? "").trim().slice(0, 500));
+          }
+          if (body?.promptEnabled !== undefined || body?.prompt_enabled !== undefined) {
+            const isPrompt = body?.promptEnabled !== false && body?.prompt_enabled !== false;
+            await env.USAGE_KV.put(APP_PROMPT_ENABLED_KV_KEY, isPrompt ? "true" : "false");
+          }
         }
-        return jsonResponse(200, { ok: true, apkDownloadUrl: normalized });
+        const fullConfig = await resolveAppVersionConfig(env);
+        return jsonResponse(200, { ok: true, apkDownloadUrl: normalized, ...fullConfig });
+      }
+
+      if (
+        request.method === "POST" &&
+        (url.pathname === "/v1/admin/app-version" || url.pathname === "/v1/admin/version-config")
+      ) {
+        if (!isVerifiedAdminUser(authUser)) {
+          return jsonResponse(403, { code: "FORBIDDEN", error: "Admin privileges required" });
+        }
+        let body;
+        try {
+          body = await request.json();
+        } catch {
+          return jsonResponse(400, { code: "INVALID_JSON", error: "Invalid JSON body" });
+        }
+
+        const hasExplicitUrl =
+          body?.apkDownloadUrl !== undefined ||
+          body?.apk_download_url !== undefined ||
+          body?.download_url !== undefined ||
+          body?.downloadUrl !== undefined ||
+          body?.url !== undefined;
+        const rawUrl = String(
+          body?.apkDownloadUrl ??
+            body?.apk_download_url ??
+            body?.download_url ??
+            body?.downloadUrl ??
+            body?.url ??
+            ""
+        ).trim();
+        const latestVer = normalizeVersion(body?.latestVersion ?? body?.latest_version ?? "");
+        const minVer = normalizeVersion(body?.minSupportedVersion ?? body?.min_supported_version ?? body?.minVersion ?? "");
+        const forceMandatory = Boolean(body?.forceMandatory ?? body?.force_mandatory ?? body?.isMandatory ?? false);
+        const updateMsg = String(body?.updateMessage ?? body?.update_message ?? body?.message ?? "").trim().slice(0, 500);
+        const promptEnabled = body?.promptEnabled !== false && body?.prompt_enabled !== false;
+
+        if (hasExplicitUrl && rawUrl) {
+          const normalizedUrl = normalizeHttpsUrl(rawUrl);
+          if (!normalizedUrl) {
+            return jsonResponse(400, {
+              code: "INVALID_URL",
+              error: "APK download URL must be a valid https:// URL",
+            });
+          }
+          if (env.USAGE_KV) {
+            await env.USAGE_KV.put(APK_DOWNLOAD_URL_KV_KEY, normalizedUrl);
+          }
+        } else if (hasExplicitUrl && !rawUrl && env.USAGE_KV) {
+          if (typeof env.USAGE_KV.delete === "function") {
+            await env.USAGE_KV.delete(APK_DOWNLOAD_URL_KV_KEY);
+          } else {
+            await env.USAGE_KV.put(APK_DOWNLOAD_URL_KV_KEY, "");
+          }
+        }
+
+        if (env.USAGE_KV) {
+          await env.USAGE_KV.put(APP_LATEST_VERSION_KV_KEY, latestVer);
+          await env.USAGE_KV.put(APP_MIN_VERSION_KV_KEY, minVer);
+          await env.USAGE_KV.put(APP_FORCE_MANDATORY_KV_KEY, forceMandatory ? "true" : "false");
+          await env.USAGE_KV.put(APP_UPDATE_MESSAGE_KV_KEY, updateMsg);
+          await env.USAGE_KV.put(APP_PROMPT_ENABLED_KV_KEY, promptEnabled ? "true" : "false");
+        }
+
+        const updatedConfig = await resolveAppVersionConfig(env);
+        return jsonResponse(200, {
+          ok: true,
+          kv_configured: Boolean(env?.USAGE_KV && typeof env.USAGE_KV.put === "function"),
+          ...updatedConfig,
+        });
       }
 
       if (request.method === "GET" && url.pathname === "/v1/admin/payment-config") {
@@ -640,6 +879,25 @@ export function createWorkerHandler(deps = {}) {
           return jsonResponse(403, { code: "FORBIDDEN", error: "Admin privileges required" });
         }
         return handleAdminPaymentConfigSave(request, env, jsonResponse);
+      }
+
+      if (request.method === "POST" && url.pathname === "/v1/admin/backup-pools") {
+        return handleAdminSaveBackupPool({
+          request,
+          env,
+          isAdmin: isVerifiedAdminUser(authUser),
+          jsonResponse,
+        });
+      }
+
+      if (request.method === "DELETE" && url.pathname.startsWith("/v1/admin/backup-pools/")) {
+        const poolId = decodeURIComponent(url.pathname.slice("/v1/admin/backup-pools/".length));
+        return handleAdminDeleteBackupPool({
+          poolId,
+          env,
+          isAdmin: isVerifiedAdminUser(authUser),
+          jsonResponse,
+        });
       }
 
       if (request.method === "POST" && url.pathname === "/v1/admin/support-whatsapp") {

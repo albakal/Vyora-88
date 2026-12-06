@@ -1,0 +1,192 @@
+package com.example.data.repository
+
+import android.util.Log
+import com.example.data.model.AdminSettings
+import com.example.data.model.AppVersionCheckResponse
+import com.example.data.model.AppVersionComparator
+import com.google.firebase.auth.FirebaseAuth
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.tasks.await
+import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONObject
+import java.net.URLEncoder
+import java.util.concurrent.TimeUnit
+
+class AppVersionRepository(
+    private val auth: FirebaseAuth = FirebaseAuth.getInstance()
+) {
+    private val httpClient = OkHttpClient.Builder()
+        .connectTimeout(6, TimeUnit.SECONDS)
+        .readTimeout(8, TimeUnit.SECONDS)
+        .writeTimeout(8, TimeUnit.SECONDS)
+        .build()
+
+    private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
+
+    suspend fun checkAppVersionApi(
+        workerBaseUrl: String,
+        currentVersion: String,
+        fallbackSettings: AdminSettings? = null
+    ): AppVersionCheckResponse = withContext(Dispatchers.IO) {
+        val cleanCurrentVersion = AppVersionComparator.normalize(currentVersion)
+        val cleanBaseUrl = workerBaseUrl.trim().trimEnd('/')
+
+        if (cleanBaseUrl.startsWith("https://")) {
+            try {
+                val encodedVersion = URLEncoder.encode(cleanCurrentVersion, "UTF-8")
+                val requestUrl = "$cleanBaseUrl/v1/app/version-check?current_version=$encodedVersion"
+                val request = Request.Builder()
+                    .url(requestUrl)
+                    .addHeader("Accept", "application/json")
+                    .get()
+                    .build()
+
+                httpClient.newCall(request).execute().use { response ->
+                    if (response.isSuccessful) {
+                        val bodyString = response.body?.string().orEmpty()
+                        if (bodyString.isNotBlank()) {
+                            val json = JSONObject(bodyString)
+                            if (json.optBoolean("ok", true)) {
+                                val kvConfigured = json.optBoolean("kv_configured", true)
+                                val latest = json.optString("latest_version", "")
+                                val minSupported = json.optString("min_supported_version", "")
+                                val fallbackHasVersions = fallbackSettings != null &&
+                                    (fallbackSettings.resolvedLatestVersion().isNotBlank() ||
+                                        fallbackSettings.resolvedMinSupportedVersion().isNotBlank()) &&
+                                    fallbackSettings.appUpdateUpdatedAtMs > 0L
+
+                                if (!kvConfigured && fallbackHasVersions) {
+                                    Log.w(TAG, "checkAppVersionApi worker has no KV configured; falling back to Firestore AdminSettings")
+                                } else if (latest.isBlank() && minSupported.isBlank() && fallbackHasVersions) {
+                                    Log.w(TAG, "checkAppVersionApi worker returned empty versions; falling back to Firestore AdminSettings")
+                                } else {
+                                    val updateReq = json.optBoolean("update_required", false)
+                                    val mandatory = json.optBoolean("is_mandatory", false)
+                                    val downloadUrl = json.optString("download_url", "")
+                                    val message = json.optString("message", "")
+                                    val prompt = json.optBoolean("prompt_enabled", true)
+                                    val policy = json.optString("policy", if (mandatory) "mandatory" else if (updateReq) "optional" else "up_to_date")
+
+                                    Log.d(TAG, "checkAppVersionApi SUCCESS: updateReq=$updateReq, mandatory=$mandatory, latest=$latest, min=$minSupported")
+                                    return@withContext AppVersionCheckResponse(
+                                        ok = true,
+                                        updateRequired = updateReq,
+                                        isMandatory = mandatory,
+                                        latestVersion = latest,
+                                        minSupportedVersion = minSupported,
+                                        currentVersion = cleanCurrentVersion,
+                                        downloadUrl = downloadUrl,
+                                        message = message,
+                                        promptEnabled = prompt,
+                                        policy = policy,
+                                        checkedViaApi = true
+                                    )
+                                }
+                            }
+                        }
+                    } else {
+                        Log.w(TAG, "checkAppVersionApi HTTP error ${response.code}: falling back to local admin settings")
+                    }
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "checkAppVersionApi network failure: ${e.message}, falling back to local admin settings")
+            }
+        }
+
+        // Graceful fallback to AdminSettings (synced from Firestore)
+        if (fallbackSettings != null) {
+            val latest = fallbackSettings.resolvedAppLatestVersion()
+            val minSupported = fallbackSettings.resolvedMinSupportedVersion()
+            val promptEnabled = fallbackSettings.appUpdatePromptEnabled
+            val isOutdated = fallbackSettings.isVersionOutdated(cleanCurrentVersion)
+            val updateRequired = promptEnabled && isOutdated
+            val isMandatory = updateRequired && fallbackSettings.isMandatoryUpdate(cleanCurrentVersion)
+            val policy = if (isMandatory) "mandatory" else if (updateRequired) "optional" else "up_to_date"
+
+            Log.d(TAG, "checkAppVersionApi fallback used: updateReq=$updateRequired, mandatory=$isMandatory, latest=$latest")
+            return@withContext AppVersionCheckResponse(
+                ok = true,
+                updateRequired = updateRequired,
+                isMandatory = isMandatory,
+                latestVersion = latest,
+                minSupportedVersion = minSupported,
+                currentVersion = cleanCurrentVersion,
+                downloadUrl = fallbackSettings.apkDownloadUrl,
+                message = fallbackSettings.appUpdateMessage,
+                promptEnabled = promptEnabled,
+                policy = policy,
+                checkedViaApi = false
+            )
+        }
+
+        AppVersionCheckResponse(
+            ok = true,
+            updateRequired = false,
+            isMandatory = false,
+            latestVersion = cleanCurrentVersion,
+            minSupportedVersion = cleanCurrentVersion,
+            currentVersion = cleanCurrentVersion,
+            downloadUrl = AdminSettings.DEFAULT_APK_DOWNLOAD_URL,
+            message = "",
+            promptEnabled = false,
+            policy = "up_to_date",
+            checkedViaApi = false
+        )
+    }
+
+    suspend fun syncWorkerVersionConfig(
+        workerBaseUrl: String,
+        latestVersion: String,
+        minSupportedVersion: String,
+        downloadUrl: String,
+        forceMandatory: Boolean,
+        promptEnabled: Boolean,
+        message: String
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val cleanBaseUrl = workerBaseUrl.trim().trimEnd('/')
+            if (!cleanBaseUrl.startsWith("https://")) {
+                return@runCatching
+            }
+
+            val token = auth.currentUser?.getIdToken(false)?.await()?.token
+                ?: throw IllegalStateException("Missing admin auth token")
+
+            val payload = JSONObject().apply {
+                put("latest_version", AppVersionComparator.normalize(latestVersion))
+                put("min_supported_version", AppVersionComparator.normalize(minSupportedVersion))
+                put("apk_download_url", downloadUrl.trim())
+                put("download_url", downloadUrl.trim())
+                put("force_mandatory", forceMandatory)
+                put("prompt_enabled", promptEnabled)
+                put("message", message.trim())
+            }.toString()
+
+            val request = Request.Builder()
+                .url("$cleanBaseUrl/v1/admin/app-version")
+                .addHeader("Authorization", "Bearer $token")
+                .addHeader("Content-Type", "application/json")
+                .post(payload.toRequestBody(jsonMediaType))
+                .build()
+
+            httpClient.newCall(request).execute().use { response ->
+                val respBody = response.body?.string().orEmpty()
+                if (!response.isSuccessful) {
+                    Log.w(TAG, "syncWorkerVersionConfig non-200 status ${response.code}: $respBody")
+                    throw IllegalStateException("Worker HTTP ${response.code}: ${respBody.take(120)}")
+                } else {
+                    Log.i(TAG, "syncWorkerVersionConfig successful on worker: $cleanBaseUrl")
+                }
+            }
+            Unit
+        }
+    }
+
+    companion object {
+        private const val TAG = "AppVersionRepo"
+    }
+}

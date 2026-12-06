@@ -1278,9 +1278,17 @@
     <string name="app_update_skip_btn">تخطي</string>
     <string name="app_update_version_compare_badge">إصدارك: %1$s ← الأحدث: %2$s</string>
     <string name="admin_apk_prompt_toggle">إظهار نافذة التحديث بملء الشاشة عند فتح التطبيق</string>
+    <string name="admin_apk_force_mandatory_toggle">إجبار المستخدمين على التحديث (إخفاء زر التخطي)</string>
     <string name="admin_apk_update_msg_label">رسالة التحديث للمستخدمين (اختياري)</string>
     <string name="admin_apk_latest_version_label">رقم أحدث إصدار (مثال: 2.5)</string>
+    <string name="admin_apk_min_version_label">الحد الأدنى المطلوب للتشغيل (مثال: 2.0)</string>
     <string name="admin_apk_version_status_line">الإصدار المستهدف: %1$s • الإصدار المثبت حالياً: v%2$s</string>
+    <string name="admin_apk_version_min_status_line">الأحدث: v%1$s • الحد الأدنى: v%2$s • جهازك: v%3$s</string>
+    <string name="admin_apk_policy_mandatory_label">تحديث إجباري (بدون تخطي)</string>
+    <string name="admin_apk_policy_optional_label">تحديث اختياري (إتاحة التخطي)</string>
+    <string name="admin_apk_test_api_btn">فحص نقطة اتصال التحقق (API)</string>
+    <string name="admin_apk_testing_api_btn">جاري فحص السيرفر…</string>
+    <string name="admin_apk_api_result_toast">استجابة السيرفر: تحديث=%1$s، إجباري=%2$s (الأحدث: v%3$s، الأدنى: v%4$s)</string>
     <string name="watch_shared_video_title">فيديو مشارك عبر منصة VYORA</string>
     <string name="watch_shared_download_cta">تنزيل تطبيق VYORA</string>
     <string name="storage_mode_vyora_backup">التخزين الاحتياطي VYORA</string>
@@ -1301,4 +1309,15 @@
     <string name="backup_remote_file_deleted_toast">تم حذف الملف من التخزين الاحتياطي</string>
     <string name="storage_operation_logs_title">سجل التحويل التلقائي وعمليات التخزين (%1$d)</string>
     <string name="storage_operation_logs_empty">لا توجد عمليات رفع أو تنبيهات سعة أو تحويل تلقائي أو أخطاء مسجلة بعد.</string>
+    <string name="storage_pool_edit_dialog_full_title">تعديل قاعدة التخزين السحابية</string>
+    <string name="storage_vyora_service_url_label">رابط الخدمة (https://...)</string>
+    <string name="storage_vyora_service_url_hint">https://vyora-storage-2.example.com</string>
+    <string name="storage_vyora_security_key_label">مفتاح الأمان</string>
+    <string name="storage_vyora_security_key_hint">أدخل مفتاح الأمان الخاص بقاعدة التخزين</string>
+    <string name="storage_vyora_worker_proxy_optional_label">رابط وكيل Worker (اختياري)</string>
+    <string name="storage_vyora_fill_worker_btn">استخدام رابط Worker الحالي</string>
+    <string name="storage_vyora_encrypted_badge">مشفّر AES-256 ✓</string>
+    <string name="storage_vyora_legacy_badge">إعدادات Worker الافتراضية</string>
+    <string name="storage_vyora_keep_existing_hint">مخزّن مشفراً حالياً: %1$s (اتركه فارغاً للإبقاء)</string>
+    <string name="storage_backup_multi_secret_note">يتم تشفير «رابط الخدمة» و«مفتاح الأمان» بتشفير AES-256-GCM قبل حفظهما في قاعدة البيانات، مع استمرار عمل وحدة التخزين الحالية دون أي تأثر.</string>
 </resources>

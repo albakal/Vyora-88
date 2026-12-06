@@ -1288,7 +1288,14 @@
     <string name="admin_apk_force_mandatory_toggle">Force Mandatory Update (Hide Skip Button)</string>
     <string name="admin_apk_update_msg_label">Update Prompt Message (Optional)</string>
     <string name="admin_apk_latest_version_label">Latest App Version (e.g. 2.5)</string>
+    <string name="admin_apk_min_version_label">Minimum Required Version (e.g. 2.0)</string>
     <string name="admin_apk_version_status_line">Target Version: %1$s • This Device: v%2$s</string>
+    <string name="admin_apk_version_min_status_line">Latest: v%1$s • Minimum Required: v%2$s • This Device: v%3$s</string>
+    <string name="admin_apk_policy_mandatory_label">Mandatory (Skip disabled)</string>
+    <string name="admin_apk_policy_optional_label">Optional (Skip allowed)</string>
+    <string name="admin_apk_test_api_btn">Test Version API</string>
+    <string name="admin_apk_testing_api_btn">Checking API…</string>
+    <string name="admin_apk_api_result_toast">API Response: Required=%1$s, Mandatory=%2$s (Latest: v%3$s, Min: v%4$s)</string>
     <string name="watch_shared_video_title">Shared Video on VYORA</string>
     <string name="watch_shared_download_cta">Download VYORA App</string>
     <string name="storage_mode_vyora_backup">VYORA Backup</string>
@@ -1309,4 +1316,15 @@
     <string name="backup_remote_file_deleted_toast">File deleted from VYORA backup server</string>
     <string name="storage_operation_logs_title">Storage Failover &amp; Operation Logs (%1$d)</string>
     <string name="storage_operation_logs_empty">No storage upload, threshold alert, failover, or error events logged yet.</string>
+    <string name="storage_pool_edit_dialog_full_title">Edit Cloud Storage Database</string>
+    <string name="storage_vyora_service_url_label">Service URL (https://...)</string>
+    <string name="storage_vyora_service_url_hint">https://vyora-storage-2.example.com</string>
+    <string name="storage_vyora_security_key_label">Security Key (API Key)</string>
+    <string name="storage_vyora_security_key_hint">Enter storage server security key</string>
+    <string name="storage_vyora_worker_proxy_optional_label">Worker Proxy URL (Optional)</string>
+    <string name="storage_vyora_fill_worker_btn">Use Configured Worker URL</string>
+    <string name="storage_vyora_encrypted_badge">AES-256 Encrypted</string>
+    <string name="storage_vyora_legacy_badge">Legacy Worker Env</string>
+    <string name="storage_vyora_keep_existing_hint">Stored encrypted: %1$s (leave blank to keep)</string>
+    <string name="storage_backup_multi_secret_note">Service URL and Security Key are encrypted with AES-256-GCM before saving to the database. Existing backup storage units continue working without interruption.</string>
 </resources>

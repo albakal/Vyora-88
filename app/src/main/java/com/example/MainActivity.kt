@@ -1123,12 +1123,43 @@ private fun VyoraAuthenticatedApp(
             }.getOrDefault(com.example.BuildConfig.VERSION_NAME)
         }
 
-        if (adminSettings.shouldPromptAppUpdate(hasDismissedUpdatePrompt, installedAppVersion)) {
+        val appVersionCheckResult by viewModel.appVersionCheckResult.collectAsStateWithLifecycle()
+
+        LaunchedEffect(
+            installedAppVersion,
+            adminSettings.resolvedAppUpdateWorkerBaseUrl(),
+            adminSettings.appLatestVersion,
+            adminSettings.appMinSupportedVersion,
+            adminSettings.appUpdateForceMandatory,
+            adminSettings.appUpdatePromptEnabled,
+            adminSettings.apkDownloadUrl,
+            adminSettings.appUpdateMessage,
+            adminSettings.appUpdateUpdatedAtMs
+        ) {
+            viewModel.checkAppVersionViaApi(installedAppVersion)
+        }
+
+        val showUpdateOverlay = if (appVersionCheckResult != null) {
+            val res = appVersionCheckResult!!
+            if (!res.updateRequired) {
+                false
+            } else if (res.isMandatory) {
+                true
+            } else {
+                !hasDismissedUpdatePrompt
+            }
+        } else {
+            adminSettings.shouldPromptAppUpdate(hasDismissedUpdatePrompt, installedAppVersion)
+        }
+
+        if (showUpdateOverlay) {
             AppUpdateFullScreenOverlay(
                 settings = adminSettings,
                 installedVersion = installedAppVersion,
+                apiResult = appVersionCheckResult,
                 onUpdateNow = {
-                    val opened = EarnLogic.openExternalUrl(context, adminSettings.resolvedApkDownloadUrl())
+                    val targetUrl = appVersionCheckResult?.resolvedDownloadUrl() ?: adminSettings.resolvedApkDownloadUrl()
+                    val opened = EarnLogic.openExternalUrl(context, targetUrl)
                     if (!opened) {
                         viewModel.showToast(context.getString(R.string.admin_apk_url_invalid))
                     }

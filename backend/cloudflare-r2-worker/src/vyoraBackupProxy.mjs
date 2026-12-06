@@ -1,6 +1,189 @@
 const DEFAULT_VYORA_BACKUP_BASE_URL =
   "https://ais-pre-e57y3akun5kyelfrtgr2zw-934617219517.europe-west2.run.app";
 
+const BACKUP_POOL_KV_PREFIX = "backup_pool:";
+const BACKUP_CIPHER_KEY_KV = "system:vyora_backup_cipher_key_v1";
+const ENC_PREFIX = "enc_v1:";
+
+const textEncoder = new TextEncoder();
+const textDecoder = new TextDecoder();
+
+function bytesToBase64Url(bytes) {
+  let binary = "";
+  const arr = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+  for (let i = 0; i < arr.length; i++) {
+    binary += String.fromCharCode(arr[i]);
+  }
+  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
+}
+
+function base64UrlToBytes(b64u) {
+  const clean = String(b64u || "").replace(/-/g, "+").replace(/_/g, "/");
+  const padLen = (4 - (clean.length % 4)) % 4;
+  const padded = clean + "=".repeat(padLen);
+  const binary = atob(padded);
+  const out = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    out[i] = binary.charCodeAt(i);
+  }
+  return out;
+}
+
+async function resolvePoolCipherKey(env = {}) {
+  const rawSecret = String(env.VYORA_BACKUP_ENCRYPTION_KEY || env.STORAGE_ENCRYPTION_KEY || "").trim();
+  let rawKeyBytes = null;
+  if (rawSecret) {
+    const digest = await crypto.subtle.digest("SHA-256", textEncoder.encode(`vyora-backup-master-v1:${rawSecret}`));
+    rawKeyBytes = new Uint8Array(digest);
+  } else if (env?.USAGE_KV && typeof env.USAGE_KV.get === "function") {
+    const existing = await env.USAGE_KV.get(BACKUP_CIPHER_KEY_KV);
+    if (existing && typeof existing === "string" && existing.trim()) {
+      try {
+        const parsed = base64UrlToBytes(existing.trim());
+        if (parsed.length === 32) {
+          rawKeyBytes = parsed;
+        }
+      } catch {
+        rawKeyBytes = null;
+      }
+    }
+    if (!rawKeyBytes && typeof env.USAGE_KV.put === "function") {
+      rawKeyBytes = crypto.getRandomValues(new Uint8Array(32));
+      await env.USAGE_KV.put(BACKUP_CIPHER_KEY_KV, bytesToBase64Url(rawKeyBytes));
+    }
+  }
+  if (!rawKeyBytes) {
+    throw new Error("Encryption key material unavailable (configure VYORA_BACKUP_ENCRYPTION_KEY or bind USAGE_KV)");
+  }
+  return crypto.subtle.importKey(
+    "raw",
+    rawKeyBytes,
+    { name: "AES-GCM", length: 256 },
+    false,
+    ["encrypt", "decrypt"]
+  );
+}
+
+export async function encryptPoolSecret(env, poolId, plaintext) {
+  const clean = String(plaintext || "").trim();
+  if (!clean) return "";
+  const key = await resolvePoolCipherKey(env);
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const encrypted = await crypto.subtle.encrypt(
+    {
+      name: "AES-GCM",
+      iv,
+      additionalData: textEncoder.encode(String(poolId || "")),
+      tagLength: 128,
+    },
+    key,
+    textEncoder.encode(clean)
+  );
+  return `${ENC_PREFIX}${bytesToBase64Url(iv)}:${bytesToBase64Url(new Uint8Array(encrypted))}`;
+}
+
+export async function decryptPoolSecret(env, poolId, token) {
+  const raw = String(token || "").trim();
+  if (!raw) return "";
+  if (!raw.startsWith(ENC_PREFIX)) {
+    throw new Error("Unsupported encrypted credential format");
+  }
+  const rest = raw.slice(ENC_PREFIX.length);
+  const sepIdx = rest.indexOf(":");
+  if (sepIdx <= 0 || sepIdx >= rest.length - 1) {
+    throw new Error("Malformed encrypted credential payload");
+  }
+  const iv = base64UrlToBytes(rest.slice(0, sepIdx));
+  const ciphertext = base64UrlToBytes(rest.slice(sepIdx + 1));
+  const key = await resolvePoolCipherKey(env);
+  const decrypted = await crypto.subtle.decrypt(
+    {
+      name: "AES-GCM",
+      iv,
+      additionalData: textEncoder.encode(String(poolId || "")),
+      tagLength: 128,
+    },
+    key,
+    ciphertext
+  );
+  return textDecoder.decode(decrypted);
+}
+
+function isDisallowedPrivateHost(hostname, allowLocalTest) {
+  const h = String(hostname || "").trim().toLowerCase().replace(/^\[|\]$/g, "");
+  if (!h) return true;
+  if (allowLocalTest && (h === "localhost" || h === "127.0.0.1")) {
+    return false;
+  }
+  if (
+    h === "localhost" ||
+    h === "0.0.0.0" ||
+    h === "::1" ||
+    h.endsWith(".local") ||
+    h.endsWith(".internal") ||
+    h.startsWith("fc") ||
+    h.startsWith("fd") ||
+    h.startsWith("fe80:")
+  ) {
+    return true;
+  }
+  const ipv4Match = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(h);
+  if (ipv4Match) {
+    const a = Number(ipv4Match[1]);
+    const b = Number(ipv4Match[2]);
+    if (a === 10 || a === 127 || a === 0) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+  }
+  return false;
+}
+
+export function normalizeBackupServiceUrl(rawUrl, env = {}) {
+  const trimmed = String(rawUrl || "").trim().slice(0, 500);
+  if (!trimmed) return "";
+  const allowLocalTest = env?.ALLOW_LOCALHOST_BACKUP_URL === "true" || env?.ALLOW_LOCALHOST_BACKUP_URL === true;
+  try {
+    const parsed = new URL(trimmed);
+    const isHttps = parsed.protocol === "https:";
+    const isLocalHttp = allowLocalTest && parsed.protocol === "http:";
+    if (!isHttps && !isLocalHttp) return "";
+    if (parsed.username || parsed.password) return "";
+    if (isDisallowedPrivateHost(parsed.hostname, allowLocalTest)) return "";
+    return `${parsed.protocol}//${parsed.host}${parsed.pathname}`.replace(/\/+$/, "");
+  } catch {
+    return "";
+  }
+}
+
+export function maskServiceUrl(rawUrl) {
+  const trimmed = String(rawUrl || "").trim();
+  if (!trimmed) return "";
+  try {
+    const parsed = new URL(trimmed);
+    const host = parsed.host;
+    if (host.length <= 16) {
+      return `${parsed.protocol}//${host}`;
+    }
+    return `${parsed.protocol}//${host.slice(0, 8)}•••${host.slice(-10)}`;
+  } catch {
+    return "https://•••";
+  }
+}
+
+export function maskApiKey(rawKey) {
+  const clean = String(rawKey || "").trim();
+  if (!clean) return "";
+  if (clean.length <= 8) return "••••••••";
+  return `${clean.slice(0, 6)}••••${clean.slice(-4)}`;
+}
+
+export function sanitizePoolId(rawId) {
+  const clean = String(rawId || "").trim();
+  if (!/^[a-zA-Z0-9_-]{3,80}$/.test(clean)) return "";
+  return clean;
+}
+
 export function resolveBackupConfig(env = {}) {
   const rawBase = String(env.VYORA_BACKUP_BASE_URL || DEFAULT_VYORA_BACKUP_BASE_URL).trim();
   let baseUrl = "";
@@ -17,14 +200,60 @@ export function resolveBackupConfig(env = {}) {
     baseUrl: baseUrl || DEFAULT_VYORA_BACKUP_BASE_URL,
     apiKey,
     configured: Boolean((baseUrl || DEFAULT_VYORA_BACKUP_BASE_URL) && apiKey),
+    poolId: "",
+    isCustomPool: false,
   };
 }
 
-function buildBackupCdnUrl(requestUrl, fileId, filename) {
+async function resolvePoolBackupConfig(env = {}, poolId = "", requireCustom = false) {
+  const cleanPoolId = sanitizePoolId(poolId);
+  if (cleanPoolId && env?.USAGE_KV && typeof env.USAGE_KV.get === "function") {
+    const stored = await env.USAGE_KV.get(`${BACKUP_POOL_KV_PREFIX}${cleanPoolId}`, { type: "json" });
+    if (stored && typeof stored === "object" && stored.encryptedServiceUrl && stored.encryptedApiKey) {
+      const baseUrl = await decryptPoolSecret(env, cleanPoolId, stored.encryptedServiceUrl);
+      const apiKey = await decryptPoolSecret(env, cleanPoolId, stored.encryptedApiKey);
+      return {
+        baseUrl: baseUrl.replace(/\/+$/, ""),
+        apiKey,
+        configured: Boolean(baseUrl && apiKey),
+        poolId: cleanPoolId,
+        isCustomPool: true,
+      };
+    }
+    if (requireCustom) {
+      return {
+        errorStatus: 404,
+        errorCode: "BACKUP_POOL_NOT_FOUND",
+        errorMessage: "Backup storage pool credentials were not found on Worker.",
+      };
+    }
+  } else if (requireCustom && cleanPoolId) {
+    return {
+      errorStatus: 503,
+      errorCode: "KV_NOT_CONFIGURED",
+      errorMessage: "Worker USAGE_KV binding is required for dynamic backup pools.",
+    };
+  }
+  return resolveBackupConfig(env);
+}
+
+function buildBackupCdnUrl(requestUrl, fileId, filename, poolId = "", isCustomPool = false) {
   const origin = `${requestUrl.protocol}//${requestUrl.host}`;
   const safeId = encodeURIComponent(String(fileId || "").trim());
   const safeName = encodeURIComponent(String(filename || "media.bin").trim());
+  const cleanPoolId = sanitizePoolId(poolId);
+  if (isCustomPool && cleanPoolId) {
+    return `${origin}/v1/backup-storage/cdn/p/${encodeURIComponent(cleanPoolId)}/${safeId}/${safeName}`;
+  }
   return `${origin}/v1/backup-storage/cdn/${safeId}/${safeName}`;
+}
+
+function stripInternalPoolQueryParams(searchParams) {
+  const copy = new URLSearchParams(searchParams);
+  copy.delete("poolId");
+  copy.delete("customPool");
+  const str = copy.toString();
+  return str ? `?${str}` : "";
 }
 
 function parseNumber(value) {
@@ -122,6 +351,104 @@ async function readUpstreamPayload(resp) {
   }
 }
 
+export async function handleAdminSaveBackupPool({ request, env, isAdmin, jsonResponse }) {
+  if (!isAdmin) {
+    return jsonResponse(403, { code: "FORBIDDEN", error: "Admin privileges required" });
+  }
+  if (!env?.USAGE_KV || typeof env.USAGE_KV.put !== "function" || typeof env.USAGE_KV.get !== "function") {
+    return jsonResponse(503, {
+      code: "KV_NOT_CONFIGURED",
+      error: "USAGE_KV binding is required to store encrypted storage pool credentials.",
+    });
+  }
+  let body;
+  try {
+    body = await request.json();
+  } catch {
+    return jsonResponse(400, { code: "INVALID_JSON", error: "Invalid JSON body" });
+  }
+
+  const poolId = sanitizePoolId(body?.poolId ?? body?.id);
+  if (!poolId) {
+    return jsonResponse(400, { code: "INVALID_POOL_ID", error: "Valid poolId is required" });
+  }
+
+  const existing = await env.USAGE_KV.get(`${BACKUP_POOL_KV_PREFIX}${poolId}`, { type: "json" });
+  const rawServiceUrl = String(body?.serviceUrl ?? "").trim();
+  const rawApiKey = String(body?.apiKey ?? body?.securityKey ?? "").trim();
+
+  let encryptedServiceUrl = existing?.encryptedServiceUrl || "";
+  let maskedServiceUrl = existing?.maskedServiceUrl || "";
+  if (rawServiceUrl) {
+    const normalizedUrl = normalizeBackupServiceUrl(rawServiceUrl, env);
+    if (!normalizedUrl) {
+      return jsonResponse(400, {
+        code: "INVALID_SERVICE_URL",
+        error: "Service URL must be a valid public https:// URL",
+      });
+    }
+    encryptedServiceUrl = await encryptPoolSecret(env, poolId, normalizedUrl);
+    maskedServiceUrl = maskServiceUrl(normalizedUrl);
+  }
+
+  let encryptedApiKey = existing?.encryptedApiKey || "";
+  let maskedApiKey = existing?.maskedApiKey || "";
+  if (rawApiKey) {
+    if (rawApiKey.length < 4 || rawApiKey.length > 512) {
+      return jsonResponse(400, {
+        code: "INVALID_API_KEY",
+        error: "Security key length must be between 4 and 512 characters",
+      });
+    }
+    encryptedApiKey = await encryptPoolSecret(env, poolId, rawApiKey);
+    maskedApiKey = maskApiKey(rawApiKey);
+  }
+
+  if (!encryptedServiceUrl || !encryptedApiKey) {
+    return jsonResponse(400, {
+      code: "MISSING_CREDENTIALS",
+      error: "Both serviceUrl and security key are required for a new VYORA backup pool",
+    });
+  }
+
+  const record = {
+    poolId,
+    encryptedServiceUrl,
+    encryptedApiKey,
+    maskedServiceUrl,
+    maskedApiKey,
+    credentialsEncrypted: true,
+    updatedAt: Date.now(),
+  };
+  await env.USAGE_KV.put(`${BACKUP_POOL_KV_PREFIX}${poolId}`, JSON.stringify(record));
+
+  return jsonResponse(200, {
+    ok: true,
+    poolId,
+    encryptedServiceUrl,
+    encryptedApiKey,
+    maskedServiceUrl,
+    maskedApiKey,
+    credentialsEncrypted: true,
+  });
+}
+
+export async function handleAdminDeleteBackupPool({ poolId, env, isAdmin, jsonResponse }) {
+  if (!isAdmin) {
+    return jsonResponse(403, { code: "FORBIDDEN", error: "Admin privileges required" });
+  }
+  const cleanPoolId = sanitizePoolId(poolId);
+  if (!cleanPoolId) {
+    return jsonResponse(400, { code: "INVALID_POOL_ID", error: "Invalid poolId" });
+  }
+  if (env?.USAGE_KV && typeof env.USAGE_KV.delete === "function") {
+    await env.USAGE_KV.delete(`${BACKUP_POOL_KV_PREFIX}${cleanPoolId}`);
+  } else if (env?.USAGE_KV && typeof env.USAGE_KV.put === "function") {
+    await env.USAGE_KV.put(`${BACKUP_POOL_KV_PREFIX}${cleanPoolId}`, "");
+  }
+  return jsonResponse(200, { ok: true, poolId: cleanPoolId, deleted: true });
+}
+
 export async function handleVyoraBackupRequest({
   request,
   url,
@@ -131,22 +458,37 @@ export async function handleVyoraBackupRequest({
   fetcher,
   jsonResponse,
 }) {
-  const cfg = resolveBackupConfig(env);
   const path = url.pathname;
 
   if ((request.method === "GET" || request.method === "HEAD") && path.startsWith("/v1/backup-storage/cdn/")) {
+    const tail = path.slice("/v1/backup-storage/cdn/".length);
+    const rawSegments = tail.split("/").filter(Boolean);
+    if (rawSegments.length < 1 || tail.includes("..")) {
+      return jsonResponse(400, { code: "INVALID_CDN_PATH", error: "Invalid backup CDN object path" });
+    }
+
+    let targetPoolId = url.searchParams.get("poolId") || "";
+    let requireCustom = Boolean(targetPoolId);
+    let upstreamSegments = rawSegments;
+    if (rawSegments[0] === "p" && rawSegments.length >= 3) {
+      targetPoolId = decodeURIComponent(rawSegments[1]);
+      requireCustom = true;
+      upstreamSegments = rawSegments.slice(2);
+    }
+
+    const cfg = await resolvePoolBackupConfig(env, targetPoolId, requireCustom);
+    if (cfg.errorStatus) {
+      return jsonResponse(cfg.errorStatus, { code: cfg.errorCode, error: cfg.errorMessage });
+    }
     if (!cfg.apiKey) {
       return jsonResponse(503, {
         code: "BACKUP_API_KEY_MISSING",
         error: "VYORA_BACKUP_API_KEY secret is not configured on Worker.",
       });
     }
-    const tail = path.slice("/v1/backup-storage/cdn/".length);
-    const segments = tail.split("/").filter(Boolean);
-    if (segments.length < 1 || tail.includes("..")) {
-      return jsonResponse(400, { code: "INVALID_CDN_PATH", error: "Invalid backup CDN object path" });
-    }
-    const upstreamUrl = `${cfg.baseUrl}/cdn/${segments.join("/")}${url.search || ""}`;
+
+    const cleanSearch = stripInternalPoolQueryParams(url.searchParams);
+    const upstreamUrl = `${cfg.baseUrl}/cdn/${upstreamSegments.join("/")}${cleanSearch}`;
     const upstreamHeaders = new Headers({
       "X-VYORA-API-Key": cfg.apiKey,
     });
@@ -197,6 +539,14 @@ export async function handleVyoraBackupRequest({
     return jsonResponse(401, { code: "UNAUTHORIZED", error: "Authentication required" });
   }
 
+  const requestedPoolId = url.searchParams.get("poolId") || request.headers.get("x-vyora-pool-id") || "";
+  const requireCustomPool =
+    request.headers.get("x-vyora-custom-pool") === "1" || url.searchParams.get("customPool") === "1";
+  const cfg = await resolvePoolBackupConfig(env, requestedPoolId, requireCustomPool);
+  if (cfg.errorStatus) {
+    return jsonResponse(cfg.errorStatus, { code: cfg.errorCode, error: cfg.errorMessage });
+  }
+
   if (!cfg.apiKey) {
     return jsonResponse(503, {
       code: "BACKUP_API_KEY_MISSING",
@@ -217,13 +567,15 @@ export async function handleVyoraBackupRequest({
       });
       const latencyMs = Math.max(1, Date.now() - startMs);
       const { json, text } = await readUpstreamPayload(resp);
+      const publicBaseLabel = cfg.isCustomPool ? maskServiceUrl(cfg.baseUrl) : cfg.baseUrl;
       if (!resp.ok || !json) {
         return jsonResponse(200, {
           ok: false,
           reachable: false,
           httpStatus: resp.status,
           latencyMs,
-          baseUrl: cfg.baseUrl,
+          poolId: cfg.poolId,
+          baseUrl: publicBaseLabel,
           capacityBytes: null,
           usedBytes: null,
           remainingBytes: null,
@@ -239,7 +591,8 @@ export async function handleVyoraBackupRequest({
         reachable: true,
         httpStatus: resp.status,
         latencyMs,
-        baseUrl: cfg.baseUrl,
+        poolId: cfg.poolId,
+        baseUrl: publicBaseLabel,
         capacityBytes: normalized.capacityBytes,
         usedBytes: normalized.usedBytes,
         remainingBytes: normalized.remainingBytes,
@@ -252,7 +605,8 @@ export async function handleVyoraBackupRequest({
         reachable: false,
         httpStatus: 0,
         latencyMs: Math.max(1, Date.now() - startMs),
-        baseUrl: cfg.baseUrl,
+        poolId: cfg.poolId,
+        baseUrl: cfg.isCustomPool ? maskServiceUrl(cfg.baseUrl) : cfg.baseUrl,
         capacityBytes: null,
         usedBytes: null,
         remainingBytes: null,
@@ -264,7 +618,8 @@ export async function handleVyoraBackupRequest({
 
   // File listing
   if (request.method === "GET" && path === "/v1/backup-storage/files") {
-    const targetUrl = `${cfg.baseUrl}/api/files${url.search || ""}`;
+    const cleanSearch = stripInternalPoolQueryParams(url.searchParams);
+    const targetUrl = `${cfg.baseUrl}/api/files${cleanSearch}`;
     try {
       const resp = await fetcher(targetUrl, {
         method: "GET",
@@ -288,11 +643,12 @@ export async function handleVyoraBackupRequest({
 
       const filesWithCdn = visibleFiles.map((f) => ({
         ...f,
-        cdnUrl: f.fileId ? buildBackupCdnUrl(url, f.fileId, f.filename) : f.rawCdnUrl,
+        cdnUrl: f.fileId ? buildBackupCdnUrl(url, f.fileId, f.filename, cfg.poolId, cfg.isCustomPool) : f.rawCdnUrl,
       }));
 
       return jsonResponse(200, {
         ok: true,
+        poolId: cfg.poolId,
         files: filesWithCdn,
         filesCount: isAdmin ? normalized.filesCount : filesWithCdn.length,
         usedBytes: isAdmin ? normalized.usedBytes : filesWithCdn.reduce((acc, f) => acc + f.size, 0),
@@ -351,7 +707,7 @@ export async function handleVyoraBackupRequest({
           error: (json && (json.error || json.message)) || text.slice(0, 160) || `HTTP ${delResp.status}`,
         });
       }
-      return jsonResponse(200, { ok: true, fileId, deleted: true, upstream: json || null });
+      return jsonResponse(200, { ok: true, poolId: cfg.poolId, fileId, deleted: true, upstream: json || null });
     } catch (err) {
       return jsonResponse(502, { code: "BACKUP_UPSTREAM_UNREACHABLE", error: err?.message || "Delete failed" });
     }
@@ -391,11 +747,12 @@ export async function handleVyoraBackupRequest({
       const fileId = String(fileObj.fileId || fileObj.id || data.fileId || "").trim();
       const filename = String(fileObj.filename || fileObj.name || data.filename || "media.bin").trim();
       const rawCdnUrl = String(fileObj.cdnUrl || data.cdnUrl || data.url || "").trim();
-      const proxyCdnUrl = fileId ? buildBackupCdnUrl(url, fileId, filename) : rawCdnUrl;
+      const proxyCdnUrl = fileId ? buildBackupCdnUrl(url, fileId, filename, cfg.poolId, cfg.isCustomPool) : rawCdnUrl;
       return jsonResponse(upstreamResp.status, {
         ...data,
         ok: true,
         provider: "vyora_backup",
+        poolId: cfg.poolId,
         fileId,
         filename,
         cdnUrl: proxyCdnUrl || rawCdnUrl,
@@ -544,11 +901,12 @@ export async function handleVyoraBackupRequest({
         const fileId = String(fileObj.fileId || fileObj.id || data.fileId || "").trim();
         const filename = String(fileObj.filename || fileObj.name || data.filename || "video.mp4").trim();
         const rawCdnUrl = String(fileObj.cdnUrl || data.cdnUrl || data.url || "").trim();
-        const proxyCdnUrl = fileId ? buildBackupCdnUrl(url, fileId, filename) : rawCdnUrl;
+        const proxyCdnUrl = fileId ? buildBackupCdnUrl(url, fileId, filename, cfg.poolId, cfg.isCustomPool) : rawCdnUrl;
         return jsonResponse(resp.status, {
           ...data,
           ok: true,
           provider: "vyora_backup",
+          poolId: cfg.poolId,
           fileId,
           filename,
           cdnUrl: proxyCdnUrl || rawCdnUrl,

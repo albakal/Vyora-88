@@ -697,6 +697,7 @@ data class AdminSettings(
     @get:PropertyName("appUpdateForceMandatory") val appUpdateForceMandatory: Boolean = false,
     val appUpdateMessage: String = "",
     val appLatestVersion: String = "",
+    val appMinSupportedVersion: String = "",
     val appUpdateUpdatedAtMs: Long = 0L,
     @get:PropertyName("quranRadioEnabled") val quranRadioEnabled: Boolean = true,
     val quranRadioTitle: String = QuranRadioDefaults.DEFAULT_TITLE_AR,
@@ -722,16 +723,36 @@ data class AdminSettings(
 
     fun resolvedLatestVersion(): String = AppVersionComparator.normalize(appLatestVersion)
 
+    fun resolvedAppLatestVersion(): String = resolvedLatestVersion()
+
+    fun resolvedMinSupportedVersion(): String = AppVersionComparator.normalize(appMinSupportedVersion)
+
+    fun isVersionOutdated(installedVersion: String): Boolean {
+        return isVersionBelowMinimum(installedVersion) || AppVersionComparator.isUpdateRequired(
+            installedVersion = installedVersion,
+            targetLatestVersion = appLatestVersion
+        )
+    }
+
+    fun isVersionBelowMinimum(installedVersion: String): Boolean {
+        val minParts = AppVersionComparator.parseSegments(appMinSupportedVersion)
+        if (minParts.isEmpty() || minParts.all { it == 0 }) return false
+        return AppVersionComparator.compareVersions(installedVersion, appMinSupportedVersion) < 0
+    }
+
+    fun isMandatoryUpdate(installedVersion: String): Boolean {
+        return appUpdateForceMandatory || isVersionBelowMinimum(installedVersion)
+    }
+
     fun shouldPromptAppUpdate(
         dismissedThisLaunch: Boolean,
         installedVersion: String = com.example.BuildConfig.VERSION_NAME
     ): Boolean {
-        if (dismissedThisLaunch || !appUpdatePromptEnabled) return false
+        if (!appUpdatePromptEnabled) return false
+        val mandatory = isMandatoryUpdate(installedVersion)
+        if (dismissedThisLaunch && !mandatory) return false
         if (!apkDownloadUrl.trim().startsWith("https://")) return false
-        return AppVersionComparator.isUpdateRequired(
-            installedVersion = installedVersion,
-            targetLatestVersion = appLatestVersion
-        )
+        return isVersionOutdated(installedVersion)
     }
 
     fun resolveChannelPriceForDuration(months: Int, packageBasePrice: Long? = null): Long {
@@ -757,6 +778,13 @@ data class AdminSettings(
         return if (shared.startsWith("https://")) shared else ""
     }
 
+    fun resolvedAppUpdateWorkerBaseUrl(): String {
+        val shared = r2SignerBaseUrl.trim().trimEnd('/')
+        if (shared.startsWith("https://")) return shared
+        val dedicated = paymentGatewayWorkerBaseUrl.trim().trimEnd('/')
+        return if (dedicated.startsWith("https://")) dedicated else ""
+    }
+
     fun usdForEgp(egpAmount: Double): Double {
         val safeRate = usdToEgpRate.coerceIn(1.0, 5000.0)
         return Math.round((egpAmount.coerceAtLeast(0.0) / safeRate) * 100.0) / 100.0
@@ -778,6 +806,26 @@ data class AdminSettings(
         const val DEFAULT_THEME_ID = "vyora_default"
         const val DEFAULT_APK_DOWNLOAD_URL =
             "https://github.com/albakal/Vyora-88/releases/download/Vyora_APK/VYORA.apk"
+    }
+}
+
+@IgnoreExtraProperties
+data class AppVersionCheckResponse(
+    val ok: Boolean = true,
+    val updateRequired: Boolean = false,
+    val isMandatory: Boolean = false,
+    val latestVersion: String = "",
+    val minSupportedVersion: String = "",
+    val currentVersion: String = "",
+    val downloadUrl: String = "",
+    val message: String = "",
+    val promptEnabled: Boolean = true,
+    val policy: String = "up_to_date",
+    val checkedViaApi: Boolean = true
+) {
+    fun resolvedDownloadUrl(): String {
+        val trimmed = downloadUrl.trim()
+        return if (trimmed.startsWith("https://")) trimmed else AdminSettings.DEFAULT_APK_DOWNLOAD_URL
     }
 }
 
@@ -1009,6 +1057,12 @@ data class CloudStoragePool(
     val endpointUrl: String = "",
     val anonKey: String = "",
     val bucketName: String = "vyora-media",
+    val encryptedServiceUrl: String = "",
+    val encryptedApiKey: String = "",
+    val maskedServiceUrl: String = "",
+    val maskedApiKey: String = "",
+    @get:PropertyName("credentialsEncrypted") val credentialsEncrypted: Boolean = false,
+    val credentialMode: String = "", // "" | "legacy_env" | "worker_proxy" | "direct_encrypted"
     val usedBytes: Long = 0L,
     val capacityBytes: Long = 25_000_000_000L,
     val filesCount: Long = 0L,
@@ -1024,6 +1078,9 @@ data class CloudStoragePool(
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
+    fun hasCustomEncryptedCredentials(): Boolean =
+        encryptedServiceUrl.isNotBlank() && encryptedApiKey.isNotBlank()
+
     fun effectiveUsedBytes(): Long = if (remoteUsedBytes >= 0L) remoteUsedBytes else usedBytes.coerceAtLeast(0L)
 
     fun effectiveCapacityBytes(): Long =
@@ -1059,7 +1116,11 @@ data class CloudStoragePool(
     fun isConfigured(): Boolean = when (provider) {
         "cloudinary" -> cloudName.isNotBlank() && uploadPreset.isNotBlank()
         "supabase" -> endpointUrl.startsWith("https://") && anonKey.isNotBlank() && bucketName.isNotBlank()
-        "worker_s3", "vyora_backup" -> endpointUrl.startsWith("https://") || endpointUrl.startsWith("http://127.0.0.1") || endpointUrl.startsWith("http://localhost")
+        "worker_s3" -> endpointUrl.startsWith("https://") || endpointUrl.startsWith("http://127.0.0.1") || endpointUrl.startsWith("http://localhost")
+        "vyora_backup" -> endpointUrl.startsWith("https://") ||
+            endpointUrl.startsWith("http://127.0.0.1") ||
+            endpointUrl.startsWith("http://localhost") ||
+            hasCustomEncryptedCredentials()
         else -> false
     }
 

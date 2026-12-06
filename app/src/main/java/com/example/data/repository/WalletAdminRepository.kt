@@ -25,6 +25,7 @@ import com.example.data.model.WithdrawalRequest
 import com.example.data.remote.FirestoreErrorHandler
 import com.example.data.remote.OperationType
 import com.example.data.remote.StorageOperationEvent
+import com.example.util.StorageCredentialCipher
 import com.google.firebase.Timestamp
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.DocumentSnapshot
@@ -45,11 +46,13 @@ class InsufficientWalletBalanceException(
 
 class WalletAdminRepository(
     private val db: FirebaseFirestore,
-    private val auth: FirebaseAuth = FirebaseAuth.getInstance()
+    private val auth: FirebaseAuth = FirebaseAuth.getInstance(),
+    private val appContext: Context? = null
 ) {
     constructor(context: Context) : this(
         db = FirebaseFirestore.getInstance(context.applicationContext.getString(R.string.firestore_database_id)),
-        auth = FirebaseAuth.getInstance()
+        auth = FirebaseAuth.getInstance(),
+        appContext = context.applicationContext
     )
 
     private fun requireUid(): String =
@@ -476,6 +479,7 @@ class WalletAdminRepository(
         "appUpdateForceMandatory" to settings.appUpdateForceMandatory,
         "appUpdateMessage" to settings.appUpdateMessage.trim().take(500),
         "appLatestVersion" to AppVersionComparator.normalize(settings.appLatestVersion).take(32),
+        "appMinSupportedVersion" to AppVersionComparator.normalize(settings.appMinSupportedVersion).take(32),
         "appUpdateUpdatedAtMs" to settings.appUpdateUpdatedAtMs.coerceAtLeast(0L),
         "quranRadioEnabled" to settings.quranRadioEnabled,
         "quranRadioTitle" to settings.quranRadioTitle.trim().ifBlank { com.example.data.model.QuranRadioDefaults.DEFAULT_TITLE_AR }.take(120),
@@ -886,6 +890,7 @@ class WalletAdminRepository(
     suspend fun updateApkDownloadUrl(
         rawUrl: String,
         latestVersion: String = "",
+        minSupportedVersion: String = "",
         promptEnabled: Boolean = true,
         updateMessage: String = "",
         forceMandatory: Boolean = false
@@ -896,16 +901,18 @@ class WalletAdminRepository(
             "APK download URL must start with https://"
         }
         val cleanVersion = AppVersionComparator.normalize(latestVersion).take(32)
+        val cleanMinVersion = AppVersionComparator.normalize(minSupportedVersion).take(32)
         val current = getCurrentGlobalSettings()
         val effectiveUrl = if (normalized.isNotBlank()) normalized else current.apkDownloadUrl
         val effectivePrompt = promptEnabled && effectiveUrl.startsWith("https://")
         val updated = current.copy(
             apkDownloadUrl = normalized,
             appLatestVersion = cleanVersion,
+            appMinSupportedVersion = cleanMinVersion,
             appUpdatePromptEnabled = effectivePrompt,
             appUpdateForceMandatory = forceMandatory && effectivePrompt,
             appUpdateMessage = updateMessage.trim().take(500),
-            appUpdateUpdatedAtMs = if (normalized.isNotBlank() || cleanVersion.isNotBlank()) {
+            appUpdateUpdatedAtMs = if (normalized.isNotBlank() || cleanVersion.isNotBlank() || cleanMinVersion.isNotBlank()) {
                 System.currentTimeMillis()
             } else {
                 current.appUpdateUpdatedAtMs
@@ -1326,7 +1333,14 @@ class WalletAdminRepository(
         capacityGb: Double = 25.0,
         priority: Int = 1,
         status: String = "active",
-        alertThresholdPercent: Int = 85
+        alertThresholdPercent: Int = 85,
+        serviceUrl: String = "",
+        securityKey: String = "",
+        encryptedServiceUrl: String = "",
+        encryptedApiKey: String = "",
+        maskedServiceUrl: String = "",
+        maskedApiKey: String = "",
+        credentialMode: String = ""
     ): Result<String> = runCatching {
         requireUid()
         val cleanProvider = when (provider.trim().lowercase()) {
@@ -1349,25 +1363,6 @@ class WalletAdminRepository(
         val cleanKey = anonKey.trim().take(500)
         val cleanBucket = bucketName.trim().take(120).ifBlank { "vyora-media" }
 
-        when (cleanProvider) {
-            "cloudinary" -> require(cleanCloud.isNotEmpty() && cleanPreset.isNotEmpty()) {
-                "Cloudinary Cloud Name and Upload Preset are required"
-            }
-            "supabase" -> {
-                require(cleanEndpoint.startsWith("https://")) { "Supabase Project URL must start with https://" }
-                require(cleanKey.isNotEmpty() && cleanBucket.isNotEmpty()) {
-                    "Supabase Anon Key and Bucket Name are required"
-                }
-            }
-            "worker_s3", "vyora_backup" -> require(cleanEndpoint.startsWith("https://")) {
-                "Endpoint / Worker Proxy URL must start with https://"
-            }
-        }
-
-        val capacityBytes = (capacityGb.coerceIn(0.1, 10_000.0) * 1_000_000_000.0).toLong()
-        val safePriority = priority.coerceIn(1, 100)
-        val safeThreshold = alertThresholdPercent.coerceIn(10, 100)
-        val safeStatus = if (status in listOf("active", "full", "disabled")) status else "active"
         val resolvedId = poolId.trim().takeIf { it.isNotEmpty() }
             ?: ("pool_" + UUID.randomUUID().toString().replace("-", "").take(14))
 
@@ -1382,15 +1377,109 @@ class WalletAdminRepository(
         val existingRemoteUsed = existingSnap?.getLong("remoteUsedBytes") ?: -1L
         val existingRemoteCap = existingSnap?.getLong("remoteCapacityBytes") ?: -1L
         val existingRemoteFiles = existingSnap?.getLong("remoteFilesCount") ?: -1L
+        val existingEncServiceUrl = existingSnap?.getString("encryptedServiceUrl").orEmpty()
+        val existingEncApiKey = existingSnap?.getString("encryptedApiKey").orEmpty()
+        val existingMaskedServiceUrl = existingSnap?.getString("maskedServiceUrl").orEmpty()
+        val existingMaskedApiKey = existingSnap?.getString("maskedApiKey").orEmpty()
+
+        var finalEncServiceUrl = ""
+        var finalEncApiKey = ""
+        var finalMaskedServiceUrl = ""
+        var finalMaskedApiKey = ""
+        var finalCredentialsEncrypted = false
+        var finalCredentialMode = ""
+        var finalEndpointUrl = cleanEndpoint
+
+        when (cleanProvider) {
+            "cloudinary" -> require(cleanCloud.isNotEmpty() && cleanPreset.isNotEmpty()) {
+                "Cloudinary Cloud Name and Upload Preset are required"
+            }
+            "supabase" -> {
+                require(cleanEndpoint.startsWith("https://")) { "Supabase Project URL must start with https://" }
+                require(cleanKey.isNotEmpty() && cleanBucket.isNotEmpty()) {
+                    "Supabase Anon Key and Bucket Name are required"
+                }
+            }
+            "worker_s3" -> require(cleanEndpoint.startsWith("https://")) {
+                "Endpoint / Worker Proxy URL must start with https://"
+            }
+            "vyora_backup" -> {
+                val cleanServiceInput = serviceUrl.trim()
+                val cleanSecurityInput = securityKey.trim()
+
+                finalEncServiceUrl = when {
+                    encryptedServiceUrl.isNotBlank() -> encryptedServiceUrl.trim()
+                    cleanServiceInput.isNotEmpty() -> {
+                        val validUrl = StorageCredentialCipher.normalizeAndValidateServiceUrl(cleanServiceInput)
+                        StorageCredentialCipher.encrypt(validUrl, resolvedId, context = appContext)
+                    }
+                    else -> existingEncServiceUrl
+                }
+                finalMaskedServiceUrl = when {
+                    maskedServiceUrl.isNotBlank() -> maskedServiceUrl.trim()
+                    cleanServiceInput.isNotEmpty() -> StorageCredentialCipher.maskServiceUrl(cleanServiceInput)
+                    else -> existingMaskedServiceUrl
+                }
+
+                finalEncApiKey = when {
+                    encryptedApiKey.isNotBlank() -> encryptedApiKey.trim()
+                    cleanSecurityInput.isNotEmpty() -> {
+                        require(cleanSecurityInput.length in 4..512) {
+                            "Security Key must be between 4 and 512 characters"
+                        }
+                        StorageCredentialCipher.encrypt(cleanSecurityInput, resolvedId, context = appContext)
+                    }
+                    else -> existingEncApiKey
+                }
+                finalMaskedApiKey = when {
+                    maskedApiKey.isNotBlank() -> maskedApiKey.trim()
+                    cleanSecurityInput.isNotEmpty() -> StorageCredentialCipher.maskApiKey(cleanSecurityInput)
+                    else -> existingMaskedApiKey
+                }
+
+                finalCredentialsEncrypted = finalEncServiceUrl.isNotBlank() && finalEncApiKey.isNotBlank()
+                if (!finalCredentialsEncrypted) {
+                    require(cleanEndpoint.startsWith("https://")) {
+                        "Provide Service URL & Security Key, or a valid Worker Proxy URL starting with https://"
+                    }
+                    finalCredentialMode = "legacy_env"
+                } else {
+                    if (cleanEndpoint.isNotEmpty()) {
+                        require(cleanEndpoint.startsWith("https://")) {
+                            "Worker Proxy URL must start with https://"
+                        }
+                    }
+                    finalCredentialMode = when {
+                        credentialMode.isNotBlank() -> credentialMode.trim()
+                        cleanEndpoint.startsWith("https://") -> "worker_proxy"
+                        else -> "direct_encrypted"
+                    }
+                    if (finalCredentialMode == "direct_encrypted") {
+                        finalEndpointUrl = ""
+                    }
+                }
+            }
+        }
+
+        val capacityBytes = (capacityGb.coerceIn(0.1, 10_000.0) * 1_000_000_000.0).toLong()
+        val safePriority = priority.coerceIn(1, 100)
+        val safeThreshold = alertThresholdPercent.coerceIn(10, 100)
+        val safeStatus = if (status in listOf("active", "full", "disabled")) status else "active"
 
         val payload = hashMapOf<String, Any>(
             "label" to cleanLabel,
             "provider" to cleanProvider,
             "cloudName" to cleanCloud,
             "uploadPreset" to cleanPreset,
-            "endpointUrl" to cleanEndpoint,
+            "endpointUrl" to finalEndpointUrl,
             "anonKey" to cleanKey,
             "bucketName" to cleanBucket,
+            "encryptedServiceUrl" to finalEncServiceUrl,
+            "encryptedApiKey" to finalEncApiKey,
+            "maskedServiceUrl" to finalMaskedServiceUrl,
+            "maskedApiKey" to finalMaskedApiKey,
+            "credentialsEncrypted" to finalCredentialsEncrypted,
+            "credentialMode" to finalCredentialMode,
             "usedBytes" to existingUsed,
             "capacityBytes" to capacityBytes,
             "filesCount" to existingFiles,

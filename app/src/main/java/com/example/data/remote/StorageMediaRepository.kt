@@ -13,6 +13,7 @@ import com.example.R
 import com.example.data.model.CloudStoragePool
 import com.example.data.preferences.DataStoreUploadSessionStore
 import com.example.earn.EarnLogic
+import com.example.util.StorageCredentialCipher
 import com.google.firebase.auth.FirebaseAuth
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -273,7 +274,10 @@ class StorageMediaRepository(
             return when (first.provider) {
                 "supabase" -> ActiveMediaBackend.Supabase(first.endpointUrl, first.anonKey, first.bucketName)
                 "worker_s3" -> ActiveMediaBackend.WorkerS3(first.endpointUrl)
-                "vyora_backup" -> ActiveMediaBackend.VyoraBackup(first.endpointUrl)
+                "vyora_backup" -> {
+                    val spec = resolveVyoraConnectionSpec(first)
+                    ActiveMediaBackend.VyoraBackup(spec.directServiceUrl.ifBlank { spec.endpointUrl })
+                }
                 else -> ActiveMediaBackend.Cloudinary(first.cloudName, first.uploadPreset)
             }
         }
@@ -293,6 +297,9 @@ class StorageMediaRepository(
             fallbackWorkerUrl = workerUrl
         )
     }
+
+    fun resolveVyoraConnectionSpec(pool: CloudStoragePool): VyoraStorageClient.VyoraConnectionSpec =
+        Companion.resolveVyoraConnectionSpec(pool, appContext)
 
     fun uploadVideoWithThumbnail(
         context: Context,
@@ -509,9 +516,10 @@ class StorageMediaRepository(
             "vyora_backup" -> {
                 onProgress(10)
                 var lastSentPct = 10
+                val spec = resolveVyoraConnectionSpec(pool)
                 val videoName = "video_${System.currentTimeMillis()}.$ext"
                 val videoResult = vyoraStorageClient.upload(
-                    endpointUrl = pool.endpointUrl,
+                    endpointUrl = spec.endpointUrl,
                     source = VyoraStorageClient.UriSource(context, videoUri, measuredSize),
                     filename = videoName,
                     mimeType = contentType,
@@ -542,20 +550,22 @@ class StorageMediaRepository(
                             lastSentPct = pct
                             onProgress(pct)
                         }
-                    }
+                    },
+                    connectionSpec = spec
                 )
                 onProgress(85)
                 var thumbKey = ""
                 val thumbCdnUrl = if (thumbBytes != null && thumbBytes.isNotEmpty()) {
                     runCatching {
                         val thumbRes = vyoraStorageClient.upload(
-                            endpointUrl = pool.endpointUrl,
+                            endpointUrl = spec.endpointUrl,
                             source = VyoraStorageClient.ByteArraySource(thumbBytes),
                             filename = "thumb_${System.currentTimeMillis()}.jpg",
                             mimeType = "image/jpeg",
                             category = "image",
                             visibility = visibility,
-                            ownerId = ownerUid
+                            ownerId = ownerUid,
+                            connectionSpec = spec
                         )
                         thumbKey = thumbRes.fileId
                         thumbRes.cdnUrl
@@ -792,14 +802,16 @@ class StorageMediaRepository(
                     var uploadedFileId = ""
                     val uploadedUrl = when (pool.provider) {
                         "vyora_backup" -> {
+                            val spec = resolveVyoraConnectionSpec(pool)
                             val res = vyoraStorageClient.upload(
-                                endpointUrl = pool.endpointUrl,
+                                endpointUrl = spec.endpointUrl,
                                 source = VyoraStorageClient.ByteArraySource(payload),
                                 filename = "img_${System.currentTimeMillis()}.$ext",
                                 mimeType = mime,
                                 category = resolvedCategory,
                                 visibility = resolvedVisibility,
-                                ownerId = ownerUid
+                                ownerId = ownerUid,
+                                connectionSpec = spec
                             )
                             uploadedFileId = res.fileId
                             res.cdnUrl
@@ -942,14 +954,16 @@ class StorageMediaRepository(
                     var uploadedFileId = ""
                     val uploadedUrl = when (pool.provider) {
                         "vyora_backup" -> {
+                            val spec = resolveVyoraConnectionSpec(pool)
                             val res = vyoraStorageClient.upload(
-                                endpointUrl = pool.endpointUrl,
+                                endpointUrl = spec.endpointUrl,
                                 source = VyoraStorageClient.ByteArraySource(bytes),
                                 filename = "media_${System.currentTimeMillis()}.$cleanExt",
                                 mimeType = mimeType,
                                 category = inferredCategory,
                                 visibility = resolvedVisibility,
-                                ownerId = ownerUid
+                                ownerId = ownerUid,
+                                connectionSpec = spec
                             )
                             uploadedFileId = res.fileId
                             res.cdnUrl
@@ -1048,19 +1062,77 @@ class StorageMediaRepository(
         }
     }
 
-    suspend fun fetchBackupPoolHealth(pool: CloudStoragePool): com.example.data.model.BackupStorageHealthSnapshot =
-        vyoraStorageClient.fetchHealth(pool.endpointUrl, pool.id)
+    suspend fun fetchBackupPoolHealth(pool: CloudStoragePool): com.example.data.model.BackupStorageHealthSnapshot {
+        val spec = resolveVyoraConnectionSpec(pool)
+        return vyoraStorageClient.fetchHealth(spec.endpointUrl, pool.id, connectionSpec = spec)
+    }
 
     suspend fun listBackupPoolFiles(
         pool: CloudStoragePool
-    ): Result<Pair<List<com.example.data.model.BackupRemoteFileItem>, com.example.data.model.BackupStorageHealthSnapshot>> =
-        vyoraStorageClient.listFiles(pool.endpointUrl, pool.id)
+    ): Result<Pair<List<com.example.data.model.BackupRemoteFileItem>, com.example.data.model.BackupStorageHealthSnapshot>> {
+        val spec = resolveVyoraConnectionSpec(pool)
+        return vyoraStorageClient.listFiles(spec.endpointUrl, pool.id, connectionSpec = spec)
+    }
 
-    suspend fun deleteBackupPoolFile(pool: CloudStoragePool, fileId: String): CloudDeleteResult =
-        vyoraStorageClient.deleteFile(pool.endpointUrl, fileId)
+    suspend fun deleteBackupPoolFile(pool: CloudStoragePool, fileId: String): CloudDeleteResult {
+        val spec = resolveVyoraConnectionSpec(pool)
+        return vyoraStorageClient.deleteFile(spec.endpointUrl, fileId, connectionSpec = spec)
+    }
 
     suspend fun verifyBackupCdnRange(cdnUrl: String): Result<Int> =
         vyoraStorageClient.verifyCdnRangePlayback(cdnUrl)
+
+    suspend fun syncBackupPoolCredentialsToWorker(
+        workerBaseUrl: String,
+        poolId: String,
+        serviceUrl: String,
+        securityKey: String
+    ): Result<Boolean> = withContext(Dispatchers.IO) {
+        runCatching {
+            val baseUrl = normalizeSignerBaseUrl(workerBaseUrl)
+            if (baseUrl.isEmpty() || poolId.isBlank()) return@runCatching false
+            val idToken = requireFirebaseIdToken()
+            val payload = JSONObject().apply {
+                put("poolId", poolId.trim())
+                if (serviceUrl.isNotBlank()) put("serviceUrl", serviceUrl.trim())
+                if (securityKey.isNotBlank()) put("apiKey", securityKey.trim())
+            }
+            val req = Request.Builder()
+                .url("$baseUrl/v1/admin/backup-pools")
+                .addHeader("Authorization", "Bearer $idToken")
+                .post(payload.toString().toRequestBody(JSON_MEDIA_TYPE))
+                .build()
+            httpClient.newCall(req).execute().use { resp ->
+                if (resp.isSuccessful) {
+                    true
+                } else if (resp.code == 404 || resp.code == 405 || resp.code == 501) {
+                    // Older Worker deployment does not yet expose /v1/admin/backup-pools; use direct encrypted mode seamlessly
+                    false
+                } else {
+                    val raw = resp.body?.string().orEmpty()
+                    throw IllegalStateException(parseWorkerErrorMessage(resp.code, raw))
+                }
+            }
+        }
+    }
+
+    suspend fun deleteBackupPoolCredentialsFromWorker(
+        workerBaseUrl: String,
+        poolId: String
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val baseUrl = normalizeSignerBaseUrl(workerBaseUrl)
+            if (baseUrl.isEmpty() || poolId.isBlank()) return@runCatching
+            val idToken = requireFirebaseIdToken()
+            val req = Request.Builder()
+                .url("$baseUrl/v1/admin/backup-pools/${java.net.URLEncoder.encode(poolId.trim(), "UTF-8")}")
+                .addHeader("Authorization", "Bearer $idToken")
+                .delete()
+                .build()
+            httpClient.newCall(req).execute().use { _ -> }
+            Unit
+        }
+    }
 
     private fun emitLog(event: StorageOperationEvent) {
         runCatching { operationLogCallback?.invoke(event) }
@@ -1223,9 +1295,18 @@ class StorageMediaRepository(
     ): CloudDeleteResult = withContext(Dispatchers.IO) {
         val cleanUrl = url.trim()
         val cleanKey = objectKey.trim()
-        val matchedPool = dynamicStoragePools.firstOrNull { poolId.isNotBlank() && it.id == poolId }
+        val inferredPoolId = poolId.ifBlank { VyoraStorageClient.extractPoolIdFromCdnUrl(cleanUrl) }
+        val matchedPool = dynamicStoragePools.firstOrNull { inferredPoolId.isNotBlank() && it.id == inferredPoolId }
             ?: dynamicStoragePools.firstOrNull { pool ->
                 pool.endpointUrl.isNotBlank() && cleanUrl.startsWith(pool.endpointUrl.trimEnd('/'))
+            }
+            ?: dynamicStoragePools.firstOrNull { pool ->
+                pool.provider == "vyora_backup" &&
+                    pool.hasCustomEncryptedCredentials() &&
+                    cleanUrl.contains("/cdn/") &&
+                    resolveVyoraConnectionSpec(pool).directServiceUrl.let { direct ->
+                        direct.isNotBlank() && cleanUrl.startsWith(direct.trimEnd('/'))
+                    }
             }
             ?: dynamicStoragePools.firstOrNull { pool ->
                 pool.provider == "cloudinary" &&
@@ -1244,16 +1325,16 @@ class StorageMediaRepository(
 
         when (resolvedProvider) {
             "vyora_backup" -> {
-                val baseEndpoint = matchedPool?.endpointUrl?.trimEnd('/').orEmpty().ifBlank {
-                    dynamicStoragePools.firstOrNull { it.provider == "vyora_backup" && it.isConfigured() }?.endpointUrl.orEmpty()
-                }
+                val targetPool = matchedPool
+                    ?: dynamicStoragePools.firstOrNull { it.provider == "vyora_backup" && it.isConfigured() }
                 val fileId = objectKey.trim().ifBlank {
                     VyoraStorageClient.extractFileIdAndNameFromUrl(cleanUrl)?.first.orEmpty()
                 }
-                if (baseEndpoint.isBlank() || fileId.isBlank()) {
+                if (targetPool == null || fileId.isBlank()) {
                     CloudDeleteResult(deleted = false, errorMessage = "Missing backup storage endpoint or fileId")
                 } else {
-                    vyoraStorageClient.deleteFile(baseEndpoint, fileId)
+                    val spec = resolveVyoraConnectionSpec(targetPool)
+                    vyoraStorageClient.deleteFile(spec.endpointUrl, fileId, connectionSpec = spec)
                 }
             }
             "supabase" -> {
@@ -2304,6 +2385,51 @@ class StorageMediaRepository(
             return if (slashIdx in 1 until afterScheme.length - 1) {
                 afterScheme.substring(slashIdx + 1)
             } else ""
+        }
+
+        fun resolveVyoraConnectionSpec(
+            pool: CloudStoragePool,
+            context: Context? = null
+        ): VyoraStorageClient.VyoraConnectionSpec {
+            val cleanEndpoint = pool.endpointUrl.trim().trimEnd('/')
+            if (pool.hasCustomEncryptedCredentials()) {
+                val wantWorkerProxy = pool.credentialMode == "worker_proxy" &&
+                    (cleanEndpoint.startsWith("https://") || cleanEndpoint.startsWith("http://127.0.0.1") || cleanEndpoint.startsWith("http://localhost"))
+                if (wantWorkerProxy) {
+                    return VyoraStorageClient.VyoraConnectionSpec(
+                        endpointUrl = cleanEndpoint,
+                        poolId = pool.id,
+                        isCustomWorkerPool = true
+                    )
+                }
+                val decryptedServiceUrl = runCatching {
+                    StorageCredentialCipher.decrypt(pool.encryptedServiceUrl, pool.id, context = context)
+                }.getOrDefault("").trim().trimEnd('/')
+                val decryptedApiKey = runCatching {
+                    StorageCredentialCipher.decrypt(pool.encryptedApiKey, pool.id, context = context)
+                }.getOrDefault("").trim()
+                if (decryptedServiceUrl.isNotEmpty() && decryptedApiKey.isNotEmpty()) {
+                    return VyoraStorageClient.VyoraConnectionSpec(
+                        endpointUrl = decryptedServiceUrl,
+                        directServiceUrl = decryptedServiceUrl,
+                        apiKey = decryptedApiKey,
+                        poolId = pool.id,
+                        isCustomWorkerPool = false
+                    )
+                }
+                if (cleanEndpoint.isNotEmpty()) {
+                    return VyoraStorageClient.VyoraConnectionSpec(
+                        endpointUrl = cleanEndpoint,
+                        poolId = pool.id,
+                        isCustomWorkerPool = true
+                    )
+                }
+            }
+            return VyoraStorageClient.VyoraConnectionSpec(
+                endpointUrl = cleanEndpoint,
+                poolId = pool.id,
+                isCustomWorkerPool = false
+            )
         }
 
         private fun applyExifOrientation(bitmap: Bitmap, orientation: Int): Bitmap {

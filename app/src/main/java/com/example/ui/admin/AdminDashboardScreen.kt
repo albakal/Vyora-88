@@ -54,11 +54,15 @@ import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Stars
 import androidx.compose.material.icons.filled.Verified
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -159,6 +163,8 @@ fun AdminDashboardScreen(
     val storageOperationLogs by viewModel.storageOperationLogs.collectAsStateWithLifecycle()
     val backupHealthSnapshots by viewModel.backupHealthSnapshots.collectAsStateWithLifecycle()
     val backupRemoteFiles by viewModel.backupRemoteFiles.collectAsStateWithLifecycle()
+    val backupRemoteFilesByPool by viewModel.backupRemoteFilesByPool.collectAsStateWithLifecycle()
+    val selectedBackupPoolId by viewModel.selectedBackupPoolId.collectAsStateWithLifecycle()
     val isRefreshingBackupHealth by viewModel.isRefreshingBackupHealth.collectAsStateWithLifecycle()
     val r2Quota by viewModel.r2QuotaSummary.collectAsStateWithLifecycle()
     val r2UsageError by viewModel.r2UsageError.collectAsStateWithLifecycle()
@@ -169,6 +175,8 @@ fun AdminDashboardScreen(
     val isLoadingReportedVideo by viewModel.isLoadingReportedVideo.collectAsStateWithLifecycle()
     val isGatewayBusy by viewModel.isGatewayBusy.collectAsStateWithLifecycle()
     val gatewayConfigStatus by viewModel.gatewayConfigStatus.collectAsStateWithLifecycle()
+    val isCheckingAppVersion by viewModel.isCheckingAppVersion.collectAsStateWithLifecycle()
+    val appVersionCheckResult by viewModel.appVersionCheckResult.collectAsStateWithLifecycle()
 
     var selectedTab by remember { mutableIntStateOf(0) }
     var userSearch by remember { mutableStateOf("") }
@@ -1289,6 +1297,9 @@ fun AdminDashboardScreen(
                     var apkLatestVersionInput by remember(settings.appLatestVersion) {
                         mutableStateOf(settings.appLatestVersion)
                     }
+                    var apkMinSupportedVersionInput by remember(settings.appMinSupportedVersion) {
+                        mutableStateOf(settings.appMinSupportedVersion)
+                    }
                     var apkPromptEnabled by remember(settings.appUpdatePromptEnabled) {
                         mutableStateOf(settings.appUpdatePromptEnabled)
                     }
@@ -1302,6 +1313,7 @@ fun AdminDashboardScreen(
                         mutableStateOf(settings.autoFailoverEnabled)
                     }
                     var showAddPoolDialog by remember { mutableStateOf(false) }
+                    var editingStoragePool by remember { mutableStateOf<com.example.data.model.CloudStoragePool?>(null) }
                     var editingRulePool by remember { mutableStateOf<com.example.data.model.CloudStoragePool?>(null) }
 
                     var newAdminUid by remember { mutableStateOf("") }
@@ -1350,6 +1362,7 @@ fun AdminDashboardScreen(
                         selectedStorageTab = if (settings.storageBackend == "worker_s3") "worker_s3" else "cloudinary"
                         apkDownloadUrlInput = settings.resolvedApkDownloadUrl()
                         apkLatestVersionInput = settings.appLatestVersion
+                        apkMinSupportedVersionInput = settings.appMinSupportedVersion
                         apkPromptEnabled = settings.appUpdatePromptEnabled
                         apkForceMandatory = settings.appUpdateForceMandatory
                         apkUpdateMessageInput = settings.appUpdateMessage
@@ -2192,6 +2205,48 @@ fun AdminDashboardScreen(
                                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                                         )
                                                         if (pool.provider == "vyora_backup") {
+                                                            Row(
+                                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                                verticalAlignment = Alignment.CenterVertically
+                                                            ) {
+                                                                Surface(
+                                                                    shape = RoundedCornerShape(6.dp),
+                                                                    color = if (pool.credentialsEncrypted) {
+                                                                        EmeraldLive.copy(alpha = 0.16f)
+                                                                    } else {
+                                                                        VyoraTheme.tokens.secondary.copy(alpha = 0.14f)
+                                                                    }
+                                                                ) {
+                                                                    Text(
+                                                                        text = if (pool.credentialsEncrypted) {
+                                                                            vString(R.string.storage_vyora_encrypted_badge)
+                                                                        } else {
+                                                                            vString(R.string.storage_vyora_legacy_badge)
+                                                                        },
+                                                                        style = MaterialTheme.typography.labelSmall,
+                                                                        color = if (pool.credentialsEncrypted) EmeraldLive else VyoraTheme.tokens.secondary,
+                                                                        fontWeight = FontWeight.Bold,
+                                                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                                    )
+                                                                }
+                                                                if (pool.maskedServiceUrl.isNotBlank()) {
+                                                                    Text(
+                                                                        text = pool.maskedServiceUrl,
+                                                                        style = MaterialTheme.typography.labelSmall,
+                                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                                        maxLines = 1,
+                                                                        overflow = TextOverflow.Ellipsis,
+                                                                        modifier = Modifier.weight(1f, fill = false)
+                                                                    )
+                                                                }
+                                                            }
+                                                            if (pool.maskedApiKey.isNotBlank()) {
+                                                                Text(
+                                                                    text = "${vString(R.string.storage_vyora_security_key_label)}: ${pool.maskedApiKey}",
+                                                                    style = MaterialTheme.typography.labelSmall,
+                                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                                )
+                                                            }
                                                             if (liveSnapshot != null) {
                                                                 if (liveSnapshot.reachable) {
                                                                     Text(
@@ -2266,6 +2321,12 @@ fun AdminDashboardScreen(
                                                                 )
                                                             }
                                                             IconButton(
+                                                                onClick = { editingStoragePool = pool },
+                                                                modifier = Modifier.testTag("admin_edit_storage_pool_${pool.id}")
+                                                            ) {
+                                                                Icon(Icons.Filled.Edit, contentDescription = "Edit Pool", tint = VyoraTheme.tokens.secondary)
+                                                            }
+                                                            IconButton(
                                                                 onClick = { viewModel.adminDeleteStoragePool(pool.id) },
                                                                 modifier = Modifier.testTag("admin_delete_storage_pool_${pool.id}")
                                                             ) {
@@ -2317,8 +2378,9 @@ fun AdminDashboardScreen(
                                         if (showAddPoolDialog) {
                                             AddFreeStoragePoolDialog(
                                                 defaultPriority = (storagePools.maxOfOrNull { it.priority } ?: 0) + 1,
+                                                defaultWorkerUrl = r2SignerUrl.trim(),
                                                 onDismiss = { showAddPoolDialog = false },
-                                                onSave = { label, provider, cloudName, uploadPreset, endpointUrl, anonKey, bucketName, capGb, priority, thresholdPct ->
+                                                onSave = { label, provider, cloudName, uploadPreset, endpointUrl, anonKey, bucketName, serviceUrl, securityKey, capGb, priority, thresholdPct ->
                                                     viewModel.adminSaveStoragePool(
                                                         label = label,
                                                         provider = provider,
@@ -2330,7 +2392,36 @@ fun AdminDashboardScreen(
                                                         capacityGb = capGb,
                                                         priority = priority,
                                                         alertThresholdPercent = thresholdPct,
+                                                        serviceUrl = serviceUrl,
+                                                        securityKey = securityKey,
                                                         onSaved = { showAddPoolDialog = false }
+                                                    )
+                                                }
+                                            )
+                                        }
+
+                                        editingStoragePool?.let { poolToEdit ->
+                                            AddFreeStoragePoolDialog(
+                                                editingPool = poolToEdit,
+                                                defaultPriority = poolToEdit.priority,
+                                                defaultWorkerUrl = r2SignerUrl.trim(),
+                                                onDismiss = { editingStoragePool = null },
+                                                onSave = { label, provider, cloudName, uploadPreset, endpointUrl, anonKey, bucketName, serviceUrl, securityKey, capGb, priority, thresholdPct ->
+                                                    viewModel.adminSaveStoragePool(
+                                                        poolId = poolToEdit.id,
+                                                        label = label,
+                                                        provider = provider,
+                                                        cloudName = cloudName,
+                                                        uploadPreset = uploadPreset,
+                                                        endpointUrl = endpointUrl,
+                                                        anonKey = anonKey,
+                                                        bucketName = bucketName,
+                                                        capacityGb = capGb,
+                                                        priority = priority,
+                                                        alertThresholdPercent = thresholdPct,
+                                                        serviceUrl = serviceUrl,
+                                                        securityKey = securityKey,
+                                                        onSaved = { editingStoragePool = null }
                                                     )
                                                 }
                                             )
@@ -2503,7 +2594,10 @@ fun AdminDashboardScreen(
                             }
 
                             item {
-                                val activeBackupPool = storagePools.firstOrNull { it.provider == "vyora_backup" && it.isConfigured() }
+                                val vyoraBackupPools = storagePools.filter { it.provider == "vyora_backup" && it.isConfigured() }
+                                val activeBackupPool = vyoraBackupPools.firstOrNull { it.id == selectedBackupPoolId }
+                                    ?: vyoraBackupPools.firstOrNull()
+                                val activeFiles = activeBackupPool?.let { backupRemoteFilesByPool[it.id] } ?: backupRemoteFiles
                                 Card(
                                     shape = MaterialTheme.shapes.large,
                                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -2519,7 +2613,7 @@ fun AdminDashboardScreen(
                                             verticalAlignment = Alignment.CenterVertically
                                         ) {
                                             Text(
-                                                text = vString(R.string.storage_backup_files_title, backupRemoteFiles.size),
+                                                text = vString(R.string.storage_backup_files_title, activeFiles.size),
                                                 style = MaterialTheme.typography.titleSmall,
                                                 fontWeight = FontWeight.Bold,
                                                 modifier = Modifier.weight(1f)
@@ -2534,14 +2628,25 @@ fun AdminDashboardScreen(
                                                 }
                                             }
                                         }
-                                        if (backupRemoteFiles.isEmpty()) {
+                                        if (vyoraBackupPools.size > 1) {
+                                            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                items(vyoraBackupPools, key = { it.id }) { bp ->
+                                                    FilterChip(
+                                                        selected = bp.id == activeBackupPool?.id,
+                                                        onClick = { viewModel.selectBackupPoolForFiles(bp.id) },
+                                                        label = { Text(bp.label.ifBlank { bp.id }, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                                                    )
+                                                }
+                                            }
+                                        }
+                                        if (activeFiles.isEmpty()) {
                                             Text(
                                                 text = vString(R.string.storage_backup_files_empty),
                                                 style = MaterialTheme.typography.bodySmall,
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                                             )
                                         } else {
-                                            backupRemoteFiles.take(15).forEach { file ->
+                                            activeFiles.take(15).forEach { file ->
                                                 Surface(
                                                     shape = RoundedCornerShape(10.dp),
                                                     color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
@@ -2721,15 +2826,67 @@ fun AdminDashboardScreen(
                                                 .fillMaxWidth()
                                                 .testTag("admin_apk_latest_version_input")
                                         )
+                                        OutlinedTextField(
+                                            value = apkMinSupportedVersionInput,
+                                            onValueChange = { apkMinSupportedVersionInput = it },
+                                            label = { Text(vString(R.string.admin_apk_min_version_label)) },
+                                            placeholder = { Text("2.0") },
+                                            singleLine = true,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .testTag("admin_apk_min_version_input")
+                                        )
                                         Text(
                                             text = vString(
-                                                R.string.admin_apk_version_status_line,
-                                                com.example.BuildConfig.VERSION_NAME,
-                                                settings.resolvedLatestVersion().ifBlank { "—" }
+                                                R.string.admin_apk_version_min_status_line,
+                                                settings.resolvedLatestVersion().ifBlank { "—" },
+                                                settings.resolvedMinSupportedVersion().ifBlank { "—" },
+                                                com.example.BuildConfig.VERSION_NAME
                                             ),
                                             style = MaterialTheme.typography.labelSmall,
                                             color = VyoraTheme.tokens.secondary
                                         )
+                                        Column(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            Text(
+                                                text = "فرضية التحديث للمستخدمين:",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                            ) {
+                                                FilterChip(
+                                                    selected = !apkForceMandatory,
+                                                    onClick = { apkForceMandatory = false },
+                                                    label = {
+                                                        Text(
+                                                            text = vString(R.string.admin_apk_policy_optional_label),
+                                                            style = MaterialTheme.typography.labelSmall
+                                                        )
+                                                    },
+                                                    modifier = Modifier
+                                                        .weight(1f)
+                                                        .testTag("admin_apk_policy_optional_chip")
+                                                )
+                                                FilterChip(
+                                                    selected = apkForceMandatory,
+                                                    onClick = { apkForceMandatory = true },
+                                                    label = {
+                                                        Text(
+                                                            text = vString(R.string.admin_apk_policy_mandatory_label),
+                                                            style = MaterialTheme.typography.labelSmall
+                                                        )
+                                                    },
+                                                    modifier = Modifier
+                                                        .weight(1f)
+                                                        .testTag("admin_apk_policy_mandatory_chip")
+                                                )
+                                            }
+                                        }
                                         Row(
                                             modifier = Modifier.fillMaxWidth(),
                                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -2762,6 +2919,71 @@ fun AdminDashboardScreen(
                                             maxLines = 2,
                                             overflow = TextOverflow.Ellipsis
                                         )
+                                        OutlinedButton(
+                                            onClick = {
+                                                viewModel.testAppVersionCheckApi(com.example.BuildConfig.VERSION_NAME)
+                                            },
+                                            enabled = !isCheckingAppVersion,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .testTag("admin_test_version_api_button")
+                                        ) {
+                                            if (isCheckingAppVersion) {
+                                                CircularProgressIndicator(
+                                                    modifier = Modifier.size(16.dp),
+                                                    strokeWidth = 2.dp,
+                                                    color = VyoraTheme.tokens.secondary
+                                                )
+                                                Spacer(modifier = Modifier.width(6.dp))
+                                                Text(vString(R.string.admin_apk_testing_api_btn), maxLines = 1)
+                                            } else {
+                                                Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                                                Spacer(modifier = Modifier.width(6.dp))
+                                                Text(vString(R.string.admin_apk_test_api_btn), maxLines = 1)
+                                            }
+                                        }
+                                        if (appVersionCheckResult != null) {
+                                            val res = appVersionCheckResult!!
+                                            Surface(
+                                                shape = MaterialTheme.shapes.small,
+                                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .testTag("admin_apk_api_result_card")
+                                            ) {
+                                                Column(
+                                                    modifier = Modifier.padding(10.dp),
+                                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                                ) {
+                                                    Text(
+                                                        text = "نتيجة فحص نقطة الاتصال (${if (res.checkedViaApi) "سيرفر API" else "بيانات محلية"}):",
+                                                        style = MaterialTheme.typography.labelMedium,
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = EmeraldLive
+                                                    )
+                                                    Text(
+                                                        text = "• سياسة التحديث: " + when (res.policy) {
+                                                            "mandatory" -> "إجباري بدون زر تخطي"
+                                                            "optional" -> "اختياري مع زر تخطي"
+                                                            else -> "التطبيق مطابق لأحدث إصدار"
+                                                        },
+                                                        style = MaterialTheme.typography.bodySmall
+                                                    )
+                                                    Text(
+                                                        text = "• أحدث إصدار: ${res.latestVersion.ifBlank { "—" }} | الحد الأدنى: ${res.minSupportedVersion.ifBlank { "—" }}",
+                                                        style = MaterialTheme.typography.bodySmall
+                                                    )
+                                                    if (res.downloadUrl.isNotBlank()) {
+                                                        Text(
+                                                            text = "• رابط التنزيل: ${res.downloadUrl}",
+                                                            style = MaterialTheme.typography.bodySmall,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
                                         Button(
                                             onClick = {
                                                 val candidate = apkDownloadUrlInput.trim()
@@ -2771,8 +2993,10 @@ fun AdminDashboardScreen(
                                                     viewModel.adminUpdateApkDownloadUrl(
                                                         rawUrl = candidate,
                                                         latestVersion = apkLatestVersionInput.trim(),
+                                                        minSupportedVersion = apkMinSupportedVersionInput.trim(),
                                                         promptEnabled = apkPromptEnabled,
-                                                        updateMessage = apkUpdateMessageInput.trim()
+                                                        updateMessage = apkUpdateMessageInput.trim(),
+                                                        forceMandatory = apkForceMandatory
                                                     )
                                                 }
                                             },
@@ -2794,12 +3018,16 @@ fun AdminDashboardScreen(
                                                 onClick = {
                                                     apkDownloadUrlInput = AdminSettings.DEFAULT_APK_DOWNLOAD_URL
                                                     apkLatestVersionInput = ""
+                                                    apkMinSupportedVersionInput = ""
                                                     apkPromptEnabled = false
+                                                    apkForceMandatory = false
                                                     viewModel.adminUpdateApkDownloadUrl(
                                                         rawUrl = "",
                                                         latestVersion = "",
+                                                        minSupportedVersion = "",
                                                         promptEnabled = false,
-                                                        updateMessage = apkUpdateMessageInput.trim()
+                                                        updateMessage = apkUpdateMessageInput.trim(),
+                                                        forceMandatory = false
                                                     )
                                                 },
                                                 modifier = Modifier
@@ -3599,7 +3827,9 @@ private fun AdminStatCard(
 
 @Composable
 private fun AddFreeStoragePoolDialog(
+    editingPool: com.example.data.model.CloudStoragePool? = null,
     defaultPriority: Int,
+    defaultWorkerUrl: String = "",
     onDismiss: () -> Unit,
     onSave: (
         label: String,
@@ -3609,68 +3839,89 @@ private fun AddFreeStoragePoolDialog(
         endpointUrl: String,
         anonKey: String,
         bucketName: String,
+        serviceUrl: String,
+        securityKey: String,
         capacityGb: Double,
         priority: Int,
         alertThresholdPercent: Int
     ) -> Unit
 ) {
-    var provider by remember { mutableStateOf("cloudinary") }
-    var label by remember { mutableStateOf("") }
-    var cloudName by remember { mutableStateOf("") }
-    var uploadPreset by remember { mutableStateOf("") }
-    var endpointUrl by remember { mutableStateOf("") }
-    var anonKey by remember { mutableStateOf("") }
-    var bucketName by remember { mutableStateOf("vyora-media") }
-    var capacityGb by remember { mutableStateOf("25") }
-    var priority by remember { mutableStateOf(defaultPriority.toString()) }
-    var thresholdPct by remember { mutableStateOf("85") }
+    val isEditing = editingPool != null
+    var provider by remember(editingPool?.id) { mutableStateOf(editingPool?.provider ?: "cloudinary") }
+    var label by remember(editingPool?.id) { mutableStateOf(editingPool?.label ?: "") }
+    var cloudName by remember(editingPool?.id) { mutableStateOf(editingPool?.cloudName ?: "") }
+    var uploadPreset by remember(editingPool?.id) { mutableStateOf(editingPool?.uploadPreset ?: "") }
+    var endpointUrl by remember(editingPool?.id) { mutableStateOf(editingPool?.endpointUrl ?: "") }
+    var anonKey by remember(editingPool?.id) { mutableStateOf(editingPool?.anonKey ?: "") }
+    var bucketName by remember(editingPool?.id) { mutableStateOf(editingPool?.bucketName ?: "vyora-media") }
+    var serviceUrl by remember(editingPool?.id) { mutableStateOf("") }
+    var securityKey by remember(editingPool?.id) { mutableStateOf("") }
+    var showSecurityKey by remember { mutableStateOf(false) }
+    var capacityGb by remember(editingPool?.id) {
+        val capVal = editingPool?.let { (it.capacityBytes / 1_000_000_000.0).let { g -> if (g == g.toLong().toDouble()) g.toLong().toString() else g.toString() } } ?: "25"
+        mutableStateOf(capVal)
+    }
+    var priority by remember(editingPool?.id) { mutableStateOf((editingPool?.priority ?: defaultPriority).toString()) }
+    var thresholdPct by remember(editingPool?.id) { mutableStateOf((editingPool?.normalizedAlertThresholdPercent() ?: 85).toString()) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(vString(R.string.storage_pool_add_dialog_title), fontWeight = FontWeight.Bold) },
+        title = {
+            Text(
+                text = vString(if (isEditing) R.string.storage_pool_edit_dialog_full_title else R.string.storage_pool_add_dialog_title),
+                fontWeight = FontWeight.Bold
+            )
+        },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    item {
-                        FilterChip(
-                            selected = provider == "cloudinary",
-                            onClick = {
-                                provider = "cloudinary"
-                                if (capacityGb == "1" || capacityGb == "10" || capacityGb == "50") capacityGb = "25"
-                            },
-                            label = { Text("Cloudinary (25GB)") }
-                        )
-                    }
-                    item {
-                        FilterChip(
-                            selected = provider == "supabase",
-                            onClick = {
-                                provider = "supabase"
-                                if (capacityGb == "25" || capacityGb == "10" || capacityGb == "50") capacityGb = "1"
-                            },
-                            label = { Text("Supabase (1GB)") }
-                        )
-                    }
-                    item {
-                        FilterChip(
-                            selected = provider == "worker_s3",
-                            onClick = {
-                                provider = "worker_s3"
-                                if (capacityGb == "25" || capacityGb == "1" || capacityGb == "50") capacityGb = "10"
-                            },
-                            label = { Text("Worker S3 (10GB)") }
-                        )
-                    }
-                    item {
-                        FilterChip(
-                            selected = provider == "vyora_backup",
-                            onClick = {
-                                provider = "vyora_backup"
-                                if (capacityGb == "25" || capacityGb == "1" || capacityGb == "10") capacityGb = "50"
-                                if (label.isBlank()) label = "VYORA Backup Server"
-                            },
-                            label = { Text(vString(R.string.storage_mode_vyora_backup)) }
-                        )
+            Column(
+                modifier = Modifier
+                    .heightIn(max = 520.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                if (!isEditing) {
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        item {
+                            FilterChip(
+                                selected = provider == "cloudinary",
+                                onClick = {
+                                    provider = "cloudinary"
+                                    if (capacityGb == "1" || capacityGb == "10" || capacityGb == "50") capacityGb = "25"
+                                },
+                                label = { Text("Cloudinary (25GB)") }
+                            )
+                        }
+                        item {
+                            FilterChip(
+                                selected = provider == "supabase",
+                                onClick = {
+                                    provider = "supabase"
+                                    if (capacityGb == "25" || capacityGb == "10" || capacityGb == "50") capacityGb = "1"
+                                },
+                                label = { Text("Supabase (1GB)") }
+                            )
+                        }
+                        item {
+                            FilterChip(
+                                selected = provider == "worker_s3",
+                                onClick = {
+                                    provider = "worker_s3"
+                                    if (capacityGb == "25" || capacityGb == "1" || capacityGb == "50") capacityGb = "10"
+                                },
+                                label = { Text("Worker S3 (10GB)") }
+                            )
+                        }
+                        item {
+                            FilterChip(
+                                selected = provider == "vyora_backup",
+                                onClick = {
+                                    provider = "vyora_backup"
+                                    if (capacityGb == "25" || capacityGb == "1" || capacityGb == "10") capacityGb = "50"
+                                    if (label.isBlank()) label = "VYORA Backup Server"
+                                },
+                                label = { Text(vString(R.string.storage_mode_vyora_backup)) }
+                            )
+                        }
                     }
                 }
                 OutlinedTextField(
@@ -3724,18 +3975,83 @@ private fun AddFreeStoragePoolDialog(
                     }
                     "vyora_backup" -> {
                         OutlinedTextField(
+                            value = serviceUrl,
+                            onValueChange = { serviceUrl = it },
+                            label = { Text(vString(R.string.storage_vyora_service_url_label)) },
+                            placeholder = { Text(vString(R.string.storage_vyora_service_url_hint)) },
+                            supportingText = if (editingPool?.maskedServiceUrl?.isNotBlank() == true) {
+                                {
+                                    Text(
+                                        vString(R.string.storage_vyora_keep_existing_hint, editingPool.maskedServiceUrl),
+                                        style = MaterialTheme.typography.labelSmall
+                                    )
+                                }
+                            } else null,
+                            singleLine = true,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("pool_vyora_service_url_input")
+                        )
+                        OutlinedTextField(
+                            value = securityKey,
+                            onValueChange = { securityKey = it },
+                            label = { Text(vString(R.string.storage_vyora_security_key_label)) },
+                            placeholder = { Text(vString(R.string.storage_vyora_security_key_hint)) },
+                            visualTransformation = if (showSecurityKey) VisualTransformation.None else PasswordVisualTransformation(),
+                            trailingIcon = {
+                                IconButton(onClick = { showSecurityKey = !showSecurityKey }) {
+                                    Icon(
+                                        imageVector = if (showSecurityKey) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                                        contentDescription = "Toggle key visibility"
+                                    )
+                                }
+                            },
+                            supportingText = if (editingPool?.maskedApiKey?.isNotBlank() == true) {
+                                {
+                                    Text(
+                                        vString(R.string.storage_vyora_keep_existing_hint, editingPool.maskedApiKey),
+                                        style = MaterialTheme.typography.labelSmall
+                                    )
+                                }
+                            } else null,
+                            singleLine = true,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("pool_vyora_security_key_input")
+                        )
+                        OutlinedTextField(
                             value = endpointUrl,
                             onValueChange = { endpointUrl = it },
-                            label = { Text(vString(R.string.r2_admin_worker_url_label)) },
+                            label = { Text(vString(R.string.storage_vyora_worker_proxy_optional_label)) },
                             placeholder = { Text("https://vyora-signer.workers.dev") },
                             singleLine = true,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("pool_vyora_worker_proxy_input")
+                        )
+                        if (defaultWorkerUrl.startsWith("https://") && endpointUrl.trim() != defaultWorkerUrl) {
+                            TextButton(
+                                onClick = { endpointUrl = defaultWorkerUrl },
+                                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp)
+                            ) {
+                                Text(
+                                    text = vString(R.string.storage_vyora_fill_worker_btn),
+                                    style = MaterialTheme.typography.labelMedium
+                                )
+                            }
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = VyoraTheme.tokens.secondary.copy(alpha = 0.1f),
                             modifier = Modifier.fillMaxWidth()
-                        )
-                        Text(
-                            text = vString(R.string.storage_backup_secret_note),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = VyoraTheme.tokens.secondary
-                        )
+                        ) {
+                            Text(
+                                text = vString(R.string.storage_backup_multi_secret_note),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = VyoraTheme.tokens.secondary,
+                                modifier = Modifier.padding(8.dp)
+                            )
+                        }
                     }
                     else -> {
                         OutlinedTextField(
@@ -3787,6 +4103,8 @@ private fun AddFreeStoragePoolDialog(
                         endpointUrl,
                         anonKey,
                         bucketName,
+                        serviceUrl,
+                        securityKey,
                         capacityGb.toDoubleOrNull() ?: 25.0,
                         priority.toIntOrNull() ?: defaultPriority,
                         (thresholdPct.toIntOrNull() ?: 85).coerceIn(10, 100)

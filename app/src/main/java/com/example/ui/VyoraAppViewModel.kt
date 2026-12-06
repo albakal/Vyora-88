@@ -14,6 +14,7 @@ import com.example.data.model.AdFrequencyScheduler
 import com.example.data.model.AdminAccessState
 import com.example.data.model.AdminRole
 import com.example.data.model.AdminSettings
+import com.example.data.model.AppVersionCheckResponse
 import com.example.data.model.Agency
 import com.example.data.model.AgencyCalculator
 import com.example.data.model.AgencyJoinRequest
@@ -99,6 +100,7 @@ import com.example.data.remote.UploadStatus
 import com.example.data.remote.WhatsappPrivacyHelper
 import com.example.data.repository.AccountPermanentlyDeletedException
 import com.example.data.repository.AgencyRepository
+import com.example.data.repository.AppVersionRepository
 import com.example.data.repository.ChannelRepository
 import com.example.data.repository.ChatRepository
 import com.example.data.repository.InsufficientWalletBalanceException
@@ -135,8 +137,10 @@ import com.example.security.DeviceIntegrityHelper
 import com.example.security.DeviceIntegrityInfo
 import com.example.ui.feed.WatchWheelLogic
 import com.example.ui.feed.WatchWheelUiState
+import com.example.util.StorageCredentialCipher
 import com.google.firebase.auth.FirebaseAuth
 import java.io.File
+import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -215,7 +219,8 @@ class VyoraAppViewModel(
     private val appContext: Context? = null,
     private val agencyRepo: AgencyRepository? = null,
     private val paymentGatewayRepo: PaymentGatewayRepository? = null,
-    private val channelRepo: ChannelRepository? = null
+    private val channelRepo: ChannelRepository? = null,
+    private val appVersionRepo: AppVersionRepository = AppVersionRepository()
 ) : ViewModel() {
 
     private val _isAdmin = MutableStateFlow(false)
@@ -372,6 +377,12 @@ class VyoraAppViewModel(
 
     private val _hasDismissedUpdatePromptThisLaunch = MutableStateFlow(false)
     val hasDismissedUpdatePromptThisLaunch: StateFlow<Boolean> = _hasDismissedUpdatePromptThisLaunch.asStateFlow()
+
+    private val _appVersionCheckResult = MutableStateFlow<AppVersionCheckResponse?>(null)
+    val appVersionCheckResult: StateFlow<AppVersionCheckResponse?> = _appVersionCheckResult.asStateFlow()
+
+    private val _isCheckingAppVersion = MutableStateFlow(false)
+    val isCheckingAppVersion: StateFlow<Boolean> = _isCheckingAppVersion.asStateFlow()
 
     fun dismissAppUpdateOverlayThisLaunch() {
         _hasDismissedUpdatePromptThisLaunch.value = true
@@ -673,6 +684,12 @@ class VyoraAppViewModel(
 
     private val _backupRemoteFiles = MutableStateFlow<List<BackupRemoteFileItem>>(emptyList())
     val backupRemoteFiles: StateFlow<List<BackupRemoteFileItem>> = _backupRemoteFiles.asStateFlow()
+
+    private val _backupRemoteFilesByPool = MutableStateFlow<Map<String, List<BackupRemoteFileItem>>>(emptyMap())
+    val backupRemoteFilesByPool: StateFlow<Map<String, List<BackupRemoteFileItem>>> = _backupRemoteFilesByPool.asStateFlow()
+
+    private val _selectedBackupPoolId = MutableStateFlow("")
+    val selectedBackupPoolId: StateFlow<String> = _selectedBackupPoolId.asStateFlow()
 
     private val _isRefreshingBackupHealth = MutableStateFlow(false)
     val isRefreshingBackupHealth: StateFlow<Boolean> = _isRefreshingBackupHealth.asStateFlow()
@@ -3905,6 +3922,21 @@ class VyoraAppViewModel(
         }
     }
 
+    fun selectBackupPoolForFiles(poolId: String) {
+        _selectedBackupPoolId.value = poolId
+        val cached = _backupRemoteFilesByPool.value[poolId]
+        if (cached != null) {
+            _backupRemoteFiles.value = cached
+        } else {
+            val targetPool = storagePools.value.firstOrNull { it.id == poolId && it.provider == "vyora_backup" && it.isConfigured() }
+            if (targetPool != null) {
+                adminRefreshBackupPoolHealth(targetPool)
+            } else {
+                _backupRemoteFiles.value = emptyList()
+            }
+        }
+    }
+
     fun adminSaveStoragePool(
         poolId: String = "",
         label: String,
@@ -3917,35 +3949,143 @@ class VyoraAppViewModel(
         capacityGb: Double = 25.0,
         priority: Int = 1,
         alertThresholdPercent: Int = 85,
+        serviceUrl: String = "",
+        securityKey: String = "",
         onSaved: () -> Unit = {}
     ) {
         viewModelScope.launch {
+            val resolvedId = poolId.trim().takeIf { it.isNotEmpty() }
+                ?: ("pool_" + UUID.randomUUID().toString().replace("-", "").take(14))
+            val existingPool = storagePools.value.firstOrNull { it.id == resolvedId }
+            val cleanWorker = endpointUrl.trim().trimEnd('/')
+            val cleanServiceInput = serviceUrl.trim()
+            val cleanSecurityInput = securityKey.trim()
+
+            var resolvedEncServiceUrl = ""
+            var resolvedEncApiKey = ""
+            var resolvedMaskedServiceUrl = ""
+            var resolvedMaskedApiKey = ""
+            var resolvedMode = ""
+
+            if (provider.trim().lowercase() == "vyora_backup") {
+                val validatedServiceUrl = if (cleanServiceInput.isNotEmpty()) {
+                    val v = runCatching { StorageCredentialCipher.normalizeAndValidateServiceUrl(cleanServiceInput) }
+                    if (v.isFailure) {
+                        _toastMessage.value = v.exceptionOrNull()?.localizedMessage ?: "رابط الخدمة غير صالح"
+                        return@launch
+                    }
+                    v.getOrThrow()
+                } else ""
+
+                if (cleanSecurityInput.isNotEmpty() && cleanSecurityInput.length !in 4..512) {
+                    _toastMessage.value = "مفتاح الأمان يجب أن يكون بين 4 و 512 حرفاً"
+                    return@launch
+                }
+
+                resolvedEncServiceUrl = if (validatedServiceUrl.isNotEmpty()) {
+                    StorageCredentialCipher.encrypt(validatedServiceUrl, resolvedId, context = appContext)
+                } else {
+                    existingPool?.encryptedServiceUrl.orEmpty()
+                }
+                resolvedMaskedServiceUrl = if (validatedServiceUrl.isNotEmpty()) {
+                    StorageCredentialCipher.maskServiceUrl(validatedServiceUrl)
+                } else {
+                    existingPool?.maskedServiceUrl.orEmpty()
+                }
+                resolvedEncApiKey = if (cleanSecurityInput.isNotEmpty()) {
+                    StorageCredentialCipher.encrypt(cleanSecurityInput, resolvedId, context = appContext)
+                } else {
+                    existingPool?.encryptedApiKey.orEmpty()
+                }
+                resolvedMaskedApiKey = if (cleanSecurityInput.isNotEmpty()) {
+                    StorageCredentialCipher.maskApiKey(cleanSecurityInput)
+                } else {
+                    existingPool?.maskedApiKey.orEmpty()
+                }
+
+                val hasCustomEncrypted = resolvedEncServiceUrl.isNotBlank() && resolvedEncApiKey.isNotBlank()
+                if (hasCustomEncrypted) {
+                    if (cleanWorker.startsWith("https://")) {
+                        val plainServiceForWorker = validatedServiceUrl.ifBlank {
+                            runCatching {
+                                StorageCredentialCipher.decrypt(resolvedEncServiceUrl, resolvedId, context = appContext)
+                            }.getOrDefault("")
+                        }
+                        val plainKeyForWorker = cleanSecurityInput.ifBlank {
+                            runCatching {
+                                StorageCredentialCipher.decrypt(resolvedEncApiKey, resolvedId, context = appContext)
+                            }.getOrDefault("")
+                        }
+                        if (plainServiceForWorker.isNotEmpty() || plainKeyForWorker.isNotEmpty()) {
+                            val syncRes = storageRepo.syncBackupPoolCredentialsToWorker(
+                                workerBaseUrl = cleanWorker,
+                                poolId = resolvedId,
+                                serviceUrl = plainServiceForWorker,
+                                securityKey = plainKeyForWorker
+                            )
+                            if (syncRes.isFailure) {
+                                _toastMessage.value = syncRes.exceptionOrNull()?.localizedMessage
+                                    ?: "تعذر مزامنة بيانات الخادم المشفرة"
+                                return@launch
+                            }
+                            resolvedMode = if (syncRes.getOrDefault(false)) "worker_proxy" else "direct_encrypted"
+                        } else {
+                            resolvedMode = "worker_proxy"
+                        }
+                    } else {
+                        resolvedMode = "direct_encrypted"
+                    }
+                } else {
+                    resolvedMode = "legacy_env"
+                }
+            }
+
+            val savedEndpointUrl = if (provider.trim().lowercase() == "vyora_backup" && resolvedMode == "direct_encrypted") {
+                ""
+            } else {
+                cleanWorker
+            }
+
             walletAdminRepo.saveStoragePool(
-                poolId = poolId,
+                poolId = resolvedId,
                 label = label,
                 provider = provider,
                 cloudName = cloudName,
                 uploadPreset = uploadPreset,
-                endpointUrl = endpointUrl,
+                endpointUrl = savedEndpointUrl,
                 anonKey = anonKey,
                 bucketName = bucketName,
                 capacityGb = capacityGb,
                 priority = priority,
-                alertThresholdPercent = alertThresholdPercent
+                alertThresholdPercent = alertThresholdPercent,
+                serviceUrl = cleanServiceInput,
+                securityKey = cleanSecurityInput,
+                encryptedServiceUrl = resolvedEncServiceUrl,
+                encryptedApiKey = resolvedEncApiKey,
+                maskedServiceUrl = resolvedMaskedServiceUrl,
+                maskedApiKey = resolvedMaskedApiKey,
+                credentialMode = resolvedMode
             ).onSuccess { savedId ->
                 _toastMessage.value = appContext?.getString(R.string.storage_pool_saved_toast)
                     ?: "تم حفظ قاعدة التخزين السحابية المجانية"
-                if (provider == "vyora_backup" && endpointUrl.startsWith("https://")) {
-                    adminRefreshBackupPoolHealth(
-                        CloudStoragePool(
-                            id = savedId,
-                            label = label,
-                            provider = provider,
-                            endpointUrl = endpointUrl,
-                            priority = priority,
-                            alertThresholdPercent = alertThresholdPercent
-                        )
+                if (provider.trim().lowercase() == "vyora_backup") {
+                    val refreshPool = CloudStoragePool(
+                        id = savedId,
+                        label = label,
+                        provider = "vyora_backup",
+                        endpointUrl = savedEndpointUrl,
+                        encryptedServiceUrl = resolvedEncServiceUrl,
+                        encryptedApiKey = resolvedEncApiKey,
+                        maskedServiceUrl = resolvedMaskedServiceUrl,
+                        maskedApiKey = resolvedMaskedApiKey,
+                        credentialsEncrypted = resolvedEncServiceUrl.isNotBlank() && resolvedEncApiKey.isNotBlank(),
+                        credentialMode = resolvedMode,
+                        priority = priority,
+                        alertThresholdPercent = alertThresholdPercent
                     )
+                    if (refreshPool.isConfigured()) {
+                        adminRefreshBackupPoolHealth(refreshPool)
+                    }
                 }
                 onSaved()
             }.onFailure { err ->
@@ -3975,6 +4115,7 @@ class VyoraAppViewModel(
         if (pool.provider != "vyora_backup" || !pool.isConfigured()) return
         viewModelScope.launch {
             _isRefreshingBackupHealth.value = true
+            _selectedBackupPoolId.value = pool.id
             try {
                 val health = storageRepo.fetchBackupPoolHealth(pool)
                 _backupHealthSnapshots.value = _backupHealthSnapshots.value + (pool.id to health)
@@ -3997,10 +4138,16 @@ class VyoraAppViewModel(
                 if (health.reachable) {
                     storageRepo.listBackupPoolFiles(pool)
                         .onSuccess { (items, _) ->
-                            _backupRemoteFiles.value = items
+                            _backupRemoteFilesByPool.value = _backupRemoteFilesByPool.value + (pool.id to items)
+                            if (_selectedBackupPoolId.value == pool.id) {
+                                _backupRemoteFiles.value = items
+                            }
                         }
                 } else {
-                    _backupRemoteFiles.value = emptyList()
+                    _backupRemoteFilesByPool.value = _backupRemoteFilesByPool.value + (pool.id to emptyList())
+                    if (_selectedBackupPoolId.value == pool.id) {
+                        _backupRemoteFiles.value = emptyList()
+                    }
                 }
             } finally {
                 _isRefreshingBackupHealth.value = false
@@ -4042,8 +4189,21 @@ class VyoraAppViewModel(
 
     fun adminDeleteStoragePool(poolId: String) {
         viewModelScope.launch {
+            val existing = storagePools.value.firstOrNull { it.id == poolId }
+            if (existing?.provider == "vyora_backup" &&
+                existing.credentialMode == "worker_proxy" &&
+                existing.endpointUrl.startsWith("https://")
+            ) {
+                storageRepo.deleteBackupPoolCredentialsFromWorker(existing.endpointUrl, poolId)
+            }
             walletAdminRepo.deleteStoragePool(poolId)
                 .onSuccess {
+                    _backupHealthSnapshots.value = _backupHealthSnapshots.value - poolId
+                    _backupRemoteFilesByPool.value = _backupRemoteFilesByPool.value - poolId
+                    if (_selectedBackupPoolId.value == poolId) {
+                        _selectedBackupPoolId.value = ""
+                        _backupRemoteFiles.value = emptyList()
+                    }
                     _toastMessage.value = appContext?.getString(R.string.storage_pool_deleted_toast)
                         ?: "تم حذف قاعدة التخزين"
                 }
@@ -4054,6 +4214,7 @@ class VyoraAppViewModel(
     fun adminUpdateApkDownloadUrl(
         rawUrl: String,
         latestVersion: String = "",
+        minSupportedVersion: String = "",
         promptEnabled: Boolean = true,
         updateMessage: String = "",
         forceMandatory: Boolean = false
@@ -4068,22 +4229,118 @@ class VyoraAppViewModel(
             _toastMessage.value = "يرجى إدخال رقم إصدار صحيح مثل 2.5 أو 1.2.3"
             return
         }
+        val cleanMinVersion = com.example.data.model.AppVersionComparator.normalize(minSupportedVersion)
+        if (cleanMinVersion.isNotEmpty() && !com.example.data.model.AppVersionComparator.isValidVersionFormat(cleanMinVersion)) {
+            _toastMessage.value = "يرجى إدخال رقم حد أدنى صحيح مثل 2.0 أو 1.0.0"
+            return
+        }
+        if (cleanVersion.isNotEmpty() && cleanMinVersion.isNotEmpty() &&
+            com.example.data.model.AppVersionComparator.compareVersions(cleanMinVersion, cleanVersion) > 0
+        ) {
+            _toastMessage.value = "الحد الأدنى للإصدار لا يمكن أن يكون أكبر من أحدث إصدار"
+            return
+        }
         viewModelScope.launch {
-            walletAdminRepo.updateApkDownloadUrl(trimmed, cleanVersion, promptEnabled, updateMessage, forceMandatory)
-                .onSuccess {
-                    val workerUrl = adminSettings.value.r2SignerBaseUrl
-                    if (workerUrl.isNotBlank()) {
-                        storageRepo.syncWorkerApkDownloadUrl(workerUrl, trimmed)
+            walletAdminRepo.updateApkDownloadUrl(
+                rawUrl = trimmed,
+                latestVersion = cleanVersion,
+                minSupportedVersion = cleanMinVersion,
+                promptEnabled = promptEnabled,
+                updateMessage = updateMessage,
+                forceMandatory = forceMandatory
+            ).onSuccess {
+                val workerUrl = adminSettings.value.resolvedAppUpdateWorkerBaseUrl()
+                var workerSyncWarning = false
+                if (workerUrl.isNotBlank()) {
+                    val syncRes = appVersionRepo.syncWorkerVersionConfig(
+                        workerBaseUrl = workerUrl,
+                        latestVersion = cleanVersion,
+                        minSupportedVersion = cleanMinVersion,
+                        downloadUrl = trimmed,
+                        forceMandatory = forceMandatory,
+                        promptEnabled = promptEnabled,
+                        message = updateMessage
+                    )
+                    if (syncRes.isFailure) {
+                        workerSyncWarning = true
                     }
-                    _toastMessage.value = if (trimmed.isEmpty() && cleanVersion.isEmpty()) {
+                    storageRepo.syncWorkerApkDownloadUrl(workerUrl, trimmed)
+                }
+                _toastMessage.value = when {
+                    workerSyncWarning -> "تم الحفظ في قاعدة البيانات، تعذرت مزامنة الخادم مؤقتاً"
+                    trimmed.isEmpty() && cleanVersion.isEmpty() && cleanMinVersion.isEmpty() ->
                         "تمت استعادة إعدادات التحديث الافتراضية"
-                    } else {
-                        "تم حفظ رابط التحميل ورقم الإصدار بنجاح ✓"
-                    }
+                    else -> "تم حفظ إعدادات الإصدار وفرضية التحديث بنجاح ✓"
                 }
-                .onFailure { err ->
-                    _toastMessage.value = err.localizedMessage ?: "تعذر حفظ إعدادات التحديث"
+            }.onFailure { err ->
+                _toastMessage.value = err.localizedMessage ?: "تعذر حفظ إعدادات التحديث"
+            }
+        }
+    }
+
+    fun checkAppVersionViaApi(installedVersion: String) {
+        viewModelScope.launch {
+            _isCheckingAppVersion.value = true
+            try {
+                val workerUrl = adminSettings.value.resolvedAppUpdateWorkerBaseUrl()
+                val result = appVersionRepo.checkAppVersionApi(
+                    workerBaseUrl = workerUrl,
+                    currentVersion = installedVersion,
+                    fallbackSettings = adminSettings.value
+                )
+                _appVersionCheckResult.value = result
+            } catch (e: Exception) {
+                val settings = adminSettings.value
+                val clean = com.example.data.model.AppVersionComparator.normalize(installedVersion)
+                val outdated = settings.isVersionOutdated(clean)
+                val isMandatory = outdated && settings.isMandatoryUpdate(clean)
+                _appVersionCheckResult.value = AppVersionCheckResponse(
+                    ok = true,
+                    updateRequired = settings.appUpdatePromptEnabled && outdated,
+                    isMandatory = isMandatory,
+                    latestVersion = settings.resolvedAppLatestVersion(),
+                    minSupportedVersion = settings.resolvedMinSupportedVersion(),
+                    currentVersion = clean,
+                    downloadUrl = settings.apkDownloadUrl,
+                    message = settings.appUpdateMessage,
+                    promptEnabled = settings.appUpdatePromptEnabled,
+                    policy = if (isMandatory) "mandatory" else if (outdated) "optional" else "up_to_date",
+                    checkedViaApi = false
+                )
+            } finally {
+                _isCheckingAppVersion.value = false
+            }
+        }
+    }
+
+    fun testAppVersionCheckApi(
+        installedVersion: String,
+        onResult: ((AppVersionCheckResponse) -> Unit)? = null
+    ) {
+        viewModelScope.launch {
+            _isCheckingAppVersion.value = true
+            try {
+                val workerUrl = adminSettings.value.resolvedAppUpdateWorkerBaseUrl()
+                val result = appVersionRepo.checkAppVersionApi(
+                    workerBaseUrl = workerUrl,
+                    currentVersion = installedVersion,
+                    fallbackSettings = adminSettings.value
+                )
+                _appVersionCheckResult.value = result
+                val source = if (result.checkedViaApi) "السيرفر (API)" else "البيانات المحلية"
+                val policyDesc = when (result.policy) {
+                    "mandatory" -> "إجباري بدون تخطي"
+                    "optional" -> "اختياري مع تخطي"
+                    else -> "التطبيق محدث لأحدث إصدار"
                 }
+                val minStr = if (result.minSupportedVersion.isNotBlank()) " | الأدنى: ${result.minSupportedVersion}" else ""
+                _toastMessage.value = "استجابة الفحص ($source): $policyDesc | الأحدث: ${result.latestVersion}$minStr"
+                onResult?.invoke(result)
+            } catch (e: Exception) {
+                _toastMessage.value = "فشل الاتصال بنقطة التحقق: ${e.localizedMessage}"
+            } finally {
+                _isCheckingAppVersion.value = false
+            }
         }
     }
 

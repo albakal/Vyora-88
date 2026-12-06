@@ -1115,6 +1115,425 @@ test("VYORA backup proxy injects X-VYORA-API-Key server-side for small uploads, 
   assert.ok(seenUpstream.every((x) => x.apiKey === "secret_backup_key_only_on_server"));
 });
 
+test("serves /v1/app/version-check API endpoint with latest version, min version, and mandatory policy", async () => {
+  const kv = createMemoryKv();
+  const worker = createWorkerHandler({
+    nowMs: 1_750_000_000_000,
+    verifySignatureOverride: async () => true,
+  });
+
+  const adminToken = buildTestJwt({
+    email: "mahmoudomran324@gmail.com",
+    email_verified: true,
+  });
+
+  const env = baseB2Env(kv);
+
+  // 1. Initial check when no version configured in KV
+  const initRes = await worker.fetch(
+    new Request("https://vyora-b2.workers.dev/v1/app/version-check?current_version=2.0"),
+    env,
+    { waitUntil() {} }
+  );
+  assert.equal(initRes.status, 200);
+  const initJson = await initRes.json();
+  assert.equal(initJson.ok, true);
+  assert.equal(initJson.update_required, false);
+
+  // 2. Admin configures latest=2.5, min=2.0, force_mandatory=false
+  const setRes = await worker.fetch(
+    new Request("https://vyora-b2.workers.dev/v1/admin/app-version", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${adminToken}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        latest_version: "2.5",
+        min_supported_version: "2.0",
+        force_mandatory: false,
+        apk_download_url: "https://example.com/vyora_v2_5.apk",
+        update_message: "تحسينات جديدة وسرعة فائقة",
+        prompt_enabled: true,
+      }),
+    }),
+    env,
+    { waitUntil() {} }
+  );
+  assert.equal(setRes.status, 200);
+  const setJson = await setRes.json();
+  assert.equal(setJson.latestVersion, "2.5");
+  assert.equal(setJson.minSupportedVersion, "2.0");
+
+  // 3. User with version 2.1 (>= min 2.0, < latest 2.5, force=false) -> update available with SKIP
+  const u21Res = await worker.fetch(
+    new Request("https://vyora-b2.workers.dev/v1/app/version-check?current_version=2.1"),
+    env,
+    { waitUntil() {} }
+  );
+  assert.equal(u21Res.status, 200);
+  const u21Json = await u21Res.json();
+  assert.equal(u21Json.ok, true);
+  assert.equal(u21Json.update_required, true);
+  assert.equal(u21Json.is_mandatory, false);
+  assert.equal(u21Json.policy, "optional");
+  assert.equal(u21Json.latest_version, "2.5");
+  assert.equal(u21Json.min_supported_version, "2.0");
+  assert.equal(u21Json.download_url, "https://example.com/vyora_v2_5.apk");
+
+  // 4. User with version 1.9 (< min 2.0) -> MUST be mandatory even though force_mandatory=false!
+  const u19Res = await worker.fetch(
+    new Request("https://vyora-b2.workers.dev/v1/app/version-check", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ current_version: "1.9" }),
+    }),
+    env,
+    { waitUntil() {} }
+  );
+  assert.equal(u19Res.status, 200);
+  const u19Json = await u19Res.json();
+  assert.equal(u19Json.update_required, true);
+  assert.equal(u19Json.is_mandatory, true);
+  assert.equal(u19Json.policy, "mandatory");
+
+  // 5. User with version 2.5 (up to date) -> update_required is false!
+  const u25Res = await worker.fetch(
+    new Request("https://vyora-b2.workers.dev/v1/app/version-check?current_version=2.5"),
+    env,
+    { waitUntil() {} }
+  );
+  const u25Json = await u25Res.json();
+  assert.equal(u25Json.update_required, false);
+  assert.equal(u25Json.is_mandatory, false);
+  assert.equal(u25Json.policy, "up_to_date");
+
+  // 6. Admin enables force_mandatory=true -> user with 2.1 is now forced (mandatory)!
+  await worker.fetch(
+    new Request("https://vyora-b2.workers.dev/v1/admin/app-version", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${adminToken}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        latest_version: "2.5",
+        min_supported_version: "2.0",
+        force_mandatory: true,
+      }),
+    }),
+    env,
+    { waitUntil() {} }
+  );
+
+  const u21ForcedRes = await worker.fetch(
+    new Request("https://vyora-b2.workers.dev/v1/app/version-check?current_version=2.1"),
+    env,
+    { waitUntil() {} }
+  );
+  const u21ForcedJson = await u21ForcedRes.json();
+  assert.equal(u21ForcedJson.update_required, true);
+  assert.equal(u21ForcedJson.is_mandatory, true);
+  assert.equal(u21ForcedJson.policy, "mandatory");
+  assert.equal(u21ForcedJson.kv_configured, true);
+
+  // 7. Admin updates download_url using download_url field and sets only min_supported_version=2.0
+  const minOnlyRes = await worker.fetch(
+    new Request("https://vyora-b2.workers.dev/v1/admin/app-version", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${adminToken}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        latest_version: "",
+        min_supported_version: "2.0",
+        download_url: "https://example.com/vyora_min_patch.apk",
+        force_mandatory: false,
+      }),
+    }),
+    env,
+    { waitUntil() {} }
+  );
+  assert.equal(minOnlyRes.status, 200);
+  const minOnlyCheck = await worker.fetch(
+    new Request("https://vyora-b2.workers.dev/v1/app/version-check?current_version=1.8"),
+    env,
+    { waitUntil() {} }
+  );
+  const minOnlyJson = await minOnlyCheck.json();
+  assert.equal(minOnlyJson.update_required, true);
+  assert.equal(minOnlyJson.is_mandatory, true);
+  assert.equal(minOnlyJson.download_url, "https://example.com/vyora_min_patch.apk");
+});
+
+test("VYORA backup proxy supports multiple isolated encrypted pools in KV while preserving legacy pool", async () => {
+  const kv = createMemoryKv();
+  const seenCalls = [];
+  const nodeFiles = {
+    alpha: new Map(),
+    beta: new Map(),
+    legacy: new Map(),
+  };
+
+  const worker = createWorkerHandler({
+    nowMs: 1_750_000_000_000,
+    verifySignatureOverride: async () => true,
+    fetcher: async (url, init) => {
+      const u = new URL(String(url));
+      const headers = new Headers(init?.headers || {});
+      const apiKey = headers.get("X-VYORA-API-Key");
+      seenCalls.push({ host: u.host, path: u.pathname, query: u.search, method: init?.method || "GET", apiKey });
+
+      let node = null;
+      if (u.host === "alpha.vyora-node.example" && apiKey === "key_alpha_secret_1234") node = "alpha";
+      else if (u.host === "beta.vyora-node.example" && apiKey === "key_beta_secret_5678") node = "beta";
+      else if (u.host === "legacy.vyora-node.example" && apiKey === "legacy_env_key_9999") node = "legacy";
+      else {
+        return new Response(JSON.stringify({ error: "Unauthorized node key" }), { status: 401 });
+      }
+
+      if ((init?.method || "GET") === "POST" && u.pathname === "/api/worker/upload") {
+        const fid = `f_${node}_${nodeFiles[node].size + 1}`;
+        const data = Buffer.from(`PAYLOAD_${node.toUpperCase()}`);
+        nodeFiles[node].set(fid, { fileId: fid, filename: "clip.mp4", size: data.length, ownerId: "user_1", bytes: data });
+        return new Response(
+          JSON.stringify({ ok: true, fileId: fid, filename: "clip.mp4", cdnUrl: `https://${u.host}/cdn/${fid}/clip.mp4` }),
+          { status: 201, headers: { "Content-Type": "application/json" } }
+        );
+      }
+
+      if ((init?.method || "GET") === "GET" && u.pathname === "/api/files") {
+        const items = [...nodeFiles[node].values()].map(({ bytes, ...meta }) => meta);
+        return new Response(
+          JSON.stringify({ files: items, capacityBytes: 5_000_000_000, usedBytes: items.reduce((a, b) => a + b.size, 0) }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+
+      if ((init?.method || "GET") === "GET" && u.pathname.startsWith("/cdn/")) {
+        const fid = u.pathname.split("/")[2];
+        const f = nodeFiles[node].get(fid);
+        if (!f) return new Response("Not Found", { status: 404 });
+        const range = headers.get("Range");
+        if (range === "bytes=0-6") {
+          return new Response(f.bytes.slice(0, 7), {
+            status: 206,
+            headers: {
+              "Content-Type": "video/mp4",
+              "Content-Range": `bytes 0-6/${f.bytes.length}`,
+            },
+          });
+        }
+        return new Response(f.bytes, { status: 200, headers: { "Content-Type": "video/mp4" } });
+      }
+
+      if (init?.method === "DELETE" && u.pathname.startsWith("/api/files/")) {
+        const fid = u.pathname.split("/").pop();
+        nodeFiles[node].delete(fid);
+        return new Response(JSON.stringify({ ok: true, deleted: fid }), { status: 200 });
+      }
+
+      return new Response("Not Found", { status: 404 });
+    },
+  });
+
+  const env = baseB2Env(kv, {
+    VYORA_BACKUP_BASE_URL: "https://legacy.vyora-node.example",
+    VYORA_BACKUP_API_KEY: "legacy_env_key_9999",
+  });
+  const adminToken = buildTestJwt({ sub: "admin_1", email: "omranyehya210@gmail.com", email_verified: true });
+  const userToken = buildTestJwt({ sub: "user_1", email: "u1@example.com", email_verified: true });
+
+  // Non-admin blocked from writing pool credentials
+  const nonAdminSave = await worker.fetch(
+    new Request("https://vyora-b2.workers.dev/v1/admin/backup-pools", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${userToken}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ poolId: "pool_alpha", serviceUrl: "https://alpha.vyora-node.example", apiKey: "key_alpha_secret_1234" }),
+    }),
+    env,
+    { waitUntil() {} }
+  );
+  assert.equal(nonAdminSave.status, 403);
+
+  // SSRF protection rejects http:// and private/loopback IPs
+  for (const badUrl of ["http://alpha.vyora-node.example", "https://127.0.0.1:8080", "https://169.254.169.254"]) {
+    const ssrfRes = await worker.fetch(
+      new Request("https://vyora-b2.workers.dev/v1/admin/backup-pools", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${adminToken}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ poolId: "pool_bad", serviceUrl: badUrl, apiKey: "key_alpha_secret_1234" }),
+      }),
+      env,
+      { waitUntil() {} }
+    );
+    assert.equal(ssrfRes.status, 400);
+  }
+
+  // Register pool_alpha and pool_beta encrypted in KV
+  const saveAlpha = await worker.fetch(
+    new Request("https://vyora-b2.workers.dev/v1/admin/backup-pools", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${adminToken}`, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        poolId: "pool_alpha",
+        serviceUrl: "https://alpha.vyora-node.example",
+        apiKey: "key_alpha_secret_1234",
+      }),
+    }),
+    env,
+    { waitUntil() {} }
+  );
+  assert.equal(saveAlpha.status, 200);
+  const saveAlphaJson = await saveAlpha.json();
+  assert.equal(saveAlphaJson.credentialsEncrypted, true);
+  assert.equal(JSON.stringify(saveAlphaJson).includes("key_alpha_secret_1234"), false);
+  assert.equal(JSON.stringify(saveAlphaJson).includes("https://alpha.vyora-node.example"), false);
+
+  const saveBeta = await worker.fetch(
+    new Request("https://vyora-b2.workers.dev/v1/admin/backup-pools", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${adminToken}`, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        poolId: "pool_beta",
+        serviceUrl: "https://beta.vyora-node.example",
+        apiKey: "key_beta_secret_5678",
+      }),
+    }),
+    env,
+    { waitUntil() {} }
+  );
+  assert.equal(saveBeta.status, 200);
+
+  // Confirm raw KV values are encrypted with enc_v1: and never contain plaintext secrets
+  const rawKvAlpha = await kv.get("backup_pool:pool_alpha", { type: "json" });
+  assert.ok(rawKvAlpha?.encryptedServiceUrl?.startsWith("enc_v1:"));
+  assert.ok(rawKvAlpha?.encryptedApiKey?.startsWith("enc_v1:"));
+  assert.equal(JSON.stringify(rawKvAlpha).includes("key_alpha_secret_1234"), false);
+  assert.equal(JSON.stringify(rawKvAlpha).includes("alpha.vyora-node.example"), false);
+
+  // Upload to pool_alpha and verify pool-scoped CDN + health + 206 playback
+  const alphaForm = new FormData();
+  alphaForm.append("file", new Blob(["alpha"], { type: "video/mp4" }), "clip.mp4");
+  const upAlpha = await worker.fetch(
+    new Request("https://vyora-b2.workers.dev/v1/backup-storage/worker/upload?poolId=pool_alpha&customPool=1", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${userToken}` },
+      body: alphaForm,
+    }),
+    env,
+    { waitUntil() {} }
+  );
+  assert.equal(upAlpha.status, 201);
+  const upAlphaJson = await upAlpha.json();
+  assert.equal(upAlphaJson.cdnUrl, "https://vyora-b2.workers.dev/v1/backup-storage/cdn/p/pool_alpha/f_alpha_1/clip.mp4");
+
+  // Upload to pool_beta via X-VYORA-Pool-Id header
+  const betaForm = new FormData();
+  betaForm.append("file", new Blob(["beta"], { type: "video/mp4" }), "clip.mp4");
+  const upBeta = await worker.fetch(
+    new Request("https://vyora-b2.workers.dev/v1/backup-storage/worker/upload", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${userToken}`,
+        "X-VYORA-Pool-Id": "pool_beta",
+        "X-VYORA-Custom-Pool": "1",
+      },
+      body: betaForm,
+    }),
+    env,
+    { waitUntil() {} }
+  );
+  assert.equal(upBeta.status, 201);
+  const upBetaJson = await upBeta.json();
+  assert.equal(upBetaJson.cdnUrl, "https://vyora-b2.workers.dev/v1/backup-storage/cdn/p/pool_beta/f_beta_1/clip.mp4");
+
+  // Upload to legacy backup pool (no poolId) still works untouched
+  const legacyForm = new FormData();
+  legacyForm.append("file", new Blob(["legacy"], { type: "video/mp4" }), "clip.mp4");
+  const upLegacy = await worker.fetch(
+    new Request("https://vyora-b2.workers.dev/v1/backup-storage/worker/upload", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${userToken}` },
+      body: legacyForm,
+    }),
+    env,
+    { waitUntil() {} }
+  );
+  assert.equal(upLegacy.status, 201);
+  const upLegacyJson = await upLegacy.json();
+  assert.equal(upLegacyJson.cdnUrl, "https://vyora-b2.workers.dev/v1/backup-storage/cdn/f_legacy_1/clip.mp4");
+
+  // Verify CDN 206 playback hits each isolated node cleanly
+  const cdnAlpha = await worker.fetch(
+    new Request(upAlphaJson.cdnUrl, { headers: { Range: "bytes=0-6" } }),
+    env,
+    { waitUntil() {} }
+  );
+  assert.equal(cdnAlpha.status, 206);
+  assert.equal(await cdnAlpha.text(), "PAYLOAD");
+
+  const cdnBeta = await worker.fetch(
+    new Request(upBetaJson.cdnUrl, { headers: { Range: "bytes=0-6" } }),
+    env,
+    { waitUntil() {} }
+  );
+  assert.equal(cdnBeta.status, 206);
+
+  // Health checks target each node separately
+  const hAlpha = await worker.fetch(
+    new Request("https://vyora-b2.workers.dev/v1/backup-storage/health?poolId=pool_alpha&customPool=1", {
+      headers: { Authorization: `Bearer ${adminToken}` },
+    }),
+    env,
+    { waitUntil() {} }
+  );
+  const hAlphaJson = await hAlpha.json();
+  assert.equal(hAlphaJson.reachable, true);
+  assert.equal(hAlphaJson.filesCount, 1);
+
+  // Confirm internal poolId/customPool params were stripped before calling upstream
+  assert.ok(seenCalls.every((c) => !c.query.includes("poolId") && !c.query.includes("customPool")));
+
+  // Edit pool_alpha keeping existing encrypted apiKey when securityKey omitted
+  const editAlpha = await worker.fetch(
+    new Request("https://vyora-b2.workers.dev/v1/admin/backup-pools", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${adminToken}`, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        poolId: "pool_alpha",
+        serviceUrl: "https://alpha.vyora-node.example",
+      }),
+    }),
+    env,
+    { waitUntil() {} }
+  );
+  assert.equal(editAlpha.status, 200);
+
+  // Delete pool_beta from KV and ensure custom pool request returns 404 while legacy still succeeds
+  const delBeta = await worker.fetch(
+    new Request("https://vyora-b2.workers.dev/v1/admin/backup-pools/pool_beta", {
+      method: "DELETE",
+      headers: { Authorization: `Bearer ${adminToken}` },
+    }),
+    env,
+    { waitUntil() {} }
+  );
+  assert.equal(delBeta.status, 200);
+
+  const deletedPoolHealth = await worker.fetch(
+    new Request("https://vyora-b2.workers.dev/v1/backup-storage/health?poolId=pool_beta&customPool=1", {
+      headers: { Authorization: `Bearer ${adminToken}` },
+    }),
+    env,
+    { waitUntil() {} }
+  );
+  assert.equal(deletedPoolHealth.status, 404);
+});
+
+
+
 
 
 

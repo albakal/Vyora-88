@@ -1,5 +1,6 @@
 package com.example.ui.components
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -47,6 +48,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.model.AdminSettings
+import com.example.data.model.AppVersionCheckResponse
 import com.example.ui.theme.vString
 
 private val UpdateActionBlue = Color(0xFF1976D2)
@@ -57,16 +59,25 @@ private val SkipActionBlueLightBg = Color(0xFF0D5BD9)
 fun AppUpdateFullScreenOverlay(
     settings: AdminSettings,
     installedVersion: String,
+    apiResult: AppVersionCheckResponse? = null,
     onUpdateNow: () -> Unit,
     onSkip: () -> Unit
 ) {
-    val bodyMessage = settings.appUpdateMessage.trim()
+    val bodyMessage = (apiResult?.message?.takeIf { it.isNotBlank() } ?: settings.appUpdateMessage.trim())
         .ifBlank { vString(R.string.app_update_overlay_default_body) }
-    val targetVersion = settings.resolvedLatestVersion()
+    val targetVersion = apiResult?.latestVersion?.takeIf { it.isNotBlank() } ?: settings.resolvedLatestVersion()
+    val minVersion = apiResult?.minSupportedVersion?.takeIf { it.isNotBlank() } ?: settings.resolvedMinSupportedVersion()
+    val isMandatory = apiResult?.isMandatory ?: settings.isMandatoryUpdate(installedVersion)
     val isDarkSurface = MaterialTheme.colorScheme.surface.luminance() < 0.5f
     val skipBlueText = if (isDarkSurface) SkipActionBlueDarkBg else SkipActionBlueLightBg
     val skipBlueBg = UpdateActionBlue.copy(alpha = if (isDarkSurface) 0.18f else 0.10f)
     val skipBlueBorder = if (isDarkSurface) SkipActionBlueDarkBg else UpdateActionBlue
+
+    BackHandler(enabled = true) {
+        if (!isMandatory) {
+            onSkip()
+        }
+    }
 
     Box(
         modifier = Modifier
@@ -150,6 +161,26 @@ fun AppUpdateFullScreenOverlay(
                                 )
                             }
                         }
+                        if (isMandatory) {
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = Color(0xFFE53935).copy(alpha = 0.15f),
+                                border = BorderStroke(1.dp, Color(0xFFE53935).copy(alpha = 0.4f)),
+                                modifier = Modifier.testTag("app_update_mandatory_badge")
+                            ) {
+                                Text(
+                                    text = if (minVersion.isNotBlank()) {
+                                        "تحديث إجباري (الحد الأدنى للتشغيل v$minVersion)"
+                                    } else {
+                                        "تحديث إجباري مطلوب للتشغيل"
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color(0xFFE53935),
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                )
+                            }
+                        }
                     }
                 }
 
@@ -160,8 +191,6 @@ fun AppUpdateFullScreenOverlay(
                     maxLines = 6,
                     overflow = TextOverflow.Ellipsis
                 )
-
-                val isMandatory = settings.appUpdateForceMandatory
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),

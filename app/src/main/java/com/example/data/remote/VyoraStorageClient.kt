@@ -61,6 +61,14 @@ class VyoraStorageClient(
         override fun openStream(): InputStream? = context.contentResolver.openInputStream(uri)
     }
 
+    data class VyoraConnectionSpec(
+        val endpointUrl: String,
+        val directServiceUrl: String = "",
+        val apiKey: String = "",
+        val poolId: String = "",
+        val isCustomWorkerPool: Boolean = false
+    )
+
     internal data class EndpointRoutes(
         val logicalBase: String,
         val directUploadUrl: String,
@@ -70,18 +78,24 @@ class VyoraStorageClient(
         val filesUrl: String,
         val healthUrl: String?,
         val deleteFileUrl: (String) -> String,
-        val cdnFileUrl: (String, String) -> String
+        val cdnFileUrl: (String, String) -> String,
+        val isDirectMode: Boolean
     )
 
-    internal fun resolveRoutes(rawEndpointUrl: String): EndpointRoutes {
-        val clean = rawEndpointUrl.trim().trimEnd('/')
-        require(clean.isNotEmpty()) { "Backup storage endpoint URL is empty" }
+    internal fun resolveRoutes(rawEndpointUrl: String): EndpointRoutes =
+        resolveRoutes(VyoraConnectionSpec(endpointUrl = rawEndpointUrl))
 
-        val directApiMode = clean.endsWith("/api") ||
+    internal fun resolveRoutes(spec: VyoraConnectionSpec): EndpointRoutes {
+        val clean = spec.endpointUrl.trim().trimEnd('/')
+        val cleanDirect = spec.directServiceUrl.trim().trimEnd('/')
+        val directApiMode = cleanDirect.isNotEmpty() ||
+            clean.endsWith("/api") ||
             clean.startsWith("http://127.0.0.1") ||
             clean.startsWith("http://localhost")
         return if (directApiMode) {
-            val root = clean.removeSuffix("/api").trimEnd('/')
+            val rootSource = cleanDirect.ifEmpty { clean }
+            require(rootSource.isNotEmpty()) { "Backup storage service URL is empty" }
+            val root = rootSource.removeSuffix("/api").trimEnd('/')
             EndpointRoutes(
                 logicalBase = root,
                 directUploadUrl = "$root/api/worker/upload",
@@ -91,25 +105,59 @@ class VyoraStorageClient(
                 filesUrl = "$root/api/files",
                 healthUrl = null,
                 deleteFileUrl = { fid -> "$root/api/files/${urlEncode(fid)}" },
-                cdnFileUrl = { fid, fname -> "$root/cdn/${urlEncode(fid)}/${urlEncode(fname)}" }
+                cdnFileUrl = { fid, fname -> "$root/cdn/${urlEncode(fid)}/${urlEncode(fname)}" },
+                isDirectMode = true
             )
         } else {
+            require(clean.isNotEmpty()) { "Backup storage endpoint URL is empty" }
             val proxyBase = if (clean.endsWith("/v1/backup-storage")) {
                 clean
             } else {
                 "$clean/v1/backup-storage"
             }
+            val customPoolId = spec.poolId.trim()
+            val useCustomPool = spec.isCustomWorkerPool && customPoolId.isNotEmpty()
+            val poolQuery = if (useCustomPool) {
+                "?poolId=${urlEncode(customPoolId)}&customPool=1"
+            } else {
+                ""
+            }
             EndpointRoutes(
-                logicalBase = proxyBase,
-                directUploadUrl = "$proxyBase/worker/upload",
-                initUrl = "$proxyBase/uploads/init",
-                sessionUrl = { sid -> "$proxyBase/uploads/${urlEncode(sid)}" },
-                completeUrl = { sid -> "$proxyBase/uploads/${urlEncode(sid)}/complete" },
-                filesUrl = "$proxyBase/files",
-                healthUrl = "$proxyBase/health",
-                deleteFileUrl = { fid -> "$proxyBase/files/${urlEncode(fid)}" },
-                cdnFileUrl = { fid, fname -> "$proxyBase/cdn/${urlEncode(fid)}/${urlEncode(fname)}" }
+                logicalBase = if (useCustomPool) "$proxyBase#$customPoolId" else proxyBase,
+                directUploadUrl = "$proxyBase/worker/upload$poolQuery",
+                initUrl = "$proxyBase/uploads/init$poolQuery",
+                sessionUrl = { sid -> "$proxyBase/uploads/${urlEncode(sid)}$poolQuery" },
+                completeUrl = { sid -> "$proxyBase/uploads/${urlEncode(sid)}/complete$poolQuery" },
+                filesUrl = "$proxyBase/files$poolQuery",
+                healthUrl = "$proxyBase/health$poolQuery",
+                deleteFileUrl = { fid -> "$proxyBase/files/${urlEncode(fid)}$poolQuery" },
+                cdnFileUrl = { fid, fname ->
+                    if (useCustomPool) {
+                        "$proxyBase/cdn/p/${urlEncode(customPoolId)}/${urlEncode(fid)}/${urlEncode(fname)}"
+                    } else {
+                        "$proxyBase/cdn/${urlEncode(fid)}/${urlEncode(fname)}"
+                    }
+                },
+                isDirectMode = false
             )
+        }
+    }
+
+    internal suspend fun buildRequestHeaders(spec: VyoraConnectionSpec, isDirectMode: Boolean): Map<String, String> {
+        return if (isDirectMode) {
+            if (spec.apiKey.isNotBlank()) {
+                mapOf("X-VYORA-API-Key" to spec.apiKey.trim())
+            } else {
+                emptyMap()
+            }
+        } else {
+            val base = authHeadersProvider(spec.endpointUrl).toMutableMap()
+            val cleanPoolId = spec.poolId.trim()
+            if (spec.isCustomWorkerPool && cleanPoolId.isNotEmpty()) {
+                base["X-VYORA-Pool-Id"] = cleanPoolId
+                base["X-VYORA-Custom-Pool"] = "1"
+            }
+            base
         }
     }
 
@@ -125,8 +173,10 @@ class VyoraStorageClient(
         forceChunked: Boolean = false,
         chunkSizeBytes: Long = defaultChunkSizeBytes,
         onSessionResumed: ((sessionId: String, resumedBytes: Long) -> Unit)? = null,
-        onProgress: (written: Long, total: Long) -> Unit = { _, _ -> }
+        onProgress: (written: Long, total: Long) -> Unit = { _, _ -> },
+        connectionSpec: VyoraConnectionSpec? = null
     ): VyoraUploadResult = withContext(Dispatchers.IO) {
+        val resolvedSpec = connectionSpec ?: VyoraConnectionSpec(endpointUrl = endpointUrl)
         val total = source.totalBytes
         require(total > 0L) { "Cannot upload empty file to VYORA Cloud Storage" }
         val normalizedCategory = normalizeCategory(category)
@@ -136,18 +186,19 @@ class VyoraStorageClient(
 
         if (!forceChunked && total <= smallFileThresholdBytes) {
             uploadSmallMultipart(
-                endpointUrl = endpointUrl,
+                endpointUrl = resolvedSpec.endpointUrl,
                 source = source,
                 filename = safeName,
                 mimeType = safeMime,
                 category = normalizedCategory,
                 visibility = normalizedVisibility,
                 ownerId = ownerId,
-                onProgress = onProgress
+                onProgress = onProgress,
+                connectionSpec = resolvedSpec
             )
         } else {
             uploadChunkedResumable(
-                endpointUrl = endpointUrl,
+                endpointUrl = resolvedSpec.endpointUrl,
                 source = source,
                 filename = safeName,
                 mimeType = safeMime,
@@ -157,7 +208,8 @@ class VyoraStorageClient(
                 contentHash = contentHash,
                 chunkSizeBytes = chunkSizeBytes.coerceAtLeast(16_384L),
                 onSessionResumed = onSessionResumed,
-                onProgress = onProgress
+                onProgress = onProgress,
+                connectionSpec = resolvedSpec
             )
         }
     }
@@ -170,12 +222,14 @@ class VyoraStorageClient(
         category: String,
         visibility: String,
         ownerId: String,
-        onProgress: (written: Long, total: Long) -> Unit = { _, _ -> }
+        onProgress: (written: Long, total: Long) -> Unit = { _, _ -> },
+        connectionSpec: VyoraConnectionSpec? = null
     ): VyoraUploadResult = withContext(Dispatchers.IO) {
-        val routes = resolveRoutes(endpointUrl)
+        val spec = connectionSpec ?: VyoraConnectionSpec(endpointUrl = endpointUrl)
+        val routes = resolveRoutes(spec)
         val bytes = source.openStream()?.use { it.readBytes() }
             ?: throw IOException("Unable to read source stream for small multipart upload")
-        val headers = authHeadersProvider(endpointUrl)
+        val headers = buildRequestHeaders(spec, routes.isDirectMode)
         onProgress(0L, bytes.size.toLong())
 
         val multipart = MultipartBody.Builder()
@@ -222,9 +276,11 @@ class VyoraStorageClient(
         contentHash: String,
         chunkSizeBytes: Long = defaultChunkSizeBytes,
         onSessionResumed: ((sessionId: String, resumedBytes: Long) -> Unit)? = null,
-        onProgress: (written: Long, total: Long) -> Unit = { _, _ -> }
+        onProgress: (written: Long, total: Long) -> Unit = { _, _ -> },
+        connectionSpec: VyoraConnectionSpec? = null
     ): VyoraUploadResult = withContext(Dispatchers.IO) {
-        val routes = resolveRoutes(endpointUrl)
+        val spec = connectionSpec ?: VyoraConnectionSpec(endpointUrl = endpointUrl)
+        val routes = resolveRoutes(spec)
         val totalBytes = source.totalBytes
         val safeChunkSize = chunkSizeBytes.coerceAtLeast(16_384L).coerceAtMost(50L * 1024L * 1024L)
         val fingerprint = DataStoreUploadSessionStore.buildFingerprint(
@@ -236,7 +292,7 @@ class VyoraStorageClient(
             visibility = visibility
         )
 
-        val headers = authHeadersProvider(endpointUrl)
+        val headers = buildRequestHeaders(spec, routes.isDirectMode)
         var sessionId = ""
         var resumeOffset = 0L
         var activeChunkSize = safeChunkSize
@@ -438,12 +494,17 @@ class VyoraStorageClient(
         }.getOrNull()
     }
 
-    suspend fun fetchHealth(endpointUrl: String, poolId: String = ""): BackupStorageHealthSnapshot =
+    suspend fun fetchHealth(
+        endpointUrl: String,
+        poolId: String = "",
+        connectionSpec: VyoraConnectionSpec? = null
+    ): BackupStorageHealthSnapshot =
         withContext(Dispatchers.IO) {
-            val routes = resolveRoutes(endpointUrl)
+            val spec = connectionSpec ?: VyoraConnectionSpec(endpointUrl = endpointUrl, poolId = poolId)
+            val routes = resolveRoutes(spec)
             val targetUrl = routes.healthUrl ?: routes.filesUrl
             val startMs = System.currentTimeMillis()
-            val headers = runCatching { authHeadersProvider(endpointUrl) }.getOrDefault(emptyMap())
+            val headers = runCatching { buildRequestHeaders(spec, routes.isDirectMode) }.getOrDefault(emptyMap())
             try {
                 val req = Request.Builder()
                     .url(targetUrl)
@@ -529,11 +590,13 @@ class VyoraStorageClient(
 
     suspend fun listFiles(
         endpointUrl: String,
-        poolId: String = ""
+        poolId: String = "",
+        connectionSpec: VyoraConnectionSpec? = null
     ): Result<Pair<List<BackupRemoteFileItem>, BackupStorageHealthSnapshot>> = withContext(Dispatchers.IO) {
         runCatching {
-            val routes = resolveRoutes(endpointUrl)
-            val headers = authHeadersProvider(endpointUrl)
+            val spec = connectionSpec ?: VyoraConnectionSpec(endpointUrl = endpointUrl, poolId = poolId)
+            val routes = resolveRoutes(spec)
+            val headers = buildRequestHeaders(spec, routes.isDirectMode)
             val startMs = System.currentTimeMillis()
             val req = Request.Builder()
                 .url(routes.filesUrl)
@@ -552,13 +615,18 @@ class VyoraStorageClient(
         }
     }
 
-    suspend fun deleteFile(endpointUrl: String, fileId: String): CloudDeleteResult = withContext(Dispatchers.IO) {
+    suspend fun deleteFile(
+        endpointUrl: String,
+        fileId: String,
+        connectionSpec: VyoraConnectionSpec? = null
+    ): CloudDeleteResult = withContext(Dispatchers.IO) {
         val cleanId = fileId.trim()
         if (cleanId.isEmpty()) {
             return@withContext CloudDeleteResult(deleted = false, errorMessage = "Missing fileId")
         }
-        val routes = resolveRoutes(endpointUrl)
-        val headers = runCatching { authHeadersProvider(endpointUrl) }.getOrDefault(emptyMap())
+        val spec = connectionSpec ?: VyoraConnectionSpec(endpointUrl = endpointUrl)
+        val routes = resolveRoutes(spec)
+        val headers = runCatching { buildRequestHeaders(spec, routes.isDirectMode) }.getOrDefault(emptyMap())
         val req = Request.Builder()
             .url(routes.deleteFileUrl(cleanId))
             .delete()
@@ -732,6 +800,15 @@ class VyoraStorageClient(
         fun normalizeVisibility(raw: String): String =
             if (raw.trim().equals("private", ignoreCase = true)) "private" else "public"
 
+        fun extractPoolIdFromCdnUrl(url: String): String {
+            val clean = url.trim().substringBefore('?').substringBefore('#')
+            val marker = "/cdn/"
+            val idx = clean.indexOf(marker)
+            if (idx < 0) return ""
+            val parts = clean.substring(idx + marker.length).trimStart('/').split('/')
+            return if (parts.size >= 3 && parts[0] == "p") parts[1] else ""
+        }
+
         fun extractFileIdAndNameFromUrl(url: String): Pair<String, String>? {
             val clean = url.trim().substringBefore('?').substringBefore('#')
             val marker = "/cdn/"
@@ -740,9 +817,15 @@ class VyoraStorageClient(
             val tail = clean.substring(idx + marker.length).trimStart('/')
             val parts = tail.split('/')
             if (parts.isEmpty() || parts[0].isBlank()) return null
-            val fid = parts[0]
-            val fname = parts.getOrNull(1).orEmpty()
-            return fid to fname
+            return if (parts[0] == "p" && parts.size >= 3) {
+                val fid = parts[2]
+                val fname = parts.getOrNull(3).orEmpty()
+                if (fid.isBlank()) null else (fid to fname)
+            } else {
+                val fid = parts[0]
+                val fname = parts.getOrNull(1).orEmpty()
+                fid to fname
+            }
         }
 
         private fun parseServerError(httpCode: Int, rawBody: String): String {
