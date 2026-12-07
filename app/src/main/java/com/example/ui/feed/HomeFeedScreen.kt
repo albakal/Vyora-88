@@ -61,12 +61,15 @@ import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Explore
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
+import androidx.compose.material.icons.filled.FastForward
+import androidx.compose.material.icons.filled.Forward10
 import androidx.compose.material.icons.filled.LiveTv
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Replay10
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Videocam
@@ -87,16 +90,20 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -107,11 +114,15 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
@@ -122,6 +133,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.media3.common.C
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
@@ -135,6 +147,7 @@ import com.example.data.model.InterestCatalog
 import com.example.data.model.UserStory
 import com.example.data.model.VideoComment
 import com.example.data.model.VideoPost
+import com.example.data.model.formatVideoDurationMs
 import com.example.media.VyoraPlayerPool
 import com.example.media.formatCompactCount
 import com.example.ui.UiState
@@ -669,10 +682,18 @@ internal fun VideoFeedItem(
     onReport: () -> Unit
 ) {
     val tokens = VyoraTheme.tokens
+    val haptic = LocalHapticFeedback.current
     var player by remember(video.id, video.videoUrl) {
         mutableStateOf(playerPool.getOrPreparePlayer(video.id, video.videoUrl))
     }
     var isManuallyPaused by remember(video.id) { mutableStateOf(false) }
+    var isSpeedBoosted by remember(video.id) { mutableStateOf(false) }
+    var currentPositionMs by remember(video.id) { mutableLongStateOf(0L) }
+    var durationMs by remember(video.id, video.videoUrl) {
+        mutableLongStateOf((video.durationSec.coerceAtLeast(0L)) * 1000L)
+    }
+    var isScrubbing by remember(video.id) { mutableStateOf(false) }
+    var scrubPositionMs by remember(video.id) { mutableLongStateOf(0L) }
     var isFirstFrameRendered by remember(video.id, video.videoUrl) { mutableStateOf(false) }
     var isBuffering by remember(video.id, video.videoUrl) { mutableStateOf(true) }
     var isExoPlaying by remember(video.id, video.videoUrl) { mutableStateOf(false) }
@@ -682,9 +703,9 @@ internal fun VideoFeedItem(
     val currentIsLiked by rememberUpdatedState(isLiked)
     val currentOnToggleLike by rememberUpdatedState(onToggleLike)
 
-    KeepScreenOnEffect(enabled = isFocused && !isManuallyPaused && !hasPlaybackError && (isExoPlaying || isBuffering))
+    KeepScreenOnEffect(enabled = isFocused && (!isManuallyPaused || isSpeedBoosted) && !hasPlaybackError && (isExoPlaying || isBuffering))
 
-    LaunchedEffect(isFocused, isManuallyPaused, video.id, video.videoUrl) {
+    LaunchedEffect(isFocused, isManuallyPaused, isSpeedBoosted, video.id, video.videoUrl) {
         if (isFocused) {
             if (!playerPool.isPlayerAlive(video.id, player)) {
                 isFirstFrameRendered = false
@@ -695,13 +716,34 @@ internal fun VideoFeedItem(
             if (player.playbackState == Player.STATE_IDLE && video.videoUrl.isNotBlank()) {
                 player.prepare()
             }
-            player.playWhenReady = !isManuallyPaused
-            onFocusedPlaybackChanged(!isManuallyPaused && !hasPlaybackError)
+            player.setPlaybackSpeed(if (isSpeedBoosted) 2.0f else 1.0f)
+            val shouldPlay = !isManuallyPaused || isSpeedBoosted
+            player.playWhenReady = shouldPlay
+            onFocusedPlaybackChanged(shouldPlay && !hasPlaybackError)
         } else {
+            isSpeedBoosted = false
+            isScrubbing = false
             if (playerPool.isPlayerAlive(video.id, player)) {
+                player.setPlaybackSpeed(1.0f)
                 player.playWhenReady = false
                 player.pause()
             }
+        }
+    }
+
+    LaunchedEffect(player, isFocused, isScrubbing, video.id) {
+        if (!isFocused) return@LaunchedEffect
+        while (isFocused) {
+            if (playerPool.isPlayerAlive(video.id, player)) {
+                val actualDuration = player.duration.takeIf { it != C.TIME_UNSET && it > 0L }
+                if (actualDuration != null) {
+                    durationMs = actualDuration
+                }
+                if (!isScrubbing) {
+                    currentPositionMs = player.currentPosition.coerceAtLeast(0L)
+                }
+            }
+            delay(150L)
         }
     }
 
@@ -732,6 +774,10 @@ internal fun VideoFeedItem(
                     Player.STATE_READY -> {
                         isBuffering = false
                         hasPlaybackError = false
+                        val actualDuration = currentPlayer.duration.takeIf { it != C.TIME_UNSET && it > 0L }
+                        if (actualDuration != null) {
+                            durationMs = actualDuration
+                        }
                     }
                     Player.STATE_ENDED -> {
                         isBuffering = false
@@ -742,6 +788,7 @@ internal fun VideoFeedItem(
 
             override fun onPlayerError(error: PlaybackException) {
                 isBuffering = false
+                isSpeedBoosted = false
                 if (retryAttempts < 2 && video.videoUrl.isNotBlank()) {
                     retryAttempts += 1
                     isFirstFrameRendered = false
@@ -752,6 +799,7 @@ internal fun VideoFeedItem(
                         player = currentPlayer,
                         error = error
                     )
+                    player.setPlaybackSpeed(1.0f)
                     player.playWhenReady = isFocused && !isManuallyPaused
                 } else {
                     hasPlaybackError = true
@@ -759,13 +807,32 @@ internal fun VideoFeedItem(
             }
         }
         currentPlayer.addListener(listener)
-        onDispose { currentPlayer.removeListener(listener) }
+        onDispose {
+            currentPlayer.removeListener(listener)
+            if (playerPool.isPlayerAlive(video.id, currentPlayer)) {
+                runCatching { currentPlayer.setPlaybackSpeed(1.0f) }
+            }
+        }
     }
 
     LaunchedEffect(showHeartBurst) {
         if (showHeartBurst) {
             delay(750)
             showHeartBurst = false
+        }
+    }
+
+    val seekByOffset: (Long) -> Unit = { deltaMs ->
+        if (playerPool.isPlayerAlive(video.id, player) && !hasPlaybackError) {
+            val actualDuration = player.duration.takeIf { it != C.TIME_UNSET && it > 0L } ?: durationMs
+            val basePos = player.currentPosition.coerceAtLeast(0L)
+            val targetPos = if (actualDuration > 0L) {
+                (basePos + deltaMs).coerceIn(0L, actualDuration)
+            } else {
+                (basePos + deltaMs).coerceAtLeast(0L)
+            }
+            player.seekTo(targetPos)
+            currentPositionMs = targetPos
         }
     }
 
@@ -781,6 +848,21 @@ internal fun VideoFeedItem(
             .fillMaxSize()
             .pointerInput(video.id) {
                 detectTapGestures(
+                    onPress = {
+                        try {
+                            tryAwaitRelease()
+                        } finally {
+                            if (isSpeedBoosted) {
+                                isSpeedBoosted = false
+                            }
+                        }
+                    },
+                    onLongPress = {
+                        if (isFocused && !hasPlaybackError) {
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            isSpeedBoosted = true
+                        }
+                    },
                     onTap = { isManuallyPaused = !isManuallyPaused },
                     onDoubleTap = {
                         showHeartBurst = true
@@ -884,25 +966,124 @@ internal fun VideoFeedItem(
             }
         }
 
-        // Play / Pause Indicator
+        // 2x Playback Speed Badge while holding screen
         AnimatedVisibility(
-            visible = isManuallyPaused && !hasPlaybackError,
+            visible = isSpeedBoosted && isFocused && !hasPlaybackError,
+            enter = fadeIn() + scaleIn(spring()),
+            exit = fadeOut() + scaleOut(),
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .statusBarsPadding()
+                .padding(top = 68.dp)
+        ) {
+            Surface(
+                shape = RoundedCornerShape(999.dp),
+                color = Color.Black.copy(alpha = 0.72f),
+                border = BorderStroke(1.dp, tokens.secondary.copy(alpha = 0.7f)),
+                modifier = Modifier.testTag("video_speed_2x_badge_${video.id}")
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.FastForward,
+                        contentDescription = null,
+                        tint = tokens.secondary,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Text(
+                        text = vString(R.string.video_speed_2x_badge),
+                        style = MaterialTheme.typography.labelLarge,
+                        color = Color.White,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+        }
+
+        // Play / Pause + Quick -10s / +10s Seek Controls
+        AnimatedVisibility(
+            visible = isManuallyPaused && !hasPlaybackError && !isSpeedBoosted,
             enter = fadeIn() + scaleIn(spring()),
             exit = fadeOut() + scaleOut(),
             modifier = Modifier.align(Alignment.Center)
         ) {
-            Surface(
-                shape = CircleShape,
-                color = Color.Black.copy(alpha = 0.5f),
-                modifier = Modifier.size(72.dp)
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = Icons.Filled.PlayArrow,
-                        contentDescription = "Paused",
-                        tint = Color.White,
-                        modifier = Modifier.size(40.dp)
-                    )
+            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(20.dp)
+                ) {
+                    Surface(
+                        shape = CircleShape,
+                        color = Color.Black.copy(alpha = 0.52f),
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .clickable { seekByOffset(-10_000L) }
+                            .testTag("video_rewind_10s_${video.id}")
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Replay10,
+                                contentDescription = vString(R.string.video_rewind_10s),
+                                tint = Color.White,
+                                modifier = Modifier.size(26.dp)
+                            )
+                            Text(
+                                text = vString(R.string.video_rewind_10s),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color.White.copy(alpha = 0.9f)
+                            )
+                        }
+                    }
+
+                    Surface(
+                        shape = CircleShape,
+                        color = Color.Black.copy(alpha = 0.56f),
+                        modifier = Modifier
+                            .size(72.dp)
+                            .clickable { isManuallyPaused = false }
+                            .testTag("video_play_resume_${video.id}")
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Filled.PlayArrow,
+                                contentDescription = "Paused",
+                                tint = Color.White,
+                                modifier = Modifier.size(40.dp)
+                            )
+                        }
+                    }
+
+                    Surface(
+                        shape = CircleShape,
+                        color = Color.Black.copy(alpha = 0.52f),
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .clickable { seekByOffset(10_000L) }
+                            .testTag("video_forward_10s_${video.id}")
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Forward10,
+                                contentDescription = vString(R.string.video_forward_10s),
+                                tint = Color.White,
+                                modifier = Modifier.size(26.dp)
+                            )
+                            Text(
+                                text = vString(R.string.video_forward_10s),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color.White.copy(alpha = 0.9f)
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -926,7 +1107,7 @@ internal fun VideoFeedItem(
         Column(
             modifier = Modifier
                 .align(Alignment.BottomEnd)
-                .padding(end = 12.dp, bottom = 20.dp),
+                .padding(end = 12.dp, bottom = 44.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
@@ -1030,7 +1211,7 @@ internal fun VideoFeedItem(
         Column(
             modifier = Modifier
                 .align(Alignment.BottomStart)
-                .padding(start = 16.dp, end = 86.dp, bottom = 20.dp),
+                .padding(start = 16.dp, end = 86.dp, bottom = 44.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1105,6 +1286,69 @@ internal fun VideoFeedItem(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
+            }
+        }
+
+        // Interactive Bottom Scrubbing Seek Bar & Live Timestamp Pill
+        if (durationMs > 0L && !hasPlaybackError) {
+            val activePosMs = if (isScrubbing) scrubPositionMs else currentPositionMs.coerceIn(0L, durationMs)
+            val seekCd = vString(R.string.video_seek_bar_cd)
+            Column(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 2.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                AnimatedVisibility(
+                    visible = isScrubbing || isManuallyPaused,
+                    enter = fadeIn(),
+                    exit = fadeOut()
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = Color.Black.copy(alpha = 0.72f),
+                        modifier = Modifier
+                            .padding(bottom = 2.dp)
+                            .testTag("video_seek_preview_${video.id}")
+                    ) {
+                        Text(
+                            text = "${formatVideoDurationMs(activePosMs)} / ${formatVideoDurationMs(durationMs)}",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = Color.White,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
+                        )
+                    }
+                }
+
+                CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                    Slider(
+                        value = activePosMs.toFloat(),
+                        onValueChange = { nextVal ->
+                            isScrubbing = true
+                            scrubPositionMs = nextVal.toLong().coerceIn(0L, durationMs)
+                        },
+                        onValueChangeFinished = {
+                            val target = scrubPositionMs.coerceIn(0L, durationMs)
+                            if (playerPool.isPlayerAlive(video.id, player)) {
+                                player.seekTo(target)
+                            }
+                            currentPositionMs = target
+                            isScrubbing = false
+                        },
+                        valueRange = 0f..durationMs.coerceAtLeast(1L).toFloat(),
+                        colors = SliderDefaults.colors(
+                            thumbColor = if (isScrubbing || isManuallyPaused) Color.White else tokens.secondary,
+                            activeTrackColor = tokens.secondary,
+                            inactiveTrackColor = Color.White.copy(alpha = 0.28f)
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .semantics { contentDescription = seekCd }
+                            .testTag("video_seek_slider_${video.id}")
+                    )
+                }
             }
         }
     }

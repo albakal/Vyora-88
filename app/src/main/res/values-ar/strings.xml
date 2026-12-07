@@ -25,7 +25,7 @@
     <string name="nav_friends">الأصدقاء</string>
     <string name="nav_create">إضافة</string>
     <string name="nav_messages">الرسائل</string>
-    <string name="nav_profile">الملف</string>
+    <string name="nav_profile">الشخصية</string>
 
     <!-- Feed & Discovery -->
     <string name="tab_following">متابَعة</string>
@@ -1327,4 +1327,39 @@
     <string name="storage_vyora_legacy_badge">إعدادات Worker الافتراضية</string>
     <string name="storage_vyora_keep_existing_hint">مخزّن مشفراً حالياً: %1$s (اتركه فارغاً للإبقاء)</string>
     <string name="storage_backup_multi_secret_note">يتم تشفير «رابط الخدمة» و«مفتاح الأمان» بتشفير AES-256-GCM قبل حفظهما في قاعدة البيانات، مع استمرار عمل وحدة التخزين الحالية دون أي تأثر.</string>
+
+    <!-- TikTok-style Live PK Battle & Video Player Controls -->
+    <string name="pk_battle_btn">تحدي PK</string>
+    <string name="pk_battle_start_title">بدء تحدي PK مباشر</string>
+    <string name="pk_battle_duration_label">مدة التحدي</string>
+    <string name="pk_battle_duration_1m">1 د</string>
+    <string name="pk_battle_duration_3m">3 د</string>
+    <string name="pk_battle_duration_5m">5 د</string>
+    <string name="pk_battle_section_cohosts">المشاركون على المسرح</string>
+    <string name="pk_battle_section_live_hosts">مذيعون مباشرون الآن</string>
+    <string name="pk_battle_section_viewers">دعوة صديق / متابع للتحدي</string>
+    <string name="pk_battle_random_match_btn">مطابقة عشوائية سريعة</string>
+    <string name="pk_battle_instant_audience_btn">تحدي فوري (المذيع ضد المنافس)</string>
+    <string name="pk_battle_instant_audience_name">فريق المنافس</string>
+    <string name="pk_battle_invite_btn">دعوة</string>
+    <string name="pk_battle_start_now_btn">ابدأ الآن</string>
+    <string name="pk_battle_invite_sent">تم إرسال دعوة التحدي إلى @%1$s</string>
+    <string name="pk_battle_incoming_title">تحدي PK جديد ⚔️</string>
+    <string name="pk_battle_incoming_body">@%1$s يتحداك في جولة PK مدتها %2$s</string>
+    <string name="pk_battle_accept_btn">قبول التحدي</string>
+    <string name="pk_battle_decline_btn">رفض</string>
+    <string name="pk_battle_tap_btn">كبّس!</string>
+    <string name="pk_battle_taps_and_gifts">👆 %1$s • 🎁 %2$s</string>
+    <string name="pk_battle_supporting_side">تشجع: @%1$s</string>
+    <string name="pk_battle_ended_title">انتهى التحدي!</string>
+    <string name="pk_battle_winner_label">الفائز: @%1$s</string>
+    <string name="pk_battle_draw_label">تعادل رائع بين الطرفين!</string>
+    <string name="pk_battle_rematch_btn">جولة جديدة</string>
+    <string name="pk_battle_end_now_btn">إنهاء</string>
+    <string name="pk_battle_close_btn">إغلاق</string>
+    <string name="pk_battle_gift_target_label">دعم متسابق بالهدية:</string>
+    <string name="video_speed_2x_badge">سرعة 2x ⏩</string>
+    <string name="video_rewind_10s">-10ث</string>
+    <string name="video_forward_10s">+10ث</string>
+    <string name="video_seek_bar_cd">شريط تقديم وتأخير الفيديو</string>
 </resources>

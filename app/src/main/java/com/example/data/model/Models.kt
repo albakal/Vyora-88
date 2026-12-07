@@ -293,9 +293,11 @@ data class LiveStream(
     val audioRequestIds: List<String> = emptyList(),
     @get:PropertyName("allowAudioCallIns") val allowAudioCallIns: Boolean = true,
     @get:PropertyName("hostAskingAudioInput") val hostAskingAudioInput: Boolean = false,
+    val activePkStreamId: String = "",
     @ServerTimestamp val startedAt: Timestamp? = null,
     val endedAt: Timestamp? = null
 ) {
+    fun resolvedBattleStreamId(): String = activePkStreamId.ifBlank { id }
     fun isPublicPlatformLive(): Boolean = !isChannelLive && channelId.isBlank()
     fun activeSpeakerIds(maxSpeakers: Int = MAX_LIVE_SPEAKERS): List<String> {
         val result = ArrayList<String>(maxSpeakers)
@@ -345,19 +347,131 @@ data class LiveBattle(
     val host2Id: String = "",
     val host2Username: String = "",
     val host2AvatarUrl: String = "",
+    val host2StreamId: String = "",
     val score1: Long = 0L,
     val score2: Long = 0L,
     val taps1: Long = 0L,
     val taps2: Long = 0L,
+    val giftsScore1: Long = 0L,
+    val giftsScore2: Long = 0L,
     val durationSec: Long = 180L,
     val remainingSec: Long = 180L,
-    val status: String = "active", // "active", "ended"
+    val status: String = "active", // "active", "result", "ended"
     val winnerId: String = "",
+    val lastGiftId: String = "",
     val startedAtMs: Long = 0L,
+    val endedAtMs: Long = 0L,
     @ServerTimestamp val createdAt: Timestamp? = null
 ) {
     @Exclude
-    fun isEnded(): Boolean = status == "ended" || remainingSec <= 0L
+    fun effectiveRemainingSec(nowMs: Long = System.currentTimeMillis()): Long {
+        if (status == "ended" || status == "result") return 0L
+        if (startedAtMs > 0L && durationSec > 0L) {
+            val elapsedSec = ((nowMs - startedAtMs).coerceAtLeast(0L)) / 1000L
+            return (durationSec - elapsedSec).coerceAtLeast(0L)
+        }
+        return remainingSec.coerceAtLeast(0L)
+    }
+
+    @Exclude
+    fun isTimeUp(nowMs: Long = System.currentTimeMillis()): Boolean =
+        status == "active" && effectiveRemainingSec(nowMs) <= 0L
+
+    @Exclude
+    fun isEnded(nowMs: Long = System.currentTimeMillis()): Boolean =
+        status == "ended" || status == "result" || effectiveRemainingSec(nowMs) <= 0L
+
+    @Exclude
+    fun resolvedWinnerId(): String = when {
+        winnerId.isNotBlank() -> winnerId
+        score1 > score2 -> host1Id
+        score2 > score1 -> host2Id
+        else -> DRAW_WINNER_ID
+    }
+
+    @Exclude
+    fun isDraw(): Boolean = resolvedWinnerId() == DRAW_WINNER_ID || score1 == score2
+
+    companion object {
+        const val DRAW_WINNER_ID = "DRAW"
+        const val DEFAULT_DURATION_SEC = 180L
+        const val AUDIENCE_CHALLENGER_ID = "audience_challenger_team"
+    }
+}
+
+@IgnoreExtraProperties
+data class LiveBattleInvite(
+    @DocumentId val id: String = "",
+    val battleStreamId: String = "",
+    val fromHostId: String = "",
+    val fromHostUsername: String = "",
+    val fromHostAvatarUrl: String = "",
+    val toUserId: String = "",
+    val toUsername: String = "",
+    val toAvatarUrl: String = "",
+    val toStreamId: String = "",
+    val durationSec: Long = 180L,
+    val status: String = "pending", // "pending", "accepted", "declined", "cancelled"
+    val battleId: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null
+)
+
+/**
+ * Pure, thread-safe tap micro-batcher & duplicate/ghost-touch guard for high-concurrency PK battles.
+ * Debounces rapid duplicate touch bounce (< [minTapGapMs]) and atomically drains queued taps once per
+ * flush window so network retries or concurrent coroutines can never double-count taps.
+ */
+class BattleTapBatcher(
+    private val minTapGapMs: Long = 35L,
+    private val maxBatchSize: Int = 50
+) {
+    private val lock = Any()
+    private var lastTapAtMs: Long = 0L
+    private var pendingHost1: Long = 0L
+    private var pendingHost2: Long = 0L
+
+    fun recordTap(isHost1: Boolean, nowMs: Long = System.currentTimeMillis()): Boolean {
+        synchronized(lock) {
+            if (nowMs - lastTapAtMs < minTapGapMs) return false
+            lastTapAtMs = nowMs
+            if (isHost1) pendingHost1 += 1L else pendingHost2 += 1L
+            return true
+        }
+    }
+
+    fun drainBatch(isHost1: Boolean): Long {
+        synchronized(lock) {
+            val available = if (isHost1) pendingHost1 else pendingHost2
+            if (available <= 0L) return 0L
+            val take = available.coerceAtMost(maxBatchSize.toLong())
+            if (isHost1) pendingHost1 -= take else pendingHost2 -= take
+            return take
+        }
+    }
+
+    fun pendingTotal(isHost1: Boolean): Long = synchronized(lock) {
+        if (isHost1) pendingHost1 else pendingHost2
+    }
+
+    fun reset() {
+        synchronized(lock) {
+            pendingHost1 = 0L
+            pendingHost2 = 0L
+            lastTapAtMs = 0L
+        }
+    }
+}
+
+fun formatVideoDurationMs(durationMs: Long): String {
+    val totalSec = (durationMs.coerceAtLeast(0L)) / 1000L
+    val hours = totalSec / 3600L
+    val mins = (totalSec % 3600L) / 60L
+    val secs = totalSec % 60L
+    return if (hours > 0L) {
+        String.format(java.util.Locale.US, "%d:%02d:%02d", hours, mins, secs)
+    } else {
+        String.format(java.util.Locale.US, "%02d:%02d", mins, secs)
+    }
 }
 
 @IgnoreExtraProperties

@@ -50,7 +50,10 @@ import com.example.data.model.EarnProgramConfig
 import com.example.data.model.FollowEdge
 import com.example.data.model.FollowRequest
 import com.example.data.model.GiftCatalogEntry
+import com.example.data.model.BattleTapBatcher
 import com.example.data.model.HashtagItem
+import com.example.data.model.LiveBattle
+import com.example.data.model.LiveBattleInvite
 import com.example.data.model.LiveComment
 import com.example.data.model.LiveGift
 import com.example.data.model.LiveGiftCatalog
@@ -1517,29 +1520,196 @@ class VyoraAppViewModel(
     fun observeLiveStream(streamId: String) = liveRepo.observeStream(streamId)
     fun observeActiveBattle(streamId: String) = liveRepo.observeActiveBattle(streamId)
 
-    fun startLiveBattle(streamId: String, host2Id: String, host2Username: String, host2AvatarUrl: String) {
+    fun observeIncomingBattleInvites(): Flow<List<LiveBattleInvite>> =
+        if (currentUserId.isBlank()) flowOf(emptyList())
+        else liveRepo.observeIncomingBattleInvites(currentUserId)
+
+    fun observeAcceptedSentBattleInvites(): Flow<List<LiveBattleInvite>> =
+        if (currentUserId.isBlank()) flowOf(emptyList())
+        else liveRepo.observeAcceptedSentBattleInvites(currentUserId)
+
+    fun startLiveBattle(
+        streamId: String,
+        host2Id: String,
+        host2Username: String,
+        host2AvatarUrl: String,
+        durationSec: Long = LiveBattle.DEFAULT_DURATION_SEC,
+        host2StreamId: String = ""
+    ) {
         viewModelScope.launch {
-            val user = currentUserProfile.value ?: return@launch
-            liveRepo.startBattle(streamId, user, host2Id, host2Username, host2AvatarUrl)
-                .onFailure { err ->
-                    _toastMessage.value = err.localizedMessage ?: "Failed to start battle"
+            val user = resolveCurrentProfile() ?: return@launch
+            settledBattleIds.clear()
+            battleTapBatcher.reset()
+            _battlePendingTaps.value = emptyMap()
+            liveRepo.startBattle(
+                streamId = streamId,
+                host1 = user,
+                host2Id = host2Id,
+                host2Username = host2Username,
+                host2AvatarUrl = host2AvatarUrl,
+                durationSec = durationSec,
+                host2StreamId = host2StreamId
+            ).onFailure { err ->
+                _toastMessage.value = err.localizedMessage ?: "تعذر بدء التحدي"
+            }
+        }
+    }
+
+    fun sendLiveBattleInvite(
+        battleStreamId: String,
+        toUserId: String,
+        toUsername: String,
+        toAvatarUrl: String,
+        toStreamId: String = "",
+        durationSec: Long = LiveBattle.DEFAULT_DURATION_SEC
+    ) {
+        viewModelScope.launch {
+            val user = resolveCurrentProfile() ?: return@launch
+            liveRepo.sendBattleInvite(
+                battleStreamId = battleStreamId,
+                fromHost = user,
+                toUserId = toUserId,
+                toUsername = toUsername,
+                toAvatarUrl = toAvatarUrl,
+                toStreamId = toStreamId,
+                durationSec = durationSec
+            ).onSuccess {
+                _toastMessage.value = appContext?.getString(R.string.pk_battle_invite_sent, toUsername)
+                    ?: "تم إرسال دعوة التحدي إلى @$toUsername"
+            }.onFailure { err ->
+                _toastMessage.value = err.localizedMessage ?: "تعذر إرسال دعوة التحدي"
+            }
+        }
+    }
+
+    fun respondToLiveBattleInvite(
+        invite: LiveBattleInvite,
+        accept: Boolean,
+        myCurrentStreamId: String = "",
+        onJoinHostRoom: ((String) -> Unit)? = null
+    ) {
+        viewModelScope.launch {
+            liveRepo.respondToBattleInvite(
+                invite = invite,
+                accept = accept,
+                myCurrentStreamId = myCurrentStreamId
+            ).onSuccess {
+                if (accept && myCurrentStreamId.isBlank() && invite.toStreamId.isBlank()) {
+                    onJoinHostRoom?.invoke(invite.battleStreamId)
                 }
+            }.onFailure { err ->
+                _toastMessage.value = err.localizedMessage ?: "تعذر الرد على دعوة التحدي"
+            }
         }
     }
 
-    private var lastTapTimestampMs = 0L
+    private val handlingInviteIds = java.util.Collections.synchronizedSet(mutableSetOf<String>())
+    fun handleAcceptedSentBattleInvite(invite: LiveBattleInvite, activeStream: LiveStream?) {
+        if (!handlingInviteIds.add(invite.id)) return
+        viewModelScope.launch {
+            try {
+                val user = resolveCurrentProfile() ?: return@launch
+                if (invite.toStreamId.isBlank() && activeStream != null &&
+                    invite.toUserId !in activeStream.coHostIds &&
+                    activeStream.coHostIds.size < LiveStream.MAX_CO_HOSTS
+                ) {
+                    liveRepo.approveCoHost(
+                        streamId = invite.battleStreamId,
+                        targetUserId = invite.toUserId,
+                        targetUsername = invite.toUsername,
+                        targetAvatarUrl = invite.toAvatarUrl,
+                        hostActor = user,
+                        audioOnly = false
+                    )
+                }
+                liveRepo.startBattle(
+                    streamId = invite.battleStreamId,
+                    host1 = user,
+                    host2Id = invite.toUserId,
+                    host2Username = invite.toUsername,
+                    host2AvatarUrl = invite.toAvatarUrl,
+                    durationSec = invite.durationSec,
+                    host2StreamId = invite.toStreamId
+                )
+                liveRepo.clearAcceptedBattleInvite(invite.id)
+            } finally {
+                handlingInviteIds.remove(invite.id)
+            }
+        }
+    }
+
+    private val battleTapBatcher = BattleTapBatcher(minTapGapMs = 35L, maxBatchSize = 50)
+    private val _battlePendingTaps = MutableStateFlow<Map<String, Pair<Long, Long>>>(emptyMap())
+    val battlePendingTaps: StateFlow<Map<String, Pair<Long, Long>>> = _battlePendingTaps.asStateFlow()
+    private var tapFlushJob: Job? = null
+    private var tapFlushBattleKey: String = ""
+
     fun sendBattleTap(streamId: String, battleId: String, isHost1: Boolean) {
-        val now = System.currentTimeMillis()
-        if (now - lastTapTimestampMs < 50L) return
-        lastTapTimestampMs = now
-        viewModelScope.launch {
-            liveRepo.sendTap(streamId, battleId, isHost1)
+        if (streamId.isBlank() || battleId.isBlank()) return
+        val accepted = battleTapBatcher.recordTap(isHost1 = isHost1)
+        if (!accepted) return
+
+        val pending1 = battleTapBatcher.pendingTotal(true)
+        val pending2 = battleTapBatcher.pendingTotal(false)
+        _battlePendingTaps.update { current ->
+            current + (battleId to (pending1 to pending2))
+        }
+
+        val key = "$streamId|$battleId"
+        if (tapFlushBattleKey != key || tapFlushJob?.isActive != true) {
+            tapFlushBattleKey = key
+            tapFlushJob?.cancel()
+            tapFlushJob = viewModelScope.launch {
+                while (true) {
+                    kotlinx.coroutines.delay(220L)
+                    val batch1 = battleTapBatcher.drainBatch(true)
+                    val batch2 = battleTapBatcher.drainBatch(false)
+                    if (batch1 == 0L && batch2 == 0L) {
+                        _battlePendingTaps.update { it - battleId }
+                        break
+                    }
+                    if (batch1 > 0L) {
+                        liveRepo.sendTapBatch(streamId, battleId, isHost1 = true, tapCount = batch1)
+                    }
+                    if (batch2 > 0L) {
+                        liveRepo.sendTapBatch(streamId, battleId, isHost1 = false, tapCount = batch2)
+                    }
+                    val rem1 = battleTapBatcher.pendingTotal(true)
+                    val rem2 = battleTapBatcher.pendingTotal(false)
+                    _battlePendingTaps.update { current ->
+                        if (rem1 == 0L && rem2 == 0L) current - battleId
+                        else current + (battleId to (rem1 to rem2))
+                    }
+                }
+            }
         }
     }
 
-    fun endLiveBattle(streamId: String, battleId: String, winnerId: String) {
+    private val settledBattleIds = java.util.Collections.synchronizedSet(mutableSetOf<String>())
+    fun settleLiveBattleResult(streamId: String, battle: LiveBattle) {
+        if (streamId.isBlank() || battle.id.isBlank()) return
+        if (!settledBattleIds.add(battle.id)) return
         viewModelScope.launch {
-            liveRepo.endBattle(streamId, battleId, winnerId)
+            liveRepo.settleBattleResult(streamId, battle)
+                .onFailure { settledBattleIds.remove(battle.id) }
+        }
+    }
+
+    fun endLiveBattle(
+        streamId: String,
+        battleId: String,
+        winnerId: String,
+        host2StreamId: String = ""
+    ) {
+        viewModelScope.launch {
+            battleTapBatcher.reset()
+            _battlePendingTaps.update { it - battleId }
+            liveRepo.endBattle(
+                streamId = streamId,
+                battleId = battleId,
+                winnerId = winnerId,
+                host2StreamId = host2StreamId
+            )
         }
     }
 
@@ -2918,7 +3088,13 @@ class VyoraAppViewModel(
         }
     }
 
-    suspend fun sendLiveGift(stream: LiveStream, gift: LiveGiftItem): Result<LiveGift> {
+    suspend fun sendLiveGift(
+        stream: LiveStream,
+        gift: LiveGiftItem,
+        activeBattleStreamId: String = "",
+        activeBattleId: String = "",
+        battleTargetIsHost1: Boolean = true
+    ): Result<LiveGift> {
         val sender = resolveCurrentProfile()
             ?: return Result.failure(IllegalStateException("يرجى تسجيل الدخول أولاً"))
         val settings = adminSettings.value
@@ -2927,7 +3103,10 @@ class VyoraAppViewModel(
             sender = sender,
             gift = gift,
             pointValueUsd = settings.pointValueUsd,
-            hostSharePercent = settings.hostGiftSharePercent
+            hostSharePercent = settings.hostGiftSharePercent,
+            activeBattleStreamId = activeBattleStreamId,
+            activeBattleId = activeBattleId,
+            battleTargetIsHost1 = battleTargetIsHost1
         )
         result.onSuccess {
             refreshAccountingSync()
@@ -7288,14 +7467,16 @@ class VyoraAppViewModel(
         result: MontageRenderResult
     ) {
         val appCtx = context.applicationContext
+        val creatorHandle = resolveCurrentProfile()?.username?.ifBlank { "vyora" } ?: "vyora"
         viewModelScope.launch {
             _isChannelBusy.value = true
             ChannelMontageRenderer.saveMontageFileToPhone(
                 context = appCtx,
                 sourceFile = result.outputFile,
-                displayTitle = result.credits.resolvedTitle()
+                displayTitle = result.credits.resolvedTitle(),
+                creatorUsername = creatorHandle
             ).onSuccess {
-                _toastMessage.value = "تم حفظ الفيلم الممنتج في معرض الهاتف (Movies/VYORA) ✓"
+                _toastMessage.value = "تم حفظ الفيلم الممنتج بالعلامة المائية في معرض الهاتف (Movies/VYORA) ✓"
             }.onFailure { err ->
                 _toastMessage.value = err.localizedMessage ?: "تعذر حفظ الفيلم على الهاتف"
             }
@@ -7308,14 +7489,18 @@ class VyoraAppViewModel(
         draft: ChannelContentDraft
     ) {
         val appCtx = context.applicationContext
+        val creatorHandle = resolveCurrentProfile()?.username
+            ?.takeIf { it.isNotBlank() }
+            ?: draft.createdByName.ifBlank { "vyora" }
         viewModelScope.launch {
             _isChannelBusy.value = true
             ChannelMontageRenderer.downloadRemoteVideoAndSaveToPhone(
                 context = appCtx,
                 videoUrl = draft.mediaUrl,
-                displayTitle = draft.title
+                displayTitle = draft.title,
+                creatorUsername = creatorHandle
             ).onSuccess {
-                _toastMessage.value = "تم تنزيل وحفظ المشروع في معرض الهاتف (Movies/VYORA) ✓"
+                _toastMessage.value = "تم تنزيل وحفظ المشروع بالعلامة المائية في معرض الهاتف (Movies/VYORA) ✓"
             }.onFailure { err ->
                 _toastMessage.value = err.localizedMessage ?: "تعذر حفظ المشروع على الهاتف"
             }

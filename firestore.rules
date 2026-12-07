@@ -974,7 +974,7 @@ service cloud.firestore {
                          'kickedUserIds', 'coHostIds', 'coHostNames', 'coHostAvatars',
                          'speakerRequestIds', 'speakerRequestNames',
                          'audioOnlySpeakerIds', 'audioRequestIds', 'allowAudioCallIns', 'hostAskingAudioInput',
-                         'channelId', 'isChannelLive', 'startedAt', 'endedAt'
+                         'channelId', 'isChannelLive', 'activePkStreamId', 'startedAt', 'endedAt'
                        ]) &&
                        (
                          incoming().get('isChannelLive', false) == false ||
@@ -1004,7 +1004,8 @@ service cloud.firestore {
                              'isActive', 'endedAt', 'title', 'kickedUserIds', 'viewerCount',
                              'coHostIds', 'coHostNames', 'coHostAvatars',
                              'speakerRequestIds', 'speakerRequestNames',
-                             'audioOnlySpeakerIds', 'audioRequestIds', 'allowAudioCallIns', 'hostAskingAudioInput'
+                             'audioOnlySpeakerIds', 'audioRequestIds', 'allowAudioCallIns', 'hostAskingAudioInput',
+                             'activePkStreamId'
                            ])
                          ) ||
                          (
@@ -1061,6 +1062,71 @@ service cloud.firestore {
                          getAfter(/databases/$(database)/documents/wallets/$(request.auth.uid)).data.points ==
                            get(/databases/$(database)/documents/wallets/$(request.auth.uid)).data.points - incoming().pointsCost;
       }
+      match /battles/{battleId} {
+        allow get, list: if isSignedIn();
+        allow create: if isSignedIn() && isValidId(streamId) && isValidId(battleId) &&
+                         incoming().streamId == streamId &&
+                         incoming().host1Id == request.auth.uid &&
+                         incoming().host2Id is string && incoming().host2Id != '' && incoming().host2Id != request.auth.uid &&
+                         incoming().score1 == 0 && incoming().score2 == 0 &&
+                         incoming().taps1 == 0 && incoming().taps2 == 0 &&
+                         incoming().durationSec >= 30 && incoming().durationSec <= 600 &&
+                         incoming().status == 'active' &&
+                         exists(/databases/$(database)/documents/live_streams/$(streamId)) &&
+                         get(/databases/$(database)/documents/live_streams/$(streamId)).data.hostId == request.auth.uid &&
+                         get(/databases/$(database)/documents/live_streams/$(streamId)).data.isActive == true;
+        allow update: if isSignedIn() && isValidId(streamId) && isValidId(battleId) &&
+                         incoming().streamId == existing().streamId &&
+                         incoming().host1Id == existing().host1Id &&
+                         incoming().host2Id == existing().host2Id && (
+                           (
+                             (
+                               get(/databases/$(database)/documents/live_streams/$(streamId)).data.hostId == request.auth.uid ||
+                               existing().host1Id == request.auth.uid ||
+                               existing().host2Id == request.auth.uid ||
+                               isAdmin()
+                             ) &&
+                             incoming().diff(existing()).affectedKeys().hasOnly(['status', 'remainingSec', 'winnerId', 'endedAtMs']) &&
+                             incoming().status in ['active', 'result', 'ended']
+                           ) ||
+                           (
+                             existing().status == 'active' &&
+                             !('kickedUserIds' in get(/databases/$(database)/documents/live_streams/$(streamId)).data &&
+                               request.auth.uid in get(/databases/$(database)/documents/live_streams/$(streamId)).data.kickedUserIds) && (
+                               (
+                                 incoming().diff(existing()).affectedKeys().hasOnly(['score1', 'taps1']) &&
+                                 incoming().taps1 > existing().taps1 &&
+                                 incoming().taps1 - existing().taps1 <= 50 &&
+                                 incoming().score1 - existing().score1 == incoming().taps1 - existing().taps1
+                               ) ||
+                               (
+                                 incoming().diff(existing()).affectedKeys().hasOnly(['score2', 'taps2']) &&
+                                 incoming().taps2 > existing().taps2 &&
+                                 incoming().taps2 - existing().taps2 <= 50 &&
+                                 incoming().score2 - existing().score2 == incoming().taps2 - existing().taps2
+                               )
+                             )
+                           ) ||
+                           (
+                             existing().status == 'active' &&
+                             'lastGiftId' in incoming() && incoming().lastGiftId is string && incoming().lastGiftId != '' &&
+                             (
+                               (
+                                 incoming().diff(existing()).affectedKeys().hasOnly(['score1', 'giftsScore1', 'lastGiftId']) &&
+                                 incoming().score1 > existing().score1 &&
+                                 incoming().score1 - existing().score1 <= 100000 &&
+                                 incoming().score1 - existing().score1 == incoming().giftsScore1 - (('giftsScore1' in existing()) ? existing().giftsScore1 : 0)
+                               ) ||
+                               (
+                                 incoming().diff(existing()).affectedKeys().hasOnly(['score2', 'giftsScore2', 'lastGiftId']) &&
+                                 incoming().score2 > existing().score2 &&
+                                 incoming().score2 - existing().score2 <= 100000 &&
+                                 incoming().score2 - existing().score2 == incoming().giftsScore2 - (('giftsScore2' in existing()) ? existing().giftsScore2 : 0)
+                               )
+                             )
+                           )
+                         );
+      }
       match /peers/{peerId} {
         allow get, list: if isSignedIn() &&
                            (isOwner(peerId) ||
@@ -1092,6 +1158,31 @@ service cloud.firestore {
                           existing().broadcasterId == request.auth.uid ||
                           get(/databases/$(database)/documents/live_streams/$(streamId)).data.hostId == request.auth.uid);
       }
+    }
+    match /live_battle_invites/{inviteId} {
+      allow get, list: if isSignedIn() && (existing().fromHostId == request.auth.uid || existing().toUserId == request.auth.uid || isAdmin());
+      allow create: if isSignedIn() && isValidId(inviteId) &&
+                       incoming().fromHostId == request.auth.uid &&
+                       incoming().toUserId is string && incoming().toUserId != '' &&
+                       incoming().toUserId != request.auth.uid &&
+                       incoming().status == 'pending' &&
+                       incoming().durationSec >= 30 && incoming().durationSec <= 600 &&
+                       isValidTimestamp(incoming().createdAt);
+      allow update: if isSignedIn() && isValidId(inviteId) &&
+                       incoming().fromHostId == existing().fromHostId &&
+                       incoming().toUserId == existing().toUserId && (
+                         (existing().toUserId == request.auth.uid && incoming().status in ['accepted', 'declined']) ||
+                         (existing().fromHostId == request.auth.uid && incoming().status in ['cancelled', 'accepted'])
+                       );
+      allow delete: if isSignedIn() && isValidId(inviteId) &&
+                       (existing().fromHostId == request.auth.uid || existing().toUserId == request.auth.uid || isAdmin());
+    }
+    match /battle_history/{battleId} {
+      allow get, list: if isSignedIn();
+      allow create, update: if isSignedIn() && isValidId(battleId) &&
+                               (incoming().host1Id == request.auth.uid || incoming().host2Id == request.auth.uid || isAdmin()) &&
+                               incoming().streamId is string && incoming().winnerId is string;
+      allow delete: if isAdmin();
     }
     match /reports/{reportId} {
       allow get: if isSignedIn() && isValidId(reportId) && (existing().reporterId == request.auth.uid || isAdmin());

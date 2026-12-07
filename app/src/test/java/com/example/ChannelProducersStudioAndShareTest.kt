@@ -253,4 +253,42 @@ class ChannelProducersStudioAndShareTest {
         val invalid = VideoShareLinkBuilder.extractWatchTargetFromUri("https://google.com/search")
         assertNull(invalid)
     }
+
+    @Test
+    fun vyoraOutroAudioChunk_synthesizesNonSilentChimeWithSmoothFadeOut() {
+        val sampleRate = 44_100
+        val totalSamples = sampleRate * 2L
+        val samplesPerFrame = 1024
+        val midChunk = ByteArray(samplesPerFrame * 2)
+        com.example.media.VideoWatermarkDownloader.fillVyoraOutroAudioChunk(
+            buffer = midChunk,
+            samplesPerFrame = samplesPerFrame,
+            startSampleIndex = sampleRate / 2L,
+            totalSamples = totalSamples,
+            sampleRate = sampleRate
+        )
+
+        var maxAbsSample = 0
+        for (i in 0 until samplesPerFrame) {
+            val lo = midChunk[i * 2].toInt() and 0xFF
+            val hi = midChunk[i * 2 + 1].toInt()
+            val sample = (hi shl 8) or lo
+            val absVal = kotlin.math.abs(sample)
+            if (absVal > maxAbsSample) maxAbsSample = absVal
+        }
+        assertTrue("Expected non-silent VYORA outro music waveform", maxAbsSample > 500)
+
+        val endChunk = ByteArray(samplesPerFrame * 2)
+        com.example.media.VideoWatermarkDownloader.fillVyoraOutroAudioChunk(
+            buffer = endChunk,
+            samplesPerFrame = samplesPerFrame,
+            startSampleIndex = totalSamples - samplesPerFrame,
+            totalSamples = totalSamples,
+            sampleRate = sampleRate
+        )
+        val lastLo = endChunk[(samplesPerFrame - 1) * 2].toInt() and 0xFF
+        val lastHi = endChunk[(samplesPerFrame - 1) * 2 + 1].toInt()
+        val lastSample = (lastHi shl 8) or lastLo
+        assertTrue("Expected outro tail to fade smoothly near zero", kotlin.math.abs(lastSample) < 500)
+    }
 }

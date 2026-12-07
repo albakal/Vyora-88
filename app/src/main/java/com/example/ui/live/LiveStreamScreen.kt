@@ -154,6 +154,7 @@ fun LiveLobbyScreen(
     val scope = rememberCoroutineScope()
     val streams by viewModel.activeLiveStreams.collectAsStateWithLifecycle()
     val verifiedUserIds by viewModel.verifiedUserIds.collectAsStateWithLifecycle()
+    val incomingBattleInvites by viewModel.observeIncomingBattleInvites().collectAsStateWithLifecycle(initialValue = emptyList())
     var showStartDialog by remember { mutableStateOf(false) }
     var streamTitle by remember { mutableStateOf("") }
     var isStartingLive by remember { mutableStateOf(false) }
@@ -244,6 +245,27 @@ fun LiveLobbyScreen(
                         color = tokens.secondary
                     )
                 }
+            }
+
+            if (incomingBattleInvites.isNotEmpty()) {
+                val topInvite = incomingBattleInvites.first()
+                IncomingPkInviteBanner(
+                    invite = topInvite,
+                    onAccept = {
+                        viewModel.respondToLiveBattleInvite(
+                            invite = topInvite,
+                            accept = true,
+                            myCurrentStreamId = "",
+                            onJoinHostRoom = { targetStreamId ->
+                                onEnterStream(targetStreamId, false)
+                            }
+                        )
+                    },
+                    onDecline = {
+                        viewModel.respondToLiveBattleInvite(invite = topInvite, accept = false)
+                    },
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
+                )
             }
 
             if (streams.isEmpty()) {
@@ -476,8 +498,41 @@ fun LiveRoomScreen(
     var showSpeakersSheet by remember { mutableStateOf(false) }
     var sendingGiftId by remember { mutableStateOf<String?>(null) }
     var kickCandidateComment by remember { mutableStateOf<LiveComment?>(null) }
-    val activeBattle by viewModel.observeActiveBattle(streamId).collectAsStateWithLifecycle(initialValue = null)
+    val activeLiveStreams by viewModel.activeLiveStreams.collectAsStateWithLifecycle()
+    val activeBattleStreamId = stream?.resolvedBattleStreamId()?.ifBlank { streamId } ?: streamId
+    val activeBattle by viewModel.observeActiveBattle(activeBattleStreamId).collectAsStateWithLifecycle(initialValue = null)
+    val battlePendingTaps by viewModel.battlePendingTaps.collectAsStateWithLifecycle()
+    val incomingBattleInvites by viewModel.observeIncomingBattleInvites().collectAsStateWithLifecycle(initialValue = emptyList())
+    val acceptedSentBattleInvites by viewModel.observeAcceptedSentBattleInvites().collectAsStateWithLifecycle(initialValue = emptyList())
     var showBattleStartDialog by remember { mutableStateOf(false) }
+    var battleNowMs by remember(activeBattle?.id, serverOffsetMs) {
+        mutableLongStateOf(System.currentTimeMillis() + serverOffsetMs)
+    }
+
+    LaunchedEffect(activeBattle?.id, activeBattle?.status, serverOffsetMs) {
+        val currentBattle = activeBattle
+        if (currentBattle != null && currentBattle.status == "active") {
+            while (true) {
+                val now = System.currentTimeMillis() + serverOffsetMs
+                battleNowMs = now
+                if (currentBattle.isTimeUp(now)) {
+                    if (isHost || viewModel.currentUserId == currentBattle.host1Id || viewModel.currentUserId == currentBattle.host2Id) {
+                        viewModel.settleLiveBattleResult(activeBattleStreamId, currentBattle)
+                    }
+                    break
+                }
+                delay(500L)
+            }
+        }
+    }
+
+    LaunchedEffect(acceptedSentBattleInvites, isHost, stream) {
+        if (isHost && acceptedSentBattleInvites.isNotEmpty()) {
+            acceptedSentBattleInvites.forEach { invite ->
+                viewModel.handleAcceptedSentBattleInvite(invite, stream)
+            }
+        }
+    }
 
     val activeStream = stream
     val myUid = viewModel.currentUserId
@@ -487,6 +542,15 @@ fun LiveRoomScreen(
     val activeSpeakerIds = remember(activeStream, isHost, myUid) {
         activeStream?.activeSpeakerIds(LiveStream.MAX_LIVE_SPEAKERS)
             ?: if (isHost) listOf(myUid) else emptyList()
+    }
+    var viewerSupportHost1 by remember(activeBattle?.id, myUid, isHost) {
+        mutableStateOf(
+            when {
+                activeBattle == null -> true
+                myUid == activeBattle?.host2Id -> false
+                else -> true
+            }
+        )
     }
 
     var bannerGift by remember(streamId) { mutableStateOf<LiveGift?>(null) }
@@ -837,189 +901,159 @@ fun LiveRoomScreen(
             )
         }
 
-        // PK Battle Header & Tapping Overlay
-        if (activeBattle != null) {
-            val battle = activeBattle!!
-            val totalScore = (battle.score1 + battle.score2).coerceAtLeast(1L)
-            val p1Ratio = (battle.score1.toFloat() / totalScore.toFloat()).coerceIn(0.05f, 0.95f)
-            val isHost1User = myUid == battle.host1Id || (isHost && battle.host1Id.isBlank())
+        // PK Battle Header, Tapping Dock, Winner Overlay & Opponent Picker
+        val currentBattle = activeBattle
+        if (currentBattle != null) {
+            val pendingPair = battlePendingTaps[currentBattle.id] ?: (0L to 0L)
+            val displayScore1 = currentBattle.score1 + pendingPair.first
+            val displayScore2 = currentBattle.score2 + pendingPair.second
+            val displayTaps1 = currentBattle.taps1 + pendingPair.first
+            val displayTaps2 = currentBattle.taps2 + pendingPair.second
+            val battleRemSec = currentBattle.effectiveRemainingSec(battleNowMs)
+            val isBattleEnded = currentBattle.isEnded(battleNowMs)
+            val isHost1User = myUid == currentBattle.host1Id || (isHost && currentBattle.host1Id.isBlank())
+            val isHost2User = myUid == currentBattle.host2Id
+            val isParticipantLocked = isHost1User || isHost2User
+            val effectiveTapSideHost1 = when {
+                isHost1User -> true
+                isHost2User -> false
+                else -> viewerSupportHost1
+            }
 
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(top = 70.dp, start = 12.dp, end = 12.dp),
+                    .padding(top = 104.dp, start = 12.dp, end = 12.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                Surface(
-                    color = Color.Black.copy(alpha = 0.75f),
-                    shape = RoundedCornerShape(16.dp),
-                    border = BorderStroke(2.dp, Color(0xFFFFD700)),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(
-                        modifier = Modifier.padding(10.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                VyoraAvatar(avatarUrl = battle.host1AvatarUrl, name = battle.host1Username, size = 32.dp)
-                                Column {
-                                    Text(text = battle.host1Username.ifBlank { "Host 1" }, color = Color.White, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Bold)
-                                    Text(text = "${battle.score1} pts", color = Color(0xFFFFD700), style = MaterialTheme.typography.labelSmall)
-                                }
-                            }
-
-                            Surface(
-                                color = Color(0xFFEF4444),
-                                shape = RoundedCornerShape(12.dp)
-                            ) {
-                                Text(
-                                    text = if (battle.isEnded()) "انتهت المعركة ⚔️" else "⚔️ VS (${battle.remainingSec}s)",
-                                    color = Color.White,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.Bold,
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                                )
-                            }
-
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Column(horizontalAlignment = Alignment.End) {
-                                    Text(text = battle.host2Username.ifBlank { "Host 2" }, color = Color.White, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Bold)
-                                    Text(text = "${battle.score2} pts", color = Color(0xFFFFD700), style = MaterialTheme.typography.labelSmall)
-                                }
-                                VyoraAvatar(avatarUrl = battle.host2AvatarUrl, name = battle.host2Username, size = 32.dp)
-                            }
+                PkBattleScoreBanner(
+                    battle = currentBattle,
+                    remainingSec = battleRemSec,
+                    displayScore1 = displayScore1,
+                    displayScore2 = displayScore2,
+                    displayTaps1 = displayTaps1,
+                    displayTaps2 = displayTaps2,
+                    isHost = isHost,
+                    onEndEarly = {
+                        val earlyWinner = when {
+                            displayScore1 > displayScore2 -> currentBattle.host1Id
+                            displayScore2 > displayScore1 -> currentBattle.host2Id
+                            else -> LiveBattle.DRAW_WINNER_ID
                         }
-
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(8.dp)
-                                .clip(RoundedCornerShape(4.dp))
-                                .background(Color.DarkGray)
-                        ) {
-                            Box(modifier = Modifier.fillMaxHeight().weight(p1Ratio).background(Color(0xFF3B82F6)))
-                            Box(modifier = Modifier.fillMaxHeight().weight(1f - p1Ratio).background(Color(0xFFEF4444)))
-                        }
+                        viewModel.settleLiveBattleResult(
+                            activeBattleStreamId,
+                            currentBattle.copy(
+                                score1 = displayScore1,
+                                score2 = displayScore2,
+                                taps1 = displayTaps1,
+                                taps2 = displayTaps2,
+                                winnerId = earlyWinner
+                            )
+                        )
                     }
-                }
+                )
             }
 
-            if (!battle.isEnded()) {
+            if (!isBattleEnded) {
                 Box(
-                    modifier = Modifier.fillMaxSize().padding(bottom = 120.dp, end = 16.dp),
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(bottom = 148.dp, end = 14.dp),
                     contentAlignment = Alignment.BottomEnd
                 ) {
-                    IconButton(
-                        onClick = { viewModel.sendBattleTap(streamId, battle.id, isHost1User) },
-                        modifier = Modifier
-                            .size(72.dp)
-                            .clip(CircleShape)
-                            .background(Brush.radialGradient(listOf(Color(0xFFFFD700), Color(0xFFEF4444))))
-                            .border(2.dp, Color.White, CircleShape)
-                            .testTag("battle_tap_btn")
-                    ) {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            Text(text = "👆", fontSize = 24.sp)
-                            Text(text = "كبّس!", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    PkBattleTapDock(
+                        battle = currentBattle,
+                        isParticipantLockedSide = isParticipantLocked,
+                        supportHost1 = effectiveTapSideHost1,
+                        onSelectSupportSide = { viewerSupportHost1 = it },
+                        onTap = { tapHost1 ->
+                            viewModel.sendBattleTap(activeBattleStreamId, currentBattle.id, tapHost1)
                         }
-                    }
+                    )
                 }
-            }
-
-            if (battle.isEnded()) {
-                Box(
-                    modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.6f)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Surface(
-                        color = Color(0xFF1E293B),
-                        shape = RoundedCornerShape(20.dp),
-                        border = BorderStroke(2.dp, Color(0xFFFFD700)),
-                        modifier = Modifier.padding(32.dp)
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(24.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            Text(text = "🏆 انتهت المعركة!", color = Color(0xFFFFD700), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                            val winnerName = if (battle.score1 >= battle.score2) battle.host1Username else battle.host2Username
-                            Text(text = "الفائز: @$winnerName 🎉", color = Color.White, style = MaterialTheme.typography.bodyLarge)
-                            Text(text = "النقاط: ${maxOf(battle.score1, battle.score2)} نقطة", color = Color.Green, style = MaterialTheme.typography.bodyMedium)
-                            if (isHost) {
-                                Button(
-                                    onClick = {
-                                        viewModel.endLiveBattle(streamId, battle.id, if (battle.score1 >= battle.score2) battle.host1Id else battle.host2Id)
-                                    },
-                                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFFFD700), contentColor = Color.Black)
-                                ) {
-                                    Text("إغلاق المعركة", fontWeight = FontWeight.Bold)
-                                }
-                            }
+            } else {
+                PkBattleResultOverlay(
+                    battle = currentBattle,
+                    displayScore1 = displayScore1,
+                    displayScore2 = displayScore2,
+                    isHost = isHost,
+                    onRematch = {
+                        viewModel.startLiveBattle(
+                            streamId = activeBattleStreamId,
+                            host2Id = currentBattle.host2Id,
+                            host2Username = currentBattle.host2Username,
+                            host2AvatarUrl = currentBattle.host2AvatarUrl,
+                            durationSec = currentBattle.durationSec,
+                            host2StreamId = currentBattle.host2StreamId
+                        )
+                    },
+                    onClose = {
+                        val finalWinner = when {
+                            displayScore1 > displayScore2 -> currentBattle.host1Id
+                            displayScore2 > displayScore1 -> currentBattle.host2Id
+                            else -> LiveBattle.DRAW_WINNER_ID
                         }
+                        viewModel.endLiveBattle(
+                            streamId = activeBattleStreamId,
+                            battleId = currentBattle.id,
+                            winnerId = finalWinner,
+                            host2StreamId = currentBattle.host2StreamId
+                        )
                     }
-                }
+                )
             }
         }
 
-        if (isHost && activeBattle == null && activeStream?.coHostIds?.isNotEmpty() == true) {
+        if (incomingBattleInvites.isNotEmpty() && currentBattle == null) {
+            val topInvite = incomingBattleInvites.first()
             Box(
-                modifier = Modifier.fillMaxSize().padding(top = 70.dp, end = 16.dp),
-                contentAlignment = Alignment.TopEnd
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 104.dp, start = 14.dp, end = 14.dp),
+                contentAlignment = Alignment.TopCenter
             ) {
-                Button(
-                    onClick = { showBattleStartDialog = true },
-                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFEF4444)),
-                    modifier = Modifier.testTag("start_pk_battle_btn")
-                ) {
-                    Text("⚔️ تحدي PK", color = Color.White, fontWeight = FontWeight.Bold)
-                }
+                IncomingPkInviteBanner(
+                    invite = topInvite,
+                    onAccept = {
+                        viewModel.respondToLiveBattleInvite(
+                            invite = topInvite,
+                            accept = true,
+                            myCurrentStreamId = streamId
+                        )
+                    },
+                    onDecline = {
+                        viewModel.respondToLiveBattleInvite(invite = topInvite, accept = false)
+                    }
+                )
             }
         }
 
         if (showBattleStartDialog && activeStream != null) {
-            AlertDialog(
-                onDismissRequest = { showBattleStartDialog = false },
-                title = { Text("بدء تحدي مباشر (PK)") },
-                text = {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("اختر مشاركاً لبدء معركة التكبيس:")
-                        activeStream.coHostIds.forEach { coId ->
-                            val coName = activeStream.coHostNames[coId] ?: "Guest"
-                            val coAvatar = activeStream.coHostAvatars[coId].orEmpty()
-                            Surface(
-                                onClick = {
-                                    showBattleStartDialog = false
-                                    viewModel.startLiveBattle(streamId, coId, coName, coAvatar)
-                                },
-                                shape = RoundedCornerShape(12.dp),
-                                color = Color.DarkGray.copy(alpha = 0.5f),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(12.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                                ) {
-                                    VyoraAvatar(avatarUrl = coAvatar, name = coName, size = 36.dp)
-                                    Text(text = "@$coName", color = Color.White, fontWeight = FontWeight.Bold)
-                                }
-                            }
-                        }
-                    }
+            PkBattleSetupSheet(
+                currentStream = activeStream,
+                currentUserId = myUid,
+                activeLiveStreams = activeLiveStreams,
+                activeUsers = activeUsers,
+                onStartImmediateBattle = { h2Id, h2Name, h2Avatar, durSec ->
+                    viewModel.startLiveBattle(
+                        streamId = streamId,
+                        host2Id = h2Id,
+                        host2Username = h2Name,
+                        host2AvatarUrl = h2Avatar,
+                        durationSec = durSec
+                    )
                 },
-                confirmButton = {},
-                dismissButton = {
-                    TextButton(onClick = { showBattleStartDialog = false }) {
-                        Text("إلغاء")
-                    }
-                }
+                onSendBattleInvite = { toUid, toName, toAvatar, toStreamId, durSec ->
+                    viewModel.sendLiveBattleInvite(
+                        battleStreamId = streamId,
+                        toUserId = toUid,
+                        toUsername = toName,
+                        toAvatarUrl = toAvatar,
+                        toStreamId = toStreamId,
+                        durationSec = durSec
+                    )
+                },
+                onDismiss = { showBattleStartDialog = false }
             )
         }
 
@@ -1221,7 +1255,7 @@ fun LiveRoomScreen(
                 }
             }
 
-            // Host quick Voice Call-In toggle + Viewer Call-In / Audio Prompt controls
+            // Host quick Voice Call-In + TikTok PK Battle Start Button (always accessible for Host)
             if (isHost && activeStream != null) {
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1261,6 +1295,30 @@ fun LiveRoomScreen(
                                 style = MaterialTheme.typography.labelSmall,
                                 fontWeight = FontWeight.Bold
                             )
+                        }
+                    }
+
+                    if (activeBattle == null) {
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = Color(0xFFE11D48),
+                            modifier = Modifier
+                                .clickable { showBattleStartDialog = true }
+                                .testTag("start_pk_battle_btn")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                Text(text = "⚔️", fontSize = 13.sp)
+                                Text(
+                                    text = vString(R.string.pk_battle_btn),
+                                    color = Color.White,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.ExtraBold
+                                )
+                            }
                         }
                     }
                 }
@@ -1844,17 +1902,26 @@ fun LiveRoomScreen(
         val activeStream = stream
         if (activeStream != null) {
             val safeWalletPoints = (wallet?.points ?: 0L).coerceAtLeast(0L)
+            val currentLiveBattle = activeBattle?.takeIf { !it.isEnded(battleNowMs) }
+            val defaultGiftToHost1 = when {
+                currentLiveBattle == null -> true
+                myUid == currentLiveBattle.host2Id -> false
+                activeStream.id == currentLiveBattle.host2StreamId -> false
+                else -> viewerSupportHost1
+            }
             LiveGiftBottomSheet(
                 walletPoints = safeWalletPoints,
                 items = giftCatalog,
                 hostSharePercent = adminSettings.hostGiftSharePercent.coerceIn(0L, 100L),
                 pointValueUsd = adminSettings.pointValueUsd,
                 sendingGiftId = sendingGiftId,
+                activeBattle = currentLiveBattle,
+                initialBattleTargetHost1 = defaultGiftToHost1,
                 onOpenTopUp = {
                     showGiftSheet = false
                     exitLiveRoom(onNavigateToWalletTopUp)
                 },
-                onSendGift = { giftItem ->
+                onSendGift = { giftItem, targetHost1 ->
                     val currentBalance = (wallet?.points ?: 0L).coerceAtLeast(0L)
                     if (currentBalance < giftItem.pointsCost) {
                         val isAr = context.resources.configuration.locales[0]?.language == "ar"
@@ -1871,7 +1938,13 @@ fun LiveRoomScreen(
                     }
                     sendingGiftId = giftItem.id
                     scope.launch {
-                        val result = viewModel.sendLiveGift(activeStream, giftItem)
+                        val result = viewModel.sendLiveGift(
+                            stream = activeStream,
+                            gift = giftItem,
+                            activeBattleStreamId = if (currentLiveBattle != null) activeBattleStreamId else "",
+                            activeBattleId = currentLiveBattle?.id.orEmpty(),
+                            battleTargetIsHost1 = targetHost1
+                        )
                         sendingGiftId = null
                         result.onSuccess {
                             showGiftSheet = false
@@ -1981,14 +2054,19 @@ fun LiveGiftBottomSheet(
     hostSharePercent: Long,
     pointValueUsd: Double,
     sendingGiftId: String?,
+    activeBattle: LiveBattle? = null,
+    initialBattleTargetHost1: Boolean = true,
     onOpenTopUp: () -> Unit,
-    onSendGift: (LiveGiftItem) -> Unit,
+    onSendGift: (LiveGiftItem, Boolean) -> Unit,
     onDismiss: () -> Unit
 ) {
     val tokens = VyoraTheme.tokens
     val isArabic = LocalLayoutDirection.current == LayoutDirection.Rtl
     val appSharePercent = (100L - hostSharePercent).coerceIn(0L, 100L)
     val catalogItems = items.ifEmpty { LiveGiftCatalog.items }
+    var targetHost1 by remember(activeBattle?.id, initialBattleTargetHost1) {
+        mutableStateOf(initialBattleTargetHost1)
+    }
 
     ModalBottomSheet(onDismissRequest = onDismiss) {
         Column(
@@ -2019,6 +2097,58 @@ fun LiveGiftBottomSheet(
                         color = tokens.secondary,
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
                     )
+                }
+            }
+
+            if (activeBattle != null) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = vString(R.string.pk_battle_gift_target_label),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = Color(0xFFFFD700),
+                        fontWeight = FontWeight.Bold
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = if (targetHost1) Color(0xFF2563EB) else MaterialTheme.colorScheme.surfaceVariant,
+                            modifier = Modifier
+                                .weight(1f)
+                                .clickable { targetHost1 = true }
+                                .testTag("live_gift_target_host1_btn")
+                        ) {
+                            Text(
+                                text = "@${activeBattle.host1Username.ifBlank { "Host 1" }}",
+                                color = Color.White,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+                            )
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = if (!targetHost1) Color(0xFFE11D48) else MaterialTheme.colorScheme.surfaceVariant,
+                            modifier = Modifier
+                                .weight(1f)
+                                .clickable { targetHost1 = false }
+                                .testTag("live_gift_target_host2_btn")
+                        ) {
+                            Text(
+                                text = "@${activeBattle.host2Username.ifBlank { "Challenger" }}",
+                                color = Color.White,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+                            )
+                        }
+                    }
                 }
             }
 
@@ -2064,7 +2194,7 @@ fun LiveGiftBottomSheet(
                             .fillMaxWidth()
                             .minimumInteractiveComponentSize()
                             .border(1.2.dp, accent.copy(alpha = if (canAfford) 0.8f else 0.25f), RoundedCornerShape(16.dp))
-                            .clickable(enabled = sendingGiftId == null) { onSendGift(item) }
+                            .clickable(enabled = sendingGiftId == null) { onSendGift(item, targetHost1) }
                             .testTag("live_gift_item_${item.id}")
                     ) {
                         Column(

@@ -5,6 +5,7 @@ import com.example.R
 import com.example.data.model.AgencyCalculator
 import com.example.data.model.GiftSplitCalculator
 import com.example.data.model.LiveBattle
+import com.example.data.model.LiveBattleInvite
 import com.example.data.model.LiveComment
 import com.example.data.model.LiveGift
 import com.example.data.model.LiveGiftItem
@@ -629,6 +630,7 @@ class LiveRepository(
                 "audioRequestIds" to emptyList<String>(),
                 "allowAudioCallIns" to true,
                 "hostAskingAudioInput" to false,
+                "activePkStreamId" to "",
                 "startedAt" to FieldValue.serverTimestamp()
             )
         ).await()
@@ -731,7 +733,10 @@ class LiveRepository(
         sender: UserProfile,
         gift: LiveGiftItem,
         pointValueUsd: Double,
-        hostSharePercent: Long = 75L
+        hostSharePercent: Long = 75L,
+        activeBattleStreamId: String = "",
+        activeBattleId: String = "",
+        battleTargetIsHost1: Boolean = true
     ): Result<LiveGift> = runCatching {
         val uid = requireUid()
         require(stream.hostId.isNotBlank() && stream.hostId != uid) {
@@ -745,6 +750,15 @@ class LiveRepository(
         val senderTxRef = senderWalletRef.collection("transactions").document(UUID.randomUUID().toString().replace("-", ""))
         val hostTxRef = hostWalletRef.collection("transactions").document(UUID.randomUUID().toString().replace("-", ""))
         val appRevenueRef = db.collection("app_revenue").document(giftRecordId)
+
+        val cleanBattleId = activeBattleId.trim()
+        val resolvedBattleStreamId = activeBattleStreamId.trim().ifBlank { stream.id }
+        val battleRef = if (cleanBattleId.isNotBlank()) {
+            db.collection("live_streams").document(resolvedBattleStreamId)
+                .collection("battles").document(cleanBattleId)
+        } else {
+            null
+        }
 
         val split = GiftSplitCalculator.calculateSplit(
             pointsCost = gift.pointsCost,
@@ -762,6 +776,7 @@ class LiveRepository(
             val senderWalletSnap = tx.get(senderWalletRef)
             val hostWalletSnap = tx.get(hostWalletRef)
             val memberSnap = tx.get(agencyMemberRef)
+            val battleSnap = battleRef?.let { tx.get(it) }
             val linkedAgencyId = if (memberSnap.exists() && memberSnap.getString("status") == "active") {
                 memberSnap.getString("agencyId").orEmpty()
             } else ""
@@ -897,6 +912,25 @@ class LiveRepository(
                     "giftsPointsTotal" to curGiftsPoints + cost
                 )
             )
+
+            // Link gift directly to active PK Battle score in the exact same atomic transaction
+            if (battleRef != null && battleSnap != null && battleSnap.exists() &&
+                battleSnap.getString("status") == "active" && cost > 0L
+            ) {
+                val scoreField = if (battleTargetIsHost1) "score1" else "score2"
+                val giftsField = if (battleTargetIsHost1) "giftsScore1" else "giftsScore2"
+                val curBattleScore = battleSnap.getLong(scoreField) ?: 0L
+                val curBattleGiftScore = battleSnap.getLong(giftsField) ?: 0L
+                tx.update(
+                    battleRef,
+                    mapOf(
+                        scoreField to curBattleScore + cost,
+                        giftsField to curBattleGiftScore + cost,
+                        "lastGiftId" to giftRecordId
+                    )
+                )
+            }
+
             if (agencyRef != null && agencySnap != null && agencySnap.exists() && agencySnap.getString("status") == "active") {
                 val commissionPercent = (agencySnap.getLong("commissionPercent") ?: 10L).coerceIn(0L, 50L)
                 val commissionPts = AgencyCalculator.calculateCommissionPoints(cost, commissionPercent)
@@ -1086,6 +1120,7 @@ class LiveRepository(
         streamRef.update(
             mapOf(
                 "isActive" to false,
+                "activePkStreamId" to "",
                 "endedAt" to FieldValue.serverTimestamp()
             )
         ).await()
@@ -1102,26 +1137,142 @@ class LiveRepository(
 
     fun observeActiveBattle(streamId: String): Flow<LiveBattle?> =
         db.collection("live_streams").document(streamId).collection("battles")
-            .whereEqualTo("status", "active")
-            .limit(1)
             .snapshots()
             .map { snap ->
-                val doc = snap.documents.firstOrNull() ?: return@map null
-                doc.toObject(LiveBattle::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                snap.documents
+                    .mapNotNull { doc ->
+                        doc.toObject(LiveBattle::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    }
+                    .filter { it.status == "active" || it.status == "result" }
+                    .maxByOrNull { it.startedAtMs }
             }
             .catch { emit(null) }
+
+    fun observeIncomingBattleInvites(userId: String): Flow<List<LiveBattleInvite>> =
+        db.collection("live_battle_invites")
+            .whereEqualTo("toUserId", userId)
+            .snapshots()
+            .map { snap ->
+                snap.documents
+                    .mapNotNull { doc ->
+                        doc.toObject(LiveBattleInvite::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    }
+                    .filter { it.status == "pending" }
+                    .sortedByDescending { it.createdAt?.seconds ?: 0L }
+            }
+            .catch { emit(emptyList()) }
+
+    fun observeAcceptedSentBattleInvites(fromHostId: String): Flow<List<LiveBattleInvite>> =
+        db.collection("live_battle_invites")
+            .whereEqualTo("fromHostId", fromHostId)
+            .snapshots()
+            .map { snap ->
+                snap.documents
+                    .mapNotNull { doc ->
+                        doc.toObject(LiveBattleInvite::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    }
+                    .filter { it.status == "accepted" }
+            }
+            .catch { emit(emptyList()) }
+
+    suspend fun sendBattleInvite(
+        battleStreamId: String,
+        fromHost: UserProfile,
+        toUserId: String,
+        toUsername: String,
+        toAvatarUrl: String,
+        toStreamId: String = "",
+        durationSec: Long = LiveBattle.DEFAULT_DURATION_SEC
+    ): Result<String> = runCatching {
+        val uid = requireUid()
+        require(toUserId.isNotBlank() && toUserId != uid) { "لا يمكنك دعوة نفسك لتحدي PK" }
+        val inviteId = UUID.randomUUID().toString().replace("-", "")
+        db.collection("live_battle_invites").document(inviteId)
+            .set(
+                mapOf(
+                    "id" to inviteId,
+                    "battleStreamId" to battleStreamId,
+                    "fromHostId" to uid,
+                    "fromHostUsername" to fromHost.username.ifBlank { "Host" }.take(50),
+                    "fromHostAvatarUrl" to fromHost.avatarUrl.take(2000),
+                    "toUserId" to toUserId,
+                    "toUsername" to toUsername.ifBlank { "Challenger" }.take(50),
+                    "toAvatarUrl" to toAvatarUrl.take(2000),
+                    "toStreamId" to toStreamId,
+                    "durationSec" to durationSec.coerceIn(30L, 600L),
+                    "status" to "pending",
+                    "battleId" to "",
+                    "createdAt" to FieldValue.serverTimestamp()
+                )
+            )
+            .await()
+        inviteId
+    }
+
+    suspend fun respondToBattleInvite(
+        invite: LiveBattleInvite,
+        accept: Boolean,
+        myCurrentStreamId: String = ""
+    ): Result<Unit> = runCatching {
+        val uid = requireUid()
+        val inviteRef = db.collection("live_battle_invites").document(invite.id)
+        if (!accept) {
+            inviteRef.update("status", "declined").await()
+            return@runCatching
+        }
+        inviteRef.update("status", "accepted").await()
+        val linkedStream = myCurrentStreamId.ifBlank { invite.toStreamId }
+        if (linkedStream.isNotBlank() && linkedStream != invite.battleStreamId) {
+            runCatching {
+                db.collection("live_streams").document(linkedStream)
+                    .update("activePkStreamId", invite.battleStreamId)
+                    .await()
+            }
+        }
+        Unit
+    }
+
+    suspend fun clearAcceptedBattleInvite(inviteId: String) {
+        runCatching {
+            db.collection("live_battle_invites").document(inviteId).delete().await()
+        }
+    }
 
     suspend fun startBattle(
         streamId: String,
         host1: UserProfile,
         host2Id: String,
         host2Username: String,
-        host2AvatarUrl: String
+        host2AvatarUrl: String,
+        durationSec: Long = LiveBattle.DEFAULT_DURATION_SEC,
+        host2StreamId: String = ""
     ): Result<String> = runCatching {
         val uid = requireUid()
+        require(host2Id.isNotBlank() && host2Id != uid) { "اختر منافساً صالحاً لبدء التحدي" }
+        val cleanDuration = durationSec.coerceIn(30L, 600L)
+        val battlesCol = db.collection("live_streams").document(streamId).collection("battles")
+
+        // Close any leftover active/result battle on this stream first cleanly
+        runCatching {
+            val existingDocs = battlesCol.get().await()
+            existingDocs.documents.forEach { d ->
+                val st = d.getString("status").orEmpty()
+                if (st == "active" || st == "result") {
+                    runCatching {
+                        d.reference.update(
+                            mapOf(
+                                "status" to "ended",
+                                "remainingSec" to 0L
+                            )
+                        ).await()
+                    }
+                }
+            }
+        }
+
         val battleId = UUID.randomUUID().toString().replace("-", "")
-        val battleRef = db.collection("live_streams").document(streamId).collection("battles").document(battleId)
-        
+        val battleRef = battlesCol.document(battleId)
+        val nowMs = System.currentTimeMillis()
         battleRef.set(
             mapOf(
                 "id" to battleId,
@@ -1130,54 +1281,149 @@ class LiveRepository(
                 "host1Username" to host1.username.ifBlank { "Host 1" }.take(50),
                 "host1AvatarUrl" to host1.avatarUrl.take(2000),
                 "host2Id" to host2Id,
-                "host2Username" to host2Username.take(50),
+                "host2Username" to host2Username.ifBlank { "Challenger" }.take(50),
                 "host2AvatarUrl" to host2AvatarUrl.take(2000),
+                "host2StreamId" to host2StreamId,
                 "score1" to 0L,
                 "score2" to 0L,
                 "taps1" to 0L,
                 "taps2" to 0L,
-                "durationSec" to 180L,
-                "remainingSec" to 180L,
+                "giftsScore1" to 0L,
+                "giftsScore2" to 0L,
+                "durationSec" to cleanDuration,
+                "remainingSec" to cleanDuration,
                 "status" to "active",
                 "winnerId" to "",
-                "startedAtMs" to System.currentTimeMillis(),
+                "lastGiftId" to "",
+                "startedAtMs" to nowMs,
+                "endedAtMs" to 0L,
                 "createdAt" to FieldValue.serverTimestamp()
             )
         ).await()
         battleId
     }
 
-    suspend fun sendTap(streamId: String, battleId: String, isHost1: Boolean): Result<Unit> = runCatching {
+    suspend fun sendTapBatch(
+        streamId: String,
+        battleId: String,
+        isHost1: Boolean,
+        tapCount: Long
+    ): Result<Unit> = runCatching {
+        requireUid()
+        val count = tapCount.coerceIn(1L, 50L)
         val scoreField = if (isHost1) "score1" else "score2"
         val tapField = if (isHost1) "taps1" else "taps2"
-        db.collection("live_streams").document(streamId).collection("battles").document(battleId)
+        db.collection("live_streams").document(streamId)
+            .collection("battles").document(battleId)
             .update(
                 mapOf(
-                    scoreField to FieldValue.increment(1),
-                    tapField to FieldValue.increment(1)
+                    scoreField to FieldValue.increment(count),
+                    tapField to FieldValue.increment(count)
                 )
-            ).await()
-        Unit
-    }
-
-    suspend fun recordBattleGift(streamId: String, battleId: String, host1Earned: Boolean, points: Long): Result<Unit> = runCatching {
-        if (points <= 0L) return@runCatching
-        val scoreField = if (host1Earned) "score1" else "score2"
-        db.collection("live_streams").document(streamId).collection("battles").document(battleId)
-            .update(scoreField, FieldValue.increment(points))
+            )
             .await()
         Unit
     }
 
-    suspend fun endBattle(streamId: String, battleId: String, winnerId: String): Result<Unit> = runCatching {
-        db.collection("live_streams").document(streamId).collection("battles").document(battleId)
-            .update(
+    suspend fun sendTap(streamId: String, battleId: String, isHost1: Boolean): Result<Unit> =
+        sendTapBatch(streamId = streamId, battleId = battleId, isHost1 = isHost1, tapCount = 1L)
+
+    suspend fun settleBattleResult(streamId: String, battle: LiveBattle): Result<Unit> = runCatching {
+        val winnerId = battle.resolvedWinnerId()
+        val nowMs = System.currentTimeMillis()
+        val battleRef = db.collection("live_streams").document(streamId)
+            .collection("battles").document(battle.id)
+
+        battleRef.update(
+            mapOf(
+                "status" to "result",
+                "remainingSec" to 0L,
+                "winnerId" to winnerId,
+                "endedAtMs" to nowMs
+            )
+        ).await()
+
+        runCatching {
+            db.collection("battle_history").document(battle.id).set(
                 mapOf(
-                    "status" to "ended",
-                    "remainingSec" to 0L,
-                    "winnerId" to winnerId
+                    "id" to battle.id,
+                    "streamId" to streamId,
+                    "host1Id" to battle.host1Id,
+                    "host1Username" to battle.host1Username,
+                    "host2Id" to battle.host2Id,
+                    "host2Username" to battle.host2Username,
+                    "score1" to battle.score1,
+                    "score2" to battle.score2,
+                    "taps1" to battle.taps1,
+                    "taps2" to battle.taps2,
+                    "giftsScore1" to battle.giftsScore1,
+                    "giftsScore2" to battle.giftsScore2,
+                    "durationSec" to battle.durationSec,
+                    "winnerId" to winnerId,
+                    "startedAtMs" to battle.startedAtMs,
+                    "endedAtMs" to nowMs,
+                    "completedAt" to FieldValue.serverTimestamp()
                 )
             ).await()
+        }
+        Unit
+    }
+
+    suspend fun endBattle(
+        streamId: String,
+        battleId: String,
+        winnerId: String,
+        host2StreamId: String = ""
+    ): Result<Unit> = runCatching {
+        val nowMs = System.currentTimeMillis()
+        val battleRef = db.collection("live_streams").document(streamId)
+            .collection("battles").document(battleId)
+        val snap = runCatching { battleRef.get().await() }.getOrNull()
+        val battleObj = snap?.toObject(LiveBattle::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+
+        battleRef.update(
+            mapOf(
+                "status" to "ended",
+                "remainingSec" to 0L,
+                "winnerId" to winnerId,
+                "endedAtMs" to nowMs
+            )
+        ).await()
+
+        if (battleObj != null) {
+            runCatching {
+                db.collection("battle_history").document(battleId).set(
+                    mapOf(
+                        "id" to battleId,
+                        "streamId" to streamId,
+                        "host1Id" to battleObj.host1Id,
+                        "host1Username" to battleObj.host1Username,
+                        "host2Id" to battleObj.host2Id,
+                        "host2Username" to battleObj.host2Username,
+                        "score1" to battleObj.score1,
+                        "score2" to battleObj.score2,
+                        "taps1" to battleObj.taps1,
+                        "taps2" to battleObj.taps2,
+                        "giftsScore1" to battleObj.giftsScore1,
+                        "giftsScore2" to battleObj.giftsScore2,
+                        "durationSec" to battleObj.durationSec,
+                        "winnerId" to winnerId,
+                        "startedAtMs" to battleObj.startedAtMs,
+                        "endedAtMs" to nowMs,
+                        "completedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+        }
+
+        val remoteStreamId = host2StreamId.ifBlank { battleObj?.host2StreamId.orEmpty() }
+        if (remoteStreamId.isNotBlank() && remoteStreamId != streamId) {
+            runCatching {
+                db.collection("live_streams").document(remoteStreamId)
+                    .update("activePkStreamId", "")
+                    .await()
+            }
+        }
         Unit
     }
 }

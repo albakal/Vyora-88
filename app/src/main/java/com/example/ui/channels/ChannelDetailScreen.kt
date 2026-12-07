@@ -1826,7 +1826,7 @@ fun ChannelDetailScreen(
                 showGiftSheet = false
                 onNavigateToWalletTopUp()
             },
-            onSendGift = { giftItem ->
+            onSendGift = { giftItem, _ ->
                 val currentBalance = (wallet?.points ?: 0L).coerceAtLeast(0L)
                 if (currentBalance < giftItem.pointsCost) {
                     viewModel.showToast(

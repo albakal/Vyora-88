@@ -371,40 +371,34 @@ object ChannelMontageRenderer {
     suspend fun saveMontageFileToPhone(
         context: Context,
         sourceFile: File,
-        displayTitle: String
-    ): Result<Uri> = withContext(Dispatchers.IO) {
-        runCatching {
-            require(sourceFile.exists() && sourceFile.length() > 1024L) { "ملف الفيديو غير موجود" }
-            val safeName = displayTitle.trim()
-                .replace(Regex("[^a-zA-Z0-9\\u0600-\\u06FF_-]"), "_")
-                .take(40)
-                .ifBlank { "VYORA_Montage" }
-            val fileName = "${safeName}_${System.currentTimeMillis()}.mp4"
-            saveFileViaMediaStore(context.applicationContext, sourceFile, fileName)
-        }
-    }
+        displayTitle: String,
+        creatorUsername: String = "vyora"
+    ): Result<Uri> = VideoWatermarkDownloader.exportLocalFileWithWatermarkAndOutro(
+        context = context,
+        sourceFile = sourceFile,
+        creatorUsername = creatorUsername,
+        displayTitle = displayTitle
+    )
 
     suspend fun downloadRemoteVideoAndSaveToPhone(
         context: Context,
         videoUrl: String,
-        displayTitle: String
-    ): Result<Uri> = withContext(Dispatchers.IO) {
-        runCatching {
-            require(videoUrl.startsWith("https://")) { "رابط الفيديو غير صالح" }
-            val appCtx = context.applicationContext
-            val tmpDir = File(appCtx.cacheDir, "vyora_montage_dl").apply { mkdirs() }
-            val tmpFile = File(tmpDir, "dl_${System.currentTimeMillis()}.mp4")
-            try {
-                downloadToFile(videoUrl, tmpFile)
-                val safeName = displayTitle.trim()
-                    .replace(Regex("[^a-zA-Z0-9\\u0600-\\u06FF_-]"), "_")
-                    .take(40)
-                    .ifBlank { "VYORA_Montage" }
-                saveFileViaMediaStore(appCtx, tmpFile, "${safeName}_${System.currentTimeMillis()}.mp4")
-            } finally {
-                runCatching { if (tmpFile.exists()) tmpFile.delete() }
-            }
+        displayTitle: String,
+        creatorUsername: String = "vyora"
+    ): Result<Uri> {
+        if (!videoUrl.startsWith("http")) {
+            return Result.failure(IllegalArgumentException("رابط الفيديو غير صالح"))
         }
+        val videoPost = com.example.data.model.VideoPost(
+            id = displayTitle.ifBlank { "montage_${System.currentTimeMillis()}" },
+            creatorUsername = creatorUsername.ifBlank { "vyora" },
+            caption = displayTitle,
+            videoUrl = videoUrl
+        )
+        return VideoWatermarkDownloader.downloadWithWatermark(
+            context = context,
+            video = videoPost
+        ).map { it.galleryUri }
     }
 
     private suspend fun resolveSceneToLocalUri(
@@ -1172,38 +1166,6 @@ object ChannelMontageRenderer {
                     out.flush()
                 }
             }
-        }
-    }
-
-    private fun saveFileViaMediaStore(context: Context, sourceFile: File, displayName: String): Uri {
-        val resolver = context.contentResolver
-        val values = ContentValues().apply {
-            put(MediaStore.Video.Media.DISPLAY_NAME, displayName)
-            put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                put(MediaStore.Video.Media.RELATIVE_PATH, "${Environment.DIRECTORY_MOVIES}/VYORA")
-                put(MediaStore.Video.Media.IS_PENDING, 1)
-            }
-        }
-        val uri = resolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values)
-            ?: throw IllegalStateException("تعذر حفظ الفيديو في الاستوديو")
-        try {
-            resolver.openOutputStream(uri)?.use { out ->
-                sourceFile.inputStream().use { input ->
-                    input.copyTo(out, 64 * 1024)
-                }
-                out.flush()
-            } ?: throw IllegalStateException("تعذر فتح ملف الحفظ")
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                val doneValues = ContentValues().apply {
-                    put(MediaStore.Video.Media.IS_PENDING, 0)
-                }
-                resolver.update(uri, doneValues, null, null)
-            }
-            return uri
-        } catch (e: Exception) {
-            runCatching { resolver.delete(uri, null, null) }
-            throw e
         }
     }
 

@@ -1334,4 +1334,39 @@
     <string name="storage_vyora_legacy_badge">Legacy Worker Env</string>
     <string name="storage_vyora_keep_existing_hint">Stored encrypted: %1$s (leave blank to keep)</string>
     <string name="storage_backup_multi_secret_note">Service URL and Security Key are encrypted with AES-256-GCM before saving to the database. Existing backup storage units continue working without interruption.</string>
+
+    <!-- TikTok-style Live PK Battle & Video Player Controls -->
+    <string name="pk_battle_btn">PK Battle</string>
+    <string name="pk_battle_start_title">Start Live PK Battle</string>
+    <string name="pk_battle_duration_label">Battle Duration</string>
+    <string name="pk_battle_duration_1m">1m</string>
+    <string name="pk_battle_duration_3m">3m</string>
+    <string name="pk_battle_duration_5m">5m</string>
+    <string name="pk_battle_section_cohosts">Stage Co-Hosts</string>
+    <string name="pk_battle_section_live_hosts">Active LIVE Hosts</string>
+    <string name="pk_battle_section_viewers">Invite Friend / Creator</string>
+    <string name="pk_battle_random_match_btn">Random PK Match</string>
+    <string name="pk_battle_instant_audience_btn">Instant Battle (Host vs Challenger)</string>
+    <string name="pk_battle_instant_audience_name">Challenger Team</string>
+    <string name="pk_battle_invite_btn">Invite</string>
+    <string name="pk_battle_start_now_btn">Start</string>
+    <string name="pk_battle_invite_sent">Battle invite sent to @%1$s</string>
+    <string name="pk_battle_incoming_title">PK Battle Challenge ⚔️</string>
+    <string name="pk_battle_incoming_body">@%1$s challenges you to a %2$s PK Battle</string>
+    <string name="pk_battle_accept_btn">Accept Battle</string>
+    <string name="pk_battle_decline_btn">Decline</string>
+    <string name="pk_battle_tap_btn">Tap!</string>
+    <string name="pk_battle_taps_and_gifts">👆 %1$s • 🎁 %2$s</string>
+    <string name="pk_battle_supporting_side">Cheering: @%1$s</string>
+    <string name="pk_battle_ended_title">Battle Ended!</string>
+    <string name="pk_battle_winner_label">Winner: @%1$s</string>
+    <string name="pk_battle_draw_label">It\'s a Tie!</string>
+    <string name="pk_battle_rematch_btn">Rematch</string>
+    <string name="pk_battle_end_now_btn">End</string>
+    <string name="pk_battle_close_btn">Close</string>
+    <string name="pk_battle_gift_target_label">Support battle contender:</string>
+    <string name="video_speed_2x_badge">2x Speed ⏩</string>
+    <string name="video_rewind_10s">-10s</string>
+    <string name="video_forward_10s">+10s</string>
+    <string name="video_seek_bar_cd">Video seek bar</string>
 </resources>
