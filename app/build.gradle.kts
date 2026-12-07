@@ -16,8 +16,8 @@ android {
     applicationId = "com.aistudio.vyora.m9x7kp"
     minSdk = 26
     targetSdk = 36
-    versionCode = 4
-    versionName = "1.9"
+    versionCode = 5
+    versionName = "2.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
