@@ -85,14 +85,14 @@ jobs:
             echo "$KEYSTORE_BASE64" | base64 -d > my-upload-key.jks
             keytool -list -v -keystore my-upload-key.jks -storepass "$STORE_PASSWORD" | grep -E "SHA1:|SHA256:" || true
             gradle :app:assembleRelease --no-daemon
-            cp app/build/outputs/apk/release/app-release.apk VYORA.apk
-          else
+            cp app/build/outputs/apk/debug/app-debug.apk app/
+
             if [ -n "$DEBUG_KEYSTORE_BASE64" ]; then
               echo "$DEBUG_KEYSTORE_BASE64" | base64 -d > debug.keystore
             echo "$SIGNING_KEY" | base64 --decode > my-release-key.jks
             keytool -list -v -keystore debug.keystore -storepass android | grep -E "SHA1:|SHA256:" || true
             gradle :app:assembleDebug --no-daemon
-            cp app/build/outputs/apk/debug/app-debug.apk VYORA.apk
+            cp app/build/outputs/apk/debug/app-debug.apk app/
           fi
           fi
 
