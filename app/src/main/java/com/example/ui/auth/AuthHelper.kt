@@ -364,64 +364,99 @@ fun onGoogleSignInClicked(
         try {
             if (signInWithCredentialManagerOption(uiContext, credentialManager, signInOption, prefsRepo)) {
                 onAuthSuccess()
-            } else {
-                onAuthError(context.getString(R.string.firebase_google_signin_failed))
+                return@launch
             }
-        } catch (e: GetCredentialCancellationException) {
-            Log.w("Auth", "Google Sign-In cancelled: ${e.message}", e)
-            if (isTechnicalPlayServicesCancellation(e.message)) {
-                val activity = context.findActivity()
-                if (activity != null) {
-                    launchBrowserGoogleSignIn(activity, context, prefsRepo, onAuthSuccess, onAuthError)
-                } else {
-                    onAuthCancelled(e.message)
-                }
-            } else {
-                onAuthCancelled(e.message)
-            }
-        } catch (e: NoCredentialException) {
-            Log.w("Auth", "SignInWithGoogle NoCredential, retrying GetGoogleIdOption: ${e.message}")
-            try {
-                val fallbackOption = GetGoogleIdOption.Builder()
-                    .setFilterByAuthorizedAccounts(false)
-                    .setServerClientId(serverClientId)
-                    .setAutoSelectEnabled(false)
-                    .build()
-                if (signInWithCredentialManagerOption(uiContext, credentialManager, fallbackOption, prefsRepo)) {
-                    onAuthSuccess()
-                } else {
-                    onAuthError(context.getString(R.string.firebase_google_signin_failed))
-                }
-            } catch (e2: NoCredentialException) {
-                Log.w("Auth", "No Google account via CredentialManager, trying browser OAuth: ${e2.message}")
-                val activity = context.findActivity()
-                if (activity != null) {
-                    launchBrowserGoogleSignIn(activity, context, prefsRepo, onAuthSuccess, onAuthError)
-                } else {
-                    onAuthError(context.getString(R.string.firebase_no_google_account))
-                }
-            } catch (e2: GetCredentialCancellationException) {
-                onAuthCancelled(e2.message)
-            } catch (e2: CancellationException) {
-                throw e2
-            } catch (e2: Exception) {
-                Log.e("Auth", "Fallback GetGoogleIdOption failed: ${e2.message}", e2)
-                onAuthError(e2.localizedMessage ?: context.getString(R.string.firebase_google_signin_failed))
-            }
-        } catch (e: GetCredentialException) {
-            Log.e("Auth", "Credential Manager failed (${e.type}): ${e.message}", e)
-            val activity = context.findActivity()
-            if (activity != null) {
-                launchBrowserGoogleSignIn(activity, context, prefsRepo, onAuthSuccess, onAuthError)
-            } else {
-                onAuthError(e.localizedMessage ?: context.getString(R.string.firebase_google_signin_failed))
-            }
+            onAuthError(context.getString(R.string.firebase_google_signin_failed))
         } catch (e: CancellationException) {
             throw e
+        } catch (e: GetCredentialCancellationException) {
+            Log.w("Auth", "Google Sign-In cancelled: ${e.message}", e)
+            if (!isTechnicalPlayServicesCancellation(e.message)) {
+                onAuthCancelled(e.message)
+                return@launch
+            }
+            // Retry natively with GetGoogleIdOption without opening Firebase browser redirect
+            tryNativeGoogleIdFallback(
+                uiContext = uiContext,
+                context = context,
+                credentialManager = credentialManager,
+                serverClientId = serverClientId,
+                prefsRepo = prefsRepo,
+                initialError = e.message,
+                onAuthSuccess = onAuthSuccess,
+                onAuthError = onAuthError,
+                onAuthCancelled = onAuthCancelled
+            )
+        } catch (e: NoCredentialException) {
+            Log.w("Auth", "SignInWithGoogle NoCredential, retrying GetGoogleIdOption: ${e.message}")
+            tryNativeGoogleIdFallback(
+                uiContext = uiContext,
+                context = context,
+                credentialManager = credentialManager,
+                serverClientId = serverClientId,
+                prefsRepo = prefsRepo,
+                initialError = e.message,
+                onAuthSuccess = onAuthSuccess,
+                onAuthError = onAuthError,
+                onAuthCancelled = onAuthCancelled
+            )
+        } catch (e: GetCredentialException) {
+            Log.e("Auth", "Credential Manager failed (${e.type}): ${e.message}", e)
+            tryNativeGoogleIdFallback(
+                uiContext = uiContext,
+                context = context,
+                credentialManager = credentialManager,
+                serverClientId = serverClientId,
+                prefsRepo = prefsRepo,
+                initialError = e.localizedMessage ?: e.message,
+                onAuthSuccess = onAuthSuccess,
+                onAuthError = onAuthError,
+                onAuthCancelled = onAuthCancelled
+            )
         } catch (e: Exception) {
             Log.e("Auth", "Firebase Google Sign-In failed", e)
             onAuthError(e.localizedMessage ?: context.getString(R.string.firebase_google_signin_failed))
         }
+    }
+}
+
+private suspend fun tryNativeGoogleIdFallback(
+    uiContext: Context,
+    context: Context,
+    credentialManager: CredentialManager,
+    serverClientId: String,
+    prefsRepo: AppPreferencesRepository?,
+    initialError: String?,
+    onAuthSuccess: () -> Unit,
+    onAuthError: (String) -> Unit,
+    onAuthCancelled: (String?) -> Unit
+) {
+    try {
+        val fallbackOption = GetGoogleIdOption.Builder()
+            .setFilterByAuthorizedAccounts(false)
+            .setServerClientId(serverClientId)
+            .setAutoSelectEnabled(false)
+            .build()
+        if (signInWithCredentialManagerOption(uiContext, credentialManager, fallbackOption, prefsRepo)) {
+            onAuthSuccess()
+        } else {
+            onAuthError(context.getString(R.string.firebase_google_signin_failed))
+        }
+    } catch (e2: CancellationException) {
+        throw e2
+    } catch (e2: GetCredentialCancellationException) {
+        if (isTechnicalPlayServicesCancellation(e2.message)) {
+            val detail = (e2.message ?: initialError).orEmpty().ifBlank { "Play Services" }
+            onAuthError(context.getString(R.string.auth_credential_error_no_redirect, detail))
+        } else {
+            onAuthCancelled(e2.message)
+        }
+    } catch (e2: NoCredentialException) {
+        onAuthError(context.getString(R.string.firebase_no_google_account))
+    } catch (e2: Exception) {
+        Log.e("Auth", "Fallback GetGoogleIdOption failed: ${e2.message}", e2)
+        val detail = (e2.localizedMessage ?: initialError).orEmpty().ifBlank { "Credential error" }
+        onAuthError(context.getString(R.string.auth_credential_error_no_redirect, detail))
     }
 }
 

@@ -145,6 +145,7 @@ import com.example.ui.theme.VyoraThemeIconKind
 import com.example.ui.theme.vString
 import com.example.ui.wallet.NotificationsScreen
 import com.example.ui.wallet.WalletScreen
+import com.example.util.InAppUpdateController
 import com.example.util.SharedVideoDeepLink
 import com.example.util.VideoShareLinkBuilder
 import com.google.firebase.FirebaseApp
@@ -474,7 +475,16 @@ private fun VyoraAuthenticatedApp(
     val isPublishingStory by viewModel.isPublishingStory.collectAsStateWithLifecycle()
     val hasDismissedUpdatePrompt by viewModel.hasDismissedUpdatePromptThisLaunch.collectAsStateWithLifecycle()
     val pendingSharedWatchTarget by viewModel.pendingSharedWatchTarget.collectAsStateWithLifecycle()
+    val isAdmin by viewModel.isAdmin.collectAsStateWithLifecycle()
+    val adminSettingsLoaded by viewModel.adminSettingsLoaded.collectAsStateWithLifecycle()
     val isAnyInterstitialShowing = (activeInterstitialAd != null) || isAdMobInterstitialActive
+    val inAppUpdateController = remember(context) { InAppUpdateController(context) }
+    val inAppUpdateState by inAppUpdateController.state.collectAsStateWithLifecycle()
+    val inAppUpdateLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartIntentSenderForResult()
+    ) { result ->
+        inAppUpdateController.onActivityResult(result.resultCode)
+    }
 
     LaunchedEffect(pendingSharedWatchTarget) {
         if (pendingSharedWatchTarget != null && currentRoute != VyoraRoutes.HOME) {
@@ -579,6 +589,10 @@ private fun VyoraAuthenticatedApp(
                     if (LocalNotificationHelper.areNotificationsEnabled(context)) {
                         showNotifPromptDialog = false
                     }
+                    inAppUpdateController.resumeIfUpdateInProgress(
+                        launcher = inAppUpdateLauncher,
+                        isMandatory = adminSettings.appUpdateForceMandatory
+                    )
                 }
                 Lifecycle.Event.ON_PAUSE -> viewModel.onAppForegroundChanged(false)
                 Lifecycle.Event.ON_STOP -> {
@@ -588,12 +602,14 @@ private fun VyoraAuthenticatedApp(
                 else -> Unit
             }
         }
+        inAppUpdateController.registerListener()
         lifecycleOwner.lifecycle.addObserver(observer)
         if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
             viewModel.onAppForegroundChanged(true)
         }
         onDispose {
             viewModel.onAppForegroundChanged(false)
+            inAppUpdateController.unregisterListener()
             lifecycleOwner.lifecycle.removeObserver(observer)
         }
     }
@@ -1149,6 +1165,12 @@ private fun VyoraAuthenticatedApp(
         val currentDeviceDownloadUrl by viewModel.currentDeviceDownloadUrl.collectAsStateWithLifecycle()
         val appVersionCheckResult by viewModel.appVersionCheckResult.collectAsStateWithLifecycle()
 
+        LaunchedEffect(isAdmin, adminSettingsLoaded, installedAppVersion) {
+            if (isAdmin && adminSettingsLoaded) {
+                viewModel.syncAdminInstalledVersionIfNewer(installedAppVersion)
+            }
+        }
+
         LaunchedEffect(
             currentDeviceDownloadUrl,
             installedAppVersion,
@@ -1156,6 +1178,8 @@ private fun VyoraAuthenticatedApp(
             adminSettings.appUpdateForceMandatory,
             adminSettings.appUpdatePromptEnabled,
             adminSettings.apkDownloadUrl,
+            adminSettings.appLatestVersion,
+            adminSettings.appMinSupportedVersion,
             adminSettings.appUpdateMessage,
             adminSettings.appUpdateUpdatedAtMs
         ) {
@@ -1166,30 +1190,37 @@ private fun VyoraAuthenticatedApp(
         }
 
         val showUpdateOverlay = if (appVersionCheckResult != null) {
-            val res = appVersionCheckResult!!
-            if (!res.updateRequired) {
-                false
-            } else if (res.isActuallyMandatory(installedAppVersion)) {
-                true
-            } else {
-                !hasDismissedUpdatePrompt
-            }
+            appVersionCheckResult!!.shouldShowToUser(hasDismissedUpdatePrompt, installedAppVersion)
         } else {
             adminSettings.shouldPromptAppUpdate(hasDismissedUpdatePrompt, currentDeviceDownloadUrl, installedAppVersion)
         }
 
-        if (showUpdateOverlay) {
+        if (showUpdateOverlay || inAppUpdateState.isDownloadedReadyToInstall) {
+            val isMandatoryNow = appVersionCheckResult?.isActuallyMandatory(installedAppVersion)
+                ?: adminSettings.isMandatoryUpdate(installedAppVersion)
             AppUpdateFullScreenOverlay(
                 settings = adminSettings,
                 installedVersion = installedAppVersion,
                 apiResult = appVersionCheckResult,
+                isCheckingInternalUpdate = inAppUpdateState.isCheckingPlayStore,
+                inAppDownloadProgress = inAppUpdateState.downloadProgressPercent,
+                isInAppUpdateDownloaded = inAppUpdateState.isDownloadedReadyToInstall,
+                onRestartToApplyUpdate = {
+                    inAppUpdateController.completeFlexibleUpdate()
+                },
                 onUpdateNow = {
                     val targetUrl = appVersionCheckResult?.resolvedDownloadUrl() ?: adminSettings.resolvedApkDownloadUrl()
-                    viewModel.recordPendingApkUpdateDownload(targetUrl)
-                    val opened = EarnLogic.openExternalUrl(context, targetUrl)
-                    if (!opened) {
-                        viewModel.showToast(context.getString(R.string.admin_apk_url_invalid))
-                    }
+                    inAppUpdateController.startInternalUpdate(
+                        launcher = inAppUpdateLauncher,
+                        isMandatory = isMandatoryNow,
+                        onFallbackExternalUpdate = {
+                            viewModel.recordPendingApkUpdateDownload(targetUrl)
+                            val opened = EarnLogic.openExternalUrl(context, targetUrl)
+                            if (!opened) {
+                                viewModel.showToast(context.getString(R.string.admin_apk_url_invalid))
+                            }
+                        }
+                    )
                 },
                 onSkip = { viewModel.dismissAppUpdateOverlayThisLaunch() }
             )

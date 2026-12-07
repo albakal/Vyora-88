@@ -31,7 +31,9 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
@@ -60,6 +62,10 @@ fun AppUpdateFullScreenOverlay(
     settings: AdminSettings,
     installedVersion: String,
     apiResult: AppVersionCheckResponse? = null,
+    isCheckingInternalUpdate: Boolean = false,
+    inAppDownloadProgress: Int? = null,
+    isInAppUpdateDownloaded: Boolean = false,
+    onRestartToApplyUpdate: () -> Unit = {},
     onUpdateNow: () -> Unit,
     onSkip: () -> Unit
 ) {
@@ -188,13 +194,54 @@ fun AppUpdateFullScreenOverlay(
                     overflow = TextOverflow.Ellipsis
                 )
 
+                if (isInAppUpdateDownloaded) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = Color(0xFF10B981).copy(alpha = 0.14f),
+                        border = BorderStroke(1.dp, Color(0xFF10B981).copy(alpha = 0.45f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("app_update_ready_banner")
+                    ) {
+                        Text(
+                            text = vString(R.string.app_update_ready_banner),
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Color(0xFF10B981),
+                            modifier = Modifier.padding(10.dp)
+                        )
+                    }
+                } else if (inAppDownloadProgress != null) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("app_update_progress_box"),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = vString(R.string.app_update_downloading_in_app, inAppDownloadProgress.coerceIn(0, 100)),
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = skipBlueText
+                        )
+                        LinearProgressIndicator(
+                            progress = { (inAppDownloadProgress.coerceIn(0, 100) / 100f) },
+                            color = UpdateActionBlue,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(6.dp)
+                        )
+                    }
+                }
+
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Button(
-                        onClick = onUpdateNow,
+                        onClick = if (isInAppUpdateDownloaded) onRestartToApplyUpdate else onUpdateNow,
+                        enabled = !isCheckingInternalUpdate && (isInAppUpdateDownloaded || inAppDownloadProgress == null),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = UpdateActionBlue,
                             contentColor = Color.White
@@ -207,19 +254,39 @@ fun AppUpdateFullScreenOverlay(
                             .height(48.dp)
                             .testTag("app_update_now_button")
                     ) {
-                        Icon(
-                            imageVector = Icons.Filled.Download,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = vString(R.string.app_update_now_btn),
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
+                        if (isCheckingInternalUpdate) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp),
+                                color = Color.White,
+                                strokeWidth = 2.dp
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = vString(R.string.app_update_internal_checking),
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Filled.Download,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = if (isInAppUpdateDownloaded) {
+                                    vString(R.string.app_update_ready_restart_btn)
+                                } else {
+                                    vString(R.string.app_update_now_btn)
+                                },
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     }
 
                     if (!isMandatory) {

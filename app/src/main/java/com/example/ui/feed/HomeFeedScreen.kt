@@ -563,12 +563,13 @@ fun HomeFeedScreen(
             },
             onShareLink = {
                 viewModel.recordShare(target)
-                val shareText = viewModel.buildShareVideoMessage(target)
-                val sendIntent = Intent(Intent.ACTION_SEND).apply {
-                    type = "text/plain"
-                    putExtra(Intent.EXTRA_TEXT, shareText)
+                viewModel.prepareShareVideoMessage(target) { shareText ->
+                    val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                        type = "text/plain"
+                        putExtra(Intent.EXTRA_TEXT, shareText)
+                    }
+                    context.startActivity(Intent.createChooser(sendIntent, "Share via VYORA"))
                 }
-                context.startActivity(Intent.createChooser(sendIntent, "Share via VYORA"))
                 shareTargetVideo = null
             },
             onExtractSoundAndStartTrend = { customTitle ->

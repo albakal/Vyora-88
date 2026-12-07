@@ -298,6 +298,16 @@ class ChannelProducersStudioAndShareTest {
         )
         assertNotNull(customDomainWatch)
         assertEquals("vid_777", customDomainWatch?.videoId)
+
+        // When /watch probe indicates worker endpoint returns 401/unavailable, share link skips /watch cleanly
+        val fallbackDirectShare = VideoShareLinkBuilder.buildShareMessage(
+            video = cloudinaryVideo,
+            settings = AdminSettings(r2SignerBaseUrl = "https://omranyehya210.workers.dev"),
+            useWorkerWatchRoute = false
+        )
+        assertFalse("Must skip /watch when probe marks worker route unavailable", fallbackDirectShare.contains("/watch"))
+        assertTrue(fallbackDirectShare.contains("https://res.cloudinary.com/demo/video/upload/v1/travel.mp4"))
+        assertTrue(fallbackDirectShare.contains(AdminSettings.DEFAULT_APK_DOWNLOAD_URL))
     }
 
     @Test

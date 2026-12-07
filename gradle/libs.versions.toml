@@ -47,6 +47,7 @@ googleServices = "4.4.2"
 firebaseBom = "34.17.0"
 mlkitFaceDetection = "16.1.7"
 playServicesAds = "25.5.0"
+playAppUpdate = "2.1.0"
 workRuntime = "2.7.0"
 
 
@@ -108,6 +109,8 @@ stream-webrtc = { group = "io.getstream", name = "stream-webrtc-android", versio
 agora-rtc = { group = "io.agora.rtc", name = "lite-sdk", version.ref = "agoraRtc" }
 play-services-appset = { group = "com.google.android.gms", name = "play-services-appset", version.ref = "playServicesAppset" }
 play-integrity = { group = "com.google.android.play", name = "integrity", version.ref = "playIntegrity" }
+play-app-update = { group = "com.google.android.play", name = "app-update", version.ref = "playAppUpdate" }
+play-app-update-ktx = { group = "com.google.android.play", name = "app-update-ktx", version.ref = "playAppUpdate" }
 play-services-ads = { group = "com.google.android.gms", name = "play-services-ads", version.ref = "playServicesAds" }
 mlkit-face-detection = { group = "com.google.mlkit", name = "face-detection", version.ref = "mlkitFaceDetection" }
 firebase-bom = { group = "com.google.firebase", name = "firebase-bom", version.ref = "firebaseBom" }

@@ -1314,6 +1314,34 @@ test("serves /v1/app/version-check API endpoint comparing device download URL vs
   assert.equal(user12Json.update_required, true);
   assert.equal(user12Json.is_mandatory, true);
   assert.equal(user12Json.policy, "mandatory");
+
+  // 8. Client with IDENTICAL download URL but lower app version -> still gets update_required=true; equal version -> false
+  const sameUrlOldVerRes = await worker.fetch(
+    new Request(
+      "https://vyora-b2.workers.dev/v1/app/version-check?current_download_url=" +
+        encodeURIComponent("https://example.com/vyora_v2_5.apk") +
+        "&current_version=2.0"
+    ),
+    env,
+    { waitUntil() {} }
+  );
+  const sameUrlOldVerJson = await sameUrlOldVerRes.json();
+  assert.equal(sameUrlOldVerJson.url_changed, false);
+  assert.equal(sameUrlOldVerJson.update_required, true);
+  assert.equal(sameUrlOldVerJson.is_mandatory, false);
+
+  const sameUrlMatchedVerRes = await worker.fetch(
+    new Request(
+      "https://vyora-b2.workers.dev/v1/app/version-check?current_download_url=" +
+        encodeURIComponent("https://example.com/vyora_v1_0.apk") +
+        "&current_version=2.5"
+    ),
+    env,
+    { waitUntil() {} }
+  );
+  const sameUrlMatchedVerJson = await sameUrlMatchedVerRes.json();
+  assert.equal(sameUrlMatchedVerJson.update_required, false);
+  assert.equal(sameUrlMatchedVerJson.policy, "up_to_date");
 });
 
 test("VYORA backup proxy supports multiple isolated encrypted pools in KV while preserving legacy pool", async () => {

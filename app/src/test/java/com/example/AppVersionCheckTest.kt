@@ -136,4 +136,61 @@ class AppVersionCheckTest {
         val blankUrl = AppVersionCheckResponse(downloadUrl = "")
         assertEquals(AdminSettings.DEFAULT_APK_DOWNLOAD_URL, blankUrl.resolvedDownloadUrl())
     }
+
+    @Test
+    fun adminSettings_triggersUpdateForLowerVersionEvenWhenDownloadUrlIsUnchanged() {
+        val sameUrl = AdminSettings.DEFAULT_APK_DOWNLOAD_URL
+        val settings = AdminSettings(
+            appUpdatePromptEnabled = true,
+            appUpdateForceMandatory = false,
+            appLatestVersion = "2.1",
+            appMinSupportedVersion = "1.5",
+            apkDownloadUrl = sameUrl
+        )
+
+        // User on 2.0 (< 2.1) sees optional update even though URL did not change
+        assertTrue(settings.hasAvailableUpdate(currentDeviceDownloadUrl = sameUrl, currentVersion = "2.0"))
+        assertTrue(
+            settings.shouldPromptAppUpdate(
+                dismissedThisLaunch = false,
+                currentDeviceDownloadUrl = sameUrl,
+                currentVersion = "2.0"
+            )
+        )
+        assertFalse(settings.isMandatoryUpdate("2.0"))
+
+        // User on 1.2 (< minSupported 1.5) sees mandatory update
+        assertTrue(settings.isMandatoryUpdate("1.2"))
+        assertTrue(
+            settings.shouldPromptAppUpdate(
+                dismissedThisLaunch = true,
+                currentDeviceDownloadUrl = sameUrl,
+                currentVersion = "1.2"
+            )
+        )
+
+        // User already on 2.1 or 2.2 does NOT see update prompt
+        assertFalse(settings.hasAvailableUpdate(currentDeviceDownloadUrl = sameUrl, currentVersion = "2.1"))
+        assertFalse(
+            settings.shouldPromptAppUpdate(
+                dismissedThisLaunch = false,
+                currentDeviceDownloadUrl = "https://other.example.com/old.apk",
+                currentVersion = "2.2"
+            )
+        )
+
+        // AppVersionCheckResponse.shouldShowToUser validates client version strictly
+        val apiRespSameVer = AppVersionCheckResponse(
+            updateRequired = true,
+            isMandatory = false,
+            latestVersion = "2.1",
+            currentVersion = "2.1",
+            promptEnabled = true
+        )
+        assertFalse(apiRespSameVer.shouldShowToUser(dismissedThisLaunch = false))
+
+        val apiRespOldVer = apiRespSameVer.copy(currentVersion = "2.0")
+        assertTrue(apiRespOldVer.shouldShowToUser(dismissedThisLaunch = false))
+        assertFalse(apiRespOldVer.shouldShowToUser(dismissedThisLaunch = true))
+    }
 }

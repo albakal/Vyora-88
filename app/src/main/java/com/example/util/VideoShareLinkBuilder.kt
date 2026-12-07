@@ -138,14 +138,19 @@ object VideoShareLinkBuilder {
         video: VideoPost,
         settings: AdminSettings,
         storagePools: List<CloudStoragePool> = emptyList(),
-        fallbackWorkerUrl: String = ""
+        fallbackWorkerUrl: String = "",
+        useWorkerWatchRoute: Boolean = true
     ): String {
-        val workerOrigin = resolveWatchOrigin(
-            settings = settings,
-            storagePools = storagePools,
-            videoUrl = video.videoUrl,
-            fallbackWorkerUrl = fallbackWorkerUrl
-        )
+        val workerOrigin = if (useWorkerWatchRoute) {
+            resolveWatchOrigin(
+                settings = settings,
+                storagePools = storagePools,
+                videoUrl = video.videoUrl,
+                fallbackWorkerUrl = fallbackWorkerUrl
+            )
+        } else {
+            ""
+        }
         val dlUrl = settings.resolvedApkDownloadUrl()
         val caption = video.caption.trim().take(160)
 

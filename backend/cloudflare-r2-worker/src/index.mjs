@@ -446,10 +446,24 @@ export function createWorkerHandler(deps = {}) {
           normalizeCompareDownloadUrl(DEFAULT_APK_DOWNLOAD_URL);
         const normalizedTargetUrl = normalizeCompareDownloadUrl(config.downloadUrl);
         const urlChanged = Boolean(normalizedTargetUrl) && normalizedClientUrl !== normalizedTargetUrl;
-        const updateRequired = Boolean(config.promptEnabled) && urlChanged;
-        const minSupported = config.minSupportedVersion;
+        const latestVer = normalizeVersion(config.latestVersion || "");
+        const minSupported = normalizeVersion(config.minSupportedVersion || "");
+        const hasLatestVersion = Boolean(latestVer);
         const hasMinSupported = Boolean(minSupported);
         const hasClientVersion = Boolean(clientVersion);
+
+        let versionOutdated = false;
+        if (hasClientVersion && hasLatestVersion) {
+          const belowLatest = compareVersions(clientVersion, latestVer) < 0;
+          const belowMin = hasMinSupported && compareVersions(clientVersion, minSupported) < 0;
+          versionOutdated = belowLatest || belowMin;
+        } else if (hasClientVersion && hasMinSupported) {
+          versionOutdated = compareVersions(clientVersion, minSupported) < 0 || urlChanged;
+        } else {
+          versionOutdated = urlChanged;
+        }
+
+        const updateRequired = Boolean(config.promptEnabled) && versionOutdated;
 
         let isMandatory = false;
         if (updateRequired) {

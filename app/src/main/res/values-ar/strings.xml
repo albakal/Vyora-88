@@ -1363,4 +1363,12 @@
     <string name="video_rewind_10s">-10ث</string>
     <string name="video_forward_10s">+10ث</string>
     <string name="video_seek_bar_cd">شريط تقديم وتأخير الفيديو</string>
+
+    <!-- التحديث الداخلي وخيارات المصادقة -->
+    <string name="app_update_internal_checking">جاري تجهيز التحديث الداخلي…</string>
+    <string name="app_update_downloading_in_app">جاري التحديث داخل التطبيق… %1$d%%</string>
+    <string name="app_update_ready_restart_btn">إعادة التشغيل وتطبيق التحديث</string>
+    <string name="app_update_ready_banner">اكتمل تنزيل التحديث داخلياً! اضغط لتطبيقه فوراً دون تنزيل ملف APK.</string>
+    <string name="auth_credential_error_no_redirect">تعذر التحقق من حساب جوجل على هذا الجهاز (%1$s). يمكنك المحاولة مجدداً أو استخدام تسجيل المتصفح اختيارياً أدناه.</string>
+    <string name="admin_apk_sync_installed_btn">اعتماد إصدار التطبيق الحالي (v%1$s) للتحديث</string>
 </resources>

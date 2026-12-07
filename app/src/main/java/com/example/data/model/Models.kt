@@ -937,6 +937,23 @@ data class AdminSettings(
         return appUpdateForceMandatory
     }
 
+    fun hasAvailableUpdate(
+        currentDeviceDownloadUrl: String = DEFAULT_APK_DOWNLOAD_URL,
+        currentVersion: String = ""
+    ): Boolean {
+        val latest = resolvedLatestVersion()
+        val minSup = resolvedMinSupportedVersion()
+        val cleanVer = AppVersionComparator.normalize(currentVersion)
+        if (cleanVer.isNotBlank() && latest.isNotBlank()) {
+            return AppVersionComparator.isUpdateRequired(cleanVer, latest) ||
+                AppVersionComparator.isUpdateRequired(cleanVer, minSup)
+        }
+        if (cleanVer.isNotBlank() && minSup.isNotBlank() && AppVersionComparator.isUpdateRequired(cleanVer, minSup)) {
+            return true
+        }
+        return hasNewDownloadUrl(currentDeviceDownloadUrl)
+    }
+
     fun shouldPromptAppUpdate(
         dismissedThisLaunch: Boolean,
         currentDeviceDownloadUrl: String = DEFAULT_APK_DOWNLOAD_URL,
@@ -945,7 +962,7 @@ data class AdminSettings(
         if (!appUpdatePromptEnabled) return false
         val mandatory = isMandatoryUpdate(currentVersion)
         if (dismissedThisLaunch && !mandatory) return false
-        return hasNewDownloadUrl(currentDeviceDownloadUrl)
+        return hasAvailableUpdate(currentDeviceDownloadUrl, currentVersion)
     }
 
     fun resolveChannelPriceForDuration(months: Int, packageBasePrice: Long? = null): Long {
@@ -1029,6 +1046,23 @@ data class AppVersionCheckResponse(
         val clientV = AppVersionComparator.normalize(currentVersion.ifBlank { fallbackInstalledVersion })
         if (clientV.isBlank()) return isMandatory
         return AppVersionComparator.compareVersions(clientV, minSup) < 0
+    }
+
+    fun shouldShowToUser(
+        dismissedThisLaunch: Boolean,
+        fallbackInstalledVersion: String = ""
+    ): Boolean {
+        if (!updateRequired || !promptEnabled) return false
+        val clientV = AppVersionComparator.normalize(currentVersion.ifBlank { fallbackInstalledVersion })
+        val latestV = AppVersionComparator.normalize(latestVersion)
+        val minSupV = AppVersionComparator.normalize(minSupportedVersion)
+        if (clientV.isNotBlank() && latestV.isNotBlank()) {
+            val lowerThanTarget = AppVersionComparator.isUpdateRequired(clientV, latestV) ||
+                AppVersionComparator.isUpdateRequired(clientV, minSupV)
+            if (!lowerThanTarget) return false
+        }
+        val mandatory = isActuallyMandatory(fallbackInstalledVersion)
+        return mandatory || !dismissedThisLaunch
     }
 }
 

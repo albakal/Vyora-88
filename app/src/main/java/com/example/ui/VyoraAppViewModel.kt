@@ -162,10 +162,15 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
 
 sealed interface UiState<out T> {
     data object Loading : UiState<Nothing>
@@ -432,16 +437,92 @@ class VyoraAppViewModel(
         _pendingSharedWatchTarget.value = null
     }
 
+    private val shareProbeClient: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(2500, TimeUnit.MILLISECONDS)
+            .readTimeout(2500, TimeUnit.MILLISECONDS)
+            .followRedirects(true)
+            .build()
+    }
+    private val probedWatchRouteCache = ConcurrentHashMap<String, Boolean>()
+    private var lastAutoSyncedInstalledVersion: String = ""
+
+    private suspend fun isWorkerWatchRouteAvailable(origin: String): Boolean {
+        if (origin.isBlank()) return false
+        probedWatchRouteCache[origin]?.let { return it }
+        val available = withContext(Dispatchers.IO) {
+            runCatching {
+                val probeReq = Request.Builder()
+                    .url("$origin/watch?vid=probe")
+                    .header("Accept", "text/html")
+                    .get()
+                    .build()
+                shareProbeClient.newCall(probeReq).execute().use { resp ->
+                    val contentType = resp.header("Content-Type").orEmpty()
+                    resp.isSuccessful && contentType.contains("text/html", ignoreCase = true)
+                }
+            }.getOrDefault(false)
+        }
+        probedWatchRouteCache[origin] = available
+        return available
+    }
+
     fun buildShareVideoMessage(video: VideoPost): String {
+        val settings = adminSettings.value
         val resourceWorker = runCatching {
             appContext?.getString(R.string.r2_signer_base_url)?.trim().orEmpty()
         }.getOrDefault("")
-        return com.example.util.VideoShareLinkBuilder.buildShareMessage(
-            video = video,
-            settings = adminSettings.value,
+        val resolvedOrigin = com.example.util.VideoShareLinkBuilder.resolveWatchOrigin(
+            settings = settings,
             storagePools = storagePools.value,
+            videoUrl = video.videoUrl,
             fallbackWorkerUrl = resourceWorker
         )
+        val allowWatchRoute = resolvedOrigin.isNotBlank() && (probedWatchRouteCache[resolvedOrigin] ?: true)
+        return com.example.util.VideoShareLinkBuilder.buildShareMessage(
+            video = video,
+            settings = settings,
+            storagePools = storagePools.value,
+            fallbackWorkerUrl = resourceWorker,
+            useWorkerWatchRoute = allowWatchRoute
+        )
+    }
+
+    fun prepareShareVideoMessage(video: VideoPost, onReady: (String) -> Unit) {
+        val settings = adminSettings.value
+        val pools = storagePools.value
+        val resourceWorker = runCatching {
+            appContext?.getString(R.string.r2_signer_base_url)?.trim().orEmpty()
+        }.getOrDefault("")
+        val resolvedOrigin = com.example.util.VideoShareLinkBuilder.resolveWatchOrigin(
+            settings = settings,
+            storagePools = pools,
+            videoUrl = video.videoUrl,
+            fallbackWorkerUrl = resourceWorker
+        )
+        if (resolvedOrigin.isBlank()) {
+            onReady(
+                com.example.util.VideoShareLinkBuilder.buildShareMessage(
+                    video = video,
+                    settings = settings,
+                    storagePools = pools,
+                    fallbackWorkerUrl = resourceWorker,
+                    useWorkerWatchRoute = false
+                )
+            )
+            return
+        }
+        viewModelScope.launch {
+            val watchAvailable = isWorkerWatchRouteAvailable(resolvedOrigin)
+            val msg = com.example.util.VideoShareLinkBuilder.buildShareMessage(
+                video = video,
+                settings = settings,
+                storagePools = pools,
+                fallbackWorkerUrl = resourceWorker,
+                useWorkerWatchRoute = watchAvailable
+            )
+            onReady(msg)
+        }
     }
 
     private val _isMontageRendering = MutableStateFlow(false)
@@ -590,7 +671,11 @@ class VyoraAppViewModel(
         .catch { e -> if (e is CancellationException) throw e }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
 
+    private val _adminSettingsLoaded = MutableStateFlow(false)
+    val adminSettingsLoaded: StateFlow<Boolean> = _adminSettingsLoaded.asStateFlow()
+
     val adminSettings: StateFlow<AdminSettings> = walletAdminRepo.observeAdminSettings()
+        .onEach { _adminSettingsLoaded.value = true }
         .catch { e -> if (e is CancellationException) throw e }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), AdminSettings())
 
@@ -4537,8 +4622,8 @@ class VyoraAppViewModel(
                 val settings = adminSettings.value
                 val cleanUrl = com.example.data.model.AppUpdateUrlComparator.normalizeUrl(currentDownloadUrl)
                     .ifBlank { AdminSettings.DEFAULT_APK_DOWNLOAD_URL }
-                val hasNewUrl = settings.hasNewDownloadUrl(cleanUrl)
-                val updateReq = settings.appUpdatePromptEnabled && hasNewUrl
+                val hasAvailable = settings.hasAvailableUpdate(cleanUrl, installedVersion)
+                val updateReq = settings.appUpdatePromptEnabled && hasAvailable
                 val isMandatory = updateReq && settings.isMandatoryUpdate(installedVersion)
                 _appVersionCheckResult.value = AppVersionCheckResponse(
                     ok = true,
@@ -4556,6 +4641,49 @@ class VyoraAppViewModel(
                 )
             } finally {
                 _isCheckingAppVersion.value = false
+            }
+        }
+    }
+
+    fun syncAdminInstalledVersionIfNewer(installedVersion: String) {
+        if (!_isAdmin.value || !_adminSettingsLoaded.value) return
+        val cleanInstalled = com.example.data.model.AppVersionComparator.normalize(installedVersion)
+        if (!com.example.data.model.AppVersionComparator.isValidVersionFormat(cleanInstalled)) return
+        if (lastAutoSyncedInstalledVersion == cleanInstalled) return
+
+        val settings = adminSettings.value
+        val currentTarget = settings.resolvedLatestVersion()
+        val isNewerThanStored = currentTarget.isBlank() ||
+            com.example.data.model.AppVersionComparator.compareVersions(cleanInstalled, currentTarget) > 0
+        if (!isNewerThanStored) {
+            lastAutoSyncedInstalledVersion = cleanInstalled
+            return
+        }
+
+        lastAutoSyncedInstalledVersion = cleanInstalled
+        viewModelScope.launch {
+            val workerUrl = settings.resolvedAppUpdateWorkerBaseUrl()
+            val preservedUrl = settings.apkDownloadUrl.trim()
+            val promptOn = if (currentTarget.isBlank()) settings.appUpdatePromptEnabled else true
+            walletAdminRepo.updateApkDownloadUrl(
+                rawUrl = preservedUrl,
+                latestVersion = cleanInstalled,
+                minSupportedVersion = settings.resolvedMinSupportedVersion(),
+                promptEnabled = promptOn,
+                updateMessage = settings.appUpdateMessage,
+                forceMandatory = settings.appUpdateForceMandatory
+            ).onSuccess {
+                if (workerUrl.isNotBlank()) {
+                    appVersionRepo.syncWorkerVersionConfig(
+                        workerBaseUrl = workerUrl,
+                        latestVersion = cleanInstalled,
+                        minSupportedVersion = settings.resolvedMinSupportedVersion(),
+                        downloadUrl = preservedUrl,
+                        forceMandatory = settings.appUpdateForceMandatory,
+                        promptEnabled = promptOn,
+                        message = settings.appUpdateMessage
+                    )
+                }
             }
         }
     }

@@ -1295,6 +1295,12 @@ fun AdminDashboardScreen(
                     var apkDownloadUrlInput by remember(settings.apkDownloadUrl) {
                         mutableStateOf(settings.resolvedApkDownloadUrl())
                     }
+                    var latestVersionInput by remember(settings.appLatestVersion) {
+                        mutableStateOf(settings.resolvedAppLatestVersion())
+                    }
+                    var minSupportedVersionInput by remember(settings.appMinSupportedVersion) {
+                        mutableStateOf(settings.resolvedMinSupportedVersion())
+                    }
                     var apkPromptEnabled by remember(settings.appUpdatePromptEnabled) {
                         mutableStateOf(settings.appUpdatePromptEnabled)
                     }
@@ -1356,6 +1362,8 @@ fun AdminDashboardScreen(
                         cloudinaryPreset = settings.cloudinaryUploadPreset
                         selectedStorageTab = if (settings.storageBackend == "worker_s3") "worker_s3" else "cloudinary"
                         apkDownloadUrlInput = settings.resolvedApkDownloadUrl()
+                        latestVersionInput = settings.resolvedAppLatestVersion()
+                        minSupportedVersionInput = settings.resolvedMinSupportedVersion()
                         apkPromptEnabled = settings.appUpdatePromptEnabled
                         apkForceMandatory = settings.appUpdateForceMandatory
                         apkUpdateMessageInput = settings.appUpdateMessage
@@ -2799,6 +2807,61 @@ fun AdminDashboardScreen(
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            OutlinedTextField(
+                                                value = latestVersionInput,
+                                                onValueChange = { latestVersionInput = it },
+                                                label = { Text(vString(R.string.admin_apk_latest_version_label)) },
+                                                placeholder = { Text(com.example.BuildConfig.VERSION_NAME) },
+                                                singleLine = true,
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .testTag("admin_apk_latest_version_input")
+                                            )
+                                            OutlinedTextField(
+                                                value = minSupportedVersionInput,
+                                                onValueChange = { minSupportedVersionInput = it },
+                                                label = { Text(vString(R.string.admin_apk_min_version_label)) },
+                                                placeholder = { Text("1.0") },
+                                                singleLine = true,
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .testTag("admin_apk_min_version_input")
+                                            )
+                                        }
+                                        OutlinedButton(
+                                            onClick = {
+                                                val installedVer = com.example.BuildConfig.VERSION_NAME
+                                                latestVersionInput = installedVer
+                                                apkPromptEnabled = true
+                                                val candidate = apkDownloadUrlInput.trim()
+                                                    .takeIf { it.startsWith("https://") }
+                                                    ?: settings.resolvedApkDownloadUrl()
+                                                viewModel.adminUpdateApkDownloadUrl(
+                                                    rawUrl = candidate,
+                                                    latestVersion = installedVer,
+                                                    minSupportedVersion = minSupportedVersionInput.trim(),
+                                                    promptEnabled = true,
+                                                    updateMessage = apkUpdateMessageInput.trim(),
+                                                    forceMandatory = apkForceMandatory
+                                                )
+                                            },
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .testTag("admin_apk_sync_installed_button")
+                                        ) {
+                                            Text(
+                                                text = vString(
+                                                    R.string.admin_apk_sync_installed_btn,
+                                                    com.example.BuildConfig.VERSION_NAME
+                                                ),
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
                                         OutlinedTextField(
                                             value = apkDownloadUrlInput,
                                             onValueChange = { apkDownloadUrlInput = it },
@@ -3002,6 +3065,8 @@ fun AdminDashboardScreen(
                                                 } else {
                                                     viewModel.adminUpdateApkDownloadUrl(
                                                         rawUrl = candidate,
+                                                        latestVersion = latestVersionInput.trim(),
+                                                        minSupportedVersion = minSupportedVersionInput.trim(),
                                                         promptEnabled = apkPromptEnabled,
                                                         updateMessage = apkUpdateMessageInput.trim(),
                                                         forceMandatory = apkForceMandatory
@@ -3025,10 +3090,14 @@ fun AdminDashboardScreen(
                                             OutlinedButton(
                                                 onClick = {
                                                     apkDownloadUrlInput = AdminSettings.DEFAULT_APK_DOWNLOAD_URL
+                                                    latestVersionInput = ""
+                                                    minSupportedVersionInput = ""
                                                     apkPromptEnabled = false
                                                     apkForceMandatory = false
                                                     viewModel.adminUpdateApkDownloadUrl(
                                                         rawUrl = "",
+                                                        latestVersion = "",
+                                                        minSupportedVersion = "",
                                                         promptEnabled = false,
                                                         updateMessage = apkUpdateMessageInput.trim(),
                                                         forceMandatory = false

@@ -134,9 +134,11 @@ dependencies {
   implementation(libs.stream.webrtc)
   // implementation(libs.agora.rtc)
 
-  // Device integrity & anti-fraud protection (App Set ID & Play Integrity)
+  // Device integrity, in-app updates & anti-fraud protection
   implementation(libs.play.services.appset)
   implementation(libs.play.integrity)
+  implementation(libs.play.app.update)
+  implementation(libs.play.app.update.ktx)
 
   // On-device real-time face detection for funny & beautify face filters
   implementation(libs.mlkit.face.detection)

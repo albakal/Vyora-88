@@ -1370,4 +1370,12 @@
     <string name="video_rewind_10s">-10s</string>
     <string name="video_forward_10s">+10s</string>
     <string name="video_seek_bar_cd">Video seek bar</string>
+
+    <!-- In-App Update & Auth Fallback -->
+    <string name="app_update_internal_checking">Preparing internal update…</string>
+    <string name="app_update_downloading_in_app">Updating inside app… %1$d%%</string>
+    <string name="app_update_ready_restart_btn">Restart &amp; Apply Update</string>
+    <string name="app_update_ready_banner">Update downloaded! Tap below to apply immediately without reinstalling APK.</string>
+    <string name="auth_credential_error_no_redirect">Google Sign-In could not verify the account credential on this device (%1$s). Check Play Services/SHA-1 or optionally use browser sign-in below.</string>
+    <string name="admin_apk_sync_installed_btn">Publish Current Version (v%1$s)</string>
 </resources>
