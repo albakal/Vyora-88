@@ -432,6 +432,18 @@ class VyoraAppViewModel(
         _pendingSharedWatchTarget.value = null
     }
 
+    fun buildShareVideoMessage(video: VideoPost): String {
+        val resourceWorker = runCatching {
+            appContext?.getString(R.string.r2_signer_base_url)?.trim().orEmpty()
+        }.getOrDefault("")
+        return com.example.util.VideoShareLinkBuilder.buildShareMessage(
+            video = video,
+            settings = adminSettings.value,
+            storagePools = storagePools.value,
+            fallbackWorkerUrl = resourceWorker
+        )
+    }
+
     private val _isMontageRendering = MutableStateFlow(false)
     val isMontageRendering: StateFlow<Boolean> = _isMontageRendering.asStateFlow()
 

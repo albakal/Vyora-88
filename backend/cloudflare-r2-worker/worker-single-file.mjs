@@ -579,8 +579,8 @@ function isVerifiedAdminUser(authUser) {
   );
 }
 
-function normalizeHttpsUrl(rawUrl) {
-  const trimmed = String(rawUrl || "").trim().slice(0, 500);
+function normalizeHttpsUrl(rawUrl, maxLen = 2000) {
+  const trimmed = String(rawUrl || "").trim().slice(0, maxLen);
   if (!trimmed) return "";
   try {
     const parsed = new URL(trimmed);
@@ -943,7 +943,7 @@ export function createWorkerHandler(deps = {}) {
   </script>
 </body>
 </html>`;
-        return new Response(html, {
+        return new Response(request.method === "HEAD" ? null : html, {
           status: 200,
           headers: {
             "Content-Type": "text/html; charset=utf-8",
@@ -952,13 +952,13 @@ export function createWorkerHandler(deps = {}) {
         });
       }
 
-      if (request.method === "GET" && (url.pathname === "/watch" || url.pathname.startsWith("/watch/"))) {
+      if ((request.method === "GET" || request.method === "HEAD") && (url.pathname === "/watch" || url.pathname.startsWith("/watch/"))) {
         const pathTail = url.pathname.length > 7 ? url.pathname.slice(7).split("/")[0] : "";
         const rawVid = String(url.searchParams.get("vid") || url.searchParams.get("id") || pathTail || "")
           .trim()
           .slice(0, 128);
-        const safeVideoUrl = normalizeHttpsUrl(url.searchParams.get("v") || url.searchParams.get("video") || "");
-        const safePosterUrl = normalizeHttpsUrl(url.searchParams.get("p") || url.searchParams.get("poster") || "");
+        const safeVideoUrl = normalizeHttpsUrl(url.searchParams.get("v") || url.searchParams.get("video") || "", 2000);
+        const safePosterUrl = normalizeHttpsUrl(url.searchParams.get("p") || url.searchParams.get("poster") || "", 2000);
         const rawTitle = String(url.searchParams.get("t") || url.searchParams.get("title") || "")
           .trim()
           .slice(0, 140) || "شاهد هذا الفيديو على VYORA";
@@ -966,7 +966,8 @@ export function createWorkerHandler(deps = {}) {
           .trim()
           .slice(0, 64);
 
-        const downloadUrl = await resolveApkDownloadUrl(env);
+        const paramDownloadUrl = normalizeHttpsUrl(url.searchParams.get("dl") || "", 500);
+        const downloadUrl = paramDownloadUrl || await resolveApkDownloadUrl(env);
         const deepParams = new URLSearchParams();
         if (rawVid) deepParams.set("vid", rawVid);
         if (safeVideoUrl) deepParams.set("v", safeVideoUrl);
@@ -979,9 +980,10 @@ export function createWorkerHandler(deps = {}) {
         const escapedVideoSrc = escapeHtml(safeVideoUrl);
         const escapedPoster = escapeHtml(safePosterUrl);
 
+        const fallbackBoxMarkup = `<div id="vyoraFallback" class="empty-video"${safeVideoUrl ? ' style="display:none"' : ""}>يمكنك مشاهدة الفيديو مباشرة من داخل تطبيق VYORA أو تنزيل أحدث نسخة أدناه.</div>`;
         const playerMarkup = safeVideoUrl
-          ? `<video id="vyoraPlayer" controls playsinline preload="metadata"${escapedPoster ? ` poster="${escapedPoster}"` : ""} src="${escapedVideoSrc}"></video>`
-          : `<div class="empty-video">لم يتم إرفاق رابط تشغيل مباشر لهذا الفيديو — يمكنك مشاهدته من داخل تطبيق VYORA.</div>`;
+          ? `<video id="vyoraPlayer" controls playsinline preload="metadata"${escapedPoster ? ` poster="${escapedPoster}"` : ""} src="${escapedVideoSrc}"></video>${fallbackBoxMarkup}`
+          : fallbackBoxMarkup;
 
         const ogVideoTag = safeVideoUrl ? `\n  <meta property="og:video" content="${escapedVideoSrc}" />` : "";
         const ogImageTag = safePosterUrl ? `\n  <meta property="og:image" content="${escapedPoster}" />` : "";
@@ -1026,9 +1028,21 @@ export function createWorkerHandler(deps = {}) {
     <a class="btn secondary" id="openAppBtn" href="${safeDeepLink}">فتح في تطبيق VYORA</a>
     <p class="hint">Watch on the web or download VYORA to enjoy live streams, channels, and short videos.</p>
   </main>
+  <script>
+    (function(){
+      var p = document.getElementById("vyoraPlayer");
+      var f = document.getElementById("vyoraFallback");
+      if (p && f) {
+        p.addEventListener("error", function(){
+          p.style.display = "none";
+          f.style.display = "block";
+        });
+      }
+    })();
+  </script>
 </body>
 </html>`;
-        return new Response(html, {
+        return new Response(request.method === "HEAD" ? null : html, {
           status: 200,
           headers: {
             "Content-Type": "text/html; charset=utf-8",

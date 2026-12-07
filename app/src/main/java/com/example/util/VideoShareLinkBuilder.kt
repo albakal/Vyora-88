@@ -1,6 +1,7 @@
 package com.example.util
 
 import com.example.data.model.AdminSettings
+import com.example.data.model.CloudStoragePool
 import com.example.data.model.VideoPost
 import java.net.URI
 import java.net.URLDecoder
@@ -15,15 +16,78 @@ data class SharedVideoDeepLink(
 object VideoShareLinkBuilder {
     const val FALLBACK_WEB_ORIGIN = "https://vyora.app"
 
+    private val PLACEHOLDER_HOSTS = setOf(
+        "vyora.app",
+        "www.vyora.app",
+        "cdn.vyora.app",
+        "example.com",
+        "www.example.com"
+    )
+
+    fun normalizeWorkerOrigin(rawUrl: String): String {
+        val trimmed = rawUrl.trim()
+        if (trimmed.isBlank()) return ""
+        val uri = runCatching { URI(trimmed) }.getOrNull() ?: return ""
+        val scheme = uri.scheme?.lowercase().orEmpty()
+        if (scheme != "https" && scheme != "http") return ""
+        val host = uri.host?.lowercase().orEmpty()
+        if (host.isBlank() || !host.contains('.') || host in PLACEHOLDER_HOSTS) return ""
+        val authority = uri.rawAuthority?.trim().orEmpty()
+        if (authority.isBlank()) return ""
+        return "$scheme://$authority"
+    }
+
+    fun isValidPlayableWebUrl(rawUrl: String): Boolean {
+        val trimmed = rawUrl.trim()
+        if (trimmed.isBlank()) return false
+        val uri = runCatching { URI(trimmed) }.getOrNull() ?: return false
+        val scheme = uri.scheme?.lowercase().orEmpty()
+        if (scheme != "https" && scheme != "http") return false
+        val host = uri.host?.lowercase().orEmpty()
+        return host.isNotBlank() && host.contains('.') && host !in PLACEHOLDER_HOSTS
+    }
+
+    fun resolveWatchOrigin(
+        settings: AdminSettings,
+        storagePools: List<CloudStoragePool> = emptyList(),
+        videoUrl: String = "",
+        fallbackWorkerUrl: String = ""
+    ): String {
+        val candidates = buildList {
+            add(settings.resolvedAppUpdateWorkerBaseUrl())
+            add(settings.resolvedPaymentWorkerBaseUrl())
+            storagePools
+                .firstOrNull {
+                    it.provider.equals("worker_s3", ignoreCase = true) &&
+                        it.status.equals("active", ignoreCase = true) &&
+                        it.endpointUrl.isNotBlank()
+                }
+                ?.let { add(it.endpointUrl) }
+            add(fallbackWorkerUrl)
+            val videoHost = runCatching { URI(videoUrl.trim()).host?.lowercase().orEmpty() }.getOrDefault("")
+            if (videoHost.endsWith(".workers.dev")) {
+                add(videoUrl)
+            }
+        }
+        return candidates.firstNotNullOfOrNull { candidate ->
+            normalizeWorkerOrigin(candidate).takeIf { it.isNotEmpty() }
+        }.orEmpty()
+    }
+
     @JvmOverloads
     fun buildWatchWebUrl(
         video: VideoPost,
         baseUrl: String = "",
         fallbackDownloadUrl: String = ""
     ): String {
-        val cleanOrigin = baseUrl.trim().trimEnd('/')
-            .takeIf { it.startsWith("https://") || it.startsWith("http://") }
-            ?: FALLBACK_WEB_ORIGIN
+        val cleanOrigin = normalizeWorkerOrigin(baseUrl)
+        if (cleanOrigin.isBlank()) {
+            val safeDl = fallbackDownloadUrl.trim()
+            if (isValidPlayableWebUrl(safeDl)) return safeDl
+            val safeVideo = video.videoUrl.trim()
+            if (isValidPlayableWebUrl(safeVideo)) return safeVideo
+            return AdminSettings.DEFAULT_APK_DOWNLOAD_URL
+        }
 
         val params = buildList<String> {
             if (video.id.isNotBlank()) add("vid=${encode(video.id.trim().take(128))}")
@@ -69,27 +133,50 @@ object VideoShareLinkBuilder {
         return if (params.isEmpty()) "vyora://watch" else "vyora://watch?${params.joinToString("&")}"
     }
 
+    @JvmOverloads
     fun buildShareMessage(
         video: VideoPost,
-        settings: AdminSettings
+        settings: AdminSettings,
+        storagePools: List<CloudStoragePool> = emptyList(),
+        fallbackWorkerUrl: String = ""
     ): String {
-        val workerOrigin = settings.resolvedPaymentWorkerBaseUrl()
-        val hasWorker = workerOrigin.startsWith("https://")
-        val dlUrl = settings.resolvedApkDownloadUrl()
-        val watchUrl = buildWatchWebUrl(
-            video = video,
-            baseUrl = workerOrigin,
-            fallbackDownloadUrl = if (hasWorker) "" else dlUrl
+        val workerOrigin = resolveWatchOrigin(
+            settings = settings,
+            storagePools = storagePools,
+            videoUrl = video.videoUrl,
+            fallbackWorkerUrl = fallbackWorkerUrl
         )
+        val dlUrl = settings.resolvedApkDownloadUrl()
         val caption = video.caption.trim().take(160)
+
+        if (workerOrigin.isNotBlank()) {
+            val watchUrl = buildWatchWebUrl(
+                video = video,
+                baseUrl = workerOrigin,
+                fallbackDownloadUrl = dlUrl
+            )
+            return buildString {
+                if (caption.isNotEmpty()) {
+                    append(caption)
+                    append("\n")
+                }
+                append(watchUrl)
+            }
+        }
+
+        val directVideoUrl = video.videoUrl.trim().takeIf { isValidPlayableWebUrl(it) }.orEmpty()
         return buildString {
             if (caption.isNotEmpty()) {
                 append(caption)
                 append("\n")
             }
-            append(watchUrl)
-            if (!hasWorker && dlUrl.startsWith("https://")) {
-                append("\n")
+            if (directVideoUrl.isNotEmpty()) {
+                append(directVideoUrl)
+                if (dlUrl.startsWith("https://") && dlUrl != directVideoUrl) {
+                    append("\n")
+                    append(dlUrl)
+                }
+            } else if (dlUrl.startsWith("https://")) {
                 append(dlUrl)
             }
         }
@@ -102,14 +189,25 @@ object VideoShareLinkBuilder {
         val scheme = uri.scheme?.lowercase().orEmpty()
         val host = uri.host?.lowercase().orEmpty()
         val path = uri.rawPath.orEmpty()
+        val queryMap = parseQuery(uri.rawQuery.orEmpty())
+
+        val isKnownHost = host == "vyora.app" ||
+            host == "www.vyora.app" ||
+            host.endsWith(".workers.dev") ||
+            host.endsWith(".web.app") ||
+            host.endsWith(".firebaseapp.com") ||
+            host.endsWith(".run.app")
+
+        val isWatchPath = path == "/watch" || path.startsWith("/watch/")
+        val hasWatchQueryKeys = queryMap.containsKey("vid") ||
+            queryMap.containsKey("id") ||
+            queryMap.containsKey("v") ||
+            queryMap.containsKey("video")
 
         val isWatchUri = (scheme == "vyora" && host == "watch") ||
-            ((scheme == "https" || scheme == "http") &&
-                (host == "vyora.app" || host == "www.vyora.app" || host.endsWith(".workers.dev")) &&
-                path.startsWith("/watch"))
+            ((scheme == "https" || scheme == "http") && isWatchPath && (isKnownHost || hasWatchQueryKeys))
         if (!isWatchUri) return null
 
-        val queryMap = parseQuery(uri.rawQuery.orEmpty())
         val pathTail = path.removePrefix("/watch").trimStart('/').split('/').firstOrNull().orEmpty()
         val vid = (queryMap["vid"] ?: queryMap["id"] ?: pathTail).trim().take(128)
         val vUrl = (queryMap["v"] ?: queryMap["video"]).orEmpty().trim().take(1500)

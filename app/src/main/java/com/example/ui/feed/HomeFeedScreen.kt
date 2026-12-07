@@ -305,6 +305,12 @@ fun HomeFeedScreen(
                     }
                 }
 
+                LaunchedEffect(pendingSharedWatchTarget, selectedTab) {
+                    if (pendingSharedWatchTarget != null && selectedTab != 0) {
+                        selectedTab = 0
+                    }
+                }
+
                 if (visibleVideos.isEmpty()) {
                     VyoraEmptyState(
                         iconKind = VyoraThemeIconKind.VIDEO_CLIP,
@@ -317,15 +323,23 @@ fun HomeFeedScreen(
                 } else {
                     val pagerState = rememberPagerState(pageCount = { visibleVideos.size })
 
-                    LaunchedEffect(pendingSharedWatchTarget, visibleVideos) {
+                    LaunchedEffect(pendingSharedWatchTarget, visibleVideos, selectedTab) {
                         val target = pendingSharedWatchTarget ?: return@LaunchedEffect
+                        if (selectedTab != 0) {
+                            selectedTab = 0
+                            return@LaunchedEffect
+                        }
+                        val targetCleanUrl = target.videoUrl.substringBefore('?').trim()
                         val idx = visibleVideos.indexOfFirst { video ->
                             (target.videoId.isNotBlank() && video.id == target.videoId) ||
-                                (target.videoUrl.isNotBlank() && video.videoUrl == target.videoUrl)
+                                (target.videoUrl.isNotBlank() && video.videoUrl == target.videoUrl) ||
+                                (targetCleanUrl.isNotBlank() && video.videoUrl.substringBefore('?').trim() == targetCleanUrl) ||
+                                (target.title.isNotBlank() && video.caption == target.title)
                         }
                         if (idx >= 0) {
-                            selectedTab = 0
                             pagerState.scrollToPage(idx)
+                            viewModel.consumePendingSharedWatchTarget()
+                        } else if (visibleVideos.isNotEmpty()) {
                             viewModel.consumePendingSharedWatchTarget()
                         }
                     }
@@ -549,7 +563,7 @@ fun HomeFeedScreen(
             },
             onShareLink = {
                 viewModel.recordShare(target)
-                val shareText = VideoShareLinkBuilder.buildShareMessage(target, adminSettings)
+                val shareText = viewModel.buildShareVideoMessage(target)
                 val sendIntent = Intent(Intent.ACTION_SEND).apply {
                     type = "text/plain"
                     putExtra(Intent.EXTRA_TEXT, shareText)

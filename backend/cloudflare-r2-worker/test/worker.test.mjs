@@ -1864,6 +1864,41 @@ test("Worker normalizes pasted endpoint suffixes, supports Firestore admins/{uid
   assert.equal(decryptedUrl, "https://node.vyora.example");
 });
 
+test("/watch and /invite handle GET and HEAD requests and preserve long video URLs and dl param", async () => {
+  const worker = createWorkerHandler();
+  const env = { FIREBASE_PROJECT_ID: "tikto-514706-13d4b" };
+  const longVideoUrl =
+    "https://res.cloudinary.com/demo/video/upload/v1730000000/" +
+    "a".repeat(520) +
+    ".mp4?token=sig123";
+  const customDl = "https://cdn.example.com/releases/VYORA-latest.apk";
+
+  const watchUrl =
+    "https://vyora-b2.workers.dev/watch?vid=vid_999&v=" +
+    encodeURIComponent(longVideoUrl) +
+    "&t=" +
+    encodeURIComponent("Sunset Clip") +
+    "&u=alice&dl=" +
+    encodeURIComponent(customDl);
+
+  const watchGet = await worker.fetch(new Request(watchUrl, { method: "GET" }), env, { waitUntil() {} });
+  assert.equal(watchGet.status, 200);
+  const watchHtml = await watchGet.text();
+  assert.ok(watchHtml.includes("a".repeat(520)));
+  assert.ok(watchHtml.includes(customDl));
+  assert.ok(watchHtml.includes("vyora://watch?vid=vid_999"));
+
+  const watchHead = await worker.fetch(new Request(watchUrl, { method: "HEAD" }), env, { waitUntil() {} });
+  assert.equal(watchHead.status, 200);
+
+  const inviteHead = await worker.fetch(
+    new Request("https://vyora-b2.workers.dev/invite?ref=VY12AB34", { method: "HEAD" }),
+    env,
+    { waitUntil() {} }
+  );
+  assert.equal(inviteHead.status, 200);
+});
+
 
 
 

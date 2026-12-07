@@ -2078,7 +2078,7 @@ private fun ProfileVideosPlayerOverlay(
             },
             onShareLink = {
                 viewModel.recordShare(target)
-                val shareText = VideoShareLinkBuilder.buildShareMessage(target, adminSettings)
+                val shareText = viewModel.buildShareVideoMessage(target)
                 val sendIntent = Intent(Intent.ACTION_SEND).apply {
                     type = "text/plain"
                     putExtra(Intent.EXTRA_TEXT, shareText)

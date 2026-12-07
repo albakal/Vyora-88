@@ -252,6 +252,52 @@ class ChannelProducersStudioAndShareTest {
 
         val invalid = VideoShareLinkBuilder.extractWatchTargetFromUri("https://google.com/search")
         assertNull(invalid)
+
+        // When no worker is configured, buildShareMessage MUST NOT point to unreachable vyora.app
+        val cloudinaryVideo = VideoPost(
+            id = "vid_cloud_1",
+            creatorUsername = "sara",
+            caption = "My Travel Vlog",
+            videoUrl = "https://res.cloudinary.com/demo/video/upload/v1/travel.mp4",
+            thumbnailUrl = "https://res.cloudinary.com/demo/image/upload/v1/thumb.jpg"
+        )
+        val noWorkerShare = VideoShareLinkBuilder.buildShareMessage(
+            video = cloudinaryVideo,
+            settings = AdminSettings()
+        )
+        assertFalse("Share message must never contain unreachable vyora.app", noWorkerShare.contains("vyora.app"))
+        assertTrue(noWorkerShare.contains("https://res.cloudinary.com/demo/video/upload/v1/travel.mp4"))
+        assertTrue(noWorkerShare.contains(AdminSettings.DEFAULT_APK_DOWNLOAD_URL))
+
+        // When worker URL contains an extra path, origin normalization strips path so /watch doesn't 404
+        val workerSubpathShare = VideoShareLinkBuilder.buildShareMessage(
+            video = cloudinaryVideo,
+            settings = AdminSettings(r2SignerBaseUrl = "https://vyora-b2.workers.dev/v1/signer/")
+        )
+        assertTrue(workerSubpathShare.contains("https://vyora-b2.workers.dev/watch?"))
+        assertFalse(workerSubpathShare.contains("/v1/signer/watch"))
+
+        // Active worker_s3 storage pool is discovered even if AdminSettings.r2SignerBaseUrl is blank
+        val poolWorkerShare = VideoShareLinkBuilder.buildShareMessage(
+            video = cloudinaryVideo,
+            settings = AdminSettings(),
+            storagePools = listOf(
+                com.example.data.model.CloudStoragePool(
+                    id = "pool_w1",
+                    provider = "worker_s3",
+                    status = "active",
+                    endpointUrl = "https://media-edge.vyora.workers.dev/api"
+                )
+            )
+        )
+        assertTrue(poolWorkerShare.contains("https://media-edge.vyora.workers.dev/watch?"))
+
+        // Custom domain watch link is also parsed properly by extractWatchTargetFromUri
+        val customDomainWatch = VideoShareLinkBuilder.extractWatchTargetFromUri(
+            "https://media.example.com/watch?vid=vid_777&v=https%3A%2F%2Fcdn.example.com%2Fv.mp4"
+        )
+        assertNotNull(customDomainWatch)
+        assertEquals("vid_777", customDomainWatch?.videoId)
     }
 
     @Test
