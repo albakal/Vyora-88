@@ -107,8 +107,9 @@ import com.example.ui.VyoraAppViewModel
 import com.example.ui.admin.AdminDashboardScreen
 import com.example.ui.agency.AgencyDashboardScreen
 import com.example.ui.auth.AuthScreen
-import com.example.ui.auth.attemptAutoGoogleSignIn
 import com.example.ui.auth.observeFirebaseAuthUser
+import com.example.ui.auth.registerAuthSessionTokenPersistence
+import com.example.ui.auth.restoreSessionOnStartup
 import com.example.ui.channels.BuyChannelScreen
 import com.example.ui.channels.ChannelDetailScreen
 import com.example.ui.channels.ChannelOwnerDashboardScreen
@@ -249,14 +250,27 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            LaunchedEffect(Unit) {
-                if (auth.currentUser == null) {
-                    attemptAutoGoogleSignIn(
-                        context = context,
-                        credentialManager = credentialManager,
-                        scope = scope
-                    )
+            var isRestoringSession by remember { mutableStateOf(false) }
+
+            DisposableEffect(auth, prefsRepo) {
+                val idTokenListener = registerAuthSessionTokenPersistence(
+                    auth = auth,
+                    prefsRepo = prefsRepo,
+                    scope = scope
+                )
+                onDispose {
+                    auth.removeIdTokenListener(idTokenListener)
                 }
+            }
+
+            LaunchedEffect(Unit) {
+                restoreSessionOnStartup(
+                    context = context,
+                    auth = auth,
+                    credentialManager = credentialManager,
+                    prefsRepo = prefsRepo,
+                    onRestoringChanged = { isRestoringSession = it }
+                )
             }
 
             val rootNotifPermLauncher = rememberLauncherForActivityResult(
@@ -298,8 +312,10 @@ class MainActivity : ComponentActivity() {
                             val nextLang = if (prefs.language == "ar") "en" else "ar"
                             scope.launch { prefsRepo.setLanguage(nextLang) }
                         },
-                        onAuthSuccess = {},
-                        hasAutoInvitePending = prefs.pendingReferralCode.isNotBlank()
+                        onAuthSuccess = { isRestoringSession = false },
+                        hasAutoInvitePending = prefs.pendingReferralCode.isNotBlank(),
+                        externalLoading = isRestoringSession,
+                        loadingLabelOverride = if (isRestoringSession) vString(R.string.auth_restoring_session) else null
                     )
                 } else {
                     key(user.uid) {

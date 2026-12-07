@@ -1111,7 +1111,7 @@ fun ProfileScreen(
                 Button(
                     onClick = {
                         showSettings = false
-                        signOutVyora(credentialManager, scope)
+                        signOutVyora(credentialManager, scope, context = context)
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
                     modifier = Modifier
@@ -1292,7 +1292,7 @@ fun ProfileScreen(
                             viewModel.deactivateAccount(accountActionReason) {
                                 accountStep = null
                                 viewModel.clearPendingAccountSignOut()
-                                signOutVyora(credentialManager, scope)
+                                signOutVyora(credentialManager, scope, context = context)
                             }
                         },
                         colors = ButtonDefaults.buttonColors(containerColor = AmberGold, contentColor = Color.Black),
@@ -1395,7 +1395,7 @@ fun ProfileScreen(
                         onClick = {
                             accountStep = null
                             viewModel.clearPendingAccountSignOut()
-                            signOutVyora(credentialManager, scope)
+                            signOutVyora(credentialManager, scope, context = context)
                         },
                         colors = ButtonDefaults.buttonColors(containerColor = CrimsonError, contentColor = Color.White),
                         modifier = Modifier.testTag("account_delete_7day_signout_btn")

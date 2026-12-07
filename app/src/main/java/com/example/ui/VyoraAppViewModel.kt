@@ -941,6 +941,7 @@ class VyoraAppViewModel(
                 }.getOrDefault("")
                 if (pendingSignOutUid == user.uid) {
                     runCatching { prefsRepo?.clearPendingAccountSignOutUid() }
+                    runCatching { prefsRepo?.markExplicitSignOut() }
                     auth.signOut()
                     return@launch
                 }
@@ -954,8 +955,15 @@ class VyoraAppViewModel(
                 if (ensureResult.exceptionOrNull() is AccountPermanentlyDeletedException) {
                     _toastMessage.value = appContext?.getString(R.string.account_permanently_deleted_toast)
                         ?: "تم حذف الحساب نهائياً بعد انقضاء مهلة الـ 7 أيام."
+                    runCatching { prefsRepo?.markExplicitSignOut() }
                     auth.signOut()
                     return@launch
+                }
+                runCatching {
+                    prefsRepo?.saveAuthSession(
+                        uid = user.uid,
+                        email = user.email.orEmpty()
+                    )
                 }
                 val accessState = walletAdminRepo.checkAdminAccess(user.uid, user.email)
                 _adminAccess.value = accessState

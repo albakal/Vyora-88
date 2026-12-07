@@ -1,6 +1,8 @@
 package com.example.data.preferences
 
 import android.content.Context
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
@@ -31,10 +33,27 @@ data class AppPreferences(
     val activeThemeId: String = "vyora_default",
     val installedApkDownloadUrl: String = "",
     val pendingApkDownloadUrl: String = "",
-    val installedApkUpdateTimeMs: Long = 0L
-)
+    val installedApkUpdateTimeMs: Long = 0L,
+    val persistSessionEnabled: Boolean = true,
+    val savedSessionUid: String = "",
+    val savedSessionEmail: String = "",
+    val savedGoogleIdToken: String = "",
+    val savedFirebaseIdToken: String = "",
+    val savedSessionUpdatedAtMs: Long = 0L,
+    val explicitlySignedOut: Boolean = false
+) {
+    fun hasPersistedSession(): Boolean =
+        persistSessionEnabled &&
+            !explicitlySignedOut &&
+            (savedSessionUid.isNotBlank() ||
+                savedGoogleIdToken.isNotBlank() ||
+                savedFirebaseIdToken.isNotBlank())
+}
 
-class AppPreferencesRepository(private val context: Context) {
+class AppPreferencesRepository internal constructor(
+    private val dataStore: DataStore<Preferences>
+) {
+    constructor(context: Context) : this(context.dataStore)
     private val keyLanguage = stringPreferencesKey("language")
     private val keyTheme = stringPreferencesKey("theme_mode")
     private val keyPendingReferral = stringPreferencesKey("pending_referral_code")
@@ -53,8 +72,15 @@ class AppPreferencesRepository(private val context: Context) {
     private val keyInstalledApkDownloadUrl = stringPreferencesKey("installed_apk_download_url")
     private val keyPendingApkDownloadUrl = stringPreferencesKey("pending_apk_download_url")
     private val keyInstalledApkUpdateTimeMs = longPreferencesKey("installed_apk_update_time_ms")
+    private val keyPersistSessionEnabled = booleanPreferencesKey("auth_persist_session_enabled")
+    private val keySavedSessionUid = stringPreferencesKey("auth_saved_session_uid")
+    private val keySavedSessionEmail = stringPreferencesKey("auth_saved_session_email")
+    private val keySavedGoogleIdToken = stringPreferencesKey("auth_saved_google_id_token")
+    private val keySavedFirebaseIdToken = stringPreferencesKey("auth_saved_firebase_id_token")
+    private val keySavedSessionUpdatedAtMs = longPreferencesKey("auth_saved_session_updated_at_ms")
+    private val keyExplicitlySignedOut = booleanPreferencesKey("auth_explicitly_signed_out")
 
-    val preferencesFlow: Flow<AppPreferences> = context.dataStore.data.map { prefs ->
+    val preferencesFlow: Flow<AppPreferences> = dataStore.data.map { prefs ->
         AppPreferences(
             language = prefs[keyLanguage] ?: "ar",
             themeMode = prefs[keyTheme] ?: "dark",
@@ -73,29 +99,36 @@ class AppPreferencesRepository(private val context: Context) {
             activeThemeId = prefs[keyActiveThemeId].orEmpty().ifBlank { "vyora_default" },
             installedApkDownloadUrl = prefs[keyInstalledApkDownloadUrl].orEmpty(),
             pendingApkDownloadUrl = prefs[keyPendingApkDownloadUrl].orEmpty(),
-            installedApkUpdateTimeMs = prefs[keyInstalledApkUpdateTimeMs] ?: 0L
+            installedApkUpdateTimeMs = prefs[keyInstalledApkUpdateTimeMs] ?: 0L,
+            persistSessionEnabled = prefs[keyPersistSessionEnabled] ?: true,
+            savedSessionUid = prefs[keySavedSessionUid].orEmpty(),
+            savedSessionEmail = prefs[keySavedSessionEmail].orEmpty(),
+            savedGoogleIdToken = prefs[keySavedGoogleIdToken].orEmpty(),
+            savedFirebaseIdToken = prefs[keySavedFirebaseIdToken].orEmpty(),
+            savedSessionUpdatedAtMs = prefs[keySavedSessionUpdatedAtMs] ?: 0L,
+            explicitlySignedOut = prefs[keyExplicitlySignedOut] ?: false
         )
     }
 
     suspend fun setLanguage(language: String) {
-        context.dataStore.edit { it[keyLanguage] = language }
+        dataStore.edit { it[keyLanguage] = language }
     }
 
     suspend fun setThemeMode(themeMode: String) {
-        context.dataStore.edit { it[keyTheme] = themeMode }
+        dataStore.edit { it[keyTheme] = themeMode }
     }
 
     suspend fun setPendingReferralCode(code: String) {
-        context.dataStore.edit { it[keyPendingReferral] = code.trim().uppercase() }
+        dataStore.edit { it[keyPendingReferral] = code.trim().uppercase() }
     }
 
     suspend fun clearPendingReferralCode() {
-        context.dataStore.edit { it.remove(keyPendingReferral) }
+        dataStore.edit { it.remove(keyPendingReferral) }
     }
 
     suspend fun addRewardedWatchVideo(dateStr: String, videoId: String) {
         if (videoId.isBlank()) return
-        context.dataStore.edit { prefs ->
+        dataStore.edit { prefs ->
             val prevDate = prefs[keyRewardedWatchDate].orEmpty()
             val nextSet = if (prevDate == dateStr) {
                 (prefs[keyRewardedWatchVideoIds] ?: emptySet()) + videoId
@@ -108,19 +141,19 @@ class AppPreferencesRepository(private val context: Context) {
     }
 
     suspend fun setClipboardInviteChecked() {
-        context.dataStore.edit { it[keyClipboardInviteChecked] = true }
+        dataStore.edit { it[keyClipboardInviteChecked] = true }
     }
 
     suspend fun markInterestsPrompted(uid: String) {
         if (uid.isBlank()) return
-        context.dataStore.edit { prefs ->
+        dataStore.edit { prefs ->
             val existing = prefs[keyInterestsPromptedUids] ?: emptySet()
             prefs[keyInterestsPromptedUids] = existing + uid
         }
     }
 
     suspend fun recordInterstitialImpression(dateStr: String, timestampMs: Long) {
-        context.dataStore.edit { prefs ->
+        dataStore.edit { prefs ->
             val prevDate = prefs[keyAdImpressionsDate].orEmpty()
             val prevCount = if (prevDate == dateStr) (prefs[keyAdImpressionsTodayCount] ?: 0) else 0
             prefs[keyAdImpressionsDate] = dateStr
@@ -130,13 +163,13 @@ class AppPreferencesRepository(private val context: Context) {
     }
 
     suspend fun setNotificationPermissionPrompted() {
-        context.dataStore.edit { it[keyNotificationPermissionPrompted] = true }
+        dataStore.edit { it[keyNotificationPermissionPrompted] = true }
     }
 
     suspend fun markNotificationsNotified(ids: Collection<String>, latestEpochMs: Long) {
         val cleanIds = ids.map { it.trim() }.filter { it.isNotEmpty() }
         if (cleanIds.isEmpty() && latestEpochMs <= 0L) return
-        context.dataStore.edit { prefs ->
+        dataStore.edit { prefs ->
             val existing = prefs[keyNotifiedNotificationIds] ?: emptySet()
             val merged = (existing + cleanIds)
             val bounded = if (merged.size > 180) {
@@ -156,21 +189,21 @@ class AppPreferencesRepository(private val context: Context) {
     }
 
     suspend fun setPendingAccountSignOutUid(uid: String) {
-        context.dataStore.edit { it[keyPendingAccountSignOutUid] = uid.trim() }
+        dataStore.edit { it[keyPendingAccountSignOutUid] = uid.trim() }
     }
 
     suspend fun clearPendingAccountSignOutUid() {
-        context.dataStore.edit { it.remove(keyPendingAccountSignOutUid) }
+        dataStore.edit { it.remove(keyPendingAccountSignOutUid) }
     }
 
     suspend fun setActiveThemeId(themeId: String) {
         val clean = themeId.trim().lowercase().ifBlank { "vyora_default" }.take(40)
-        context.dataStore.edit { it[keyActiveThemeId] = clean }
+        dataStore.edit { it[keyActiveThemeId] = clean }
     }
 
     suspend fun syncInstalledApkState(packageUpdateTimeMs: Long, builtInDefaultUrl: String) {
         val normDefault = com.example.data.model.AppUpdateUrlComparator.normalizeUrl(builtInDefaultUrl)
-        context.dataStore.edit { prefs ->
+        dataStore.edit { prefs ->
             val currentStoredUrl = prefs[keyInstalledApkDownloadUrl].orEmpty()
             val prevUpdateTimeMs = prefs[keyInstalledApkUpdateTimeMs] ?: 0L
             val pendingUrl = prefs[keyPendingApkDownloadUrl].orEmpty()
@@ -195,8 +228,54 @@ class AppPreferencesRepository(private val context: Context) {
     suspend fun setPendingApkUpdateUrl(targetUrl: String) {
         val norm = com.example.data.model.AppUpdateUrlComparator.normalizeUrl(targetUrl)
         if (!norm.startsWith("https://")) return
-        context.dataStore.edit { prefs ->
+        dataStore.edit { prefs ->
             prefs[keyPendingApkDownloadUrl] = norm
+        }
+    }
+
+    suspend fun saveAuthSession(
+        uid: String,
+        email: String = "",
+        googleIdToken: String? = null,
+        firebaseIdToken: String? = null,
+        updatedAtMs: Long = System.currentTimeMillis()
+    ) {
+        val cleanUid = uid.trim()
+        if (cleanUid.isEmpty()) return
+        dataStore.edit { prefs ->
+            prefs[keyPersistSessionEnabled] = true
+            prefs[keyExplicitlySignedOut] = false
+            prefs[keySavedSessionUid] = cleanUid
+            val cleanEmail = email.trim()
+            if (cleanEmail.isNotEmpty()) {
+                prefs[keySavedSessionEmail] = cleanEmail
+            }
+            val cleanGoogleToken = googleIdToken?.trim().orEmpty()
+            if (cleanGoogleToken.isNotEmpty()) {
+                prefs[keySavedGoogleIdToken] = cleanGoogleToken
+            }
+            val cleanFirebaseToken = firebaseIdToken?.trim().orEmpty()
+            if (cleanFirebaseToken.isNotEmpty()) {
+                prefs[keySavedFirebaseIdToken] = cleanFirebaseToken
+            }
+            prefs[keySavedSessionUpdatedAtMs] = updatedAtMs
+        }
+    }
+
+    suspend fun markExplicitSignOut() {
+        dataStore.edit { prefs ->
+            prefs[keyExplicitlySignedOut] = true
+            prefs.remove(keySavedSessionUid)
+            prefs.remove(keySavedSessionEmail)
+            prefs.remove(keySavedGoogleIdToken)
+            prefs.remove(keySavedFirebaseIdToken)
+            prefs.remove(keySavedSessionUpdatedAtMs)
+        }
+    }
+
+    suspend fun setPersistSessionEnabled(enabled: Boolean) {
+        dataStore.edit { prefs ->
+            prefs[keyPersistSessionEnabled] = enabled
         }
     }
 }

@@ -11,6 +11,7 @@
     <string name="firebase_google_signin_failed">Unable to complete Google Sign-In with Firebase. Please try again.</string>
     <string name="firebase_no_google_account">No Google account found on this device. Please add a Google account in Settings.</string>
     <string name="auth_signing_in">Signing in…</string>
+    <string name="auth_restoring_session">Restoring your session…</string>
     <string name="auth_cancelled">Sign-in was cancelled. Tap Continue with Google to try again.</string>
     <string name="auth_cancelled_detail">Sign-in could not complete (%1$s). Please try again.</string>
     <string name="sign_in_google_browser">Sign in with Google (Browser)</string>

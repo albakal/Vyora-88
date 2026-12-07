@@ -70,6 +70,7 @@ fun AuthScreen(
     hasAutoInvitePending: Boolean = false,
     externalErrorMessage: String? = null,
     externalLoading: Boolean = false,
+    loadingLabelOverride: String? = null,
     onClearExternalError: () -> Unit = {}
 ) {
     val context = LocalContext.current
@@ -282,7 +283,10 @@ fun AuthScreen(
                                 strokeWidth = 2.dp
                             )
                             Spacer(modifier = Modifier.width(10.dp))
-                            Text(vString(R.string.auth_signing_in), color = Color.White)
+                            Text(
+                                text = loadingLabelOverride ?: vString(R.string.auth_signing_in),
+                                color = Color.White
+                            )
                         } else {
                             Box(
                                 modifier = Modifier

@@ -7,7 +7,6 @@ import android.content.MutableContextWrapper
 import android.content.pm.PackageManager
 import android.os.Build
 import android.util.Log
-import java.security.MessageDigest
 import androidx.credentials.ClearCredentialStateRequest
 import androidx.credentials.CredentialManager
 import androidx.credentials.CustomCredential
@@ -16,6 +15,8 @@ import androidx.credentials.exceptions.GetCredentialCancellationException
 import androidx.credentials.exceptions.GetCredentialException
 import androidx.credentials.exceptions.NoCredentialException
 import com.example.R
+import com.example.data.preferences.AppPreferences
+import com.example.data.preferences.AppPreferencesRepository
 import com.google.android.libraries.identity.googleid.GetGoogleIdOption
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
@@ -30,9 +31,48 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
+import java.security.MessageDigest
+
+enum class StartupAuthAction {
+    ENTER_HOME_IMMEDIATELY,
+    CONSUME_PENDING_OAUTH,
+    RESTORE_SILENTLY,
+    SHOW_AUTH_SCREEN
+}
+
+object AuthSessionDecider {
+    fun decideStartupAction(
+        hasFirebaseCurrentUser: Boolean,
+        currentFirebaseUid: String,
+        hasPendingOAuthResult: Boolean,
+        persistSessionEnabled: Boolean,
+        explicitlySignedOut: Boolean,
+        savedSessionUid: String,
+        savedGoogleIdToken: String,
+        savedFirebaseIdToken: String,
+        pendingAccountSignOutUid: String
+    ): StartupAuthAction {
+        val cleanUid = currentFirebaseUid.trim()
+        val cleanPendingOut = pendingAccountSignOutUid.trim()
+        if (hasFirebaseCurrentUser && cleanUid.isNotEmpty() && cleanUid != cleanPendingOut) {
+            return StartupAuthAction.ENTER_HOME_IMMEDIATELY
+        }
+        if (hasPendingOAuthResult) {
+            return StartupAuthAction.CONSUME_PENDING_OAUTH
+        }
+        val hasSavedSession = savedSessionUid.isNotBlank() ||
+            savedGoogleIdToken.isNotBlank() ||
+            savedFirebaseIdToken.isNotBlank()
+        if (persistSessionEnabled && !explicitlySignedOut && hasSavedSession) {
+            return StartupAuthAction.RESTORE_SILENTLY
+        }
+        return StartupAuthAction.SHOW_AUTH_SCREEN
+    }
+}
 
 data class AppSigningFingerprints(
     val packageName: String,
@@ -112,6 +152,150 @@ fun observeFirebaseAuthUser(auth: FirebaseAuth = FirebaseAuth.getInstance()): Fl
     awaitClose { auth.removeAuthStateListener(listener) }
 }
 
+suspend fun persistFirebaseSession(
+    user: FirebaseUser?,
+    prefsRepo: AppPreferencesRepository?,
+    googleIdToken: String? = null
+) {
+    val repo = prefsRepo ?: return
+    val safeUser = user ?: return
+    val firebaseToken = runCatching { safeUser.getIdToken(false).await().token }.getOrNull()
+    runCatching {
+        repo.saveAuthSession(
+            uid = safeUser.uid,
+            email = safeUser.email.orEmpty(),
+            googleIdToken = googleIdToken,
+            firebaseIdToken = firebaseToken
+        )
+    }
+}
+
+fun registerAuthSessionTokenPersistence(
+    auth: FirebaseAuth,
+    prefsRepo: AppPreferencesRepository,
+    scope: CoroutineScope
+): FirebaseAuth.IdTokenListener {
+    val listener = FirebaseAuth.IdTokenListener { firebaseAuth ->
+        val user = firebaseAuth.currentUser ?: return@IdTokenListener
+        scope.launch {
+            val prefs = runCatching { prefsRepo.preferencesFlow.first() }.getOrNull()
+            if (prefs?.pendingAccountSignOutUid == user.uid) return@launch
+            val token = runCatching { user.getIdToken(false).await().token }.getOrNull()
+            runCatching {
+                prefsRepo.saveAuthSession(
+                    uid = user.uid,
+                    email = user.email.orEmpty(),
+                    firebaseIdToken = token
+                )
+            }
+        }
+    }
+    auth.addIdTokenListener(listener)
+    return listener
+}
+
+suspend fun restoreSessionOnStartup(
+    context: Context,
+    auth: FirebaseAuth,
+    credentialManager: CredentialManager,
+    prefsRepo: AppPreferencesRepository,
+    onRestoringChanged: (Boolean) -> Unit = {}
+) {
+    val currentUser = auth.currentUser
+    val prefs = runCatching { prefsRepo.preferencesFlow.first() }.getOrDefault(AppPreferences())
+    val action = AuthSessionDecider.decideStartupAction(
+        hasFirebaseCurrentUser = currentUser != null,
+        currentFirebaseUid = currentUser?.uid.orEmpty(),
+        hasPendingOAuthResult = auth.pendingAuthResult != null,
+        persistSessionEnabled = prefs.persistSessionEnabled,
+        explicitlySignedOut = prefs.explicitlySignedOut,
+        savedSessionUid = prefs.savedSessionUid,
+        savedGoogleIdToken = prefs.savedGoogleIdToken,
+        savedFirebaseIdToken = prefs.savedFirebaseIdToken,
+        pendingAccountSignOutUid = prefs.pendingAccountSignOutUid
+    )
+
+    when (action) {
+        StartupAuthAction.ENTER_HOME_IMMEDIATELY -> {
+            onRestoringChanged(false)
+            persistFirebaseSession(currentUser, prefsRepo)
+        }
+        StartupAuthAction.CONSUME_PENDING_OAUTH -> {
+            onRestoringChanged(true)
+            try {
+                val res = auth.pendingAuthResult?.await()
+                persistFirebaseSession(res?.user ?: auth.currentUser, prefsRepo)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w("Auth", "Pending OAuth completion failed: ${e.message}")
+            } finally {
+                onRestoringChanged(false)
+            }
+        }
+        StartupAuthAction.RESTORE_SILENTLY -> {
+            onRestoringChanged(true)
+            try {
+                // 1. Try locally persisted Google ID token first with zero interactive chooser UI
+                val cachedGoogleToken = prefs.savedGoogleIdToken.trim()
+                if (cachedGoogleToken.isNotEmpty()) {
+                    val restored = runCatching {
+                        val res = auth.signInWithCredential(
+                            GoogleAuthProvider.getCredential(cachedGoogleToken, null)
+                        ).await()
+                        persistFirebaseSession(
+                            user = res.user ?: auth.currentUser,
+                            prefsRepo = prefsRepo,
+                            googleIdToken = cachedGoogleToken
+                        )
+                        true
+                    }.getOrDefault(false)
+                    if (restored && auth.currentUser != null) {
+                        return
+                    }
+                }
+
+                // 2. Fallback to silent authorized Credential Manager auto-select
+                val serverClientId = context.getString(R.string.default_web_client_id).trim()
+                if (serverClientId.isNotBlank()) {
+                    val googleIdOption = GetGoogleIdOption.Builder()
+                        .setFilterByAuthorizedAccounts(true)
+                        .setServerClientId(serverClientId)
+                        .setAutoSelectEnabled(true)
+                        .build()
+                    val request = GetCredentialRequest.Builder()
+                        .addCredentialOption(googleIdOption)
+                        .build()
+                    val result = credentialManager.getCredential(context.credentialUiContext(), request)
+                    val credential = result.credential
+                    if (credential is CustomCredential && credential.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
+                        val idToken = GoogleIdTokenCredential.createFrom(credential.data).idToken
+                        val authRes = auth.signInWithCredential(
+                            GoogleAuthProvider.getCredential(idToken, null)
+                        ).await()
+                        persistFirebaseSession(
+                            user = authRes.user ?: auth.currentUser,
+                            prefsRepo = prefsRepo,
+                            googleIdToken = idToken
+                        )
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: NoCredentialException) {
+                // Authorized credential not immediately available
+            } catch (e: Exception) {
+                Log.d("Auth", "Silent session restoration skipped: ${e.message}")
+            } finally {
+                onRestoringChanged(false)
+            }
+        }
+        StartupAuthAction.SHOW_AUTH_SCREEN -> {
+            onRestoringChanged(false)
+        }
+    }
+}
+
 fun attemptAutoGoogleSignIn(
     context: Context,
     credentialManager: CredentialManager,
@@ -119,34 +303,16 @@ fun attemptAutoGoogleSignIn(
     onSuccess: () -> Unit = {}
 ) {
     val auth = FirebaseAuth.getInstance()
-    if (auth.currentUser != null) return
-    val serverClientId = context.getString(R.string.default_web_client_id).trim()
-    if (serverClientId.isBlank()) return
-
-    val googleIdOption = GetGoogleIdOption.Builder()
-        .setFilterByAuthorizedAccounts(true)
-        .setServerClientId(serverClientId)
-        .setAutoSelectEnabled(true)
-        .build()
-    val request = GetCredentialRequest.Builder()
-        .addCredentialOption(googleIdOption)
-        .build()
-
+    val prefsRepo = AppPreferencesRepository(context.applicationContext)
     scope.launch {
-        try {
-            val result = credentialManager.getCredential(context.credentialUiContext(), request)
-            val credential = result.credential
-            if (credential is CustomCredential && credential.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
-                val idToken = GoogleIdTokenCredential.createFrom(credential.data).idToken
-                auth.signInWithCredential(GoogleAuthProvider.getCredential(idToken, null)).await()
-                onSuccess()
-            }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: NoCredentialException) {
-            // Normal on first launch when user has not previously authorized an account
-        } catch (e: Exception) {
-            Log.d("Auth", "Silent Google auto-sign-in skipped: ${e.message}")
+        restoreSessionOnStartup(
+            context = context,
+            auth = auth,
+            credentialManager = credentialManager,
+            prefsRepo = prefsRepo
+        )
+        if (auth.currentUser != null) {
+            onSuccess()
         }
     }
 }
@@ -154,7 +320,8 @@ fun attemptAutoGoogleSignIn(
 private suspend fun signInWithCredentialManagerOption(
     uiContext: Context,
     credentialManager: CredentialManager,
-    option: androidx.credentials.CredentialOption
+    option: androidx.credentials.CredentialOption,
+    prefsRepo: AppPreferencesRepository?
 ): Boolean {
     val request = GetCredentialRequest.Builder()
         .addCredentialOption(option)
@@ -164,7 +331,12 @@ private suspend fun signInWithCredentialManagerOption(
     if (credential is CustomCredential && credential.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
         val idToken = GoogleIdTokenCredential.createFrom(credential.data).idToken
         val firebaseCred = GoogleAuthProvider.getCredential(idToken, null)
-        FirebaseAuth.getInstance().signInWithCredential(firebaseCred).await()
+        val authRes = FirebaseAuth.getInstance().signInWithCredential(firebaseCred).await()
+        persistFirebaseSession(
+            user = authRes.user ?: FirebaseAuth.getInstance().currentUser,
+            prefsRepo = prefsRepo,
+            googleIdToken = idToken
+        )
         return true
     }
     return false
@@ -184,12 +356,13 @@ fun onGoogleSignInClicked(
         return
     }
 
+    val prefsRepo = AppPreferencesRepository(context.applicationContext)
     val uiContext = context.credentialUiContext()
     val signInOption = GetSignInWithGoogleOption.Builder(serverClientId = serverClientId).build()
 
     scope.launch {
         try {
-            if (signInWithCredentialManagerOption(uiContext, credentialManager, signInOption)) {
+            if (signInWithCredentialManagerOption(uiContext, credentialManager, signInOption, prefsRepo)) {
                 onAuthSuccess()
             } else {
                 onAuthError(context.getString(R.string.firebase_google_signin_failed))
@@ -197,11 +370,9 @@ fun onGoogleSignInClicked(
         } catch (e: GetCredentialCancellationException) {
             Log.w("Auth", "Google Sign-In cancelled: ${e.message}", e)
             if (isTechnicalPlayServicesCancellation(e.message)) {
-                // Play Services returned a technical error wrapped as cancellation (e.g. 28436/28444).
-                // Automatically try Web Google OAuth fallback.
                 val activity = context.findActivity()
                 if (activity != null) {
-                    launchBrowserGoogleSignIn(activity, context, onAuthSuccess, onAuthError)
+                    launchBrowserGoogleSignIn(activity, context, prefsRepo, onAuthSuccess, onAuthError)
                 } else {
                     onAuthCancelled(e.message)
                 }
@@ -216,7 +387,7 @@ fun onGoogleSignInClicked(
                     .setServerClientId(serverClientId)
                     .setAutoSelectEnabled(false)
                     .build()
-                if (signInWithCredentialManagerOption(uiContext, credentialManager, fallbackOption)) {
+                if (signInWithCredentialManagerOption(uiContext, credentialManager, fallbackOption, prefsRepo)) {
                     onAuthSuccess()
                 } else {
                     onAuthError(context.getString(R.string.firebase_google_signin_failed))
@@ -225,7 +396,7 @@ fun onGoogleSignInClicked(
                 Log.w("Auth", "No Google account via CredentialManager, trying browser OAuth: ${e2.message}")
                 val activity = context.findActivity()
                 if (activity != null) {
-                    launchBrowserGoogleSignIn(activity, context, onAuthSuccess, onAuthError)
+                    launchBrowserGoogleSignIn(activity, context, prefsRepo, onAuthSuccess, onAuthError)
                 } else {
                     onAuthError(context.getString(R.string.firebase_no_google_account))
                 }
@@ -241,7 +412,7 @@ fun onGoogleSignInClicked(
             Log.e("Auth", "Credential Manager failed (${e.type}): ${e.message}", e)
             val activity = context.findActivity()
             if (activity != null) {
-                launchBrowserGoogleSignIn(activity, context, onAuthSuccess, onAuthError)
+                launchBrowserGoogleSignIn(activity, context, prefsRepo, onAuthSuccess, onAuthError)
             } else {
                 onAuthError(e.localizedMessage ?: context.getString(R.string.firebase_google_signin_failed))
             }
@@ -265,14 +436,16 @@ fun onGoogleBrowserSignInClicked(
         onAuthError(context.getString(R.string.firebase_google_signin_failed))
         return
     }
+    val prefsRepo = AppPreferencesRepository(context.applicationContext)
     scope.launch {
-        launchBrowserGoogleSignIn(activity, context, onAuthSuccess, onAuthError)
+        launchBrowserGoogleSignIn(activity, context, prefsRepo, onAuthSuccess, onAuthError)
     }
 }
 
 private suspend fun launchBrowserGoogleSignIn(
     activity: Activity,
     context: Context,
+    prefsRepo: AppPreferencesRepository?,
     onAuthSuccess: () -> Unit,
     onAuthError: (String) -> Unit
 ) {
@@ -280,15 +453,17 @@ private suspend fun launchBrowserGoogleSignIn(
     try {
         val pendingTask = auth.pendingAuthResult
         if (pendingTask != null) {
-            pendingTask.await()
+            val res = pendingTask.await()
+            persistFirebaseSession(res.user ?: auth.currentUser, prefsRepo)
             onAuthSuccess()
             return
         }
+        // Do NOT force prompt=select_account so returning browser sessions stay seamless
         val provider = OAuthProvider.newBuilder("google.com")
             .setScopes(listOf("email", "profile"))
-            .addCustomParameter("prompt", "select_account")
             .build()
-        auth.startActivityForSignInWithProvider(activity, provider).await()
+        val authRes = auth.startActivityForSignInWithProvider(activity, provider).await()
+        persistFirebaseSession(authRes.user ?: auth.currentUser, prefsRepo)
         onAuthSuccess()
     } catch (e: CancellationException) {
         throw e
@@ -301,10 +476,14 @@ private suspend fun launchBrowserGoogleSignIn(
 fun signOutVyora(
     credentialManager: CredentialManager,
     scope: CoroutineScope,
+    context: Context? = null,
+    prefsRepo: AppPreferencesRepository? = null,
     onSignOutComplete: () -> Unit = {}
 ) {
+    val resolvedPrefs = prefsRepo ?: context?.let { AppPreferencesRepository(it.applicationContext) }
     scope.launch {
         withContext(NonCancellable) {
+            runCatching { resolvedPrefs?.markExplicitSignOut() }
             try {
                 credentialManager.clearCredentialState(ClearCredentialStateRequest())
             } catch (e: Exception) {
