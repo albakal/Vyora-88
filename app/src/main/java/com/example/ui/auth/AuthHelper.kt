@@ -431,6 +431,12 @@ private suspend fun tryNativeGoogleIdFallback(
     onAuthError: (String) -> Unit,
     onAuthCancelled: (String?) -> Unit
 ) {
+    val activity = context.findActivity()
+    if (activity != null) {
+        Log.w("Auth", "Credential Manager technical error ($initialError), falling back seamlessly to browser sign-in")
+        launchBrowserGoogleSignIn(activity, context, prefsRepo, onAuthSuccess, onAuthError)
+        return
+    }
     try {
         val fallbackOption = GetGoogleIdOption.Builder()
             .setFilterByAuthorizedAccounts(false)
