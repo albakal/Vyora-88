@@ -433,7 +433,7 @@ private suspend fun tryNativeGoogleIdFallback(
 ) {
     try {
         val fallbackOption = GetGoogleIdOption.Builder()
-            .setFilterByAuthorizedAccounts(7836038456-oc6el1q6bpr6ovtgmhdftlrcl2k95960.apps.googleusercontent.com)
+            .setFilterByAuthorizedAccounts(serverClientid)
             .setServerClientId(serverClientId)
             .setAutoSelectEnabled(false)
             .build()
