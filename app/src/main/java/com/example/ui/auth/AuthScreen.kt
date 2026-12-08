@@ -1,5 +1,7 @@
 package com.example.ui.auth
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -87,9 +89,30 @@ fun AuthScreen(
     val tokens = VyoraTheme.tokens
     val scope = rememberCoroutineScope()
     val credentialManager = remember(context) { CredentialManager.create(context) }
-
     var isLoading by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
+
+    val legacySignInLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        handleGoogleSignInResult(
+            result = result,
+            context = context,
+            onSuccess = {
+                isLoading = false
+                onAuthSuccess()
+            },
+            onError = { msg ->
+                isLoading = false
+                errorMessage = msg
+            },
+            onCancelled = {
+                isLoading = false
+                errorMessage = null
+            },
+            scope = scope
+        )
+    }
     var showFingerprintDetails by remember { mutableStateOf(false) }
     var copiedHint by remember { mutableStateOf(false) }
     val effectiveLoading = isLoading || externalLoading
@@ -271,7 +294,10 @@ fun AuthScreen(
                                     isLoading = false
                                     errorMessage = null
                                 },
-                                scope = scope
+                                scope = scope,
+                                onFallbackToGoogleSignInClient = { intent ->
+                                    legacySignInLauncher.launch(intent)
+                                }
                             )
                         },
                         enabled = !effectiveLoading,

@@ -101,10 +101,11 @@ dependencies {
   implementation(libs.coil.compose)
   // implementation(libs.converter.moshi)
 
-  // Google ID sign-in via Credential Manager (exchanged with Firebase Auth):
+  // Google ID sign-in via Credential Manager & Play Services Auth:
   implementation(libs.androidx.credentials)
   implementation(libs.androidx.credentials.play.services)
   implementation(libs.googleid)
+  implementation(libs.play.services.auth)
 
   // Firebase (Auth, Firestore, App Check) — Support uses Community Replies Library (Gemini removed)
   implementation(platform(libs.firebase.bom))
