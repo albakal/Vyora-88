@@ -439,24 +439,39 @@ private suspend fun tryNativeGoogleIdFallback(
             .build()
         if (signInWithCredentialManagerOption(uiContext, credentialManager, fallbackOption, prefsRepo)) {
             onAuthSuccess()
+            return
+        }
+        val activity = context.findActivity()
+        if (activity != null) {
+            launchBrowserGoogleSignIn(activity, context, prefsRepo, onAuthSuccess, onAuthError)
         } else {
             onAuthError(context.getString(R.string.firebase_google_signin_failed))
         }
     } catch (e2: CancellationException) {
         throw e2
     } catch (e2: GetCredentialCancellationException) {
-        if (isTechnicalPlayServicesCancellation(e2.message)) {
-            val detail = (e2.message ?: initialError).orEmpty().ifBlank { "Play Services" }
-            onAuthError(context.getString(R.string.auth_credential_error_no_redirect, detail))
+        val activity = context.findActivity()
+        if (activity != null) {
+            launchBrowserGoogleSignIn(activity, context, prefsRepo, onAuthSuccess, onAuthError)
         } else {
             onAuthCancelled(e2.message)
         }
     } catch (e2: NoCredentialException) {
-        onAuthError(context.getString(R.string.firebase_no_google_account))
+        val activity = context.findActivity()
+        if (activity != null) {
+            launchBrowserGoogleSignIn(activity, context, prefsRepo, onAuthSuccess, onAuthError)
+        } else {
+            onAuthError(context.getString(R.string.firebase_no_google_account))
+        }
     } catch (e2: Exception) {
         Log.e("Auth", "Fallback GetGoogleIdOption failed: ${e2.message}", e2)
-        val detail = (e2.localizedMessage ?: initialError).orEmpty().ifBlank { "Credential error" }
-        onAuthError(context.getString(R.string.auth_credential_error_no_redirect, detail))
+        val activity = context.findActivity()
+        if (activity != null) {
+            launchBrowserGoogleSignIn(activity, context, prefsRepo, onAuthSuccess, onAuthError)
+        } else {
+            val detail = (e2.localizedMessage ?: initialError).orEmpty().ifBlank { "Credential error" }
+            onAuthError(context.getString(R.string.auth_credential_error_no_redirect, detail))
+        }
     }
 }
 
