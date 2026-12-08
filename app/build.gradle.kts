@@ -24,11 +24,10 @@ android {
 
   signingConfigs {
     create("release") {
-        val keystorePath = System.getenv("KEYSTORE_PATH") ?: "${rootProject.projectDir}/my-release-key.jks"
-        storeFile = file(keystorePath)
-        storePassword = System.getenv("STORE_PASSWORD")
-        keyAlias = "upload"
-        keyPassword = System.getenv("KEY_PASSWORD")
+        storeFile = file("${rootProject.projectDir}/my-release-key.jks")
+        storePassword = "Aa&9119045"
+        keyAlias = "my-key-alias"
+        keyPassword = "Aa&9119045"
     }
     getByName("debug") {
     }
