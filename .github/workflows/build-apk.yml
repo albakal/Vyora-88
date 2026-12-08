@@ -73,29 +73,18 @@ jobs:
             echo "::error::Missing app/google-services.json. Either upload app/google-services.json to your GitHub repo or add GOOGLE_SERVICES_JSON (full JSON contents of app/google-services.json) under Settings -> Secrets and variables -> Actions."
             exit 1
           fi
-      - name: Decode Keystore          
-        env:
-            KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
-        run: |
-            echo "$KEYSTORE_BASE64" | base64 --decode > my-release-key.jks
 
-      - name: Prepare signing keystore & build APK
-        env:
-          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
-          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
-          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+      - name: Build Release APK with Local Keystore
         run: |
-          if [ -n "$KEYSTORE_BASE64" ]; then
-            echo "$KEYSTORE_BASE64" | base64 -d > my-release-key.jks
-          elif [ -f my-release-key.jks ]; then
-            echo "Using existing my-release-key.jks in workspace."
+          if [ -f my-release-key.jks ]; then
+            echo "Found local my-release-key.jks in repository."
           else
-            echo "Generating fallback debug keystore for build..."
+            echo "::error::my-release-key.jks not found in repository root."
+            exit 1
           fi
 
           ./gradlew :app:assembleRelease --no-daemon
 
-          # Locate built release or debug APK and copy to VYORA.apk in root
           APK_PATH="$(find app/build/outputs/apk -name "*.apk" | head -n 1)"
           if [ -n "$APK_PATH" ] && [ -f "$APK_PATH" ]; then
             cp "$APK_PATH" VYORA.apk
