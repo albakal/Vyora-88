@@ -267,13 +267,9 @@ fun AuthScreen(
                                     isLoading = false
                                     errorMessage = msg
                                 },
-                                onAuthCancelled = { detail ->
+                                onAuthCancelled = { _ ->
                                     isLoading = false
-                                    errorMessage = if (detail.isNullOrBlank()) {
-                                        appResources.getString(R.string.auth_cancelled)
-                                    } else {
-                                        appResources.getString(R.string.auth_cancelled_detail, detail)
-                                    }
+                                    errorMessage = null
                                 },
                                 scope = scope
                             )

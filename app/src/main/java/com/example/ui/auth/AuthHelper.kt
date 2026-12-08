@@ -123,8 +123,7 @@ private tailrec fun Context.findActivity(): Activity? = when (this) {
 }
 
 private fun Context.credentialUiContext(): Context {
-    val activity = findActivity() ?: return this
-    return MutableContextWrapper(activity)
+    return findActivity() ?: this
 }
 
 private fun isTechnicalPlayServicesCancellation(message: String?): Boolean {
@@ -431,12 +430,6 @@ private suspend fun tryNativeGoogleIdFallback(
     onAuthError: (String) -> Unit,
     onAuthCancelled: (String?) -> Unit
 ) {
-    val activity = context.findActivity()
-    if (activity != null) {
-        Log.w("Auth", "Credential Manager technical error ($initialError), falling back seamlessly to browser sign-in")
-        launchBrowserGoogleSignIn(activity, context, prefsRepo, onAuthSuccess, onAuthError)
-        return
-    }
     try {
         val fallbackOption = GetGoogleIdOption.Builder()
             .setFilterByAuthorizedAccounts(false)
