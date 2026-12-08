@@ -441,37 +441,17 @@ private suspend fun tryNativeGoogleIdFallback(
             onAuthSuccess()
             return
         }
-        val activity = context.findActivity()
-        if (activity != null) {
-            launchBrowserGoogleSignIn(activity, context, prefsRepo, onAuthSuccess, onAuthError)
-        } else {
-            onAuthError(context.getString(R.string.firebase_google_signin_failed))
-        }
+        onAuthError(context.getString(R.string.firebase_google_signin_failed))
     } catch (e2: CancellationException) {
         throw e2
     } catch (e2: GetCredentialCancellationException) {
-        val activity = context.findActivity()
-        if (activity != null) {
-            launchBrowserGoogleSignIn(activity, context, prefsRepo, onAuthSuccess, onAuthError)
-        } else {
-            onAuthCancelled(e2.message)
-        }
+        onAuthCancelled(e2.message)
     } catch (e2: NoCredentialException) {
-        val activity = context.findActivity()
-        if (activity != null) {
-            launchBrowserGoogleSignIn(activity, context, prefsRepo, onAuthSuccess, onAuthError)
-        } else {
-            onAuthError(context.getString(R.string.firebase_no_google_account))
-        }
+        onAuthError(context.getString(R.string.firebase_no_google_account))
     } catch (e2: Exception) {
         Log.e("Auth", "Fallback GetGoogleIdOption failed: ${e2.message}", e2)
-        val activity = context.findActivity()
-        if (activity != null) {
-            launchBrowserGoogleSignIn(activity, context, prefsRepo, onAuthSuccess, onAuthError)
-        } else {
-            val detail = (e2.localizedMessage ?: initialError).orEmpty().ifBlank { "Credential error" }
-            onAuthError(context.getString(R.string.auth_credential_error_no_redirect, detail))
-        }
+        val detail = (e2.localizedMessage ?: initialError).orEmpty().ifBlank { "Credential error" }
+        onAuthError(context.getString(R.string.auth_credential_error_no_redirect, detail))
     }
 }
 
