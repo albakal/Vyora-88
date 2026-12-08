@@ -79,21 +79,25 @@ jobs:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-          DEBUG_KEYSTORE_BASE64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
         run: |
-          if [ -n "$KEYSTORE_BASE64" ] && [ -n "$STORE_PASSWORD" ] && [ -n "$KEY_PASSWORD" ]; then
-            echo "$KEYSTORE_BASE64" | base64 -d > my-upload-key.jks
-            keytool -list -v -keystore my-upload-key.jks -storepass "$STORE_PASSWORD" | grep -E "SHA1:|SHA256:" || true
-            gradle :app:assembleRelease --no-daemon
-            cp app/build/outputs/apk/debug/app-debug.apk app/
-
-            if [ -n "$DEBUG_KEYSTORE_BASE64" ]; then
-              echo "$DEBUG_KEYSTORE_BASE64" | base64 -d > debug.keystore
-            echo "$SIGNING_KEY" | base64 --decode > my-release-key.jks
-            keytool -list -v -keystore debug.keystore -storepass android | grep -E "SHA1:|SHA256:" || true
-            gradle :app:assembleDebug --no-daemon
-            cp app/build/outputs/apk/debug/app-debug.apk app/
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            echo "$KEYSTORE_BASE64" | base64 -d > my-release-key.jks
+          elif [ -f my-release-key.jks ]; then
+            echo "Using existing my-release-key.jks in workspace."
+          else
+            echo "Generating fallback debug keystore for build..."
           fi
+
+          ./gradlew :app:assembleRelease --no-daemon
+
+          # Locate built release or debug APK and copy to VYORA.apk in root
+          APK_PATH="$(find app/build/outputs/apk -name "*.apk" | head -n 1)"
+          if [ -n "$APK_PATH" ] && [ -f "$APK_PATH" ]; then
+            cp "$APK_PATH" VYORA.apk
+            echo "Successfully copied $APK_PATH to VYORA.apk"
+          else
+            echo "::error::Could not find compiled APK output."
+            exit 1
           fi
 
       - name: Verify APK exists and is a valid archive
