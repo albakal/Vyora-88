@@ -14,14 +14,6 @@
       },
       "oauth_client": [
         {
-          "client_id": "7836038456-4m1ns5p3c67gh1k2gd291l55ibnt7o4i.apps.googleusercontent.com",
-          "client_type": 1,
-          "android_info": {
-            "package_name": "com.aistudio.vyora.m9x7kp",
-            "certificate_hash": "8b0b3f3864f24cd7e1de4a4a565200083389430d"
-          }
-        },
-        {
           "client_id": "7836038456-oc6el1q6bpr6ovtgmhdftlrcl2k95960.apps.googleusercontent.com",
           "client_type": 3
         }
