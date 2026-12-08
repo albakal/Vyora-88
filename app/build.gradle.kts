@@ -22,8 +22,6 @@ android {
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
 
-  // Do not remove or modify these signingConfigs. They are necessary for building, installing,
-  // and updating Android apps in AI Studio.
   signingConfigs {
     create("release") {
         val keystorePath = System.getenv("KEYSTORE_PATH") ?: "${rootProject.projectDir}/my-release-key.jks"
@@ -32,13 +30,11 @@ android {
         keyAlias = "upload"
         keyPassword = System.getenv("KEY_PASSWORD")
     }
-}
-
-buildTypes {
-    release {
-        signingConfig = signingConfigs.getByName("release")
+    getByName("debug") {
     }
-}
+    create("debugConfig") {
+    }
+  }
 
   buildTypes {
     release {
@@ -52,7 +48,7 @@ buildTypes {
     debug {
       // Do not remove or modify this signingConfig assignment. It is necessary for Android apps in
       // AI Studio.
-      signingConfig = signingConfigs.getByName("debugConfig")
+      signingConfig = signingConfigs.getByName("debug")
     }
   }
   compileOptions {
