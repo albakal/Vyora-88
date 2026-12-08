@@ -356,6 +356,7 @@ fun createGoogleSignInIntent(context: Context): Intent? {
         .requestEmail()
         .build()
     val client = GoogleSignIn.getClient(context, gso)
+    runCatching { client.signOut() }
     return client.signInIntent
 }
 
@@ -367,11 +368,12 @@ fun handleGoogleSignInResult(
     onCancelled: () -> Unit,
     scope: CoroutineScope
 ) {
-    if (result.resultCode == Activity.RESULT_CANCELED) {
+    val data = result.data
+    if (data == null) {
         onCancelled()
         return
     }
-    val task = GoogleSignIn.getSignedInAccountFromIntent(result.data)
+    val task = GoogleSignIn.getSignedInAccountFromIntent(data)
     try {
         val account = task.getResult(ApiException::class.java)
         val idToken = account?.idToken
@@ -396,11 +398,11 @@ fun handleGoogleSignInResult(
             }
         }
     } catch (e: ApiException) {
-        if (e.statusCode == 12501 || e.statusCode == CommonStatusCodes.CANCELED) {
+        Log.e("Auth", "GoogleSignInClient failed with statusCode=${e.statusCode}, message=${e.message}")
+        if (result.resultCode == Activity.RESULT_CANCELED && (e.statusCode == 12501 || e.statusCode == CommonStatusCodes.CANCELED)) {
             onCancelled()
         } else {
-            Log.e("Auth", "GoogleSignInClient failed (${e.statusCode}): ${e.message}")
-            onError(context.getString(R.string.firebase_google_signin_failed))
+            onError(context.getString(R.string.firebase_google_signin_failed) + " (${e.statusCode})")
         }
     } catch (e: Exception) {
         onError(e.localizedMessage ?: context.getString(R.string.firebase_google_signin_failed))

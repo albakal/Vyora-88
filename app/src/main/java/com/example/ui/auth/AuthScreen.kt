@@ -279,26 +279,28 @@ fun AuthScreen(
                             isLoading = true
                             errorMessage = null
                             onClearExternalError()
-                            onGoogleSignInClicked(
-                                context = context,
-                                credentialManager = credentialManager,
-                                onAuthSuccess = {
-                                    isLoading = false
-                                    onAuthSuccess()
-                                },
-                                onAuthError = { msg ->
-                                    isLoading = false
-                                    errorMessage = msg
-                                },
-                                onAuthCancelled = { _ ->
-                                    isLoading = false
-                                    errorMessage = null
-                                },
-                                scope = scope,
-                                onFallbackToGoogleSignInClient = { intent ->
-                                    legacySignInLauncher.launch(intent)
-                                }
-                            )
+                            val intent = createGoogleSignInIntent(context)
+                            if (intent != null) {
+                                legacySignInLauncher.launch(intent)
+                            } else {
+                                onGoogleSignInClicked(
+                                    context = context,
+                                    credentialManager = credentialManager,
+                                    onAuthSuccess = {
+                                        isLoading = false
+                                        onAuthSuccess()
+                                    },
+                                    onAuthError = { msg ->
+                                        isLoading = false
+                                        errorMessage = msg
+                                    },
+                                    onAuthCancelled = { _ ->
+                                        isLoading = false
+                                        errorMessage = null
+                                    },
+                                    scope = scope
+                                )
+                            }
                         },
                         enabled = !effectiveLoading,
                         shape = RoundedCornerShape(16.dp),
