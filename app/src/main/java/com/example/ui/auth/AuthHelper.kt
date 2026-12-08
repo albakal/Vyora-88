@@ -431,27 +431,34 @@ private suspend fun tryNativeGoogleIdFallback(
     onAuthError: (String) -> Unit,
     onAuthCancelled: (String?) -> Unit
 ) {
-    try {
-        val fallbackOption = GetGoogleIdOption.Builder()
-            .setFilterByAuthorizedAccounts(serverClientid)
-            .setServerClientId(serverClientId)
-            .setAutoSelectEnabled(false)
-            .build()
-        if (signInWithCredentialManagerOption(uiContext, credentialManager, fallbackOption, prefsRepo)) {
+    private suspend fun launchBrowserGoogleSignIn(
+    activity: Activity,
+    context: Context,
+    prefsRepo: AppPreferencesRepository?,
+    onAuthSuccess: () -> Unit,
+    onAuthError: (String) -> Unit
+) {
+    val auth = FirebaseAuth.getInstance()
+    
+        val pendingTask = auth.pendingAuthResult
+        if (pendingTask != null) {
+            val res = pendingTask.await()
+            persistFirebaseSession(res.user ?: auth.currentUser, prefsRepo)
             onAuthSuccess()
             return
         }
-        onAuthError(context.getString(R.string.firebase_google_signin_failed))
-    } catch (e2: CancellationException) {
-        throw e2
-    } catch (e2: GetCredentialCancellationException) {
-        onAuthCancelled(e2.message)
-    } catch (e2: NoCredentialException) {
-        onAuthError(context.getString(R.string.firebase_no_google_account))
-    } catch (e2: Exception) {
-        Log.e("Auth", "Fallback GetGoogleIdOption failed: ${e2.message}", e2)
-        val detail = (e2.localizedMessage ?: initialError).orEmpty().ifBlank { "Credential error" }
-        onAuthError(context.getString(R.string.auth_credential_error_no_redirect, detail))
+        // Do NOT force prompt=select_account so returning browser sessions stay seamless
+        val provider = OAuthProvider.newBuilder("google.com")
+            .setScopes(listOf("email", "profile"))
+            .build()
+        val authRes = auth.startActivityForSignInWithProvider(activity, provider).await()
+        persistFirebaseSession(authRes.user ?: auth.currentUser, prefsRepo)
+        onAuthSuccess()
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Log.e("Auth", "Browser Google Sign-In failed: ${e.message}", e)
+        onAuthError(e.localizedMessage ?: context.getString(R.string.firebase_google_signin_failed))
     }
 }
 
