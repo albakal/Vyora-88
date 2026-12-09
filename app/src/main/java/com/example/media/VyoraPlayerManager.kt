@@ -116,8 +116,8 @@ class VyoraPlayerPool(private val context: Context) {
     private val httpFactory = DefaultHttpDataSource.Factory()
         .setUserAgent("VYORA-Android/1.2")
         .setAllowCrossProtocolRedirects(true)
-        .setConnectTimeoutMs(10_000)
-        .setReadTimeoutMs(18_000)
+        .setConnectTimeoutMs(6_000)
+        .setReadTimeoutMs(12_000)
     private val upstreamFactory = DefaultDataSource.Factory(appContext, httpFactory)
     private val cacheDataSourceFactory = CacheDataSource.Factory()
         .setCache(cache)
@@ -130,16 +130,17 @@ class VyoraPlayerPool(private val context: Context) {
         @Volatile var isReleased: Boolean = false
     )
 
-    // Keep max 2 live hardware-decoded ExoPlayer instances simultaneously (prevents MediaCodec decoder
-    // exhaustion and black frames on real Android devices while prefetching upcoming videos via CacheWriter).
-    private val slotPolicy = LruPlayerPoolPolicy<PlayerSlot>(maxCapacity = 2)
+    // Keep up to 4 live ExoPlayer instances (current + previous + next pre-warmed slots)
+    // so swiping between adjacent videos starts instantaneously while still recovering cleanly.
+    private val slotPolicy = LruPlayerPoolPolicy<PlayerSlot>(maxCapacity = 4)
     private val prefetchScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val activePrefetchWriters = mutableMapOf<String, CacheWriter>()
-    private var prefetchJob: Job? = null
+    private val activePrefetchJobs = mutableMapOf<String, Job>()
 
     private fun buildPlayer(): ExoPlayer {
         val loadControl = DefaultLoadControl.Builder()
-            .setBufferDurationsMs(2_000, 20_000, 600, 1_200)
+            .setBufferDurationsMs(1_500, 18_000, 250, 750)
+            .setBackBuffer(5_000, true)
             .setPrioritizeTimeOverSizeThresholds(true)
             .build()
         val renderersFactory = DefaultRenderersFactory(appContext)
@@ -153,6 +154,18 @@ class VyoraPlayerPool(private val context: Context) {
                 repeatMode = Player.REPEAT_MODE_ONE
                 videoScalingMode = C.VIDEO_SCALING_MODE_SCALE_TO_FIT_WITH_CROPPING
             }
+    }
+
+    /**
+     * Pre-warms the next off-screen video slot with [playWhenReady] = false so swiping
+     * down delivers an already-decoded first frame without buffering lag.
+     */
+    fun prewarmNextPlayer(videoId: String, videoUrl: String) {
+        if (videoId.isBlank() || videoUrl.isBlank()) return
+        val player = getOrPreparePlayer(videoId, videoUrl)
+        if (slotPolicy.getPinned() != videoId) {
+            player.playWhenReady = false
+        }
     }
 
     /**
@@ -263,51 +276,66 @@ class VyoraPlayerPool(private val context: Context) {
 
     /**
      * Pre-fetches upcoming video bytes directly into [VyoraMediaCache] using [CacheWriter] on IO
-     * without allocating additional hardware [ExoPlayer] / MediaCodec decoders.
+     * without cancelling still-relevant in-flight prefetches.
      */
     fun preloadNext(videoId: String, videoUrl: String) {
         if (videoUrl.isBlank()) return
         prefetchUrls(listOf(videoUrl))
     }
 
-    fun prefetchUrls(videoUrls: List<String>, bytesPerVideo: Long = 2_500_000L) {
+    fun prefetchUrls(videoUrls: List<String>, bytesPerVideo: Long = 3_500_000L) {
         val validUrls = videoUrls
             .map { it.trim() }
             .filter { it.startsWith("http://") || it.startsWith("https://") }
             .distinct()
-            .take(2)
+            .take(4)
         if (validUrls.isEmpty()) return
 
-        cancelActivePrefetches()
-        prefetchJob = prefetchScope.launch {
-            validUrls.forEach { url ->
-                if (!isActive) return@forEach
-                val spec = DataSpec.Builder()
-                    .setUri(Uri.parse(url))
-                    .setPosition(0L)
-                    .setLength(bytesPerVideo)
-                    .build()
-                val writerDataSource = cacheDataSourceFactory.createDataSourceForDownloading()
-                val writer = CacheWriter(writerDataSource, spec, null, null)
+        val desiredSet = validUrls.toSet()
+        synchronized(activePrefetchJobs) {
+            val staleUrls = activePrefetchJobs.keys.filter { it !in desiredSet }
+            staleUrls.forEach { staleUrl ->
+                activePrefetchJobs.remove(staleUrl)?.cancel()
                 synchronized(activePrefetchWriters) {
-                    activePrefetchWriters[url] = writer
+                    activePrefetchWriters.remove(staleUrl)?.let { runCatching { it.cancel() } }
                 }
-                try {
-                    writer.cache()
-                } catch (_: Exception) {
-                    // Interrupted by fast scroll or temporary network blip — ignore cleanly
-                } finally {
+            }
+            validUrls.take(2).forEach { url ->
+                if (activePrefetchJobs[url]?.isActive == true) return@forEach
+                val job = prefetchScope.launch {
+                    val spec = DataSpec.Builder()
+                        .setUri(Uri.parse(url))
+                        .setPosition(0L)
+                        .setLength(bytesPerVideo)
+                        .build()
+                    val writerDataSource = cacheDataSourceFactory.createDataSourceForDownloading()
+                    val writer = CacheWriter(writerDataSource, spec, null, null)
                     synchronized(activePrefetchWriters) {
-                        activePrefetchWriters.remove(url)
+                        activePrefetchWriters[url] = writer
+                    }
+                    try {
+                        writer.cache()
+                    } catch (_: Exception) {
+                        // Interrupted by fast scroll or temporary network blip — ignore cleanly
+                    } finally {
+                        synchronized(activePrefetchWriters) {
+                            activePrefetchWriters.remove(url)
+                        }
+                        synchronized(activePrefetchJobs) {
+                            activePrefetchJobs.remove(url)
+                        }
                     }
                 }
+                activePrefetchJobs[url] = job
             }
         }
     }
 
     private fun cancelActivePrefetches() {
-        prefetchJob?.cancel()
-        prefetchJob = null
+        synchronized(activePrefetchJobs) {
+            activePrefetchJobs.values.forEach { runCatching { it.cancel() } }
+            activePrefetchJobs.clear()
+        }
         synchronized(activePrefetchWriters) {
             activePrefetchWriters.values.forEach { runCatching { it.cancel() } }
             activePrefetchWriters.clear()

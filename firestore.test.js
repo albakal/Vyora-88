@@ -2729,8 +2729,10 @@ test("Profile followers visibility, comment emoji reactions (like/heart/angry/su
     })
   );
 
-  // Any signed-in user can view Alice's (public) followers list, but NOT Bob's (private) followers list
-  await assertSucceeds(charlie.collection("users").doc(ALICE_UID).collection("followers").get());
+  // Followers list is strictly owner-only even when profile is public; other users (and even admins reading followers subcollection) cannot read followers list
+  await assertSucceeds(alice.collection("users").doc(ALICE_UID).collection("followers").get());
+  await assertFails(charlie.collection("users").doc(ALICE_UID).collection("followers").get());
+  await assertFails(bob.collection("users").doc(ALICE_UID).collection("followers").get());
   await assertFails(charlie.collection("users").doc(BOB_UID).collection("followers").get());
   await assertSucceeds(bob.collection("users").doc(BOB_UID).collection("followers").get());
 
@@ -3903,6 +3905,103 @@ test("Admin demo data seeder creates/updates/deletes categorized seed users & vi
   );
   await assertSucceeds(admin.collection("videos").doc("seed_video_sports_1").delete());
   await assertSucceeds(admin.collection("profiles").doc("seed_user_sports_arena").delete());
+});
+
+test("Direct Video Repost, Split-Screen Duet metadata, and Admin Content Safety Filter toggle", async () => {
+  const alice = dbFor(testEnv.authenticatedContext(ALICE_UID, { email: "alice@example.com", email_verified: true }));
+  const bob = dbFor(testEnv.authenticatedContext(BOB_UID, { email: "bob@example.com", email_verified: true }));
+  const admin = dbFor(testEnv.authenticatedContext("admin_1", { email: ADMIN_EMAIL, email_verified: true }));
+
+  // 1. Admin enables sensitive content safety filter while allowing swimwear mode
+  await assertSucceeds(
+    admin.collection("admin_settings").doc("global").set({
+      contentSafetyFilterEnabled: true,
+      allowSwimwearMode: true,
+      updatedBy: "admin_1",
+      updatedAt: pastTimestamp(),
+    })
+  );
+  // Regular user cannot toggle safety filter
+  await assertFails(
+    alice.collection("admin_settings").doc("global").update({
+      contentSafetyFilterEnabled: false,
+      updatedAt: pastTimestamp(),
+    })
+  );
+
+  // 2. Alice publishes original video and Bob creates a Split-Screen Duet referencing Alice
+  await assertSucceeds(
+    alice.collection("videos").doc("vid_orig_duet").set({
+      userId: ALICE_UID,
+      creatorUsername: "alice",
+      videoUrl: "https://cdn.vyora.example/orig.mp4",
+      durationSec: 20,
+      viewsCount: 0,
+      likesCount: 0,
+      commentsCount: 0,
+      sharesCount: 0,
+      bookmarksCount: 0,
+      repostsCount: 0,
+      status: "active",
+      createdAt: pastTimestamp(),
+      updatedAt: pastTimestamp(),
+    })
+  );
+
+  await assertSucceeds(
+    bob.collection("videos").doc("vid_bob_duet").set({
+      userId: BOB_UID,
+      creatorUsername: "bob",
+      videoUrl: "https://cdn.vyora.example/duet.mp4",
+      durationSec: 20,
+      viewsCount: 0,
+      likesCount: 0,
+      commentsCount: 0,
+      sharesCount: 0,
+      bookmarksCount: 0,
+      repostsCount: 0,
+      duetSourceVideoId: "vid_orig_duet",
+      duetSourceUsername: "alice",
+      duetLayout: "side_by_side",
+      status: "active",
+      createdAt: pastTimestamp(),
+      updatedAt: pastTimestamp(),
+    })
+  );
+
+  // 3. Bob atomically reposts Alice's video (+1) and Charlie can read Bob's reposts list on Bob's profile
+  const repostBatch = bob.batch();
+  repostBatch.set(bob.collection("users").doc(BOB_UID).collection("reposts").doc("vid_orig_duet"), {
+    userId: BOB_UID,
+    videoId: "vid_orig_duet",
+    createdAt: pastTimestamp(),
+  });
+  repostBatch.update(bob.collection("videos").doc("vid_orig_duet"), {
+    repostsCount: 1,
+    updatedAt: pastTimestamp(),
+  });
+  await assertSucceeds(repostBatch.commit());
+  await assertSucceeds(alice.collection("users").doc(BOB_UID).collection("reposts").get());
+
+  // Tampering repostsCount without matching edge fails, and deleting another user's repost fails
+  await assertFails(
+    alice.collection("videos").doc("vid_orig_duet").update({
+      repostsCount: 99,
+      updatedAt: pastTimestamp(),
+    })
+  );
+  await assertFails(
+    alice.collection("users").doc(BOB_UID).collection("reposts").doc("vid_orig_duet").delete()
+  );
+
+  // Bob atomically removes repost (-1)
+  const unpostBatch = bob.batch();
+  unpostBatch.delete(bob.collection("users").doc(BOB_UID).collection("reposts").doc("vid_orig_duet"));
+  unpostBatch.update(bob.collection("videos").doc("vid_orig_duet"), {
+    repostsCount: 0,
+    updatedAt: pastTimestamp(),
+  });
+  await assertSucceeds(unpostBatch.commit());
 });
 
 

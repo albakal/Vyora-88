@@ -311,13 +311,21 @@ service cloud.firestore {
       return data is map;
     }
     function isValidCommentReaction(data) {
-      return data is map;
+      return data is map && data.type in ['like', 'heart', 'angry', 'support'];
     }
     function commentCounterVal(data, field) {
       return (field in data && data[field] is int) ? data[field] : 0;
     }
     function isValidCommentReactionUpdate(oldData, newData) {
-      return data is map;
+      let dLike = commentCounterVal(newData, 'likeCount') - commentCounterVal(oldData, 'likeCount');
+      let dHeart = commentCounterVal(newData, 'heartCount') - commentCounterVal(oldData, 'heartCount');
+      let dAngry = commentCounterVal(newData, 'angryCount') - commentCounterVal(oldData, 'angryCount');
+      let dSupport = commentCounterVal(newData, 'supportCount') - commentCounterVal(oldData, 'supportCount');
+      return newData is map &&
+             dLike >= -1 && dLike <= 1 &&
+             dHeart >= -1 && dHeart <= 1 &&
+             dAngry >= -1 && dAngry <= 1 &&
+             dSupport >= -1 && dSupport <= 1;
     }
     function isValidHashtag(data) {
       return data is map;
@@ -686,12 +694,7 @@ service cloud.firestore {
       allow delete: if isSignedIn() && isValidId(userId) && isValidId(targetId) && isOwner(userId);
     }
     match /users/{userId}/followers/{followerId} {
-      allow get, list: if isSignedIn() && (
-        isOwner(userId) ||
-        isAdmin() ||
-        (exists(/databases/$(database)/documents/profiles/$(userId)) &&
-         get(/databases/$(database)/documents/profiles/$(userId)).data.isPrivate != true)
-      );
+      allow get, list: if isSignedIn() && isOwner(userId);
       allow create: if isSignedIn() && isValidId(userId) && isValidId(followerId) &&
                        (isOwner(userId) || request.auth.uid == followerId) &&
                        incoming().userId == followerId &&
@@ -710,6 +713,16 @@ service cloud.firestore {
     }
     match /users/{userId}/bookmarks/{videoId} {
       allow get, list: if isSignedIn() && isOwner(userId);
+      allow create: if isSignedIn() && isValidId(userId) && isValidId(videoId) &&
+                       isOwner(userId) &&
+                       incoming().userId == request.auth.uid &&
+                       incoming().videoId == videoId &&
+                       isValidBookmark(incoming()) &&
+                       exists(/databases/$(database)/documents/videos/$(videoId));
+      allow delete: if isSignedIn() && isValidId(userId) && isValidId(videoId) && isOwner(userId);
+    }
+    match /users/{userId}/reposts/{videoId} {
+      allow get, list: if isSignedIn();
       allow create: if isSignedIn() && isValidId(userId) && isValidId(videoId) &&
                        isOwner(userId) &&
                        incoming().userId == request.auth.uid &&
@@ -765,8 +778,9 @@ service cloud.firestore {
                                    incoming().commentsCount == 0 &&
                                    incoming().sharesCount == 0 &&
                                    incoming().bookmarksCount == 0 &&
+                                   (!('repostsCount' in incoming()) || incoming().repostsCount == 0) &&
                                    incoming().keys().hasAll(['userId', 'creatorUsername', 'videoUrl', 'durationSec', 'viewsCount', 'likesCount', 'commentsCount', 'sharesCount', 'bookmarksCount', 'status', 'createdAt']) &&
-                                   incoming().keys().hasOnly(['userId', 'creatorUsername', 'creatorAvatarUrl', 'videoUrl', 'thumbnailUrl', 'caption', 'hashtags', 'category', 'soundId', 'soundTitle', 'durationSec', 'viewsCount', 'likesCount', 'commentsCount', 'sharesCount', 'bookmarksCount', 'status', 'contentHash', 'fileSizeBytes', 'isLiveReplay', 'replayExpiresAtMs', 'createdAt', 'updatedAt']) &&
+                                   incoming().keys().hasOnly(['userId', 'creatorUsername', 'creatorAvatarUrl', 'videoUrl', 'thumbnailUrl', 'caption', 'hashtags', 'category', 'soundId', 'soundTitle', 'durationSec', 'viewsCount', 'likesCount', 'commentsCount', 'sharesCount', 'bookmarksCount', 'repostsCount', 'duetSourceVideoId', 'duetSourceUsername', 'duetLayout', 'status', 'contentHash', 'fileSizeBytes', 'isLiveReplay', 'replayExpiresAtMs', 'createdAt', 'updatedAt']) &&
                                    isValidTimestamp(incoming().createdAt)
                                  ) ||
                                  (
@@ -780,9 +794,10 @@ service cloud.firestore {
                                    incoming().commentsCount is int && incoming().commentsCount >= 0 &&
                                    incoming().sharesCount is int && incoming().sharesCount >= 0 &&
                                    incoming().bookmarksCount is int && incoming().bookmarksCount >= 0 &&
+                                   (!('repostsCount' in incoming()) || (incoming().repostsCount is int && incoming().repostsCount >= 0)) &&
                                    incoming().get('seedTag', '') == 'vyora_demo_seed' &&
                                    incoming().keys().hasAll(['userId', 'creatorUsername', 'videoUrl', 'durationSec', 'viewsCount', 'likesCount', 'commentsCount', 'sharesCount', 'bookmarksCount', 'status', 'seedTag', 'createdAt']) &&
-                                   incoming().keys().hasOnly(['userId', 'creatorUsername', 'creatorAvatarUrl', 'videoUrl', 'thumbnailUrl', 'caption', 'hashtags', 'category', 'soundId', 'soundTitle', 'durationSec', 'viewsCount', 'likesCount', 'commentsCount', 'sharesCount', 'bookmarksCount', 'status', 'contentHash', 'fileSizeBytes', 'isLiveReplay', 'replayExpiresAtMs', 'seedTag', 'createdAt', 'updatedAt']) &&
+                                   incoming().keys().hasOnly(['userId', 'creatorUsername', 'creatorAvatarUrl', 'videoUrl', 'thumbnailUrl', 'caption', 'hashtags', 'category', 'soundId', 'soundTitle', 'durationSec', 'viewsCount', 'likesCount', 'commentsCount', 'sharesCount', 'bookmarksCount', 'repostsCount', 'duetSourceVideoId', 'duetSourceUsername', 'duetLayout', 'status', 'contentHash', 'fileSizeBytes', 'isLiveReplay', 'replayExpiresAtMs', 'seedTag', 'createdAt', 'updatedAt']) &&
                                    isValidTimestamp(incoming().createdAt)
                                  ) ||
                                  (
@@ -814,6 +829,14 @@ service cloud.firestore {
                                        (
                                          (incoming().bookmarksCount == existing().bookmarksCount + 1 && !exists(/databases/$(database)/documents/users/$(request.auth.uid)/bookmarks/$(videoId)) && existsAfter(/databases/$(database)/documents/users/$(request.auth.uid)/bookmarks/$(videoId))) ||
                                          (incoming().bookmarksCount == existing().bookmarksCount - 1 && exists(/databases/$(database)/documents/users/$(request.auth.uid)/bookmarks/$(videoId)) && !existsAfter(/databases/$(database)/documents/users/$(request.auth.uid)/bookmarks/$(videoId)))
+                                       )
+                                     ) ||
+                                     (
+                                       existing().status == 'active' &&
+                                       incoming().diff(existing()).affectedKeys().hasOnly(['repostsCount', 'updatedAt']) &&
+                                       (
+                                         (incoming().repostsCount == existing().get('repostsCount', 0) + 1 && !exists(/databases/$(database)/documents/users/$(request.auth.uid)/reposts/$(videoId)) && existsAfter(/databases/$(database)/documents/users/$(request.auth.uid)/reposts/$(videoId))) ||
+                                         (existing().get('repostsCount', 0) >= 1 && incoming().repostsCount == existing().get('repostsCount', 0) - 1 && exists(/databases/$(database)/documents/users/$(request.auth.uid)/reposts/$(videoId)) && !existsAfter(/databases/$(database)/documents/users/$(request.auth.uid)/reposts/$(videoId)))
                                        )
                                      ) ||
                                      (

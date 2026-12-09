@@ -117,6 +117,8 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
+import coil.imageLoader
+import coil.request.ImageRequest
 import com.example.R
 import com.example.data.model.FollowEdge
 import com.example.data.model.UserProfile
@@ -192,6 +194,10 @@ fun ProfileScreen(
     val blockedIds by viewModel.blockedIds.collectAsStateWithLifecycle()
     val bookmarkedIds by viewModel.bookmarkedIds.collectAsStateWithLifecycle()
     val bookmarkedVideos by viewModel.bookmarkedVideos.collectAsStateWithLifecycle()
+    val myRepostedVideos by viewModel.repostedVideos.collectAsStateWithLifecycle()
+    val otherRepostedVideos by remember(targetUserId, isOwnProfile) {
+        if (isOwnProfile) flowOf(emptyList()) else viewModel.observeUserReposts(targetUserId)
+    }.collectAsStateWithLifecycle(initialValue = emptyList())
     val drafts by viewModel.drafts.collectAsStateWithLifecycle()
     val profileVideos by viewModel.observeProfileVideos(targetUserId).collectAsStateWithLifecycle(initialValue = emptyList())
     val feedState by viewModel.feedVideos.collectAsStateWithLifecycle()
@@ -218,7 +224,7 @@ fun ProfileScreen(
     val isOtherProfileHidden = !isOwnProfile && profile?.isHiddenFromPlatform() == true
     val allVideos = (feedState as? UiState.Success)?.data ?: emptyList()
 
-    var selectedTab by remember { mutableIntStateOf(0) } // 0 = Videos, 1 = Saved, 2 = Drafts
+    var selectedTab by remember { mutableIntStateOf(0) } // 0 = Videos, 1 = Reposts, 2 = Saved (own), 3 = Drafts (own)
     var showEditProfile by remember { mutableStateOf(false) }
     var showSettings by remember { mutableStateOf(false) }
     var accountStep by remember { mutableStateOf<String?>(null) } // "menu" | "deactivate_reason" | "delete_reason" | "delete_7day_notice"
@@ -235,13 +241,27 @@ fun ProfileScreen(
         storiesForUser(activeStories, resolvedTargetUid)
     }
 
-    val displayedVideos = remember(profileVideos, allVideos, bookmarkedVideos, selectedTab, targetUserId, bookmarkedIds) {
+    val activeRepostedVideos = if (isOwnProfile) myRepostedVideos else otherRepostedVideos
+
+    val displayedVideos = remember(
+        profileVideos,
+        activeRepostedVideos,
+        allVideos,
+        bookmarkedVideos,
+        selectedTab,
+        targetUserId,
+        bookmarkedIds,
+        isOwnProfile
+    ) {
         when (selectedTab) {
             0 -> profileVideos
-            1 -> {
+            1 -> activeRepostedVideos
+            2 -> if (isOwnProfile) {
                 val fromBookmarks = bookmarkedVideos
                 if (fromBookmarks.isNotEmpty()) fromBookmarks
                 else allVideos.filter { it.id in bookmarkedIds }
+            } else {
+                emptyList()
             }
             else -> emptyList()
         }
@@ -422,7 +442,13 @@ fun ProfileScreen(
                         ProfileStat(
                             value = formatCompactCount(profile?.followersCount ?: 0L),
                             label = vString(R.string.followers_label),
-                            onClick = { followListSheetTab = 1 },
+                            onClick = {
+                                if (isOwnProfile) {
+                                    followListSheetTab = 1
+                                } else {
+                                    viewModel.showToast(context.getString(R.string.profile_followers_only_owner_notice))
+                                }
+                            },
                             modifier = Modifier.testTag("profile_followers_stat")
                         )
                         ProfileStat(
@@ -626,25 +652,33 @@ fun ProfileScreen(
                     Tab(
                         selected = selectedTab == 0,
                         onClick = { selectedTab = 0 },
-                        text = { Text(vString(R.string.tab_videos)) }
+                        text = { Text(vString(R.string.tab_videos), maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                        modifier = Modifier.testTag("profile_videos_tab")
+                    )
+                    Tab(
+                        selected = selectedTab == 1,
+                        onClick = { selectedTab = 1 },
+                        text = { Text("${vString(R.string.tab_reposts)} (${activeRepostedVideos.size})", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                        modifier = Modifier.testTag("profile_reposts_tab")
                     )
                     if (isOwnProfile) {
                         Tab(
-                            selected = selectedTab == 1,
-                            onClick = { selectedTab = 1 },
-                            text = { Text(vString(R.string.tab_saved)) }
-                        )
-                        Tab(
                             selected = selectedTab == 2,
                             onClick = { selectedTab = 2 },
-                            text = { Text("${vString(R.string.drafts_tab)} (${drafts.size})") },
+                            text = { Text(vString(R.string.tab_saved), maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                            modifier = Modifier.testTag("profile_saved_tab")
+                        )
+                        Tab(
+                            selected = selectedTab == 3,
+                            onClick = { selectedTab = 3 },
+                            text = { Text("${vString(R.string.drafts_tab)} (${drafts.size})", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                             modifier = Modifier.testTag("profile_drafts_tab")
                         )
                     }
                 }
             }
 
-            if (isOwnProfile && selectedTab == 2) {
+            if (isOwnProfile && selectedTab == 3) {
                 if (drafts.isEmpty()) {
                     item {
                         VyoraEmptyState(
@@ -755,8 +789,8 @@ fun ProfileScreen(
                 item {
                     VyoraEmptyState(
                         iconKind = VyoraThemeIconKind.VIDEO_CLIP,
-                        title = vString(R.string.empty_feed_title),
-                        subtitle = vString(R.string.empty_feed_subtitle)
+                        title = vString(if (selectedTab == 1) R.string.reposts_empty_title else R.string.empty_feed_title),
+                        subtitle = vString(if (selectedTab == 1) R.string.reposts_empty_subtitle else R.string.empty_feed_subtitle)
                     )
                 }
             } else {
@@ -1421,6 +1455,7 @@ fun ProfileScreen(
                 isCreatorProfileVerified = profile?.isVerified == true,
                 viewModel = viewModel,
                 onOpenSoundDetail = onOpenSoundDetail,
+                onOpenCreate = onOpenCreate,
                 onClose = { selectedOverlayVideoId = null }
             )
         }
@@ -1526,13 +1561,14 @@ private fun ProfileFollowListSheet(
 ) {
     val tokens = VyoraTheme.tokens
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    val canViewLists = isOwnProfile || isAdmin || profile?.isPrivate != true
+    val canViewFollowing = isOwnProfile || isAdmin || profile?.isPrivate != true
+    val canViewFollowers = isOwnProfile
 
-    val followers by remember(targetUserId, canViewLists) {
-        if (canViewLists && targetUserId.isNotBlank()) viewModel.observeFollowers(targetUserId) else flowOf(emptyList())
+    val followers by remember(targetUserId, canViewFollowers) {
+        if (canViewFollowers && targetUserId.isNotBlank()) viewModel.observeFollowers(targetUserId) else flowOf(emptyList())
     }.collectAsStateWithLifecycle(initialValue = emptyList())
-    val following by remember(targetUserId, canViewLists) {
-        if (canViewLists && targetUserId.isNotBlank()) viewModel.observeFollowing(targetUserId) else flowOf(emptyList())
+    val following by remember(targetUserId, canViewFollowing) {
+        if (canViewFollowing && targetUserId.isNotBlank()) viewModel.observeFollowing(targetUserId) else flowOf(emptyList())
     }.collectAsStateWithLifecycle(initialValue = emptyList())
     val activeUsers by viewModel.activeUsers.collectAsStateWithLifecycle()
     val myFollowingIds by viewModel.followingIds.collectAsStateWithLifecycle()
@@ -1547,11 +1583,11 @@ private fun ProfileFollowListSheet(
 
     val exactFollowersCount = maxOf(
         (profile?.followersCount ?: 0L).coerceAtLeast(0L),
-        if (canViewLists) followers.size.toLong() else 0L
+        if (canViewFollowers) followers.size.toLong() else 0L
     )
     val exactFollowingCount = maxOf(
         (profile?.followingCount ?: 0L).coerceAtLeast(0L),
-        if (canViewLists) following.size.toLong() else 0L
+        if (canViewFollowing) following.size.toLong() else 0L
     )
     val numberFmt = remember { NumberFormat.getIntegerInstance() }
     val formattedFollowers = numberFmt.format(exactFollowersCount)
@@ -1654,7 +1690,8 @@ private fun ProfileFollowListSheet(
                 )
             }
 
-            if (!canViewLists) {
+            val canViewActiveTab = if (selectedTab == 1) canViewFollowers else canViewFollowing
+            if (!canViewActiveTab) {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1663,8 +1700,18 @@ private fun ProfileFollowListSheet(
                 ) {
                     VyoraEmptyState(
                         icon = Icons.Filled.Lock,
-                        title = vString(R.string.profile_followers_sheet_title),
-                        subtitle = vString(R.string.profile_followers_private_notice)
+                        title = if (selectedTab == 1) {
+                            vString(R.string.profile_followers_sheet_title)
+                        } else {
+                            vString(R.string.profile_following_sheet_title)
+                        },
+                        subtitle = vString(
+                            if (selectedTab == 1) {
+                                R.string.profile_followers_only_owner_notice
+                            } else {
+                                R.string.profile_followers_private_notice
+                            }
+                        )
                     )
                 }
             } else {
@@ -1919,6 +1966,7 @@ private fun ProfileVideosPlayerOverlay(
     isCreatorProfileVerified: Boolean = false,
     viewModel: VyoraAppViewModel,
     onOpenSoundDetail: (String, String, String) -> Unit,
+    onOpenCreate: () -> Unit = {},
     onClose: () -> Unit
 ) {
     val context = LocalContext.current
@@ -1926,6 +1974,7 @@ private fun ProfileVideosPlayerOverlay(
     val followingIds by viewModel.followingIds.collectAsStateWithLifecycle()
     val bookmarkedIds by viewModel.bookmarkedIds.collectAsStateWithLifecycle()
     val likedVideoIds by viewModel.likedVideoIds.collectAsStateWithLifecycle()
+    val repostedIds by viewModel.repostedIds.collectAsStateWithLifecycle()
     val downloadProgress by viewModel.downloadProgress.collectAsStateWithLifecycle()
     val activeDownloadVideoId by viewModel.activeDownloadVideoId.collectAsStateWithLifecycle()
     val isPublishingStory by viewModel.isPublishingStory.collectAsStateWithLifecycle()
@@ -1935,6 +1984,7 @@ private fun ProfileVideosPlayerOverlay(
     val adminSettings by viewModel.adminSettings.collectAsStateWithLifecycle()
 
     val playerPool = remember(context) { VyoraPlayerPool(context) }
+    val imageLoader = remember(context) { context.imageLoader }
     val pagerState = rememberPagerState(initialPage = startIndex, pageCount = { videos.size })
 
     var commentTargetVideo by remember { mutableStateOf<VideoPost?>(null) }
@@ -1960,12 +2010,21 @@ private fun ProfileVideosPlayerOverlay(
         val current = videos.getOrNull(pagerState.currentPage) ?: return@LaunchedEffect
         playerPool.pauseAllExcept(current.id)
         viewModel.recordView(current.id)
+        videos.getOrNull(pagerState.currentPage + 1)?.let { nextVid ->
+            playerPool.prewarmNextPlayer(nextVid.id, nextVid.videoUrl)
+        }
         val upcomingUrls = listOfNotNull(
             videos.getOrNull(pagerState.currentPage + 1)?.videoUrl,
             videos.getOrNull(pagerState.currentPage + 2)?.videoUrl
         )
         if (upcomingUrls.isNotEmpty()) {
             playerPool.prefetchUrls(upcomingUrls)
+        }
+        listOfNotNull(
+            videos.getOrNull(pagerState.currentPage + 1)?.thumbnailUrl,
+            videos.getOrNull(pagerState.currentPage + 2)?.thumbnailUrl
+        ).filter { it.isNotBlank() }.forEach { thumbUrl ->
+            imageLoader.enqueue(ImageRequest.Builder(context).data(thumbUrl).build())
         }
     }
 
@@ -1991,12 +2050,21 @@ private fun ProfileVideosPlayerOverlay(
                 isFollowing = video.userId in followingIds,
                 isBookmarked = video.id in bookmarkedIds,
                 isLiked = video.id in likedVideoIds,
+                isReposted = video.id in repostedIds,
                 isCreatorVerified = (video.userId in verifiedUserIds) || isCreatorProfileVerified,
+                safetyFilterEnabled = adminSettings.contentSafetyFilterEnabled,
+                allowSwimwearMode = adminSettings.allowSwimwearMode,
                 isDownloading = activeDownloadVideoId == video.id,
                 downloadProgress = if (activeDownloadVideoId == video.id) downloadProgress else null,
                 onFocusedPlaybackChanged = {},
                 onToggleLike = { likeOnly -> viewModel.toggleLike(video, likeOnly = likeOnly) },
                 onToggleBookmark = { viewModel.toggleBookmark(video.id) },
+                onToggleRepost = { viewModel.toggleRepost(video) },
+                onStartDuet = {
+                    onClose()
+                    viewModel.startDuetForVideo(video)
+                    onOpenCreate()
+                },
                 onOpenComments = { commentTargetVideo = video },
                 onShare = { shareTargetVideo = video },
                 onDownload = { viewModel.downloadWatermarkedVideo(context, video) },
@@ -2071,6 +2139,17 @@ private fun ProfileVideosPlayerOverlay(
             video = target,
             soundExtractionProgress = soundExtractionProgress,
             isPublishingStory = isPublishingStory,
+            isReposted = target.id in repostedIds,
+            onToggleRepost = {
+                viewModel.toggleRepost(target)
+                shareTargetVideo = null
+            },
+            onStartDuet = {
+                shareTargetVideo = null
+                onClose()
+                viewModel.startDuetForVideo(target)
+                onOpenCreate()
+            },
             onShareToStory = {
                 viewModel.publishStoryFromVideo(context, target) { ok ->
                     if (ok) shareTargetVideo = null

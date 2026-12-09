@@ -497,6 +497,8 @@ class WalletAdminRepository(
         "channelSubPlatformPercent" to settings.channelSubPlatformPercent.coerceIn(0L, 90L),
         "globalNewsTickerEnabled" to settings.globalNewsTickerEnabled,
         "globalNewsTickerSpeed" to com.example.data.model.NewsTickerSpeed.fromKey(settings.globalNewsTickerSpeed).key,
+        "contentSafetyFilterEnabled" to settings.contentSafetyFilterEnabled,
+        "allowSwimwearMode" to settings.allowSwimwearMode,
         "updatedBy" to adminUid,
         "updatedAt" to FieldValue.serverTimestamp()
     )
@@ -832,6 +834,36 @@ class WalletAdminRepository(
         )
         db.collection("admin_settings").document("global")
             .set(buildSettingsMap(updated, adminUid)).await()
+        Unit
+    }.onFailure { err ->
+        if (err is CancellationException) throw err
+        FirestoreErrorHandler.handleFirestoreError(err as Exception, OperationType.WRITE, "admin_settings/global", auth)
+    }
+
+    suspend fun updateContentSafetyFilterSettings(
+        enabled: Boolean,
+        allowSwimwear: Boolean = true
+    ): Result<Unit> = runCatching {
+        val adminUid = requireUid()
+        val settingsRef = db.collection("admin_settings").document("global")
+        val snap = settingsRef.get().await()
+        if (snap.exists()) {
+            settingsRef.update(
+                mapOf(
+                    "contentSafetyFilterEnabled" to enabled,
+                    "allowSwimwearMode" to allowSwimwear,
+                    "updatedBy" to adminUid,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+        } else {
+            val updated = AdminSettings(
+                id = "global",
+                contentSafetyFilterEnabled = enabled,
+                allowSwimwearMode = allowSwimwear
+            )
+            settingsRef.set(buildSettingsMap(updated, adminUid)).await()
+        }
         Unit
     }.onFailure { err ->
         if (err is CancellationException) throw err

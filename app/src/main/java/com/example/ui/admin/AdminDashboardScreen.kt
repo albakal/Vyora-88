@@ -245,9 +245,10 @@ fun AdminDashboardScreen(
             val adsLabel = vString(R.string.admin_ads_tab)
             val agenciesLabel = vString(R.string.admin_agencies_tab)
             val channelsLabel = vString(R.string.admin_channels_tab)
+            val vyoraChatLabel = vString(R.string.admin_vyorachat_tab)
             val isArabic = LocalLayoutDirection.current == LayoutDirection.Rtl
 
-            val tabItems = remember(adminAccess, overviewLabel, usersLabel, reportsLabel, financeLabel, settingsLabel, themesLabel, earnLabel, trendsLabel, supportLabel, adsLabel, agenciesLabel, channelsLabel) {
+            val tabItems = remember(adminAccess, overviewLabel, usersLabel, reportsLabel, financeLabel, settingsLabel, themesLabel, earnLabel, trendsLabel, supportLabel, adsLabel, agenciesLabel, channelsLabel, vyoraChatLabel) {
                 buildList {
                     add("overview" to overviewLabel)
                     if (adminAccess.canAccess(ModeratorSpecialty.USERS)) add("users" to usersLabel)
@@ -258,6 +259,9 @@ fun AdminDashboardScreen(
                     }
                     if (adminAccess.canAccess(ModeratorSpecialty.SETTINGS) || adminAccess.canAccess(ModeratorSpecialty.FINANCE) || adminAccess.canAccess(ModeratorSpecialty.AGENCIES) || adminAccess.isSuperAdmin) {
                         add("channels" to channelsLabel)
+                    }
+                    if (adminAccess.canAccess(ModeratorSpecialty.SETTINGS) || adminAccess.isSuperAdmin) {
+                        add("vyora_chat" to vyoraChatLabel)
                     }
                     if (adminAccess.canAccess(ModeratorSpecialty.REPORTS) || adminAccess.canAccess(ModeratorSpecialty.USERS) || adminAccess.isSuperAdmin) {
                         add("support" to supportLabel)
@@ -409,6 +413,73 @@ fun AdminDashboardScreen(
                                             viewModel.adminUpdateWatchWheelSettings(enabled = checked)
                                         },
                                         modifier = Modifier.testTag("admin_overview_watch_wheel_switch")
+                                    )
+                                }
+                            }
+                        }
+
+                        item {
+                            Card(
+                                shape = MaterialTheme.shapes.large,
+                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(16.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .padding(end = 12.dp),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Filled.Security,
+                                                contentDescription = null,
+                                                tint = EmeraldLive,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                            Text(
+                                                text = vString(R.string.admin_safety_filter_title),
+                                                style = MaterialTheme.typography.titleMedium,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                        }
+                                        Text(
+                                            text = vString(R.string.admin_safety_filter_desc),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                        Surface(
+                                            shape = RoundedCornerShape(8.dp),
+                                            color = VyoraTheme.tokens.secondary.copy(alpha = 0.14f)
+                                        ) {
+                                            Text(
+                                                text = vString(R.string.admin_safety_filter_swimwear_badge),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = VyoraTheme.tokens.secondary,
+                                                fontWeight = FontWeight.SemiBold,
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                            )
+                                        }
+                                    }
+                                    Switch(
+                                        checked = settings.contentSafetyFilterEnabled,
+                                        enabled = adminAccess.canAccess(ModeratorSpecialty.SETTINGS),
+                                        onCheckedChange = { checked ->
+                                            viewModel.adminUpdateContentSafetyFilter(
+                                                enabled = checked,
+                                                allowSwimwear = true
+                                            )
+                                        },
+                                        modifier = Modifier.testTag("admin_overview_safety_filter_switch")
                                     )
                                 }
                             }
@@ -1554,6 +1625,72 @@ fun AdminDashboardScreen(
                         verticalArrangement = Arrangement.spacedBy(14.dp)
                     ) {
                         if (canEditSettings) {
+                            item {
+                                Card(
+                                    shape = MaterialTheme.shapes.large,
+                                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(16.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .padding(end = 12.dp),
+                                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Filled.Security,
+                                                    contentDescription = null,
+                                                    tint = EmeraldLive,
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                                Text(
+                                                    text = vString(R.string.admin_safety_filter_title),
+                                                    style = MaterialTheme.typography.titleMedium,
+                                                    fontWeight = FontWeight.Bold
+                                                )
+                                            }
+                                            Text(
+                                                text = vString(R.string.admin_safety_filter_desc),
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                            Surface(
+                                                shape = RoundedCornerShape(8.dp),
+                                                color = VyoraTheme.tokens.secondary.copy(alpha = 0.14f)
+                                            ) {
+                                                Text(
+                                                    text = vString(R.string.admin_safety_filter_swimwear_badge),
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = VyoraTheme.tokens.secondary,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                                )
+                                            }
+                                        }
+                                        Switch(
+                                            checked = settings.contentSafetyFilterEnabled,
+                                            onCheckedChange = { checked ->
+                                                viewModel.adminUpdateContentSafetyFilter(
+                                                    enabled = checked,
+                                                    allowSwimwear = true
+                                                )
+                                            },
+                                            modifier = Modifier.testTag("admin_content_safety_filter_switch")
+                                        )
+                                    }
+                                }
+                            }
+
                             item {
                                 val hasAnyPaymentData = vodafoneCashInput.isNotBlank() ||
                                     instaPayHandleInput.isNotBlank() ||
@@ -3490,6 +3627,126 @@ fun AdminDashboardScreen(
 
                 "channels" -> {
                     AdminChannelsSection(viewModel = viewModel, settings = settings)
+                }
+
+                "vyora_chat" -> {
+                    val customRooms by viewModel.vyoraCustomRooms.collectAsStateWithLifecycle()
+                    val wordBlacklist by viewModel.wordBlacklist.collectAsStateWithLifecycle()
+                    var newRoomName by remember { mutableStateOf("") }
+                    var newRoomType by remember { mutableStateOf("public") }
+                    var newBlackword by remember { mutableStateOf("") }
+
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(16.dp)
+                    ) {
+                        item {
+                            Text("إدارة غرف شات فيورا والفلتر", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                            Spacer(modifier = Modifier.height(8.dp))
+                            OutlinedTextField(
+                                value = newRoomName,
+                                onValueChange = { newRoomName = it },
+                                label = { Text("اسم الغرفة (مثال: غرفة الرياض 🇸🇦)") },
+                                modifier = Modifier.fillMaxWidth(),
+                                singleLine = true
+                            )
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                FilterChip(
+                                    selected = newRoomType == "public",
+                                    onClick = { newRoomType = "public" },
+                                    label = { Text(vString(R.string.room_type_public)) }
+                                )
+                                FilterChip(
+                                    selected = newRoomType == "country",
+                                    onClick = { newRoomType = "country" },
+                                    label = { Text(vString(R.string.room_type_country)) }
+                                )
+                            }
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Button(
+                                onClick = {
+                                    if (newRoomName.isNotBlank()) {
+                                        viewModel.createVyoraRoom(newRoomName, "", newRoomType)
+                                        newRoomName = ""
+                                    }
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(vString(R.string.create_room_btn))
+                            }
+                        }
+
+                        item {
+                            Text("الغرف الحالية (${customRooms.size})", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                        }
+
+                        items(customRooms, key = { it.id }) { room ->
+                            Surface(
+                                shape = MaterialTheme.shapes.medium,
+                                color = MaterialTheme.colorScheme.surfaceVariant,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(12.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(room.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                                        Text("النوع: ${if (room.type == "country") "دولة" else "عامة"}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                    IconButton(onClick = { viewModel.deleteVyoraRoom(room.id) }) {
+                                        Icon(Icons.Filled.Delete, contentDescription = "Delete", tint = MaterialTheme.colorScheme.error)
+                                    }
+                                }
+                            }
+                        }
+
+                        item {
+                            androidx.compose.material3.HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
+                            Text("فلتر حجب الكلمات البذيئة (Word Blacklist)", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                            Spacer(modifier = Modifier.height(8.dp))
+                            OutlinedTextField(
+                                value = newBlackword,
+                                onValueChange = { newBlackword = it },
+                                label = { Text(vString(R.string.blacklist_word_hint)) },
+                                modifier = Modifier.fillMaxWidth(),
+                                singleLine = true
+                            )
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Button(
+                                onClick = {
+                                    if (newBlackword.isNotBlank()) {
+                                        viewModel.addBlacklistWord(newBlackword)
+                                        newBlackword = ""
+                                    }
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text("إضافة كلمة للحجب الفوري")
+                            }
+                        }
+
+                        items(wordBlacklist.toList()) { word ->
+                            Surface(
+                                shape = MaterialTheme.shapes.small,
+                                color = MaterialTheme.colorScheme.errorContainer,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(12.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(word, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onErrorContainer, modifier = Modifier.weight(1f))
+                                    IconButton(onClick = { viewModel.removeBlacklistWord(word) }) {
+                                        Icon(Icons.Filled.Close, contentDescription = "Remove", tint = MaterialTheme.colorScheme.onErrorContainer)
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
 
                 "earn" -> {

@@ -87,6 +87,17 @@
       },
       "required": ["userId", "videoId", "createdAt"]
     },
+    "RepostEdge": {
+      "title": "RepostEdge",
+      "description": "Direct video repost reference created by a user.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "videoId": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "videoId", "createdAt"]
+    },
     "VideoPost": {
       "title": "VideoPost",
       "description": "Published short video metadata.",
@@ -108,6 +119,10 @@
         "commentsCount": { "type": "integer" },
         "sharesCount": { "type": "integer" },
         "bookmarksCount": { "type": "integer" },
+        "repostsCount": { "type": "integer" },
+        "duetSourceVideoId": { "type": "string" },
+        "duetSourceUsername": { "type": "string" },
+        "duetLayout": { "type": "string" },
         "status": { "type": "string", "enum": ["active", "removed"] },
         "contentHash": { "type": "string" },
         "fileSizeBytes": { "type": "integer" },
@@ -475,6 +490,8 @@
         "channelSubPlatformPercent": { "type": "integer" },
         "globalNewsTickerEnabled": { "type": "boolean" },
         "globalNewsTickerSpeed": { "type": "string", "enum": ["slow", "medium", "fast"] },
+        "contentSafetyFilterEnabled": { "type": "boolean" },
+        "allowSwimwearMode": { "type": "boolean" },
         "updatedBy": { "type": "string" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -1223,6 +1240,10 @@
     "/users/{userId}/bookmarks/{videoId}": {
       "schema": { "$ref": "#/entities/BookmarkEdge" },
       "description": "Saved video bookmarks."
+    },
+    "/users/{userId}/reposts/{videoId}": {
+      "schema": { "$ref": "#/entities/RepostEdge" },
+      "description": "Direct reposts of videos created by a user."
     },
     "/follow_requests/{requestId}": {
       "schema": { "$ref": "#/entities/FollowRequest" },

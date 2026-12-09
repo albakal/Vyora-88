@@ -115,6 +115,7 @@ fun FriendsScreen(
     val feedState by viewModel.feedVideos.collectAsStateWithLifecycle()
     val bookmarkedIds by viewModel.bookmarkedIds.collectAsStateWithLifecycle()
     val likedVideoIds by viewModel.likedVideoIds.collectAsStateWithLifecycle()
+    val repostedIds by viewModel.repostedIds.collectAsStateWithLifecycle()
     val downloadProgress by viewModel.downloadProgress.collectAsStateWithLifecycle()
     val activeDownloadVideoId by viewModel.activeDownloadVideoId.collectAsStateWithLifecycle()
     val activeStories by viewModel.activeStories.collectAsStateWithLifecycle()
@@ -125,6 +126,7 @@ fun FriendsScreen(
     var showRequestsDrawer by remember { mutableStateOf(false) }
 
     val playerPool = remember(context) { VyoraPlayerPool(context) }
+    val imageLoader = remember(context) { coil.ImageLoader(context) }
     var commentTargetVideo by remember { mutableStateOf<VideoPost?>(null) }
     var shareTargetVideo by remember { mutableStateOf<VideoPost?>(null) }
     var reportTargetVideo by remember { mutableStateOf<VideoPost?>(null) }
@@ -215,12 +217,21 @@ fun FriendsScreen(
                             lastTrackedFriendVideoId = currentVideo.id
                             playerPool.pauseAllExcept(currentVideo.id)
                             viewModel.recordView(currentVideo.id)
+                            friendsVideos.getOrNull(pagerState.currentPage + 1)?.let { nextVid ->
+                                playerPool.prewarmNextPlayer(nextVid.id, nextVid.videoUrl)
+                            }
                             val upcomingUrls = listOfNotNull(
                                 friendsVideos.getOrNull(pagerState.currentPage + 1)?.videoUrl,
                                 friendsVideos.getOrNull(pagerState.currentPage + 2)?.videoUrl
                             )
                             if (upcomingUrls.isNotEmpty()) {
                                 playerPool.prefetchUrls(upcomingUrls)
+                            }
+                            listOfNotNull(
+                                friendsVideos.getOrNull(pagerState.currentPage + 1)?.thumbnailUrl,
+                                friendsVideos.getOrNull(pagerState.currentPage + 2)?.thumbnailUrl
+                            ).filter { it.isNotBlank() }.forEach { thumbUrl ->
+                                imageLoader.enqueue(coil.request.ImageRequest.Builder(context).data(thumbUrl).build())
                             }
                         } else {
                             playerPool.pauseAll()
@@ -239,6 +250,7 @@ fun FriendsScreen(
                         val isPageFocused = isScreenActive && pagerState.currentPage == pageIndex
                         val isBookmarked = video.id in bookmarkedIds
                         val isLiked = video.id in likedVideoIds
+                        val isReposted = video.id in repostedIds
                         val isFollowing = video.userId in followingIds
 
                         VideoFeedItem(
@@ -249,13 +261,21 @@ fun FriendsScreen(
                             isFollowing = isFollowing,
                             isBookmarked = isBookmarked,
                             isLiked = isLiked,
+                            isReposted = isReposted,
                             isCreatorVerified = video.userId in verifiedUserIds,
                             hasCreatorActiveStory = userHasActiveStories(activeStories, video.userId),
+                            safetyFilterEnabled = adminSettings.contentSafetyFilterEnabled,
+                            allowSwimwearMode = adminSettings.allowSwimwearMode,
                             isDownloading = activeDownloadVideoId == video.id,
                             downloadProgress = if (activeDownloadVideoId == video.id) downloadProgress else null,
                             onFocusedPlaybackChanged = {},
                             onToggleLike = { likeOnly -> viewModel.toggleLike(video, likeOnly = likeOnly) },
                             onToggleBookmark = { viewModel.toggleBookmark(video.id) },
+                            onToggleRepost = { viewModel.toggleRepost(video) },
+                            onStartDuet = {
+                                viewModel.startDuetForVideo(video)
+                                onOpenCreate()
+                            },
                             onOpenComments = { commentTargetVideo = video },
                             onShare = { shareTargetVideo = video },
                             onDownload = { viewModel.downloadWatermarkedVideo(context, video) },
@@ -568,6 +588,16 @@ fun FriendsScreen(
             video = target,
             soundExtractionProgress = soundExtractionProgress,
             isPublishingStory = isPublishingStory,
+            isReposted = target.id in repostedIds,
+            onToggleRepost = {
+                viewModel.toggleRepost(target)
+                shareTargetVideo = null
+            },
+            onStartDuet = {
+                shareTargetVideo = null
+                viewModel.startDuetForVideo(target)
+                onOpenCreate()
+            },
             onShareToStory = {
                 viewModel.publishStoryFromVideo(context, target) { ok ->
                     if (ok) shareTargetVideo = null

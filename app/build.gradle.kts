@@ -136,8 +136,9 @@ dependencies {
   implementation(libs.play.app.update)
   implementation(libs.play.app.update.ktx)
 
-  // On-device real-time face detection for funny & beautify face filters
+  // On-device real-time face & pose detection for filters and safety shielding
   implementation(libs.mlkit.face.detection)
+  implementation(libs.mlkit.pose.detection)
 
   // Google AdMob SDK
   implementation(libs.play.services.ads)

@@ -185,6 +185,10 @@ data class VideoPost(
     val commentsCount: Long = 0L,
     val sharesCount: Long = 0L,
     val bookmarksCount: Long = 0L,
+    val repostsCount: Long = 0L,
+    val duetSourceVideoId: String = "",
+    val duetSourceUsername: String = "",
+    val duetLayout: String = "",
     val status: String = "active",
     val contentHash: String = "",
     val fileSizeBytes: Long = 0L,
@@ -954,6 +958,8 @@ data class AdminSettings(
     val channelSubPlatformPercent: Long = 20L,
     @get:PropertyName("globalNewsTickerEnabled") val globalNewsTickerEnabled: Boolean = true,
     val globalNewsTickerSpeed: String = "medium",
+    @get:PropertyName("contentSafetyFilterEnabled") val contentSafetyFilterEnabled: Boolean = false,
+    @get:PropertyName("allowSwimwearMode") val allowSwimwearMode: Boolean = true,
     val updatedBy: String = "",
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {

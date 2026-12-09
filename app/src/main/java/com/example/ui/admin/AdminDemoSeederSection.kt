@@ -69,7 +69,7 @@ fun AdminDemoSeederSection(
     val isArabic = LocalLayoutDirection.current == LayoutDirection.Rtl
     val allCategoryIds = remember { DemoCategoryOption.entries.map { it.id }.toSet() }
     var selectedCategories by remember { mutableStateOf(allCategoryIds) }
-    var videosPerCategory by remember { mutableIntStateOf(3) }
+    var videosPerCategory by remember { mutableIntStateOf(4) }
     var includeUsers by remember { mutableStateOf(true) }
     var showClearConfirm by remember { mutableStateOf(false) }
 
@@ -233,7 +233,7 @@ fun AdminDemoSeederSection(
                     modifier = Modifier.weight(1f)
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    listOf(1, 2, 3).forEach { count ->
+                    listOf(3, 4, 5).forEach { count ->
                         FilterChip(
                             selected = videosPerCategory == count,
                             enabled = enabled && !isBusy,

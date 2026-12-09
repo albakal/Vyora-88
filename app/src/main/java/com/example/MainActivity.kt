@@ -884,7 +884,8 @@ private fun VyoraAuthenticatedApp(
                         isInterstitialShowing = isAnyInterstitialShowing,
                         onBack = { navController.popBackStack() },
                         onOpenUserProfile = { uid -> navController.navigate(VyoraRoutes.userProfile(uid)) },
-                        onOpenSoundDetail = { id, title, vidId -> navController.navigate(VyoraRoutes.sound(id, title, vidId)) }
+                        onOpenSoundDetail = { id, title, vidId -> navController.navigate(VyoraRoutes.sound(id, title, vidId)) },
+                        onOpenCreate = { navController.navigate(VyoraRoutes.CREATE) }
                     )
                 }
 
@@ -1102,6 +1103,7 @@ private fun VyoraAuthenticatedApp(
                         onOpenSupport = { navController.navigate(VyoraRoutes.SUPPORT) },
                         onOpenCreateAd = { navController.navigate(VyoraRoutes.CREATE_AD) },
                         onOpenSoundDetail = { id, title, vidId -> navController.navigate(VyoraRoutes.sound(id, title, vidId)) },
+                        onOpenCreate = { navController.navigate(VyoraRoutes.CREATE) },
                         onBack = { navController.popBackStack() }
                     )
                 }

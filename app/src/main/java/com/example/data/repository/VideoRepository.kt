@@ -112,6 +112,35 @@ class VideoRepository(
                 emit(emptySet())
             }
 
+    fun observeRepostedIds(userId: String): Flow<Set<String>> =
+        db.collection("users").document(userId).collection("reposts")
+            .snapshots()
+            .map { snap ->
+                snap.documents.mapNotNull { it.getString("videoId")?.takeIf(String::isNotBlank) ?: it.id }.toSet()
+            }
+            .catch { err ->
+                if (err is CancellationException) throw err
+                FirestoreErrorHandler.handleFirestoreError(err as Exception, OperationType.LIST, "users/$userId/reposts", auth)
+                emit(emptySet())
+            }
+
+    fun observeUserRepostedVideos(userId: String): Flow<List<VideoPost>> =
+        db.collection("users").document(userId).collection("reposts")
+            .snapshots()
+            .map { snap ->
+                val ids = snap.documents
+                    .sortedByDescending { it.getTimestamp("createdAt") ?: Timestamp(0, 0) }
+                    .mapNotNull { it.getString("videoId")?.takeIf(String::isNotBlank) ?: it.id }
+                    .distinct()
+                    .take(60)
+                if (ids.isEmpty()) emptyList() else fetchVideosByIds(ids.toSet())
+            }
+            .catch { err ->
+                if (err is CancellationException) throw err
+                FirestoreErrorHandler.handleFirestoreError(err as Exception, OperationType.LIST, "users/$userId/reposts", auth)
+                emit(emptyList())
+            }
+
     fun observeComments(videoId: String): Flow<List<VideoComment>> =
         db.collection("videos").document(videoId).collection("comments")
             .snapshots()
@@ -307,7 +336,10 @@ class VideoRepository(
         fileSizeBytes: Long = 0L,
         isLiveReplay: Boolean = false,
         replayExpiresAtMs: Long = 0L,
-        category: String = ""
+        category: String = "",
+        duetSourceVideoId: String = "",
+        duetSourceUsername: String = "",
+        duetLayout: String = ""
     ): Result<String> = runCatching {
         val uid = requireUid()
         val videoId = UUID.randomUUID().toString().replace("-", "")
@@ -338,6 +370,12 @@ class VideoRepository(
             put("commentsCount", 0L)
             put("sharesCount", 0L)
             put("bookmarksCount", 0L)
+            put("repostsCount", 0L)
+            if (duetSourceVideoId.isNotBlank()) {
+                put("duetSourceVideoId", duetSourceVideoId.trim().take(128))
+                put("duetSourceUsername", duetSourceUsername.trim().take(50))
+                put("duetLayout", duetLayout.trim().ifBlank { "side_by_side" }.take(32))
+            }
             put("status", "active")
             put("contentHash", contentHash.take(128))
             put("fileSizeBytes", fileSizeBytes.coerceAtLeast(0L))
@@ -587,6 +625,67 @@ class VideoRepository(
     }.onFailure { err ->
         if (err is CancellationException) throw err
         FirestoreErrorHandler.handleFirestoreError(err as Exception, OperationType.WRITE, "users/${auth.currentUser?.uid}/bookmarks/$videoId", auth)
+    }
+
+    suspend fun toggleRepost(video: VideoPost, actor: UserProfile): Result<Boolean> = runCatching {
+        val uid = requireUid()
+        val cleanVideoId = video.id.trim()
+        require(cleanVideoId.isNotEmpty()) { "Invalid video ID" }
+        val videoRef = db.collection("videos").document(cleanVideoId)
+        val repostRef = db.collection("users").document(uid).collection("reposts").document(cleanVideoId)
+
+        val nowReposted = db.runTransaction { tx ->
+            val vSnap = tx.get(videoRef)
+            val rSnap = tx.get(repostRef)
+            val curCount = (vSnap.getLong("repostsCount") ?: 0L).coerceAtLeast(0L)
+
+            if (rSnap.exists()) {
+                tx.delete(repostRef)
+                if (vSnap.exists()) {
+                    tx.update(
+                        videoRef,
+                        mapOf(
+                            "repostsCount" to (curCount - 1L).coerceAtLeast(0L),
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                }
+                false
+            } else {
+                tx.set(
+                    repostRef,
+                    mapOf(
+                        "userId" to uid,
+                        "videoId" to cleanVideoId,
+                        "createdAt" to FieldValue.serverTimestamp()
+                    )
+                )
+                if (vSnap.exists()) {
+                    tx.update(
+                        videoRef,
+                        mapOf(
+                            "repostsCount" to curCount + 1L,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                }
+                true
+            }
+        }.await()
+
+        if (nowReposted && video.userId.isNotBlank() && video.userId != uid) {
+            sendVideoNotification(
+                recipientId = video.userId,
+                actor = actor,
+                type = "repost",
+                targetId = cleanVideoId,
+                message = "reposted your video"
+            )
+        }
+        nowReposted
+    }.onFailure { err ->
+        if (err is CancellationException) throw err
+        FirestoreErrorHandler.handleFirestoreError(err as Exception, OperationType.WRITE, "users/${auth.currentUser?.uid}/reposts/${video.id}", auth)
     }
 
     suspend fun recordViewIfNew(videoId: String): Result<Unit> = runCatching {
@@ -1034,11 +1133,16 @@ class VideoRepository(
                 }
             }
 
-            // 3. Remove actor's bookmark for this video if present
+            // 3. Remove actor's bookmark and repost for this video if present
             if (actorUid.isNotBlank()) {
                 runCatching {
                     db.collection("users").document(actorUid)
                         .collection("bookmarks").document(cleanId)
+                        .delete().await()
+                }
+                runCatching {
+                    db.collection("users").document(actorUid)
+                        .collection("reposts").document(cleanId)
                         .delete().await()
                 }
             }

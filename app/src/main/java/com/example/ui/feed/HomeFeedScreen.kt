@@ -69,9 +69,11 @@ import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Repeat
 import androidx.compose.material.icons.filled.Replay10
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.Splitscreen
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.outlined.Flag
@@ -141,6 +143,8 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import coil.compose.AsyncImage
+import coil.imageLoader
+import coil.request.ImageRequest
 import com.example.R
 import com.example.data.model.CommentReactionType
 import com.example.data.model.InterestCatalog
@@ -148,6 +152,7 @@ import com.example.data.model.UserStory
 import com.example.data.model.VideoComment
 import com.example.data.model.VideoPost
 import com.example.data.model.formatVideoDurationMs
+import com.example.media.ContentSafetyShieldOverlay
 import com.example.media.VyoraPlayerPool
 import com.example.media.formatCompactCount
 import com.example.ui.UiState
@@ -186,6 +191,7 @@ fun HomeFeedScreen(
     val blockedIds by viewModel.blockedIds.collectAsStateWithLifecycle()
     val bookmarkedIds by viewModel.bookmarkedIds.collectAsStateWithLifecycle()
     val likedVideoIds by viewModel.likedVideoIds.collectAsStateWithLifecycle()
+    val repostedIds by viewModel.repostedIds.collectAsStateWithLifecycle()
     val downloadProgress by viewModel.downloadProgress.collectAsStateWithLifecycle()
     val activeDownloadVideoId by viewModel.activeDownloadVideoId.collectAsStateWithLifecycle()
     val activeStories by viewModel.activeStories.collectAsStateWithLifecycle()
@@ -203,6 +209,7 @@ fun HomeFeedScreen(
     val unreadCount = remember(notifications) { notifications.count { !it.isRead } }
     var selectedTab by remember { mutableStateOf(0) } // 0 = For You, 1 = Following
     val playerPool = remember(context) { VyoraPlayerPool(context) }
+    val imageLoader = remember(context) { context.imageLoader }
 
     var commentTargetVideo by remember { mutableStateOf<VideoPost?>(null) }
     var shareTargetVideo by remember { mutableStateOf<VideoPost?>(null) }
@@ -353,12 +360,22 @@ fun HomeFeedScreen(
                             currentFocusedVideoId = currentVideo.id
                             playerPool.pauseAllExcept(currentVideo.id)
                             viewModel.recordView(currentVideo.id)
+                            val nextVideo = visibleVideos.getOrNull(pagerState.currentPage + 1)
+                            if (nextVideo != null) {
+                                playerPool.prewarmNextPlayer(nextVideo.id, nextVideo.videoUrl)
+                            }
                             val upcomingUrls = listOfNotNull(
                                 visibleVideos.getOrNull(pagerState.currentPage + 1)?.videoUrl,
                                 visibleVideos.getOrNull(pagerState.currentPage + 2)?.videoUrl
                             )
                             if (upcomingUrls.isNotEmpty()) {
                                 playerPool.prefetchUrls(upcomingUrls)
+                            }
+                            listOfNotNull(
+                                visibleVideos.getOrNull(pagerState.currentPage + 1)?.thumbnailUrl,
+                                visibleVideos.getOrNull(pagerState.currentPage + 2)?.thumbnailUrl
+                            ).filter { it.isNotBlank() }.forEach { thumbUrl ->
+                                imageLoader.enqueue(ImageRequest.Builder(context).data(thumbUrl).build())
                             }
                         } else {
                             currentFocusedVideoId = ""
@@ -379,6 +396,7 @@ fun HomeFeedScreen(
                         val isPageFocused = isScreenActive && pagerState.currentPage == pageIndex
                         val isBookmarked = video.id in bookmarkedIds
                         val isLiked = video.id in likedVideoIds
+                        val isReposted = video.id in repostedIds
                         val isFollowing = video.userId in followingIds
 
                         VideoFeedItem(
@@ -389,8 +407,11 @@ fun HomeFeedScreen(
                             isFollowing = isFollowing,
                             isBookmarked = isBookmarked,
                             isLiked = isLiked,
+                            isReposted = isReposted,
                             isCreatorVerified = video.userId in verifiedUserIds,
                             hasCreatorActiveStory = userHasActiveStories(activeStories, video.userId),
+                            safetyFilterEnabled = adminSettings.contentSafetyFilterEnabled,
+                            allowSwimwearMode = adminSettings.allowSwimwearMode,
                             isDownloading = activeDownloadVideoId == video.id,
                             downloadProgress = if (activeDownloadVideoId == video.id) downloadProgress else null,
                             onFocusedPlaybackChanged = { active ->
@@ -400,6 +421,11 @@ fun HomeFeedScreen(
                             },
                             onToggleLike = { likeOnly -> viewModel.toggleLike(video, likeOnly = likeOnly) },
                             onToggleBookmark = { viewModel.toggleBookmark(video.id) },
+                            onToggleRepost = { viewModel.toggleRepost(video) },
+                            onStartDuet = {
+                                viewModel.startDuetForVideo(video)
+                                onOpenCreate()
+                            },
                             onOpenComments = { commentTargetVideo = video },
                             onShare = { shareTargetVideo = video },
                             onDownload = { viewModel.downloadWatermarkedVideo(context, video) },
@@ -555,6 +581,16 @@ fun HomeFeedScreen(
             video = target,
             soundExtractionProgress = soundExtractionProgress,
             isPublishingStory = isPublishingStory,
+            isReposted = target.id in repostedIds,
+            onToggleRepost = {
+                viewModel.toggleRepost(target)
+                shareTargetVideo = null
+            },
+            onStartDuet = {
+                shareTargetVideo = null
+                viewModel.startDuetForVideo(target)
+                onOpenCreate()
+            },
             onShareToStory = {
                 viewModel.publishStoryFromVideo(context, target) { ok ->
                     if (ok) shareTargetVideo = null
@@ -679,13 +715,18 @@ internal fun VideoFeedItem(
     isFollowing: Boolean,
     isBookmarked: Boolean,
     isLiked: Boolean,
+    isReposted: Boolean = false,
     isCreatorVerified: Boolean = false,
     hasCreatorActiveStory: Boolean = false,
+    safetyFilterEnabled: Boolean = false,
+    allowSwimwearMode: Boolean = true,
     isDownloading: Boolean = false,
     downloadProgress: Int? = null,
     onFocusedPlaybackChanged: (Boolean) -> Unit,
     onToggleLike: (likeOnly: Boolean) -> Unit,
     onToggleBookmark: () -> Unit,
+    onToggleRepost: () -> Unit = {},
+    onStartDuet: () -> Unit = {},
     onOpenComments: () -> Unit,
     onShare: () -> Unit,
     onDownload: (() -> Unit)? = null,
@@ -697,6 +738,7 @@ internal fun VideoFeedItem(
 ) {
     val tokens = VyoraTheme.tokens
     val haptic = LocalHapticFeedback.current
+    var playerViewRef by remember(video.id) { mutableStateOf<PlayerView?>(null) }
     var player by remember(video.id, video.videoUrl) {
         mutableStateOf(playerPool.getOrPreparePlayer(video.id, video.videoUrl))
     }
@@ -899,15 +941,19 @@ internal fun VideoFeedItem(
                         ViewGroup.LayoutParams.MATCH_PARENT
                     )
                     this.player = player
-                }
+                }.also { playerViewRef = it }
             },
             update = { view ->
+                playerViewRef = view
                 if (view.player !== player) {
                     view.player = player
                 }
             },
             onRelease = { view ->
                 view.player = null
+                if (playerViewRef === view) {
+                    playerViewRef = null
+                }
             },
             modifier = Modifier.fillMaxSize()
         )
@@ -921,6 +967,16 @@ internal fun VideoFeedItem(
                 modifier = Modifier.fillMaxSize()
             )
         }
+
+        // Sensitive Content Visual Filter (covers exposed chest/groin/buttocks while allowing swimwear)
+        ContentSafetyShieldOverlay(
+            enabled = safetyFilterEnabled && !hasPlaybackError,
+            allowSwimwearMode = allowSwimwearMode,
+            videoId = video.id,
+            isFocused = isFocused,
+            playerView = playerViewRef,
+            modifier = Modifier.fillMaxSize()
+        )
 
         // Bottom cinema gradient scrim
         Box(
@@ -1121,15 +1177,15 @@ internal fun VideoFeedItem(
         Column(
             modifier = Modifier
                 .align(Alignment.BottomEnd)
-                .padding(end = 12.dp, bottom = 44.dp),
+                .padding(end = 12.dp, bottom = 40.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(14.dp)
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Box(contentAlignment = Alignment.BottomCenter) {
                 VyoraAvatar(
                     avatarUrl = video.creatorAvatarUrl,
                     name = video.creatorUsername,
-                    size = 50.dp,
+                    size = 48.dp,
                     hasActiveStory = hasCreatorActiveStory,
                     onClick = { (onCreatorAvatarClick ?: onOpenProfile).invoke() }
                 )
@@ -1174,6 +1230,48 @@ internal fun VideoFeedItem(
                 onClick = onToggleBookmark,
                 tag = "bookmark_button_${video.id}"
             )
+
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .clickable { onToggleRepost() }
+                    .testTag("repost_button_${video.id}")
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Repeat,
+                    contentDescription = vString(R.string.repost_action_label),
+                    tint = if (isReposted) tokens.secondary else Color.White,
+                    modifier = Modifier.size(29.dp)
+                )
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = formatCompactCount(video.repostsCount),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (isReposted) tokens.secondary else Color.White
+                )
+            }
+
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .clickable { onStartDuet() }
+                    .testTag("duet_button_${video.id}")
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Splitscreen,
+                    contentDescription = vString(R.string.duet_action_label),
+                    tint = Color.White,
+                    modifier = Modifier.size(27.dp)
+                )
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = vString(R.string.duet_action_label),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Color.White
+                )
+            }
 
             ActionRailItem(
                 iconKind = VyoraThemeIconKind.SHARE,
@@ -1269,6 +1367,38 @@ internal fun VideoFeedItem(
                         containerColor = tokens.tertiary.copy(alpha = 0.85f),
                         contentColor = tokens.onTertiary
                     )
+                }
+            }
+
+            if (video.duetSourceUsername.isNotBlank()) {
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = tokens.secondary.copy(alpha = 0.22f),
+                    border = BorderStroke(1.dp, tokens.secondary.copy(alpha = 0.65f)),
+                    modifier = Modifier
+                        .clickable { onStartDuet() }
+                        .testTag("duet_source_pill_${video.id}")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Splitscreen,
+                            contentDescription = null,
+                            tint = tokens.secondary,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Text(
+                            text = vString(R.string.duet_with_creator_pill, video.duetSourceUsername),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color.White,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
             }
 
@@ -1866,12 +1996,20 @@ private fun CommentItemRow(
                 .minimumInteractiveComponentSize()
                 .testTag("report_comment_flag_${item.id}")
         ) {
-            Icon(
-                imageVector = Icons.Outlined.Flag,
-                contentDescription = vString(R.string.report),
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(20.dp)
-            )
+            Surface(
+                shape = CircleShape,
+                color = tokens.tertiary.copy(alpha = 0.14f),
+                modifier = Modifier.size(34.dp)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.Outlined.Flag,
+                        contentDescription = vString(R.string.report_comment_flag_cd),
+                        tint = tokens.tertiary,
+                        modifier = Modifier.size(19.dp)
+                    )
+                }
+            }
         }
     }
 }
@@ -1882,6 +2020,9 @@ internal fun ShareAndDownloadBottomSheet(
     video: VideoPost,
     soundExtractionProgress: Int? = null,
     isPublishingStory: Boolean = false,
+    isReposted: Boolean = false,
+    onToggleRepost: (() -> Unit)? = null,
+    onStartDuet: (() -> Unit)? = null,
     onShareToStory: (() -> Unit)? = null,
     onShareLink: () -> Unit,
     onExtractSoundAndStartTrend: ((String) -> Unit)? = null,
@@ -1903,6 +2044,52 @@ internal fun ShareAndDownloadBottomSheet(
                 style = MaterialTheme.typography.titleLarge,
                 fontWeight = FontWeight.Bold
             )
+
+            if (onToggleRepost != null || onStartDuet != null) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    if (onToggleRepost != null) {
+                        Button(
+                            onClick = onToggleRepost,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = if (isReposted) tokens.secondary else MaterialTheme.colorScheme.surfaceVariant,
+                                contentColor = if (isReposted) tokens.onSecondary else MaterialTheme.colorScheme.onSurface
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("repost_sheet_option_button")
+                        ) {
+                            Icon(Icons.Filled.Repeat, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = vString(if (isReposted) R.string.reposted_badge_label else R.string.repost_action_label),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                    if (onStartDuet != null) {
+                        OutlinedButton(
+                            onClick = onStartDuet,
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("duet_sheet_option_button")
+                        ) {
+                            Icon(Icons.Filled.Splitscreen, contentDescription = null, tint = tokens.secondary, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = vString(R.string.duet_action_label),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            }
 
             if (onShareToStory != null) {
                 Button(

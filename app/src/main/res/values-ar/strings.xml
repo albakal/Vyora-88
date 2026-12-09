@@ -93,6 +93,11 @@
 
     <!-- Messages -->
     <string name="messages_title">الرسائل</string>
+    <string name="box_of_roses_title">صندوق الورد</string>
+    <string name="vyora_chat_title">شات فيورا - غرف الدردشة</string>
+    <string name="vyora_chat_subtitle">غرف دردشة جماعية بأسماء مستعارة مع نظام دعوات للخاص</string>
+    <string name="vyora_pseudonym_hint">أدخل اسمك المستعار في الغرفة</string>
+    <string name="join_room_btn">دخول الغرفة</string>
     <string name="new_chat">محادثة جديدة</string>
     <string name="type_message">اكتب رسالتك…</string>
     <string name="voice_note_hold">رسالة صوتية</string>
@@ -170,6 +175,13 @@
     <string name="remove_content">حذف الفيديو</string>
     <string name="admin_earn_tab">اربح معنا</string>
     <string name="admin_gifts_trends_tab">الهدايا والترند</string>
+    <string name="admin_vyorachat_tab">دردشة فيورا والفلتر</string>
+    <string name="room_type_public">غرفة عامة</string>
+    <string name="room_type_country">غرفة دولة</string>
+    <string name="create_room_btn">إنشاء غرفة</string>
+    <string name="blacklist_word_hint">أدخل كلمة محظورة للحجب…</string>
+    <string name="birthdate_hint">تاريخ الميلاد (السنة-الشهر-اليوم)</string>
+    <string name="hide_video_opt">إخفاء الفيديو نهائياً</string>
 
     <!-- Earn With Us Program -->
     <string name="earn_program_title">اربح معنا – برنامج المكافآت</string>
@@ -1390,4 +1402,56 @@
     <string name="admin_demo_seed_pick_category_toast">يرجى اختيار قسم واحد على الأقل</string>
     <string name="admin_demo_seed_success_summary">تم ضخ %1$d فيديو و %2$d حساب تجريبي بنجاح بروابط خارجية (0 استهلاك تخزين)</string>
     <string name="admin_demo_clear_success_summary">تم حذف %1$d فيديو و %2$d حساب تجريبي بنجاح</string>
+
+    <!-- فلتر المحتوى الحساس في لوحة التحكم -->
+    <string name="admin_safety_filter_title">فلتر تغطية المناطق الحساسة</string>
+    <string name="admin_safety_filter_desc">تغطية الصدر والعضو الذكري والمؤخرة بالكامل تلقائياً أثناء العرض، مع السماح بظهور ملابس السباحة بشكل طبيعي.</string>
+    <string name="admin_safety_filter_swimwear_badge">يسمح بملابس السباحة طبيعياً</string>
+    <string name="admin_safety_filter_enabled_toast">تم تفعيل فلتر تغطية المناطق الحساسة</string>
+    <string name="admin_safety_filter_disabled_toast">تم إيقاف فلتر تغطية المناطق الحساسة</string>
+
+    <!-- نظام بلاغات التعليقات (إلزامي السبب) -->
+    <string name="report_reason_required_title">اختر سبب البلاغ (إلزامي)</string>
+    <string name="report_reason_required_hint">يجب اختيار أحد أسباب البلاغ للمتابعة والإرسال.</string>
+    <string name="report_reason_indecent">محتوى خادش للحياء</string>
+    <string name="report_reason_impersonation">انتحال شخصية أو اسم غير لائق</string>
+    <string name="report_reason_bullying">تنمر أو إساءة</string>
+    <string name="report_reason_profanity">سب وقذف</string>
+    <string name="report_reason_spam">إزعاج</string>
+    <string name="report_comment_flag_cd">الإبلاغ عن التعليق</string>
+
+    <!-- خصوصية المتابعين -->
+    <string name="profile_followers_only_owner_notice">قائمة المتابعين خاصة بصاحب الحساب فقط.</string>
+
+    <!-- إعادة النشر وميزة الديو / تقسيم الشاشة -->
+    <string name="repost_action_label">إعادة نشر</string>
+    <string name="reposted_badge_label">تمت إعادة النشر</string>
+    <string name="repost_added_toast">تمت إعادة نشر الفيديو في حسابك</string>
+    <string name="repost_removed_toast">تم إلغاء إعادة النشر</string>
+    <string name="tab_reposts">إعادة النشر</string>
+    <string name="reposts_empty_title">لا توجد فيديوهات معاد نشرها</string>
+    <string name="reposts_empty_subtitle">الفيديوهات التي تعيد نشرها ستظهر هنا في ملفك الشخصي.</string>
+    <string name="duet_action_label">ديو</string>
+    <string name="duet_with_creator_pill">ديو مع @%1$s</string>
+    <string name="duet_banner_subtitle">فيديو ثنائي (تقسيم الشاشة) مع @%1$s</string>
+    <string name="duet_layout_side_by_side">جنباً إلى جنب</string>
+    <string name="duet_layout_top_bottom">أعلى وأسفل</string>
+    <string name="duet_rendering_progress">جاري دمج فيديو الديو… %1$d%%</string>
+    <string name="duet_cancel_btn">إنهاء الديو</string>
+
+    <!-- New Phase Requests: Gifts, Mega Video, Collab Studio, Vyora Chat -->
+    <string name="inbox_title">صندوق الورد</string>
+    <string name="vyora_chat_tab">شات فيورا</string>
+    <string name="vyora_chat_rooms_title">غرف شات فيورا الجماعية</string>
+    <string name="vyora_chat_alias_prompt">أدخل اسمك المستعار لهذه الغرفة</string>
+    <string name="vyora_chat_join_btn">الانضمام للغرفة</string>
+    <string name="vyora_chat_invite_private">دعوة لدردشة خاصة</string>
+    <string name="mega_video_series_title">السلاسل التفاعلية (ميجا فيديو)</string>
+    <string name="series_episode_label">الحلقة %1$d • %2$s</string>
+    <string name="next_episode_btn">الحلقة التالية</string>
+    <string name="collab_studio_title">استوديو التعاون والقوالب الذكية</string>
+    <string name="collab_studio_subtitle">دعوة صناع المحتوى وتطبيق القوالب الذكية</string>
+    <string name="smart_template_trend">ريمكس تريند الإيقاع</string>
+    <string name="smart_template_cinematic">مدونة سينمائية احترافية</string>
+    <string name="fullscreen_gift_banner">🌟 احتفال هدية فيورا الكبرى 🌟</string>
 </resources>

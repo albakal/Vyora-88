@@ -120,6 +120,8 @@ import com.example.media.ChannelMontageRenderer
 import com.example.media.CloudAudioRepository
 import com.example.media.CloudSongCategory
 import com.example.media.DownloadedVideoResult
+import com.example.media.DuetLayoutMode
+import com.example.media.DuetVideoCompositor
 import com.example.media.FaceFilterPreset
 import com.example.media.LocalNotificationHelper
 import com.example.media.MontageCredits
@@ -205,7 +207,9 @@ data class StudioEditorUiState(
     val videoDurationMs: Long = 0L,
     val videoSegments: List<VideoSegmentClip> = emptyList(),
     val isExportingSegments: Boolean = false,
-    val segmentExportProgress: Int = 0
+    val segmentExportProgress: Int = 0,
+    val duetSourceVideo: VideoPost? = null,
+    val duetLayoutMode: DuetLayoutMode = DuetLayoutMode.SIDE_BY_SIDE
 )
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -598,11 +602,93 @@ class VyoraAppViewModel(
         .catch { e -> if (e is CancellationException) throw e }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptySet())
 
+    private val _hiddenVideoIds = MutableStateFlow<Set<String>>(emptySet())
+    val hiddenVideoIds: StateFlow<Set<String>> = _hiddenVideoIds.asStateFlow()
+
+    fun hideVideo(videoId: String) {
+        _hiddenVideoIds.value = _hiddenVideoIds.value + videoId
+    }
+
+    private val _wordBlacklist = MutableStateFlow<Set<String>>(setOf("spam", "abuse", "hate", "شتم", "إساءة"))
+    val wordBlacklist: StateFlow<Set<String>> = _wordBlacklist.asStateFlow()
+
+    fun addBlacklistWord(word: String) {
+        val clean = word.trim().lowercase()
+        if (clean.isNotBlank()) {
+            _wordBlacklist.value = _wordBlacklist.value + clean
+        }
+    }
+
+    fun removeBlacklistWord(word: String) {
+        _wordBlacklist.value = _wordBlacklist.value - word.trim().lowercase()
+    }
+
+    fun filterProfanity(text: String): String {
+        var result = text
+        for (w in _wordBlacklist.value) {
+            if (w.isNotBlank()) {
+                val replacement = "*".repeat(w.length)
+                result = result.replace(w, replacement, ignoreCase = true)
+            }
+        }
+        return result
+    }
+
+    data class VyoraCustomRoom(
+        val id: String,
+        val name: String,
+        val thumbnailUrl: String,
+        val type: String // "public" or "country"
+    )
+
+    private val _vyoraCustomRooms = MutableStateFlow<List<VyoraCustomRoom>>(
+        listOf(
+            VyoraCustomRoom("room_global", "غرفة نجوم فيورا العامة 🌟", "", "public"),
+            VyoraCustomRoom("room_egypt", "غرفة مصر والمحبة 🇪🇬", "", "country"),
+            VyoraCustomRoom("room_saudi", "غرفة الخليج العربي 🇸🇦", "", "country"),
+            VyoraCustomRoom("room_trends", "غرفة التريند والاستعراض 💃", "", "public")
+        )
+    )
+    val vyoraCustomRooms: StateFlow<List<VyoraCustomRoom>> = _vyoraCustomRooms.asStateFlow()
+
+    fun createVyoraRoom(name: String, thumbnailUrl: String, type: String) {
+        if (name.isBlank()) return
+        val newRoom = VyoraCustomRoom(
+            id = "room_" + System.currentTimeMillis(),
+            name = name.trim(),
+            thumbnailUrl = thumbnailUrl.trim(),
+            type = type
+        )
+        _vyoraCustomRooms.value = _vyoraCustomRooms.value + newRoom
+    }
+
+    fun deleteVyoraRoom(roomId: String) {
+        _vyoraCustomRooms.value = _vyoraCustomRooms.value.filter { it.id != roomId }
+    }
+
     val bookmarkedIds: StateFlow<Set<String>> = videoRepo.observeBookmarkedIds(currentUserId)
         .catch { e -> if (e is CancellationException) throw e }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptySet())
 
     val bookmarkedVideos: StateFlow<List<VideoPost>> = combine(bookmarkedIds, feedVideos, _optimisticLikes) { ids, feedState, overrides ->
+        val feedList = (feedState as? UiState.Success)?.data ?: emptyList()
+        val fromFeed = feedList.filter { it.id in ids }
+        val missingIds = ids - fromFeed.map { it.id }.toSet()
+        val merged = if (missingIds.isEmpty()) {
+            fromFeed
+        } else {
+            val fetched = videoRepo.fetchVideosByIds(missingIds)
+            (fromFeed + fetched).distinctBy { it.id }
+        }
+        FeedInteractionReducer.applyOptimisticLikesToVideos(merged, overrides)
+    }.catch { e -> if (e is CancellationException) throw e }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    val repostedIds: StateFlow<Set<String>> = videoRepo.observeRepostedIds(currentUserId)
+        .catch { e -> if (e is CancellationException) throw e }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptySet())
+
+    val repostedVideos: StateFlow<List<VideoPost>> = combine(repostedIds, feedVideos, _optimisticLikes) { ids, feedState, overrides ->
         val feedList = (feedState as? UiState.Success)?.data ?: emptyList()
         val fromFeed = feedList.filter { it.id in ids }
         val missingIds = ids - fromFeed.map { it.id }.toSet()
@@ -1625,6 +1711,12 @@ class VyoraAppViewModel(
     fun observeFollowing(userId: String): Flow<List<FollowEdge>> =
         if (userId.isBlank()) flowOf(emptyList()) else userRepo.observeFollowing(userId)
 
+    fun observeUserReposts(userId: String): Flow<List<VideoPost>> =
+        if (userId.isBlank()) flowOf(emptyList())
+        else combine(videoRepo.observeUserRepostedVideos(userId), _optimisticLikes) { videos, overrides ->
+            FeedInteractionReducer.applyOptimisticLikesToVideos(videos, overrides)
+        }
+
     fun observeMessages(conversationId: String) = chatRepo.observeMessages(conversationId, currentUserId)
     fun observeLiveComments(streamId: String) = liveRepo.observeLiveComments(streamId)
     fun observeLiveGifts(streamId: String): Flow<List<LiveGift>> = liveRepo.observeLiveGifts(streamId)
@@ -1950,6 +2042,23 @@ class VyoraAppViewModel(
         viewModelScope.launch {
             videoRepo.toggleBookmark(videoId).onFailure {
                 _toastMessage.value = it.localizedMessage
+            }
+        }
+    }
+
+    fun toggleRepost(video: VideoPost) {
+        val actor = resolveCurrentProfile() ?: run {
+            _toastMessage.value = "Please sign in first."
+            return
+        }
+        viewModelScope.launch {
+            videoRepo.toggleRepost(video, actor).onSuccess { nowReposted ->
+                val msg = appContext?.let { ctx ->
+                    ctx.getString(if (nowReposted) R.string.repost_added_toast else R.string.repost_removed_toast)
+                } ?: if (nowReposted) "Video reposted" else "Repost removed"
+                _toastMessage.value = msg
+            }.onFailure { err ->
+                _toastMessage.value = err.localizedMessage
             }
         }
     }
@@ -2383,6 +2492,35 @@ class VyoraAppViewModel(
         _studioEditorState.update { it.copy(selectedSound = sound) }
     }
 
+    fun startDuetForVideo(video: VideoPost) {
+        _uploadState.value = null
+        _videoPrepLabel.value = null
+        val linkedSound = if (video.soundTitle.isNotBlank() && video.soundId.isNotBlank()) {
+            SoundTrack(
+                id = video.soundId,
+                title = video.soundTitle,
+                artist = video.creatorUsername.ifBlank { "Creator" },
+                audioUrl = "",
+                durationSec = video.durationSec.coerceAtLeast(15L)
+            )
+        } else null
+        _studioEditorState.value = StudioEditorUiState(
+            duetSourceVideo = video,
+            duetLayoutMode = DuetLayoutMode.SIDE_BY_SIDE,
+            selectedSound = linkedSound,
+            durationSec = video.durationSec.coerceIn(5L, 60L),
+            caption = if (video.creatorUsername.isNotBlank()) "#duet @${video.creatorUsername} " else "#duet "
+        )
+    }
+
+    fun setStudioDuetLayout(mode: DuetLayoutMode) {
+        _studioEditorState.update { it.copy(duetLayoutMode = mode) }
+    }
+
+    fun clearStudioDuet() {
+        _studioEditorState.update { it.copy(duetSourceVideo = null) }
+    }
+
     fun setStudioFilter(preset: FaceFilterPreset) {
         _studioEditorState.update { it.copy(selectedFilter = preset) }
     }
@@ -2637,7 +2775,34 @@ class VyoraAppViewModel(
 
                 var effectiveVideoUri = videoUri
                 var effectiveDurationSec = durationSec
-                if (needsSegmentBake) {
+                val duetSource = snapshot.duetSourceVideo
+                if (duetSource != null && duetSource.videoUrl.isNotBlank()) {
+                    _uploadState.value = UploadStatus.Progress(2)
+                    _videoPrepLabel.value = appCtx.getString(R.string.duet_rendering_progress, 2)
+                    val duetResult = DuetVideoCompositor.composeSplitScreen(
+                        context = appCtx,
+                        recordedVideoUri = effectiveVideoUri,
+                        sourceVideoUrl = duetSource.videoUrl,
+                        layoutMode = snapshot.duetLayoutMode,
+                        recordedVolume = originalVolume,
+                        sourceVolume = musicVolume.coerceAtLeast(0.55f),
+                        onProgress = { pct ->
+                            val scaled = (2 + pct * 0.22).toInt().coerceIn(2, 24)
+                            _uploadState.value = UploadStatus.Progress(scaled)
+                            _videoPrepLabel.value = appCtx.getString(R.string.duet_rendering_progress, pct)
+                        }
+                    )
+                    if (duetResult.isFailure) {
+                        val msg = duetResult.exceptionOrNull()?.localizedMessage ?: "Failed to compose split-screen duet video"
+                        _toastMessage.value = msg
+                        _videoPrepLabel.value = null
+                        _uploadState.value = UploadStatus.Failed(msg)
+                        return@launch
+                    }
+                    val duetUri = duetResult.getOrThrow()
+                    duetUri.path?.let { tempFilesToClean.add(File(it)) }
+                    effectiveVideoUri = duetUri
+                } else if (needsSegmentBake) {
                     _uploadState.value = UploadStatus.Progress(2)
                     _videoPrepLabel.value = appCtx.getString(R.string.studio_segment_exporting, 2)
                     _studioEditorState.update { it.copy(isExportingSegments = true, segmentExportProgress = 2) }
@@ -2671,20 +2836,24 @@ class VyoraAppViewModel(
 
                 _uploadState.value = UploadStatus.Progress(16)
                 _videoPrepLabel.value = appCtx.getString(R.string.video_compressing_progress, 2)
-                val composedUriResult = VideoAudioMixer.composeVideoIfNeeded(
-                    context = appCtx,
-                    inputVideoUri = effectiveVideoUri,
-                    filterPreset = filterPreset,
-                    audioUrl = soundUrl,
-                    originalVolume = originalVolume,
-                    musicVolume = musicVolume,
-                    beautyIntensity = beautyIntensity,
-                    onProgress = { mixPct ->
-                        val overall = (16 + mixPct * 0.16).toInt().coerceIn(16, 32)
-                        _uploadState.value = UploadStatus.Progress(overall)
-                        _videoPrepLabel.value = appCtx.getString(R.string.video_compressing_progress, mixPct)
-                    }
-                )
+                val composedUriResult = if (duetSource != null) {
+                    Result.success(effectiveVideoUri)
+                } else {
+                    VideoAudioMixer.composeVideoIfNeeded(
+                        context = appCtx,
+                        inputVideoUri = effectiveVideoUri,
+                        filterPreset = filterPreset,
+                        audioUrl = soundUrl,
+                        originalVolume = originalVolume,
+                        musicVolume = musicVolume,
+                        beautyIntensity = beautyIntensity,
+                        onProgress = { mixPct ->
+                            val overall = (16 + mixPct * 0.16).toInt().coerceIn(16, 32)
+                            _uploadState.value = UploadStatus.Progress(overall)
+                            _videoPrepLabel.value = appCtx.getString(R.string.video_compressing_progress, mixPct)
+                        }
+                    )
+                }
                 if (composedUriResult.isFailure) {
                     val msg = composedUriResult.exceptionOrNull()?.localizedMessage
                         ?: "تعذر دمج الصوت أو الفلتر مع الفيديو"
@@ -2697,7 +2866,7 @@ class VyoraAppViewModel(
                 var finalVideoUri = composedUri
                 if (composedUri != effectiveVideoUri && composedUri.scheme == "file") {
                     composedUri.path?.let { tempFilesToClean.add(File(it)) }
-                } else {
+                } else if (duetSource == null) {
                     val compressionRes = VyoraVideoCompressor.compressForUpload(
                         context = appCtx,
                         inputUri = effectiveVideoUri,
@@ -2740,7 +2909,10 @@ class VyoraAppViewModel(
                                     durationSec = effectiveDurationSec,
                                     contentHash = status.contentHash,
                                     fileSizeBytes = status.fileSizeBytes,
-                                    isLiveReplay = false
+                                    isLiveReplay = false,
+                                    duetSourceVideoId = duetSource?.id.orEmpty(),
+                                    duetSourceUsername = duetSource?.creatorUsername.orEmpty(),
+                                    duetLayout = if (duetSource != null) snapshot.duetLayoutMode.key else ""
                                 ).onSuccess { newVideoId ->
                                     if (!status.wasDeduplicated) {
                                         smartStorageRepo?.registerUploadedAsset(
@@ -4158,6 +4330,24 @@ class VyoraAppViewModel(
                 }
             }.onFailure { err ->
                 _toastMessage.value = err.localizedMessage ?: "تعذر تحديث إعدادات عجلة الربح"
+            }
+        }
+    }
+
+    fun adminUpdateContentSafetyFilter(
+        enabled: Boolean,
+        allowSwimwear: Boolean = true
+    ) {
+        viewModelScope.launch {
+            walletAdminRepo.updateContentSafetyFilterSettings(
+                enabled = enabled,
+                allowSwimwear = allowSwimwear
+            ).onSuccess {
+                _toastMessage.value = appContext?.getString(
+                    if (enabled) R.string.admin_safety_filter_enabled_toast else R.string.admin_safety_filter_disabled_toast
+                ) ?: if (enabled) "Safety filter enabled" else "Safety filter disabled"
+            }.onFailure { err ->
+                _toastMessage.value = err.localizedMessage ?: "Unable to update safety filter"
             }
         }
     }

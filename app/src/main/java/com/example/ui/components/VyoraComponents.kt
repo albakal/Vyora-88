@@ -419,38 +419,75 @@ fun VyoraEmptyState(
 @Composable
 fun ReportDialog(
     onDismiss: () -> Unit,
-    onSubmit: (reason: String, details: String) -> Unit
+    onSubmit: (reason: String, details: String) -> Unit,
+    onHideVideo: (() -> Unit)? = null
 ) {
+    val reasonIndecent = vString(R.string.report_reason_indecent)
+    val reasonImpersonation = vString(R.string.report_reason_impersonation)
+    val reasonBullying = vString(R.string.report_reason_bullying)
+    val reasonProfanity = vString(R.string.report_reason_profanity)
+    val reasonSpam = vString(R.string.report_reason_spam)
     val reasons = listOf(
-        "Spam or misleading",
-        "Harassment or hate speech",
-        "Inappropriate or unsafe content",
-        "Copyright infringement",
-        "Child safety concern"
+        "indecent" to reasonIndecent,
+        "impersonation" to reasonImpersonation,
+        "bullying" to reasonBullying,
+        "profanity" to reasonProfanity,
+        "spam" to reasonSpam
     )
-    var selectedReason by remember { mutableStateOf(reasons.first()) }
+    var selectedReason by remember { mutableStateOf<String?>(null) }
     var details by remember { mutableStateOf("") }
 
     AlertDialog(
         onDismissRequest = onDismiss,
         icon = { Icon(Icons.Filled.Report, contentDescription = null, tint = MaterialTheme.colorScheme.error) },
-        title = { Text(vString(R.string.report)) },
+        title = { Text(vString(R.string.report_reason_required_title), fontWeight = FontWeight.Bold) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                reasons.forEach { reason ->
+                if (onHideVideo != null) {
+                    OutlinedButton(
+                        onClick = {
+                            onHideVideo()
+                            onDismiss()
+                        },
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(Icons.Filled.VisibilityOff, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(vString(R.string.hide_video_opt))
+                    }
+                    Spacer(modifier = Modifier.height(4.dp))
+                }
+                Text(
+                    text = vString(R.string.report_reason_required_hint),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (selectedReason == null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                reasons.forEach { (key, reasonLabel) ->
+                    val isSelected = selectedReason == reasonLabel
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clickable { selectedReason = reason }
-                            .padding(vertical = 4.dp),
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(
+                                if (isSelected) MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.25f)
+                                else Color.Transparent
+                            )
+                            .clickable { selectedReason = reasonLabel }
+                            .padding(horizontal = 4.dp, vertical = 6.dp)
+                            .testTag("report_reason_$key"),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         RadioButton(
-                            selected = selectedReason == reason,
-                            onClick = { selectedReason = reason }
+                            selected = isSelected,
+                            onClick = { selectedReason = reasonLabel }
                         )
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text(reason, style = MaterialTheme.typography.bodyMedium)
+                        Text(
+                            text = reasonLabel,
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal
+                        )
                     }
                 }
                 Spacer(modifier = Modifier.height(6.dp))
@@ -464,7 +501,14 @@ fun ReportDialog(
             }
         },
         confirmButton = {
-            Button(onClick = { onSubmit(selectedReason, details) }) {
+            Button(
+                onClick = {
+                    val chosen = selectedReason ?: return@Button
+                    onSubmit(chosen, details)
+                },
+                enabled = selectedReason != null,
+                modifier = Modifier.testTag("report_submit_button")
+            ) {
                 Text(vString(R.string.send))
             }
         },

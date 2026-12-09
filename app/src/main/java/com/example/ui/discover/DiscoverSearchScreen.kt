@@ -96,6 +96,8 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import coil.compose.AsyncImage
+import coil.imageLoader
+import coil.request.ImageRequest
 import com.example.R
 import com.example.data.model.InterestCatalog
 import com.example.data.model.UserProfile
@@ -136,7 +138,8 @@ fun DiscoverSearchScreen(
     isInterstitialShowing: Boolean = false,
     onBack: () -> Unit,
     onOpenUserProfile: (String) -> Unit,
-    onOpenSoundDetail: (String, String, String) -> Unit
+    onOpenSoundDetail: (String, String, String) -> Unit,
+    onOpenCreate: () -> Unit = {}
 ) {
     val feedState by viewModel.feedVideos.collectAsStateWithLifecycle()
     val users by viewModel.activeUsers.collectAsStateWithLifecycle()
@@ -560,6 +563,7 @@ fun DiscoverSearchScreen(
                     viewModel = viewModel,
                     onOpenUserProfile = onOpenUserProfile,
                     onOpenSoundDetail = onOpenSoundDetail,
+                    onOpenCreate = onOpenCreate,
                     onClose = { exploreReelSelectedVideoId = null }
                 )
             }
@@ -799,6 +803,7 @@ private fun ExploreReelOverlay(
     viewModel: VyoraAppViewModel,
     onOpenUserProfile: (String) -> Unit,
     onOpenSoundDetail: (String, String, String) -> Unit,
+    onOpenCreate: () -> Unit,
     onClose: () -> Unit
 ) {
     val context = LocalContext.current
@@ -806,6 +811,7 @@ private fun ExploreReelOverlay(
     val followingIds by viewModel.followingIds.collectAsStateWithLifecycle()
     val bookmarkedIds by viewModel.bookmarkedIds.collectAsStateWithLifecycle()
     val likedVideoIds by viewModel.likedVideoIds.collectAsStateWithLifecycle()
+    val repostedIds by viewModel.repostedIds.collectAsStateWithLifecycle()
     val downloadProgress by viewModel.downloadProgress.collectAsStateWithLifecycle()
     val activeDownloadVideoId by viewModel.activeDownloadVideoId.collectAsStateWithLifecycle()
     val isPublishingStory by viewModel.isPublishingStory.collectAsStateWithLifecycle()
@@ -816,6 +822,7 @@ private fun ExploreReelOverlay(
     val adminSettings by viewModel.adminSettings.collectAsStateWithLifecycle()
 
     val playerPool = remember(context) { VyoraPlayerPool(context) }
+    val imageLoader = remember(context) { context.imageLoader }
     val pagerState = rememberPagerState(initialPage = startIndex, pageCount = { videos.size })
     var lastTrackedReelVideoId by remember { mutableStateOf("") }
 
@@ -852,12 +859,21 @@ private fun ExploreReelOverlay(
             lastTrackedReelVideoId = current.id
             playerPool.pauseAllExcept(current.id)
             viewModel.recordView(current.id)
+            videos.getOrNull(pagerState.currentPage + 1)?.let { nextVid ->
+                playerPool.prewarmNextPlayer(nextVid.id, nextVid.videoUrl)
+            }
             val upcomingUrls = listOfNotNull(
                 videos.getOrNull(pagerState.currentPage + 1)?.videoUrl,
                 videos.getOrNull(pagerState.currentPage + 2)?.videoUrl
             )
             if (upcomingUrls.isNotEmpty()) {
                 playerPool.prefetchUrls(upcomingUrls)
+            }
+            listOfNotNull(
+                videos.getOrNull(pagerState.currentPage + 1)?.thumbnailUrl,
+                videos.getOrNull(pagerState.currentPage + 2)?.thumbnailUrl
+            ).filter { it.isNotBlank() }.forEach { thumbUrl ->
+                imageLoader.enqueue(ImageRequest.Builder(context).data(thumbUrl).build())
             }
         }
     }
@@ -885,13 +901,22 @@ private fun ExploreReelOverlay(
                 isFollowing = video.userId in followingIds,
                 isBookmarked = video.id in bookmarkedIds,
                 isLiked = video.id in likedVideoIds,
+                isReposted = video.id in repostedIds,
                 isCreatorVerified = video.userId in verifiedUserIds,
                 hasCreatorActiveStory = creatorHasStory,
+                safetyFilterEnabled = adminSettings.contentSafetyFilterEnabled,
+                allowSwimwearMode = adminSettings.allowSwimwearMode,
                 isDownloading = activeDownloadVideoId == video.id,
                 downloadProgress = if (activeDownloadVideoId == video.id) downloadProgress else null,
                 onFocusedPlaybackChanged = {},
                 onToggleLike = { likeOnly -> viewModel.toggleLike(video, likeOnly = likeOnly) },
                 onToggleBookmark = { viewModel.toggleBookmark(video.id) },
+                onToggleRepost = { viewModel.toggleRepost(video) },
+                onStartDuet = {
+                    onClose()
+                    viewModel.startDuetForVideo(video)
+                    onOpenCreate()
+                },
                 onOpenComments = { commentTargetVideo = video },
                 onShare = { shareTargetVideo = video },
                 onDownload = { viewModel.downloadWatermarkedVideo(context, video) },
@@ -964,6 +989,17 @@ private fun ExploreReelOverlay(
             video = target,
             soundExtractionProgress = soundExtractionProgress,
             isPublishingStory = isPublishingStory,
+            isReposted = target.id in repostedIds,
+            onToggleRepost = {
+                viewModel.toggleRepost(target)
+                shareTargetVideo = null
+            },
+            onStartDuet = {
+                shareTargetVideo = null
+                onClose()
+                viewModel.startDuetForVideo(target)
+                onOpenCreate()
+            },
             onShareToStory = {
                 viewModel.publishStoryFromVideo(context, target) { ok ->
                     if (ok) shareTargetVideo = null

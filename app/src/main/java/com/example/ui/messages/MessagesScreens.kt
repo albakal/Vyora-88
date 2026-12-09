@@ -56,6 +56,8 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.Button
+import androidx.compose.ui.unit.sp
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -89,6 +91,9 @@ import com.example.ui.theme.VyoraTheme
 import com.example.ui.theme.VyoraThemeIcon
 import com.example.ui.theme.VyoraThemeIconKind
 import com.example.ui.theme.vString
+import com.example.ui.feed.StoriesStrip
+import com.example.ui.feed.StoryViewerDialog
+import com.example.data.model.UserStory
 import kotlinx.coroutines.launch
 import java.io.File
 
@@ -102,19 +107,54 @@ fun ConversationsListScreen(
     val conversations by viewModel.conversations.collectAsStateWithLifecycle()
     val users by viewModel.activeUsers.collectAsStateWithLifecycle()
     val blockedIds by viewModel.blockedIds.collectAsStateWithLifecycle()
+    val activeStories by viewModel.activeStories.collectAsStateWithLifecycle()
+    val currentUserId = viewModel.currentUserId
+    val verifiedUserIds by viewModel.verifiedUserIds.collectAsStateWithLifecycle()
     var showNewChatSheet by remember { mutableStateOf(false) }
+    var showVyoraChatRoomsSheet by remember { mutableStateOf(false) }
+    var selectedStoryIndex by remember { mutableStateOf<Int?>(null) }
+    var searchQuery by remember { mutableStateOf("") }
 
-    val visibleConversations = remember(conversations, blockedIds) {
+    val visibleConversations = remember(conversations, blockedIds, searchQuery) {
         conversations.filter { conv ->
             val peerId = conv.participantIds.firstOrNull { it != viewModel.currentUserId }
-            peerId != null && peerId !in blockedIds
+            val peer = users.firstOrNull { it.userId == peerId }
+            val matchesSearch = searchQuery.isBlank() ||
+                peer?.displayName?.contains(searchQuery, ignoreCase = true) == true ||
+                conv.lastMessage.contains(searchQuery, ignoreCase = true)
+            peerId != null && peerId !in blockedIds && matchesSearch
         }
     }
 
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text(vString(R.string.messages_title), fontWeight = FontWeight.Bold) }
+                title = { Text(vString(R.string.box_of_roses_title), fontWeight = FontWeight.Bold) },
+                actions = {
+                    IconButton(onClick = { showVyoraChatRoomsSheet = true }) {
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(MaterialTheme.colorScheme.primaryContainer)
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.Chat,
+                                contentDescription = vString(R.string.vyora_chat_title),
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = "شات فيورا",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    }
+                }
             )
         },
         floatingActionButton = {
@@ -133,78 +173,115 @@ fun ConversationsListScreen(
             }
         }
     ) { padding ->
-        if (visibleConversations.isEmpty()) {
-            VyoraEmptyState(
-                iconKind = VyoraThemeIconKind.MESSAGES,
-                title = vString(R.string.messages_title),
-                subtitle = vString(R.string.no_messages_yet),
-                actionLabel = vString(R.string.new_chat),
-                onAction = { showNewChatSheet = true },
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(padding)
-            )
-        } else {
-            LazyColumn(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(padding),
-                contentPadding = PaddingValues(16.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                items(visibleConversations, key = { it.id }) { conv ->
-                    val peerId = conv.participantIds.firstOrNull { it != viewModel.currentUserId }.orEmpty()
-                    val peer = users.firstOrNull { it.userId == peerId }
-                    Surface(
-                        shape = MaterialTheme.shapes.medium,
-                        color = MaterialTheme.colorScheme.surface,
-                        tonalElevation = 2.dp,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { onOpenChat(conv.id, peerId) }
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(12.dp),
-                            verticalAlignment = Alignment.CenterVertically
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding)
+        ) {
+            // Horizontal Stories Strip at Top of Messages
+            if (activeStories.isNotEmpty()) {
+                StoriesStrip(
+                    stories = activeStories,
+                    currentUserId = currentUserId,
+                    verifiedUserIds = verifiedUserIds,
+                    onStoryClick = { idx -> selectedStoryIndex = idx },
+                    modifier = Modifier.padding(vertical = 8.dp)
+                )
+            }
+
+            if (visibleConversations.isEmpty()) {
+                VyoraEmptyState(
+                    iconKind = VyoraThemeIconKind.MESSAGES,
+                    title = vString(R.string.box_of_roses_title),
+                    subtitle = vString(R.string.no_messages_yet),
+                    actionLabel = vString(R.string.new_chat),
+                    onAction = { showNewChatSheet = true },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f)
+                )
+            } else {
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f),
+                    contentPadding = PaddingValues(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    items(visibleConversations, key = { it.id }) { conv ->
+                        val peerId = conv.participantIds.firstOrNull { it != viewModel.currentUserId }.orEmpty()
+                        val peer = users.firstOrNull { it.userId == peerId }
+                        Surface(
+                            shape = MaterialTheme.shapes.medium,
+                            color = MaterialTheme.colorScheme.surface,
+                            tonalElevation = 2.dp,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onOpenChat(conv.id, peerId) }
                         ) {
-                            VyoraAvatar(
-                                avatarUrl = peer?.avatarUrl.orEmpty(),
-                                name = peer?.displayName ?: peerId.take(2),
-                                size = 48.dp
-                            )
-                            Spacer(modifier = Modifier.width(12.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                ) {
-                                    Text(
-                                        text = peer?.displayName ?: "@${peerId.take(8)}",
-                                        style = MaterialTheme.typography.titleMedium,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f, fill = false)
-                                    )
-                                    if (peer?.isVerified == true) {
-                                        VerifiedBlueBadge(size = 15.dp)
-                                    }
-                                }
-                                Text(
-                                    text = conv.lastMessage.ifBlank { "Tap to chat" },
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
+                            Row(
+                                modifier = Modifier.padding(12.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                VyoraAvatar(
+                                    avatarUrl = peer?.avatarUrl.orEmpty(),
+                                    name = peer?.displayName ?: peerId.take(2),
+                                    size = 48.dp
                                 )
-                            }
-                            IconButton(onClick = { viewModel.deleteConversation(conv.id) }) {
-                                Icon(Icons.Filled.Delete, contentDescription = vString(R.string.delete_chat), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Spacer(modifier = Modifier.width(12.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Text(
+                                            text = peer?.displayName ?: "@${peerId.take(8)}",
+                                            style = MaterialTheme.typography.titleMedium,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f, fill = false)
+                                        )
+                                        if (peer?.isVerified == true) {
+                                            VerifiedBlueBadge(size = 15.dp)
+                                        }
+                                    }
+                                    Text(
+                                        text = conv.lastMessage.ifBlank { "Tap to chat" },
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                IconButton(onClick = { viewModel.deleteConversation(conv.id) }) {
+                                    Icon(Icons.Filled.Delete, contentDescription = vString(R.string.delete_chat), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
                             }
                         }
                     }
                 }
             }
         }
+    }
+
+    if (selectedStoryIndex != null) {
+        StoryViewerDialog(
+            stories = activeStories,
+            initialIndex = selectedStoryIndex ?: 0,
+            verifiedUserIds = verifiedUserIds,
+            onMarkViewed = { storyId -> viewModel.markStoryViewed(storyId) },
+            canDeleteStory = { story -> story.userId == currentUserId },
+            onDeleteStory = { story -> scope.launch { viewModel.deleteStory(story.id) } },
+            onDismiss = { selectedStoryIndex = null }
+        )
+    }
+
+    if (showVyoraChatRoomsSheet) {
+        VyoraChatRoomsDialog(
+            viewModel = viewModel,
+            onDismiss = { showVyoraChatRoomsSheet = false },
+            onOpenChat = onOpenChat
+        )
     }
 
     if (showNewChatSheet) {
@@ -597,3 +674,97 @@ private fun ChatBubble(
         }
     }
 }
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun VyoraChatRoomsDialog(
+    viewModel: VyoraAppViewModel,
+    onDismiss: () -> Unit,
+    onOpenChat: (conversationId: String, peerId: String) -> Unit
+) {
+    val scope = rememberCoroutineScope()
+    val users by viewModel.activeUsers.collectAsStateWithLifecycle()
+    val customRooms by viewModel.vyoraCustomRooms.collectAsStateWithLifecycle()
+    var userPseudonym by remember { mutableStateOf("") }
+    var birthdate by remember { mutableStateOf("") }
+    var selectedRoomId by remember { mutableStateOf(customRooms.firstOrNull()?.id ?: "room_global") }
+
+    ModalBottomSheet(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(20.dp)
+        ) {
+            Text(vString(R.string.vyora_chat_title), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+            Spacer(modifier = Modifier.height(4.dp))
+            Text(vString(R.string.vyora_chat_subtitle), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Spacer(modifier = Modifier.height(16.dp))
+
+            OutlinedTextField(
+                value = userPseudonym,
+                onValueChange = { userPseudonym = it },
+                label = { Text(vString(R.string.vyora_pseudonym_hint)) },
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true
+            )
+            Spacer(modifier = Modifier.height(12.dp))
+            OutlinedTextField(
+                value = birthdate,
+                onValueChange = { birthdate = it },
+                label = { Text(vString(R.string.birthdate_hint)) },
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true
+            )
+            Spacer(modifier = Modifier.height(16.dp))
+
+            Text("اختر الغرفة التفاعلية:", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            Spacer(modifier = Modifier.height(8.dp))
+
+            LazyColumn(
+                modifier = Modifier.height(200.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                items(customRooms, key = { it.id }) { room ->
+                    val isSelected = selectedRoomId == room.id
+                    Surface(
+                        shape = MaterialTheme.shapes.medium,
+                        color = if (isSelected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { selectedRoomId = room.id }
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(room.name, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
+                            if (isSelected) {
+                                Icon(Icons.Filled.Done, contentDescription = "Selected", tint = MaterialTheme.colorScheme.primary)
+                            }
+                        }
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(16.dp))
+            Button(
+                onClick = {
+                    if (userPseudonym.isNotBlank()) {
+                        onDismiss()
+                        scope.launch {
+                            val targetPeerId = users.firstOrNull { it.userId != viewModel.currentUserId }?.userId.orEmpty()
+                            val convId = viewModel.openConversationWith(targetPeerId)
+                            if (convId != null) {
+                                onOpenChat(convId, targetPeerId)
+                            }
+                        }
+                    }
+                },
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(vString(R.string.join_room_btn))
+            }
+        }
+    }
+
+

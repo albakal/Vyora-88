@@ -76,10 +76,10 @@ object DemoContentCatalog {
     internal val demoUsers: List<DemoUserTemplate> = listOf(
         DemoUserTemplate(
             uid = "seed_user_news_pulse",
-            username = "vyora_news",
-            displayName = "نبض الأخبار العاجلة",
-            bio = "تغطية يومية لأهم الأخبار التقنية والعالمية والمحتوى الرائج",
-            avatarUrl = "",
+            username = "karim_mansour",
+            displayName = "كريم منصور",
+            bio = "مراسل ومقدم أخبار يومية وتغطيات عاجلة من حول العالم",
+            avatarUrl = "https://randomuser.me/api/portraits/men/32.jpg",
             isVerified = true,
             followersCount = 14800L,
             followingCount = 42L,
@@ -88,10 +88,10 @@ object DemoContentCatalog {
         ),
         DemoUserTemplate(
             uid = "seed_user_music_vibes",
-            username = "nagham_beats",
-            displayName = "نغم وموسيقى",
-            bio = "أحدث الأغاني والريمكسات والمقاطع الموسيقية القصيرة",
-            avatarUrl = "",
+            username = "youssef_nagham",
+            displayName = "يوسف نغم",
+            bio = "موزع موسيقي وعازف ألحان عصرية وريمكسات شرقية",
+            avatarUrl = "https://randomuser.me/api/portraits/men/11.jpg",
             isVerified = true,
             followersCount = 29400L,
             followingCount = 115L,
@@ -100,22 +100,22 @@ object DemoContentCatalog {
         ),
         DemoUserTemplate(
             uid = "seed_user_dance_studio",
-            username = "step_dance_eg",
-            displayName = "استوديو الإيقاع والرقص",
-            bio = "تحديات الرقص الاستعراضي والحركات الإبداعية",
-            avatarUrl = "",
-            isVerified = false,
-            followersCount = 19200L,
+            username = "laila_sharqi",
+            displayName = "ليلى الشامي",
+            bio = "فنانة ومصممة استعراضات للرقص الشرقي والإيقاع العربي الأصيل",
+            avatarUrl = "https://randomuser.me/api/portraits/women/68.jpg",
+            isVerified = true,
+            followersCount = 24900L,
             followingCount = 88L,
-            likesCount = 97500L,
+            likesCount = 138500L,
             interests = listOf("dance", "music", "fitness")
         ),
         DemoUserTemplate(
             uid = "seed_user_sports_arena",
-            username = "kora_arena",
-            displayName = "ملعب الرياضة",
-            bio = "لقطات كرة القدم، كرة السلة، وتمارين اللياقة البدنية",
-            avatarUrl = "",
+            username = "tarek_elbadry",
+            displayName = "طارق البدري",
+            bio = "مدرب لياقة بدنية ومحلل لأهم لقطات كرة القدم والرياضات القتالية",
+            avatarUrl = "https://randomuser.me/api/portraits/men/75.jpg",
             isVerified = true,
             followersCount = 41500L,
             followingCount = 63L,
@@ -124,10 +124,10 @@ object DemoContentCatalog {
         ),
         DemoUserTemplate(
             uid = "seed_user_style_look",
-            username = "vyora_style",
-            displayName = "ستايل وإطلالة",
-            bio = "تنسيقات ملابس يومية، موضة عصرية ولمسات أناقة",
-            avatarUrl = "",
+            username = "salma_elmasry",
+            displayName = "سلمى المصري",
+            bio = "منسقة أزياء وموضة عصرية ولمسات أناقة يومية",
+            avatarUrl = "https://randomuser.me/api/portraits/women/44.jpg",
             isVerified = true,
             followersCount = 22100L,
             followingCount = 140L,
@@ -136,10 +136,10 @@ object DemoContentCatalog {
         ),
         DemoUserTemplate(
             uid = "seed_user_gaming_pro",
-            username = "pro_gamer_vx",
-            displayName = "بوابة الألعاب",
-            bio = "تحديات جيمينج، لقطات أسطورية وألعاب كلاسيكية وحديثة",
-            avatarUrl = "",
+            username = "omar_shahin",
+            displayName = "عمر شاهين",
+            bio = "صانع محتوى ألعاب وتحديات جيمينج ولقطات احترافية",
+            avatarUrl = "https://randomuser.me/api/portraits/men/52.jpg",
             isVerified = true,
             followersCount = 35900L,
             followingCount = 95L,
@@ -148,10 +148,10 @@ object DemoContentCatalog {
         ),
         DemoUserTemplate(
             uid = "seed_user_tech_lab",
-            username = "tech_horizon",
-            displayName = "مختبر التكنولوجيا",
-            bio = "الذكاء الاصطناعي، الفضاء، وأحدث مراجعات الهواتف والتقنية",
-            avatarUrl = "",
+            username = "ziad_elfeki",
+            displayName = "زياد الفقي",
+            bio = "مطور برمجيات ومهتم بالذكاء الاصطناعي وأحدث الابتكارات التقنية",
+            avatarUrl = "https://randomuser.me/api/portraits/men/86.jpg",
             isVerified = true,
             followersCount = 27800L,
             followingCount = 54L,
@@ -160,10 +160,10 @@ object DemoContentCatalog {
         ),
         DemoUserTemplate(
             uid = "seed_user_quran_light",
-            username = "noor_tilawat",
-            displayName = "نور التلاوات والابتهالات",
-            bio = "تلاوات قرآنية خاشعة وابتهالات دينية تبعث الطمأنينة",
-            avatarUrl = "",
+            username = "sheikh_mahmoud_noor",
+            displayName = "الشيخ محمود نور",
+            bio = "تلاوات قرآنية مباركة وابتهالات دينية تبعث الطمأنينة والسكينة",
+            avatarUrl = "https://randomuser.me/api/portraits/men/22.jpg",
             isVerified = true,
             followersCount = 58400L,
             followingCount = 18L,
@@ -172,14 +172,14 @@ object DemoContentCatalog {
         ),
         DemoUserTemplate(
             uid = "seed_user_variety_hub",
-            username = "vyora_mix",
-            displayName = "منوعات فيورا",
-            bio = "كوميديا، طبخ، سفر ولقطات يومية ممتعة من كل قسم",
-            avatarUrl = "",
+            username = "hana_fahmy",
+            displayName = "هنا فهمي",
+            bio = "فلوجات سفر، رسم وتجارب يومية منوعة بروح إبداعية",
+            avatarUrl = "https://randomuser.me/api/portraits/women/26.jpg",
             isVerified = false,
-            followersCount = 16500L,
+            followersCount = 18600L,
             followingCount = 120L,
-            likesCount = 86000L,
+            likesCount = 96400L,
             interests = listOf("variety", "comedy", "cooking", "travel")
         )
     ).map { user ->
@@ -189,7 +189,7 @@ object DemoContentCatalog {
     }
 
     internal val demoVideos: List<DemoVideoTemplate> = listOf(
-        // --- NEWS (أخبار) ---
+        // --- NEWS (أخبار) - 4+ videos ---
         DemoVideoTemplate(
             idSuffix = "news_1",
             categoryId = "news",
@@ -226,20 +226,36 @@ object DemoContentCatalog {
             idSuffix = "news_3",
             categoryId = "news",
             creatorUid = "seed_user_news_pulse",
-            caption = "ملخص أبرز أحداث اليوم ولقطات من الشارع حول العالم 🗞️✨ #أخبار #ملخص_اليوم #news",
-            hashtags = listOf("أخبار", "ملخص_اليوم", "news"),
+            caption = "عدسات الصحافة والمؤتمرات الرسمية في قلب الحدث الإعلامي 🎥🗞️ #أخبار #إعلام #تغطية",
+            hashtags = listOf("أخبار", "إعلام", "تغطية"),
+            soundTitle = "مراسلو الميدان",
+            videoUrl = "https://archive.org/download/DVSFIIEvent_Queen_poses_for_the_cameras/Queen_512kb.mp4",
+            thumbnailUrl = "https://archive.org/services/img/DVSFIIEvent_Queen_poses_for_the_cameras",
+            durationSec = 18L,
+            viewsCount = 11300L,
+            likesCount = 1140L,
+            commentsCount = 72L,
+            sharesCount = 128L,
+            bookmarksCount = 205L
+        ),
+        DemoVideoTemplate(
+            idSuffix = "news_4",
+            categoryId = "news",
+            creatorUid = "seed_user_news_pulse",
+            caption = "مبادرات بيئية وزراعية في تقرير ميداني خاص بالمدن الخضراء 🌱📰 #أخبار #بيئة #تقرير",
+            hashtags = listOf("أخبار", "بيئة", "تقرير"),
             soundTitle = "موجز المساء",
-            videoUrl = "https://download.samplelib.com/mp4/sample-15s.mp4",
-            thumbnailUrl = "",
-            durationSec = 15L,
-            viewsCount = 4100L,
-            likesCount = 390L,
-            commentsCount = 29L,
-            sharesCount = 44L,
-            bookmarksCount = 72L
+            videoUrl = "https://archive.org/download/coptx-A_little_tree_trimming_goes_a_long_way-HSL0pLd61NI/A_little_tree_trimming_goes_a_long_way-HSL0pLd61NI.mp4",
+            thumbnailUrl = "https://archive.org/services/img/coptx-A_little_tree_trimming_goes_a_long_way-HSL0pLd61NI",
+            durationSec = 25L,
+            viewsCount = 7400L,
+            likesCount = 780L,
+            commentsCount = 46L,
+            sharesCount = 84L,
+            bookmarksCount = 152L
         ),
 
-        // --- MUSIC (أغاني) ---
+        // --- MUSIC (أغاني) - 4 videos ---
         DemoVideoTemplate(
             idSuffix = "music_1",
             categoryId = "music",
@@ -288,58 +304,106 @@ object DemoContentCatalog {
             sharesCount = 81L,
             bookmarksCount = 165L
         ),
+        DemoVideoTemplate(
+            idSuffix = "music_4",
+            categoryId = "music",
+            creatorUid = "seed_user_music_vibes",
+            caption = "ريمكس إلكتروني ومؤثرات صوتية ليلية عالية الحماس 🎧🔊 #موسيقى #أغاني #ريمكس",
+            hashtags = listOf("موسيقى", "أغاني", "ريمكس"),
+            soundTitle = "Midnight Groove Mix",
+            videoUrl = "https://archive.org/download/CurtisLawrenceSeventeenYears/Ratatat_512kb.mp4",
+            thumbnailUrl = "https://archive.org/services/img/CurtisLawrenceSeventeenYears",
+            durationSec = 35L,
+            viewsCount = 19400L,
+            likesCount = 2430L,
+            commentsCount = 144L,
+            sharesCount = 310L,
+            bookmarksCount = 590L
+        ),
 
-        // --- DANCE (رقص) ---
+        // --- DANCE (الرقص الشرقي / العربي حصراً) - 5 videos ---
         DemoVideoTemplate(
             idSuffix = "dance_1",
             categoryId = "dance",
             creatorUid = "seed_user_dance_studio",
-            caption = "تحدي الرقص الاستعراضي وتناغم الحركة مع الإيقاع 💃✨ #رقص #استعراض #dance #تحدي_رقص",
-            hashtags = listOf("رقص", "استعراض", "dance", "تحدي_رقص"),
-            soundTitle = "إيقاع الاستعراض الحر",
-            videoUrl = "https://archive.org/download/silent-schleiertanz-aka-the-veil-dance/Schleiertanz%20AKA%20The%20Veil%20Dance.mp4",
-            thumbnailUrl = "https://archive.org/services/img/silent-schleiertanz-aka-the-veil-dance",
-            durationSec = 39L,
-            viewsCount = 31200L,
-            likesCount = 4650L,
-            commentsCount = 290L,
-            sharesCount = 610L,
-            bookmarksCount = 890L
+            caption = "أمسية رقص شرقي أصيل على أنغام الطبلة والإيقاعات العربية الساحرة 💃🥁 #رقص_شرقي #رقص #عربي #طبلة",
+            hashtags = listOf("رقص_شرقي", "رقص", "عربي", "طبلة"),
+            soundTitle = "حفلة الإيقاع الشرقي",
+            videoUrl = "https://archive.org/download/World_Beat_2012_Hafla_11/World_Beat_2012_Hafla_11.mp4",
+            thumbnailUrl = "https://archive.org/services/img/World_Beat_2012_Hafla_11",
+            durationSec = 45L,
+            viewsCount = 38200L,
+            likesCount = 5420L,
+            commentsCount = 315L,
+            sharesCount = 740L,
+            bookmarksCount = 1180L
         ),
         DemoVideoTemplate(
             idSuffix = "dance_2",
             categoryId = "dance",
             creatorUid = "seed_user_dance_studio",
-            caption = "خطوات رقص سريعة للمبتدئين مع حركة متناسقة 🕺🔥 #رقص #رقصة #choreography",
-            hashtags = listOf("رقص", "رقصة", "choreography"),
-            soundTitle = "Dance Groove Mix",
-            videoUrl = "https://download.samplelib.com/mp4/sample-20s.mp4",
-            thumbnailUrl = "",
-            durationSec = 20L,
-            viewsCount = 11800L,
-            likesCount = 1410L,
-            commentsCount = 88L,
-            sharesCount = 175L,
-            bookmarksCount = 340L
+            caption = "تقسيم طبلة شرقي وأداء رقص عربي متناغم مع النقرات السريعة 🥁✨ #رقص_شرقي #رقص #طبلة_شرقي",
+            hashtags = listOf("رقص_شرقي", "رقص", "طبلة_شرقي"),
+            soundTitle = "تقسيم طبلة شرقي",
+            videoUrl = "https://archive.org/download/411Show-BellyDanceDrumsImprovJune553/411Show-BellyDanceDrumsImprovJune553.mp4",
+            thumbnailUrl = "https://archive.org/services/img/411Show-BellyDanceDrumsImprovJune553",
+            durationSec = 40L,
+            viewsCount = 26400L,
+            likesCount = 3890L,
+            commentsCount = 220L,
+            sharesCount = 480L,
+            bookmarksCount = 870L
         ),
         DemoVideoTemplate(
             idSuffix = "dance_3",
             categoryId = "dance",
             creatorUid = "seed_user_dance_studio",
-            caption = "استعراض حركي وإبداعي بإضاءة متناغمة 💃🎬 #رقص #استعراض #dance",
-            hashtags = listOf("رقص", "استعراض", "dance"),
-            soundTitle = "Rhythm Motion",
-            videoUrl = "https://archive.org/download/SchoolOfMotionAnimationBootcamp/Week%206/Day%2030/Goodbye.mp4",
-            thumbnailUrl = "https://archive.org/services/img/SchoolOfMotionAnimationBootcamp",
-            durationSec = 91L,
-            viewsCount = 6300L,
-            likesCount = 620L,
-            commentsCount = 42L,
-            sharesCount = 70L,
-            bookmarksCount = 130L
+            caption = "تحدي الرقص العربي مع صوت الطبلة الشرقية والإيقاع المتصاعد 💃🔥 #رقص #رقص_عربي #رقص_شرقي",
+            hashtags = listOf("رقص", "رقص_عربي", "رقص_شرقي"),
+            soundTitle = "أنغام الدف والطبلة",
+            videoUrl = "https://archive.org/download/hello-here-is-a-little-clip-from-me-playing-around-with-zara-and-tamers-drum/Facebook_1765575911308.mp4",
+            thumbnailUrl = "https://archive.org/services/img/hello-here-is-a-little-clip-from-me-playing-around-with-zara-and-tamers-drum",
+            durationSec = 24L,
+            viewsCount = 21900L,
+            likesCount = 3120L,
+            commentsCount = 178L,
+            sharesCount = 390L,
+            bookmarksCount = 695L
+        ),
+        DemoVideoTemplate(
+            idSuffix = "dance_4",
+            categoryId = "dance",
+            creatorUid = "seed_user_dance_studio",
+            caption = "لوحة استعراضية راقية من فنون الرقص الشرقي الكلاسيكي على المسرح 💃🌟 #رقص_شرقي #فن #استعراض",
+            hashtags = listOf("رقص_شرقي", "فن", "استعراض"),
+            soundTitle = "سحر الشرق الكلاسيكي",
+            videoUrl = "https://archive.org/download/1433577YanaIGNATENKO03/143_3577_Yana_IGNATENKO_03.mp4",
+            thumbnailUrl = "https://archive.org/services/img/1433577YanaIGNATENKO03",
+            durationSec = 36L,
+            viewsCount = 17800L,
+            likesCount = 2460L,
+            commentsCount = 136L,
+            sharesCount = 285L,
+            bookmarksCount = 540L
+        ),
+        DemoVideoTemplate(
+            idSuffix = "dance_5",
+            categoryId = "dance",
+            creatorUid = "seed_user_dance_studio",
+            caption = "رقص شرقي بالشال وحركات انسيابية مع الأنغام الشرقية التراثية 💃🕊️ #رقص_شرقي #تراث #رقص",
+            hashtags = listOf("رقص_شرقي", "تراث", "رقص"),
+            soundTitle = "رقصة الشال الشرقية",
+            videoUrl = "https://archive.org/download/silent-schleiertanz-aka-the-veil-dance/Schleiertanz%20AKA%20The%20Veil%20Dance.mp4",
+            thumbnailUrl = "https://archive.org/services/img/silent-schleiertanz-aka-the-veil-dance",
+            durationSec = 39L,
+            viewsCount = 14900L,
+            likesCount = 2050L,
+            commentsCount = 112L,
+            sharesCount = 230L,
+            bookmarksCount = 460L
         ),
 
-        // --- SPORTS (رياضة) ---
+        // --- SPORTS (رياضة) - 4 videos ---
         DemoVideoTemplate(
             idSuffix = "sports_1",
             categoryId = "sports",
@@ -388,8 +452,24 @@ object DemoContentCatalog {
             sharesCount = 112L,
             bookmarksCount = 220L
         ),
+        DemoVideoTemplate(
+            idSuffix = "sports_4",
+            categoryId = "sports",
+            creatorUid = "seed_user_sports_arena",
+            caption = "ملخص أهداف ولقطات حماسية من البطولة الرياضية الأوروبية 🏆⚽ #رياضة #بطولة #أهداف",
+            hashtags = listOf("رياضة", "بطولة", "أهداف"),
+            soundTitle = "أجواء المدرجات",
+            videoUrl = "https://archive.org/download/AEKTVAboutAEKTVaboutwmv/about_512kb.mp4",
+            thumbnailUrl = "https://archive.org/services/img/AEKTVAboutAEKTVaboutwmv",
+            durationSec = 40L,
+            viewsCount = 16200L,
+            likesCount = 1890L,
+            commentsCount = 118L,
+            sharesCount = 240L,
+            bookmarksCount = 410L
+        ),
 
-        // --- FASHION / STYLE (ستايل) ---
+        // --- FASHION / STYLE (ستايل) - 4 videos ---
         DemoVideoTemplate(
             idSuffix = "fashion_1",
             categoryId = "fashion",
@@ -410,9 +490,41 @@ object DemoContentCatalog {
             idSuffix = "fashion_2",
             categoryId = "fashion",
             creatorUid = "seed_user_style_look",
-            caption = "لمسات أناقة سريعة لإطلالة مميزة في كل مناسبة 👜✨ #ستايل #أناقة #fashion",
+            caption = "لمسات أناقة وموضة الشارع العصرية لإطلالة ملفتة كل يوم 👜✨ #ستايل #أناقة #fashion",
             hashtags = listOf("ستايل", "أناقة", "fashion"),
             soundTitle = "Chic Look",
+            videoUrl = "https://archive.org/download/youtube-6KOxD-ezAaU/6KOxD-ezAaU.mp4",
+            thumbnailUrl = "https://archive.org/services/img/youtube-6KOxD-ezAaU",
+            durationSec = 24L,
+            viewsCount = 15800L,
+            likesCount = 2110L,
+            commentsCount = 124L,
+            sharesCount = 265L,
+            bookmarksCount = 540L
+        ),
+        DemoVideoTemplate(
+            idSuffix = "fashion_3",
+            categoryId = "fashion",
+            creatorUid = "seed_user_style_look",
+            caption = "جلسة تصوير خارجية مع الطبيعة لتنسيقات الخريف الهادئة 🧥🌿 #موضة #ستايل #تصوير",
+            hashtags = listOf("موضة", "ستايل", "تصوير"),
+            soundTitle = "Autumn Aesthetic",
+            videoUrl = "https://archive.org/download/aruntvmd-Jack_Creek_Park_-_Sights_Sounds/Jack_Creek_Park_-_Sights_Sounds.mp4",
+            thumbnailUrl = "https://archive.org/services/img/aruntvmd-Jack_Creek_Park_-_Sights_Sounds",
+            durationSec = 20L,
+            viewsCount = 9600L,
+            likesCount = 1090L,
+            commentsCount = 67L,
+            sharesCount = 118L,
+            bookmarksCount = 320L
+        ),
+        DemoVideoTemplate(
+            idSuffix = "fashion_4",
+            categoryId = "fashion",
+            creatorUid = "seed_user_style_look",
+            caption = "أبرز صيحات الموضة والألوان المتناسقة لهذا الموسم 👠✨ #موضة #ستايل #ملابس",
+            hashtags = listOf("موضة", "ستايل", "ملابس"),
+            soundTitle = "Style Showcase",
             videoUrl = "https://download.samplelib.com/mp4/sample-10s.mp4",
             thumbnailUrl = "",
             durationSec = 10L,
@@ -422,24 +534,8 @@ object DemoContentCatalog {
             sharesCount = 210L,
             bookmarksCount = 470L
         ),
-        DemoVideoTemplate(
-            idSuffix = "fashion_3",
-            categoryId = "fashion",
-            creatorUid = "seed_user_style_look",
-            caption = "أبرز صيحات الموضة والستايل لهذا الموسم 🧥🔥 #موضة #ستايل #ملابس",
-            hashtags = listOf("موضة", "ستايل", "ملابس"),
-            soundTitle = "Style Showcase",
-            videoUrl = "https://download.samplelib.com/mp4/sample-30s.mp4",
-            thumbnailUrl = "",
-            durationSec = 30L,
-            viewsCount = 5900L,
-            likesCount = 640L,
-            commentsCount = 41L,
-            sharesCount = 85L,
-            bookmarksCount = 180L
-        ),
 
-        // --- GAMING (ألعاب) ---
+        // --- GAMING (ألعاب) - 4 videos ---
         DemoVideoTemplate(
             idSuffix = "gaming_1",
             categoryId = "gaming",
@@ -476,20 +572,36 @@ object DemoContentCatalog {
             idSuffix = "gaming_3",
             categoryId = "gaming",
             creatorUid = "seed_user_gaming_pro",
-            caption = "مغامرة كرتونية ممتعة لعشاق القصص والألعاب الكلاسيكية 🎮🌟 #ألعاب #مغامرات #game",
-            hashtags = listOf("ألعاب", "مغامرات", "game"),
-            soundTitle = "Adventure Loop",
-            videoUrl = "https://archive.org/download/Popeye_meetsSinbadtheSailor/Popeye_meetsSinbadtheSailor_512kb.mp4",
-            thumbnailUrl = "https://archive.org/services/img/Popeye_meetsSinbadtheSailor",
-            durationSec = 90L,
-            viewsCount = 6700L,
-            likesCount = 720L,
-            commentsCount = 49L,
-            sharesCount = 88L,
-            bookmarksCount = 150L
+            caption = "مواجهات البقاء وتكتيكات القتال في ألعاب الأكشن الجديدة 🎮🔥 #ألعاب #أكشن #جيمينج",
+            hashtags = listOf("ألعاب", "أكشن", "جيمينج"),
+            soundTitle = "Combat Arena",
+            videoUrl = "https://archive.org/download/screen-recording-10-23-2026-19-06-36-1/ScreenRecording_10-23-2026%2019-06-36_1.ia.mp4",
+            thumbnailUrl = "https://archive.org/services/img/screen-recording-10-23-2026-19-06-36-1",
+            durationSec = 26L,
+            viewsCount = 14300L,
+            likesCount = 1820L,
+            commentsCount = 98L,
+            sharesCount = 215L,
+            bookmarksCount = 430L
+        ),
+        DemoVideoTemplate(
+            idSuffix = "gaming_4",
+            categoryId = "gaming",
+            creatorUid = "seed_user_gaming_pro",
+            caption = "لقطة جيم بلاي أسطورية وتفاصيل المحرك الرسومي الحديث 🎮💥 #ألعاب #gaming #قيمرز",
+            hashtags = listOf("ألعاب", "gaming", "قيمرز"),
+            soundTitle = "Pro Gamer Pulse",
+            videoUrl = "https://archive.org/download/youtube-DXWrKwolSgs/DXWrKwolSgs.mp4",
+            thumbnailUrl = "https://archive.org/services/img/youtube-DXWrKwolSgs",
+            durationSec = 30L,
+            viewsCount = 23500L,
+            likesCount = 3190L,
+            commentsCount = 195L,
+            sharesCount = 440L,
+            bookmarksCount = 720L
         ),
 
-        // --- TECH (تكنولوجيا) ---
+        // --- TECH (تكنولوجيا) - 4 videos ---
         DemoVideoTemplate(
             idSuffix = "tech_1",
             categoryId = "tech",
@@ -510,8 +622,40 @@ object DemoContentCatalog {
             idSuffix = "tech_2",
             categoryId = "tech",
             creatorUid = "seed_user_tech_lab",
-            caption = "جولة تقنية داخل أحدث أنظمة التصوير الفضائي بدقة 4K 🔭🚀 #تكنولوجيا #برمجة #ai",
-            hashtags = listOf("تكنولوجيا", "برمجة", "ai"),
+            caption = "استعراض روبوت ذكي ومهارات الهندسة الميكانيكية الدقيقة 🤖⚙️ #تكنولوجيا #روبوتات #هندسة",
+            hashtags = listOf("تكنولوجيا", "روبوتات", "هندسة"),
+            soundTitle = "Robotics Lab",
+            videoUrl = "https://archive.org/download/BronxScienceRoboticsTeam_1/Hammertime1.mp4",
+            thumbnailUrl = "https://archive.org/services/img/BronxScienceRoboticsTeam_1",
+            durationSec = 14L,
+            viewsCount = 16900L,
+            likesCount = 2140L,
+            commentsCount = 132L,
+            sharesCount = 275L,
+            bookmarksCount = 560L
+        ),
+        DemoVideoTemplate(
+            idSuffix = "tech_3",
+            categoryId = "tech",
+            creatorUid = "seed_user_tech_lab",
+            caption = "كيف تدير الأجهزة المنزلية الذكية طاقتها بتقنيات الذكاء الاصطناعي؟ 💡📱 #تقنية #ai #تكنولوجيا",
+            hashtags = listOf("تقنية", "ai", "تكنولوجيا"),
+            soundTitle = "Smart Home AI",
+            videoUrl = "https://archive.org/download/youtube-EANaOSNDjAQ/EANaOSNDjAQ.mp4",
+            thumbnailUrl = "https://archive.org/services/img/youtube-EANaOSNDjAQ",
+            durationSec = 22L,
+            viewsCount = 12800L,
+            likesCount = 1520L,
+            commentsCount = 86L,
+            sharesCount = 180L,
+            bookmarksCount = 390L
+        ),
+        DemoVideoTemplate(
+            idSuffix = "tech_4",
+            categoryId = "tech",
+            creatorUid = "seed_user_tech_lab",
+            caption = "جولة تقنية داخل أحدث أنظمة التصوير الفضائي بدقة 4K 🔭🚀 #تكنولوجيا #برمجة #تقنية",
+            hashtags = listOf("تكنولوجيا", "برمجة", "تقنية"),
             soundTitle = "Digital Horizon",
             videoUrl = "https://archive.org/download/NASA-Ultra-High-Definition/4kRedKickoff-teaser.mp4",
             thumbnailUrl = "https://archive.org/services/img/NASA-Ultra-High-Definition",
@@ -522,24 +666,8 @@ object DemoContentCatalog {
             sharesCount = 240L,
             bookmarksCount = 520L
         ),
-        DemoVideoTemplate(
-            idSuffix = "tech_3",
-            categoryId = "tech",
-            creatorUid = "seed_user_tech_lab",
-            caption = "خدعة برمجية سريعة لتسريع تطبيقات الموبايل والأداء الذكي 💻⚡ #تقنية #تكنولوجيا #موبايل",
-            hashtags = listOf("تقنية", "تكنولوجيا", "موبايل"),
-            soundTitle = "Clean Code Flow",
-            videoUrl = "https://download.samplelib.com/mp4/sample-20s.mp4",
-            thumbnailUrl = "",
-            durationSec = 20L,
-            viewsCount = 7900L,
-            likesCount = 860L,
-            commentsCount = 58L,
-            sharesCount = 104L,
-            bookmarksCount = 290L
-        ),
 
-        // --- QURAN & SUPPLICATIONS (ابتهالات قرآنية) ---
+        // --- QURAN & SUPPLICATIONS (ابتهالات قرآنية) - 4 videos ---
         DemoVideoTemplate(
             idSuffix = "religion_1",
             categoryId = "religion",
@@ -576,38 +704,38 @@ object DemoContentCatalog {
             idSuffix = "religion_3",
             categoryId = "religion",
             creatorUid = "seed_user_quran_light",
-            caption = "رحمة للعالمين — خواطر قرآنية وابتهالات وتواشيح روحانية 🕌✨ #ابتهالات #تواشيح #دعاء",
-            hashtags = listOf("ابتهالات", "تواشيح", "دعاء"),
-            soundTitle = "روحانيات وتواشيح",
-            videoUrl = "https://archive.org/download/islamTvRadio.Com_507/rahmatn_lel_3alamin2_f.mp4",
-            thumbnailUrl = "https://archive.org/services/img/islamTvRadio.Com_507",
-            durationSec = 123L,
-            viewsCount = 28600L,
-            likesCount = 4910L,
-            commentsCount = 310L,
-            sharesCount = 890L,
-            bookmarksCount = 1480L
+            caption = "سورة القدر المباركة بالتلاوة الواضحة ومعانيها العظيمة 🕌📖 #قرآن #ابتهالات #تلاوة",
+            hashtags = listOf("قرآن", "ابتهالات", "تلاوة"),
+            soundTitle = "تلاوة سورة القدر",
+            videoUrl = "https://archive.org/download/097-al-qadr-the-night-of-decree-video-surat-quran-translation-arabic-english-french/097%20-%20Al-Qadr%20%28%20The%20Night%20of%20Decree%20%29%20%20%20video%20surat%20quran%20translation%20arabic%20english%20french%20.mp4",
+            thumbnailUrl = "https://archive.org/services/img/097-al-qadr-the-night-of-decree-video-surat-quran-translation-arabic-english-french",
+            durationSec = 35L,
+            viewsCount = 39800L,
+            likesCount = 7210L,
+            commentsCount = 410L,
+            sharesCount = 1420L,
+            bookmarksCount = 2590L
+        ),
+        DemoVideoTemplate(
+            idSuffix = "religion_4",
+            categoryId = "religion",
+            creatorUid = "seed_user_quran_light",
+            caption = "الشيخ مصطفى إسماعيل وتلاوة خاشعة تلامس القلوب من سورة التحريم 🕌✨ #تلاوة #قرآن_كريم #ابتهالات",
+            hashtags = listOf("تلاوة", "قرآن_كريم", "ابتهالات"),
+            soundTitle = "تلاوات خاشعة",
+            videoUrl = "https://archive.org/download/youtube-bHPUSiSZXuE/bHPUSiSZXuE.mp4",
+            thumbnailUrl = "https://archive.org/services/img/youtube-bHPUSiSZXuE",
+            durationSec = 60L,
+            viewsCount = 51600L,
+            likesCount = 9640L,
+            commentsCount = 615L,
+            sharesCount = 1890L,
+            bookmarksCount = 3420L
         ),
 
-        // --- VARIETY & OTHER SECTIONS (منوعات وأقسام أخرى) ---
+        // --- VARIETY & OTHER SECTIONS (منوعات وأقسام أخرى) - 4 videos ---
         DemoVideoTemplate(
             idSuffix = "variety_1",
-            categoryId = "variety",
-            creatorUid = "seed_user_variety_hub",
-            caption = "مقطع منوع كوميدي ولطيف في الطبيعة الساحرة 🌟😂 #منوعات #كوميديا #ضحك #طبيعة",
-            hashtags = listOf("منوعات", "كوميديا", "ضحك", "طبيعة"),
-            soundTitle = "أجواء مرحة",
-            videoUrl = "https://media.w3.org/2010/05/bunny/trailer.mp4",
-            thumbnailUrl = "https://archive.org/services/img/BigBuckBunny_328",
-            durationSec = 33L,
-            viewsCount = 39400L,
-            likesCount = 6120L,
-            commentsCount = 420L,
-            sharesCount = 910L,
-            bookmarksCount = 1150L
-        ),
-        DemoVideoTemplate(
-            idSuffix = "variety_2",
             categoryId = "variety",
             creatorUid = "seed_user_variety_hub",
             caption = "جولة سريعة ولقطات يومية من السفر والمدينة ✈️🌆 #منوعات #سفر #فلوج",
@@ -623,20 +751,52 @@ object DemoContentCatalog {
             bookmarksCount = 280L
         ),
         DemoVideoTemplate(
+            idSuffix = "variety_2",
+            categoryId = "variety",
+            creatorUid = "seed_user_variety_hub",
+            caption = "فلوج يومي ومغامرة لطيفة مع أجواء المدينة النابضة بالحياة 🌇🌟 #منوعات #فلوج #يوميات",
+            hashtags = listOf("منوعات", "فلوج", "يوميات"),
+            soundTitle = "يوميات السفر",
+            videoUrl = "https://archive.org/download/1659809777098/1659809777098.mp4",
+            thumbnailUrl = "https://archive.org/services/img/1659809777098",
+            durationSec = 18L,
+            viewsCount = 16700L,
+            likesCount = 2240L,
+            commentsCount = 138L,
+            sharesCount = 290L,
+            bookmarksCount = 510L
+        ),
+        DemoVideoTemplate(
             idSuffix = "variety_3",
             categoryId = "variety",
             creatorUid = "seed_user_variety_hub",
-            caption = "لقطات إبداعية وفن بصري قصير لليوميات والأفكار الملهمة 🎨🌟 #منوعات #فن #تصوير #يومي",
-            hashtags = listOf("منوعات", "فن", "تصوير", "يومي"),
+            caption = "تجارب إبداعية سريعة وفكرة ملهمة لتصوير اللحظات اليومية 🎨📷 #منوعات #فن #تصوير",
+            hashtags = listOf("منوعات", "فن", "تصوير"),
             soundTitle = "إلهام يومي",
-            videoUrl = "https://download.samplelib.com/mp4/sample-5s.mp4",
-            thumbnailUrl = "",
-            durationSec = 5L,
-            viewsCount = 7200L,
-            likesCount = 830L,
-            commentsCount = 52L,
-            sharesCount = 96L,
-            bookmarksCount = 210L
+            videoUrl = "https://archive.org/download/youtube-1QPr7SBCxOM/1QPr7SBCxOM.mp4",
+            thumbnailUrl = "https://archive.org/services/img/youtube-1QPr7SBCxOM",
+            durationSec = 15L,
+            viewsCount = 13500L,
+            likesCount = 1690L,
+            commentsCount = 96L,
+            sharesCount = 215L,
+            bookmarksCount = 410L
+        ),
+        DemoVideoTemplate(
+            idSuffix = "variety_4",
+            categoryId = "variety",
+            creatorUid = "seed_user_variety_hub",
+            caption = "مقطع منوع كوميدي ولطيف في الطبيعة الساحرة 🌟😂 #منوعات #كوميديا #ضحك #طبيعة",
+            hashtags = listOf("منوعات", "كوميديا", "ضحك", "طبيعة"),
+            soundTitle = "أجواء مرحة",
+            videoUrl = "https://archive.org/download/i-love-working-with-red/i%20love%20working%20with%20red.mp4",
+            thumbnailUrl = "https://archive.org/services/img/i-love-working-with-red",
+            durationSec = 20L,
+            viewsCount = 18200L,
+            likesCount = 2580L,
+            commentsCount = 164L,
+            sharesCount = 340L,
+            bookmarksCount = 640L
         )
     )
 }
@@ -650,7 +810,7 @@ class DemoContentSeeder(
 
     suspend fun seedDemoData(
         selectedCategories: Set<String>,
-        videosPerCategory: Int = 3,
+        videosPerCategory: Int = 4,
         includeUsers: Boolean = true
     ): Result<DemoSeedReport> = runCatching {
         requireUid()
@@ -663,7 +823,7 @@ class DemoContentSeeder(
         val targetVideos = DemoContentCatalog.demoVideos
             .filter { it.categoryId in cleanCategories }
             .groupBy { it.categoryId }
-            .flatMap { (_, list) -> list.take(videosPerCategory.coerceIn(1, 3)) }
+            .flatMap { (_, list) -> list.take(videosPerCategory.coerceIn(1, 5)) }
 
         val neededCreatorIds = targetVideos.map { it.creatorUid }.toSet()
         val targetUsers = if (includeUsers) {

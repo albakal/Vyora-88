@@ -93,6 +93,11 @@
 
     <!-- Messages -->
     <string name="messages_title">Messages</string>
+    <string name="box_of_roses_title">Box of Roses</string>
+    <string name="vyora_chat_title">Vyora Chat Rooms</string>
+    <string name="vyora_chat_subtitle">Pseudonym group chat rooms &amp; private 1-on-1 invitations</string>
+    <string name="vyora_pseudonym_hint">Enter your pseudonym / alias</string>
+    <string name="join_room_btn">Enter Room</string>
     <string name="new_chat">New Chat</string>
     <string name="type_message">Type a message…</string>
     <string name="voice_note_hold">Voice Note</string>
@@ -170,6 +175,13 @@
     <string name="remove_content">Remove Video</string>
     <string name="admin_earn_tab">Earn With Us</string>
     <string name="admin_gifts_trends_tab">Gifts &amp; Trends</string>
+    <string name="admin_vyorachat_tab">Vyora Chat &amp; Filter</string>
+    <string name="room_type_public">Public Room</string>
+    <string name="room_type_country">Country Room</string>
+    <string name="create_room_btn">Create Room</string>
+    <string name="blacklist_word_hint">Add prohibited word to blacklist…</string>
+    <string name="birthdate_hint">Birthdate (YYYY-MM-DD)</string>
+    <string name="hide_video_opt">Hide Video</string>
 
     <!-- Earn With Us Program -->
     <string name="earn_program_title">Earn With Us</string>
@@ -1397,4 +1409,56 @@
     <string name="admin_demo_seed_pick_category_toast">Please choose at least one video category</string>
     <string name="admin_demo_seed_success_summary">Injected %1$d videos &amp; %2$d creator accounts using external links (0 KB storage used)</string>
     <string name="admin_demo_clear_success_summary">Removed %1$d seeded videos &amp; %2$d seeded accounts</string>
+
+    <!-- Admin Content Safety Filter -->
+    <string name="admin_safety_filter_title">Sensitive Content Visual Filter</string>
+    <string name="admin_safety_filter_desc">Automatically cover exposed sensitive regions (chest, groin, and full buttocks) during video playback while allowing swimwear to appear naturally.</string>
+    <string name="admin_safety_filter_swimwear_badge">Swimwear Allowed Naturally</string>
+    <string name="admin_safety_filter_enabled_toast">Sensitive content safety filter enabled</string>
+    <string name="admin_safety_filter_disabled_toast">Sensitive content safety filter disabled</string>
+
+    <!-- Comment Reports (Mandatory Reason) -->
+    <string name="report_reason_required_title">Select Report Reason (Required)</string>
+    <string name="report_reason_required_hint">You must choose a violation reason before submitting.</string>
+    <string name="report_reason_indecent">Indecent or explicit content</string>
+    <string name="report_reason_impersonation">Impersonation or inappropriate name</string>
+    <string name="report_reason_bullying">Bullying or harassment</string>
+    <string name="report_reason_profanity">Insults or defamation</string>
+    <string name="report_reason_spam">Spam or annoyance</string>
+    <string name="report_comment_flag_cd">Report comment</string>
+
+    <!-- Followers Privacy -->
+    <string name="profile_followers_only_owner_notice">Only the account owner can view their followers list.</string>
+
+    <!-- Repost & Duet Split-Screen -->
+    <string name="repost_action_label">Repost</string>
+    <string name="reposted_badge_label">Reposted</string>
+    <string name="repost_added_toast">Video reposted to your profile</string>
+    <string name="repost_removed_toast">Repost removed</string>
+    <string name="tab_reposts">Reposts</string>
+    <string name="reposts_empty_title">No Reposts Yet</string>
+    <string name="reposts_empty_subtitle">Videos you repost will appear here on your profile.</string>
+    <string name="duet_action_label">Duet</string>
+    <string name="duet_with_creator_pill">Duet with @%1$s</string>
+    <string name="duet_banner_subtitle">Split-Screen Duet with @%1$s</string>
+    <string name="duet_layout_side_by_side">Side by Side</string>
+    <string name="duet_layout_top_bottom">Top &amp; Bottom</string>
+    <string name="duet_rendering_progress">Rendering split-screen Duet… %1$d%%</string>
+    <string name="duet_cancel_btn">Exit Duet</string>
+
+    <!-- New Phase Requests: Gifts, Mega Video, Collab Studio, Vyora Chat -->
+    <string name="inbox_title">Box of Roses</string>
+    <string name="vyora_chat_tab">Vyora Chat</string>
+    <string name="vyora_chat_rooms_title">Vyora Group Chat Rooms</string>
+    <string name="vyora_chat_alias_prompt">Enter your Pseudonym / Alias for this room</string>
+    <string name="vyora_chat_join_btn">Join Room</string>
+    <string name="vyora_chat_invite_private">Invite to Private Chat</string>
+    <string name="mega_video_series_title">Interactive Series (Mega Video)</string>
+    <string name="series_episode_label">Episode %1$d • %2$s</string>
+    <string name="next_episode_btn">Next Episode</string>
+    <string name="collab_studio_title">Collaborative &amp; Smart Studio</string>
+    <string name="collab_studio_subtitle">Invite co-creators &amp; apply smart templates</string>
+    <string name="smart_template_trend">Trending Beat Remix</string>
+    <string name="smart_template_cinematic">Cinematic Vlog Suite</string>
+    <string name="fullscreen_gift_banner">🌟 IMMERSIVE GIFT CELEBRATION 🌟</string>
 </resources>

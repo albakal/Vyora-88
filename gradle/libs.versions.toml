@@ -46,6 +46,7 @@ playIntegrity = "1.6.0"
 googleServices = "4.4.2"
 firebaseBom = "34.17.0"
 mlkitFaceDetection = "16.1.7"
+mlkitPoseDetection = "18.0.0-beta5"
 playServicesAds = "25.5.0"
 playAppUpdate = "2.1.0"
 workRuntime = "2.7.0"
@@ -114,6 +115,7 @@ play-app-update = { group = "com.google.android.play", name = "app-update", vers
 play-app-update-ktx = { group = "com.google.android.play", name = "app-update-ktx", version.ref = "playAppUpdate" }
 play-services-ads = { group = "com.google.android.gms", name = "play-services-ads", version.ref = "playServicesAds" }
 mlkit-face-detection = { group = "com.google.mlkit", name = "face-detection", version.ref = "mlkitFaceDetection" }
+mlkit-pose-detection = { group = "com.google.mlkit", name = "pose-detection", version.ref = "mlkitPoseDetection" }
 firebase-bom = { group = "com.google.firebase", name = "firebase-bom", version.ref = "firebaseBom" }
 firebase-ai = { group = "com.google.firebase", name = "firebase-ai" }
 firebase-appcheck-playintegrity = { group = "com.google.firebase", name = "firebase-appcheck-playintegrity" }
