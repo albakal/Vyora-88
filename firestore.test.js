@@ -3765,6 +3765,147 @@ test("Channel producers, isolated 7-day content studio drafts, audio call-ins, a
   await assertSucceeds(delProdBatch.commit());
 });
 
+test("Admin demo data seeder creates/updates/deletes categorized seed users & videos while non-admin is blocked", async () => {
+  const admin = dbFor(
+    testEnv.authenticatedContext("admin_1", { email: ADMIN_EMAIL, email_verified: true })
+  );
+  const alice = dbFor(
+    testEnv.authenticatedContext(ALICE_UID, { email: "alice@example.com", email_verified: true })
+  );
+
+  // Regular user cannot create a seeded demo user or seeded demo video with inflated metrics
+  await assertFails(
+    alice.collection("profiles").doc("seed_user_sports_arena").set({
+      userId: "seed_user_sports_arena",
+      username: "kora_arena",
+      displayName: "ملعب الرياضة",
+      isPrivate: false,
+      isBanned: false,
+      isVerified: true,
+      followersCount: 41500,
+      followingCount: 63,
+      likesCount: 265000,
+      interests: ["sports", "fitness"],
+      seedTag: "vyora_demo_seed",
+      createdAt: pastTimestamp(),
+      updatedAt: pastTimestamp(),
+    })
+  );
+  await assertFails(
+    alice.collection("videos").doc("seed_video_sports_1").set({
+      userId: "seed_user_sports_arena",
+      creatorUsername: "kora_arena",
+      videoUrl: "https://archive.org/download/BasketBall_201504/BasketBall.mp4",
+      durationSec: 22,
+      viewsCount: 53400,
+      likesCount: 8100,
+      commentsCount: 420,
+      sharesCount: 740,
+      bookmarksCount: 990,
+      status: "active",
+      category: "sports",
+      seedTag: "vyora_demo_seed",
+      createdAt: pastTimestamp(),
+      updatedAt: pastTimestamp(),
+    })
+  );
+
+  // Admin can inject categorized demo creator and demo video
+  const createdTs = pastTimestamp();
+  await assertSucceeds(
+    admin.collection("profiles").doc("seed_user_sports_arena").set({
+      userId: "seed_user_sports_arena",
+      username: "kora_arena",
+      displayName: "ملعب الرياضة",
+      bio: "لقطات كرة القدم والسلة",
+      avatarUrl: "",
+      isPrivate: false,
+      isBanned: false,
+      isVerified: true,
+      accountStatus: "active",
+      statusReason: "",
+      deactivatedAtMs: 0,
+      deletionScheduledAtMs: 0,
+      followersCount: 41500,
+      followingCount: 63,
+      likesCount: 265000,
+      interests: ["sports", "fitness"],
+      language: "ar",
+      themeMode: "dark",
+      seedTag: "vyora_demo_seed",
+      createdAt: createdTs,
+      updatedAt: pastTimestamp(),
+    })
+  );
+
+  await assertSucceeds(
+    admin.collection("videos").doc("seed_video_sports_1").set({
+      userId: "seed_user_sports_arena",
+      creatorUsername: "kora_arena",
+      creatorAvatarUrl: "",
+      videoUrl: "https://archive.org/download/BasketBall_201504/BasketBall.mp4",
+      thumbnailUrl: "https://archive.org/services/img/BasketBall_201504",
+      caption: "أجمل أهداف ولقطات السلة #رياضة",
+      hashtags: ["رياضة"],
+      category: "sports",
+      soundId: "",
+      soundTitle: "هتاف المدرجات",
+      durationSec: 22,
+      viewsCount: 53400,
+      likesCount: 8100,
+      commentsCount: 420,
+      sharesCount: 740,
+      bookmarksCount: 990,
+      status: "active",
+      contentHash: "",
+      fileSizeBytes: 0,
+      isLiveReplay: false,
+      seedTag: "vyora_demo_seed",
+      createdAt: createdTs,
+      updatedAt: pastTimestamp(),
+    })
+  );
+
+  // Regular user can publish their own video with explicit category and read seeded videos
+  await assertSucceeds(
+    alice.collection("videos").doc("alice_vid_tech_1").set({
+      userId: ALICE_UID,
+      creatorUsername: "alice",
+      creatorAvatarUrl: "",
+      videoUrl: "https://download.samplelib.com/mp4/sample-15s.mp4",
+      thumbnailUrl: "",
+      caption: "تحديث تقني سريع #تكنولوجيا",
+      hashtags: ["تكنولوجيا"],
+      category: "tech",
+      soundId: "",
+      soundTitle: "Original Sound",
+      durationSec: 15,
+      viewsCount: 0,
+      likesCount: 0,
+      commentsCount: 0,
+      sharesCount: 0,
+      bookmarksCount: 0,
+      status: "active",
+      contentHash: "",
+      fileSizeBytes: 0,
+      isLiveReplay: false,
+      createdAt: pastTimestamp(),
+      updatedAt: pastTimestamp(),
+    })
+  );
+
+  // Admin can query and delete seeded docs cleanly
+  await assertSucceeds(
+    admin.collection("videos").where("seedTag", "==", "vyora_demo_seed").get()
+  );
+  await assertSucceeds(
+    admin.collection("profiles").where("seedTag", "==", "vyora_demo_seed").get()
+  );
+  await assertSucceeds(admin.collection("videos").doc("seed_video_sports_1").delete());
+  await assertSucceeds(admin.collection("profiles").doc("seed_user_sports_arena").delete());
+});
+
+
 
 
 

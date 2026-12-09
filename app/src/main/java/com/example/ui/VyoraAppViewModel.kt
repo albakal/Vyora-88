@@ -258,6 +258,12 @@ class VyoraAppViewModel(
     private val _earnAdminOverview = MutableStateFlow<EarnAdminOverview?>(null)
     val earnAdminOverview: StateFlow<EarnAdminOverview?> = _earnAdminOverview.asStateFlow()
 
+    private val _isDemoSeedBusy = MutableStateFlow(false)
+    val isDemoSeedBusy: StateFlow<Boolean> = _isDemoSeedBusy.asStateFlow()
+
+    private val _lastDemoSeedSummary = MutableStateFlow<String?>(null)
+    val lastDemoSeedSummary: StateFlow<String?> = _lastDemoSeedSummary.asStateFlow()
+
     private val _isEarnBusy = MutableStateFlow(false)
     val isEarnBusy: StateFlow<Boolean> = _isEarnBusy.asStateFlow()
 
@@ -7811,6 +7817,71 @@ class VyoraAppViewModel(
             } ?: context.contentResolver.openAssetFileDescriptor(uri, "r")?.use { it.length }
             ?: 0L
         }.getOrDefault(0L).coerceAtLeast(0L)
+    }
+
+    fun adminSeedDemoContent(
+        selectedCategories: Set<String>,
+        videosPerCategory: Int = 3,
+        includeUsers: Boolean = true
+    ) {
+        if (!_isAdmin.value && !_adminAccess.value.hasAccess) return
+        if (_isDemoSeedBusy.value) return
+        if (selectedCategories.isEmpty()) {
+            _toastMessage.value = appContext?.getString(R.string.admin_demo_seed_pick_category_toast)
+                ?: "اختر قسم محتوى واحداً على الأقل"
+            return
+        }
+        viewModelScope.launch {
+            _isDemoSeedBusy.value = true
+            try {
+                walletAdminRepo.seedDemoContent(
+                    selectedCategories = selectedCategories,
+                    videosPerCategory = videosPerCategory,
+                    includeUsers = includeUsers
+                ).onSuccess { report ->
+                    _feedRefreshTrigger.value += 1
+                    val msg = appContext?.getString(
+                        R.string.admin_demo_seed_success_summary,
+                        report.videosWritten,
+                        report.usersWritten
+                    ) ?: "تم ضخ ${report.videosWritten} فيديو و ${report.usersWritten} حساب تجريبي بنجاح (بدون استهلاك التخزين) ✓"
+                    _lastDemoSeedSummary.value = msg
+                    _toastMessage.value = msg
+                }.onFailure { err ->
+                    val errMsg = err.localizedMessage ?: "تعذر ضخ البيانات التجريبية"
+                    _lastDemoSeedSummary.value = errMsg
+                    _toastMessage.value = errMsg
+                }
+            } finally {
+                _isDemoSeedBusy.value = false
+            }
+        }
+    }
+
+    fun adminClearDemoContent() {
+        if (!_isAdmin.value && !_adminAccess.value.hasAccess) return
+        if (_isDemoSeedBusy.value) return
+        viewModelScope.launch {
+            _isDemoSeedBusy.value = true
+            try {
+                walletAdminRepo.clearSeededDemoContent().onSuccess { report ->
+                    _feedRefreshTrigger.value += 1
+                    val msg = appContext?.getString(
+                        R.string.admin_demo_clear_success_summary,
+                        report.videosDeleted,
+                        report.usersDeleted
+                    ) ?: "تمت إزالة ${report.videosDeleted} فيديو و ${report.usersDeleted} حساب تجريبي ✓"
+                    _lastDemoSeedSummary.value = msg
+                    _toastMessage.value = msg
+                }.onFailure { err ->
+                    val errMsg = err.localizedMessage ?: "تعذر حذف البيانات التجريبية"
+                    _lastDemoSeedSummary.value = errMsg
+                    _toastMessage.value = errMsg
+                }
+            } finally {
+                _isDemoSeedBusy.value = false
+            }
+        }
     }
 
     private companion object {

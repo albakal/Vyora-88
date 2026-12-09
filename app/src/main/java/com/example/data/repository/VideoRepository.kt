@@ -306,7 +306,8 @@ class VideoRepository(
         contentHash: String = "",
         fileSizeBytes: Long = 0L,
         isLiveReplay: Boolean = false,
-        replayExpiresAtMs: Long = 0L
+        replayExpiresAtMs: Long = 0L,
+        category: String = ""
     ): Result<String> = runCatching {
         val uid = requireUid()
         val videoId = UUID.randomUUID().toString().replace("-", "")
@@ -316,6 +317,9 @@ class VideoRepository(
             .distinct()
             .take(15)
             .toList()
+        val resolvedCategory = category.trim().lowercase().ifBlank {
+            com.example.data.model.InterestCatalog.inferCategory(caption, hashtags)
+        }.take(40)
 
         val payload = buildMap<String, Any> {
             put("userId", uid)
@@ -325,6 +329,7 @@ class VideoRepository(
             put("thumbnailUrl", thumbnailUrl.trim().take(2000))
             put("caption", caption.trim().take(500))
             put("hashtags", hashtags)
+            put("category", resolvedCategory)
             put("soundId", soundId.trim().take(128))
             put("soundTitle", soundTitle.ifBlank { "Original Sound - ${creator.username}" }.take(150))
             put("durationSec", durationSec.coerceIn(1L, 300L))

@@ -1371,4 +1371,23 @@
     <string name="app_update_ready_banner">اكتمل تنزيل التحديث داخلياً! اضغط لتطبيقه فوراً دون تنزيل ملف APK.</string>
     <string name="auth_credential_error_no_redirect">تعذر التحقق من حساب جوجل على هذا الجهاز (%1$s). يمكنك المحاولة مجدداً أو استخدام تسجيل المتصفح اختيارياً أدناه.</string>
     <string name="admin_apk_sync_installed_btn">اعتماد إصدار التطبيق الحالي (v%1$s) للتحديث</string>
+
+    <!-- أداة ضخ البيانات التجريبية في لوحة التحكم -->
+    <string name="admin_demo_seed_title">ضخ بيانات وفيديوهات تجريبية (حسب الاهتمامات)</string>
+    <string name="admin_demo_seed_subtitle">أضف مستخدمين وفيديوهات تجريبية بروابط خارجية مباشرة دون استهلاك مساحة التخزين لربطها بخوارزمية الاهتمامات والرواج.</string>
+    <string name="admin_demo_seed_categories_label">اختر أقسام الفيديوهات (%1$d محدد):</string>
+    <string name="admin_demo_seed_select_all">تحديد الكل</string>
+    <string name="admin_demo_seed_clear_selection">إلغاء الكل</string>
+    <string name="admin_demo_seed_per_cat_label">عدد الفيديوهات لكل قسم: %1$d</string>
+    <string name="admin_demo_seed_include_users">ضخ حسابات مستخدمين تجريبية مطابقة للفئات</string>
+    <string name="admin_demo_seed_inject_btn">ضخ البيانات الآن</string>
+    <string name="admin_demo_seed_running_btn">جاري ضخ البيانات…</string>
+    <string name="admin_demo_seed_clear_btn">حذف البيانات التجريبية</string>
+    <string name="admin_demo_seed_clear_dialog_title">حذف جميع البيانات التجريبية؟</string>
+    <string name="admin_demo_seed_clear_dialog_body">سيتم حذف جميع الحسابات والفيديوهات الوهمية التي أنشأتها هذه الأداة فقط دون المساس ببيانات المستخدمين الحقيقيين.</string>
+    <string name="admin_demo_seed_clear_confirm_btn">تأكيد الحذف</string>
+    <string name="admin_demo_seed_zero_storage_badge">روابط خارجية MP4 • 0 استهلاك تخزين</string>
+    <string name="admin_demo_seed_pick_category_toast">يرجى اختيار قسم واحد على الأقل</string>
+    <string name="admin_demo_seed_success_summary">تم ضخ %1$d فيديو و %2$d حساب تجريبي بنجاح بروابط خارجية (0 استهلاك تخزين)</string>
+    <string name="admin_demo_clear_success_summary">تم حذف %1$d فيديو و %2$d حساب تجريبي بنجاح</string>
 </resources>

@@ -31,6 +31,7 @@ data class UserProfile(
     val agencyId: String = "",
     val agencyName: String = "",
     val agencyRole: String = "",
+    val seedTag: String = "",
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
@@ -60,20 +61,22 @@ data class InterestTopic(
 
 object InterestCatalog {
     val topics: List<InterestTopic> = listOf(
+        InterestTopic("news", "📰", "News & Culture", "أخبار وترند", listOf("news", "breaking", "report", "headline", "story", "culture", "أخبار", "عاجل", "تقرير", "ترند", "ثقافة")),
+        InterestTopic("music", "🎵", "Music & Songs", "أغاني وموسيقى", listOf("music", "song", "singer", "beat", "concert", "trend", "أغاني", "أغنية", "موسيقى", "مهرجان", "طرب", "غناء")),
+        InterestTopic("dance", "💃", "Dance & Choreography", "رقص واستعراض", listOf("dance", "dancer", "choreography", "ballet", "hiphop", "رقص", "استعراض", "رقصة", "تحدي_رقص")),
+        InterestTopic("sports", "⚽", "Sports & Football", "رياضة وكرة قدم", listOf("sport", "sports", "football", "soccer", "basketball", "gym", "goal", "رياضة", "كورة", "كرة_قدم", "أهداف", "ملعب", "الأهلي", "الزمالك")),
+        InterestTopic("fashion", "👗", "Style & Fashion", "ستايل وموضة", listOf("fashion", "style", "outfit", "beauty", "look", "runway", "ستايل", "موضة", "إطلالة", "أناقة", "ملابس", "تجميل")),
+        InterestTopic("gaming", "🎮", "Gaming", "ألعاب الفيديو", listOf("game", "gaming", "gamer", "esports", "pubg", "fifa", "arcade", "tetris", "ألعاب", "جيمينج", "ببجي", "فيفا", "تحدي")),
+        InterestTopic("tech", "📱", "Technology & AI", "تكنولوجيا وتقنية", listOf("tech", "technology", "phone", "app", "ai", "coding", "robot", "space", "تكنولوجيا", "تقنية", "برمجة", "موبايل", "ذكاء")),
+        InterestTopic("religion", "🕌", "Quran & Supplications", "ابتهالات قرآنية ودين", listOf("quran", "duaa", "dua", "nasheed", "islam", "tilawat", "قرآن", "قرآنية", "ابتهالات", "ابتهال", "تلاوة", "دعاء", "أدعية", "دين", "تواشيح")),
+        InterestTopic("variety", "🌟", "Variety & Trends", "منوعات عامة", listOf("variety", "viral", "life", "daily", "nature", "منوعات", "لقطات", "لايف_ستايل", "يومي", "طبيعة")),
         InterestTopic("comedy", "😂", "Comedy & Skits", "كوميديا ومقالب", listOf("comedy", "funny", "prank", "ضحك", "كوميديا", "مقالب", "نكت")),
-        InterestTopic("music", "🎵", "Music & Trends", "أغاني وموسيقى", listOf("music", "song", "trend", "أغاني", "موسيقى", "مهرجان", "طرب", "ترند")),
-        InterestTopic("gaming", "🎮", "Gaming", "ألعاب الفيديو", listOf("game", "gaming", "pubg", "fifa", "ببجي", "ألعاب", "جيمينج")),
-        InterestTopic("sports", "⚽", "Sports & Football", "رياضة وكرة قدم", listOf("sport", "football", "soccer", "gym", "كورة", "رياضة", "الأهلي", "الزمالك")),
         InterestTopic("cooking", "🍲", "Food & Cooking", "طبخ ووصفات", listOf("food", "cook", "recipe", "أكل", "طبخ", "وصفات", "حلويات")),
-        InterestTopic("tech", "📱", "Tech & AI", "تقنية وتكنولوجيا", listOf("tech", "phone", "app", "ai", "تقنية", "برمجة", "موبايل", "ذكاء")),
-        InterestTopic("religion", "🕌", "Duaa & Faith", "أدعية ودين", listOf("dua", "quran", "islam", "دعاء", "أدعية", "قرآن", "دين")),
         InterestTopic("cars", "🏎️", "Cars & Motors", "سيارات وموتوسيكلات", listOf("car", "auto", "drift", "سيارات", "عربيات", "سباق")),
-        InterestTopic("fashion", "👗", "Fashion & Beauty", "موضة وجمال", listOf("fashion", "style", "beauty", "موضة", "أناقة", "تجميل")),
         InterestTopic("travel", "✈️", "Travel & Vlogs", "سفر وفلوجات", listOf("travel", "vlog", "egypt", "سفر", "فلوج", "سياحة")),
         InterestTopic("education", "📚", "Tips & Education", "تعليم ومعلومات", listOf("learn", "study", "tips", "تعليم", "معلومة", "نصائح")),
         InterestTopic("art", "🎨", "Art & Photography", "فن وتصوير", listOf("art", "draw", "photo", "رسم", "تصوير", "فنون")),
-        InterestTopic("fitness", "💪", "Health & Fitness", "صحة ولياقة", listOf("fitness", "health", "workout", "لياقة", "صحة", "تمرين")),
-        InterestTopic("news", "📰", "News & Culture", "أخبار وثقافة", listOf("news", "story", "culture", "أخبار", "ثقافة", "قصص"))
+        InterestTopic("fitness", "💪", "Health & Fitness", "صحة ولياقة", listOf("fitness", "health", "workout", "لياقة", "صحة", "تمرين"))
     )
 
     fun resolveLabel(rawId: String, isArabic: Boolean): String {
@@ -81,17 +84,64 @@ object InterestCatalog {
         return found?.let { "${it.emoji} ${it.localizedLabel(isArabic)}" } ?: rawId
     }
 
-    fun matchesVideo(userInterests: List<String>, caption: String, hashtags: List<String>): Boolean {
-        if (userInterests.isEmpty()) return true
+    fun inferCategory(caption: String, hashtags: List<String>): String {
         val normalizedCaption = caption.lowercase()
         val normalizedTags = hashtags.map { it.lowercase() }
-        val activeTerms = userInterests.flatMap { raw ->
-            val topic = topics.firstOrNull { it.id.equals(raw, ignoreCase = true) }
-            if (topic != null) topic.keywords + topic.id else listOf(raw.lowercase())
+        var bestId = "variety"
+        var bestScore = 0
+        for (topic in topics) {
+            var score = 0
+            val terms = topic.keywords + topic.id
+            for (term in terms) {
+                if (normalizedCaption.contains(term)) score += 1
+                if (normalizedTags.any { tag -> tag == term || tag.contains(term) }) score += 2
+            }
+            if (score > bestScore) {
+                bestScore = score
+                bestId = topic.id
+            }
         }
-        return activeTerms.any { term ->
-            normalizedCaption.contains(term) || normalizedTags.any { tag -> tag.contains(term) || term.contains(tag) }
+        return bestId
+    }
+
+    fun countInterestMatches(
+        userInterests: List<String>,
+        caption: String,
+        hashtags: List<String>,
+        category: String = ""
+    ): Int {
+        if (userInterests.isEmpty()) return 0
+        val cleanCategory = category.trim().lowercase()
+        val normalizedCaption = caption.lowercase()
+        val normalizedTags = hashtags.map { it.lowercase() }
+        var matches = 0
+        for (raw in userInterests) {
+            val cleanInterest = raw.trim().lowercase()
+            if (cleanInterest.isEmpty()) continue
+            if (cleanCategory.isNotEmpty() && cleanCategory == cleanInterest) {
+                matches += 3
+                continue
+            }
+            val topic = topics.firstOrNull { it.id.equals(cleanInterest, ignoreCase = true) }
+            val terms = if (topic != null) topic.keywords + topic.id else listOf(cleanInterest)
+            if (terms.any { term ->
+                    normalizedCaption.contains(term) || normalizedTags.any { tag -> tag.contains(term) || term.contains(tag) }
+                }
+            ) {
+                matches += 1
+            }
         }
+        return matches
+    }
+
+    fun matchesVideo(
+        userInterests: List<String>,
+        caption: String,
+        hashtags: List<String>,
+        category: String = ""
+    ): Boolean {
+        if (userInterests.isEmpty()) return true
+        return countInterestMatches(userInterests, caption, hashtags, category) > 0
     }
 }
 
@@ -126,6 +176,7 @@ data class VideoPost(
     val thumbnailUrl: String = "",
     val caption: String = "",
     val hashtags: List<String> = emptyList(),
+    val category: String = "",
     val soundId: String = "",
     val soundTitle: String = "",
     val durationSec: Long = 15L,
@@ -139,6 +190,7 @@ data class VideoPost(
     val fileSizeBytes: Long = 0L,
     @get:PropertyName("isLiveReplay") val isLiveReplay: Boolean = false,
     val replayExpiresAtMs: Long = 0L,
+    val seedTag: String = "",
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {

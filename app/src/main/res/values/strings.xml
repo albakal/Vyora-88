@@ -1378,4 +1378,23 @@
     <string name="app_update_ready_banner">Update downloaded! Tap below to apply immediately without reinstalling APK.</string>
     <string name="auth_credential_error_no_redirect">Google Sign-In could not verify the account credential on this device (%1$s). Check Play Services/SHA-1 or optionally use browser sign-in below.</string>
     <string name="admin_apk_sync_installed_btn">Publish Current Version (v%1$s)</string>
+
+    <!-- Admin Demo Data Seeder -->
+    <string name="admin_demo_seed_title">Demo Data &amp; Interest Feed Seeder</string>
+    <string name="admin_demo_seed_subtitle">Inject categorized demo creators &amp; external MP4 videos into Firestore anytime with zero storage usage.</string>
+    <string name="admin_demo_seed_categories_label">Choose video categories (%1$d selected):</string>
+    <string name="admin_demo_seed_select_all">Select All</string>
+    <string name="admin_demo_seed_clear_selection">Clear</string>
+    <string name="admin_demo_seed_per_cat_label">Videos per category: %1$d</string>
+    <string name="admin_demo_seed_include_users">Also inject demo creator accounts matching selected interests</string>
+    <string name="admin_demo_seed_inject_btn">Inject Demo Data</string>
+    <string name="admin_demo_seed_running_btn">Injecting Demo Data…</string>
+    <string name="admin_demo_seed_clear_btn">Remove Seeded Data</string>
+    <string name="admin_demo_seed_clear_dialog_title">Remove All Seeded Demo Data?</string>
+    <string name="admin_demo_seed_clear_dialog_body">This deletes all demo accounts and videos created by the seeder without affecting real user data.</string>
+    <string name="admin_demo_seed_clear_confirm_btn">Delete Demo Data</string>
+    <string name="admin_demo_seed_zero_storage_badge">External MP4 • 0 KB Storage Used</string>
+    <string name="admin_demo_seed_pick_category_toast">Please choose at least one video category</string>
+    <string name="admin_demo_seed_success_summary">Injected %1$d videos &amp; %2$d creator accounts using external links (0 KB storage used)</string>
+    <string name="admin_demo_clear_success_summary">Removed %1$d seeded videos &amp; %2$d seeded accounts</string>
 </resources>

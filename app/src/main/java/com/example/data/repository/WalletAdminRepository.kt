@@ -2320,4 +2320,18 @@ class WalletAdminRepository(
         if (err is CancellationException) throw err
         FirestoreErrorHandler.handleFirestoreError(err as Exception, OperationType.UPDATE, "admin_settings/global", auth)
     }
+
+    suspend fun seedDemoContent(
+        selectedCategories: Set<String>,
+        videosPerCategory: Int = 3,
+        includeUsers: Boolean = true
+    ): Result<com.example.data.remote.DemoSeedReport> =
+        com.example.data.remote.DemoContentSeeder(db, auth).seedDemoData(
+            selectedCategories = selectedCategories,
+            videosPerCategory = videosPerCategory,
+            includeUsers = includeUsers
+        )
+
+    suspend fun clearSeededDemoContent(): Result<com.example.data.remote.DemoClearReport> =
+        com.example.data.remote.DemoContentSeeder(db, auth).clearSeededDemoData()
 }

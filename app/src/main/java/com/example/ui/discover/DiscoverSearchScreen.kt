@@ -206,7 +206,12 @@ fun DiscoverSearchScreen(
             2 -> matching // newest first
             3 -> matching.filter { it.soundTitle.isNotBlank() && it.soundTitle != "Original Sound" }
                 .ifEmpty { matching }
-            4 -> matching.filter { v -> InterestCatalog.matchesVideo(userInterests, v.caption, v.hashtags) }
+            4 -> matching.filter { v ->
+                InterestCatalog.matchesVideo(userInterests, v.caption, v.hashtags, v.category)
+            }
+                .sortedByDescending { v ->
+                    com.example.ui.feed.FeedRecommendationEngine.computeTrendScore(v)
+                }
             5 -> matching.filter { it.isLiveReplay }
             else -> matching
         }

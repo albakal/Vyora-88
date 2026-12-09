@@ -586,10 +586,29 @@ service cloud.firestore {
                                    isValidTimestamp(incoming().createdAt)
                                  ) ||
                                  (
+                                   resource == null &&
+                                   hasAnyAdminPerm(['users', 'settings']) &&
+                                   userId.matches('^seed_user_[a-zA-Z0-9_]+$') &&
+                                   incoming().userId == userId &&
+                                   incoming().isBanned == false &&
+                                   incoming().followersCount is int && incoming().followersCount >= 0 &&
+                                   incoming().followingCount is int && incoming().followingCount >= 0 &&
+                                   incoming().likesCount is int && incoming().likesCount >= 0 &&
+                                   incoming().get('seedTag', '') == 'vyora_demo_seed' &&
+                                   incoming().keys().hasAll(['userId', 'username', 'isPrivate', 'isBanned', 'followersCount', 'followingCount', 'likesCount', 'seedTag', 'createdAt']) &&
+                                   incoming().keys().hasOnly(['userId', 'username', 'displayName', 'bio', 'avatarUrl', 'isPrivate', 'isBanned', 'isVerified', 'accountStatus', 'statusReason', 'deactivatedAtMs', 'deletionScheduledAtMs', 'followersCount', 'followingCount', 'likesCount', 'interests', 'language', 'themeMode', 'agencyId', 'agencyName', 'agencyRole', 'seedTag', 'createdAt', 'updatedAt']) &&
+                                   isValidTimestamp(incoming().createdAt)
+                                 ) ||
+                                 (
                                    resource != null &&
                                    incoming().userId == existing().userId &&
                                    incoming().createdAt == existing().createdAt && (
                                      hasAdminPermission('users') ||
+                                     (
+                                       hasAdminPermission('settings') &&
+                                       userId.matches('^seed_user_[a-zA-Z0-9_]+$') &&
+                                       existing().get('seedTag', '') == 'vyora_demo_seed'
+                                     ) ||
                                      (
                                        hasAgencyAdminPermission() &&
                                        incoming().diff(existing()).affectedKeys().hasOnly(['agencyId', 'agencyName', 'agencyRole', 'updatedAt'])
@@ -619,7 +638,11 @@ service cloud.firestore {
                                    )
                                  )
                                );
-      allow delete: if isSignedIn() && isValidId(userId) && (isOwner(userId) || hasAdminPermission('users'));
+      allow delete: if isSignedIn() && isValidId(userId) && (
+                       isOwner(userId) ||
+                       hasAdminPermission('users') ||
+                       (hasAdminPermission('settings') && userId.matches('^seed_user_[a-zA-Z0-9_]+$') && existing().get('seedTag', '') == 'vyora_demo_seed')
+                     );
     }
     match /users/{userId}/private/clock_sync {
       allow get: if isSignedIn() && isValidId(userId) && isOwner(userId);
@@ -743,7 +766,23 @@ service cloud.firestore {
                                    incoming().sharesCount == 0 &&
                                    incoming().bookmarksCount == 0 &&
                                    incoming().keys().hasAll(['userId', 'creatorUsername', 'videoUrl', 'durationSec', 'viewsCount', 'likesCount', 'commentsCount', 'sharesCount', 'bookmarksCount', 'status', 'createdAt']) &&
-                                   incoming().keys().hasOnly(['userId', 'creatorUsername', 'creatorAvatarUrl', 'videoUrl', 'thumbnailUrl', 'caption', 'hashtags', 'soundId', 'soundTitle', 'durationSec', 'viewsCount', 'likesCount', 'commentsCount', 'sharesCount', 'bookmarksCount', 'status', 'contentHash', 'fileSizeBytes', 'isLiveReplay', 'replayExpiresAtMs', 'createdAt', 'updatedAt']) &&
+                                   incoming().keys().hasOnly(['userId', 'creatorUsername', 'creatorAvatarUrl', 'videoUrl', 'thumbnailUrl', 'caption', 'hashtags', 'category', 'soundId', 'soundTitle', 'durationSec', 'viewsCount', 'likesCount', 'commentsCount', 'sharesCount', 'bookmarksCount', 'status', 'contentHash', 'fileSizeBytes', 'isLiveReplay', 'replayExpiresAtMs', 'createdAt', 'updatedAt']) &&
+                                   isValidTimestamp(incoming().createdAt)
+                                 ) ||
+                                 (
+                                   resource == null &&
+                                   hasAnyAdminPerm(['users', 'settings']) &&
+                                   videoId.matches('^seed_video_[a-zA-Z0-9_]+$') &&
+                                   incoming().userId.matches('^seed_user_[a-zA-Z0-9_]+$') &&
+                                   incoming().status == 'active' &&
+                                   incoming().viewsCount is int && incoming().viewsCount >= 0 &&
+                                   incoming().likesCount is int && incoming().likesCount >= 0 &&
+                                   incoming().commentsCount is int && incoming().commentsCount >= 0 &&
+                                   incoming().sharesCount is int && incoming().sharesCount >= 0 &&
+                                   incoming().bookmarksCount is int && incoming().bookmarksCount >= 0 &&
+                                   incoming().get('seedTag', '') == 'vyora_demo_seed' &&
+                                   incoming().keys().hasAll(['userId', 'creatorUsername', 'videoUrl', 'durationSec', 'viewsCount', 'likesCount', 'commentsCount', 'sharesCount', 'bookmarksCount', 'status', 'seedTag', 'createdAt']) &&
+                                   incoming().keys().hasOnly(['userId', 'creatorUsername', 'creatorAvatarUrl', 'videoUrl', 'thumbnailUrl', 'caption', 'hashtags', 'category', 'soundId', 'soundTitle', 'durationSec', 'viewsCount', 'likesCount', 'commentsCount', 'sharesCount', 'bookmarksCount', 'status', 'contentHash', 'fileSizeBytes', 'isLiveReplay', 'replayExpiresAtMs', 'seedTag', 'createdAt', 'updatedAt']) &&
                                    isValidTimestamp(incoming().createdAt)
                                  ) ||
                                  (

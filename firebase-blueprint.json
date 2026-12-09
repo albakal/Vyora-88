@@ -19,6 +19,7 @@
         "interests": { "type": "array" },
         "language": { "type": "string", "enum": ["ar", "en"] },
         "themeMode": { "type": "string", "enum": ["dark", "light", "system"] },
+        "seedTag": { "type": "string" },
         "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp" },
         "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp" }
       },
@@ -98,6 +99,7 @@
         "thumbnailUrl": { "type": "string" },
         "caption": { "type": "string" },
         "hashtags": { "type": "array" },
+        "category": { "type": "string" },
         "soundId": { "type": "string" },
         "soundTitle": { "type": "string" },
         "durationSec": { "type": "integer" },
@@ -110,6 +112,7 @@
         "contentHash": { "type": "string" },
         "fileSizeBytes": { "type": "integer" },
         "isLiveReplay": { "type": "boolean" },
+        "seedTag": { "type": "string" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },

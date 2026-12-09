@@ -295,13 +295,12 @@ fun HomeFeedScreen(
                     val unblocked = state.data.filter { it.userId !in blockedIds }
                     if (selectedTab == 1) {
                         unblocked.filter { it.userId in followingIds }
-                    } else if (userInterests.isEmpty()) {
-                        unblocked
                     } else {
-                        val (preferred, rest) = unblocked.partition { video ->
-                            InterestCatalog.matchesVideo(userInterests, video.caption, video.hashtags)
-                        }
-                        preferred + rest
+                        FeedRecommendationEngine.rankForYouFeed(
+                            videos = unblocked,
+                            userInterests = userInterests,
+                            followingIds = followingIds
+                        )
                     }
                 }
 

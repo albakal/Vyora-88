@@ -178,6 +178,8 @@ fun AdminDashboardScreen(
     val isCheckingAppVersion by viewModel.isCheckingAppVersion.collectAsStateWithLifecycle()
     val appVersionCheckResult by viewModel.appVersionCheckResult.collectAsStateWithLifecycle()
     val currentDeviceDownloadUrl by viewModel.currentDeviceDownloadUrl.collectAsStateWithLifecycle()
+    val isDemoSeedBusy by viewModel.isDemoSeedBusy.collectAsStateWithLifecycle()
+    val lastDemoSeedSummary by viewModel.lastDemoSeedSummary.collectAsStateWithLifecycle()
 
     var selectedTab by remember { mutableIntStateOf(0) }
     var userSearch by remember { mutableStateOf("") }
@@ -500,6 +502,40 @@ fun AdminDashboardScreen(
                                         )
                                     }
                                 }
+                            }
+                        }
+
+                        if (adminAccess.canAccess(ModeratorSpecialty.SETTINGS) || adminAccess.canAccess(ModeratorSpecialty.USERS) || adminAccess.isSuperAdmin) {
+                            item {
+                                val seededUsersCount = remember(users) {
+                                    users.count {
+                                        it.seedTag == com.example.data.remote.DemoContentCatalog.SEED_TAG ||
+                                            it.userId.startsWith(com.example.data.remote.DemoContentCatalog.SEED_USER_PREFIX)
+                                    }
+                                }
+                                val seededVideosCount = remember(videos) {
+                                    videos.count {
+                                        it.seedTag == com.example.data.remote.DemoContentCatalog.SEED_TAG ||
+                                            it.id.startsWith(com.example.data.remote.DemoContentCatalog.SEED_VIDEO_PREFIX)
+                                    }
+                                }
+                                AdminDemoSeederSection(
+                                    isBusy = isDemoSeedBusy,
+                                    lastSummary = lastDemoSeedSummary,
+                                    currentSeededUsersCount = seededUsersCount,
+                                    currentSeededVideosCount = seededVideosCount,
+                                    enabled = adminAccess.canAccess(ModeratorSpecialty.SETTINGS) || adminAccess.canAccess(ModeratorSpecialty.USERS) || adminAccess.isSuperAdmin,
+                                    onSeedDemoData = { cats, perCat, includeUsersFlag ->
+                                        viewModel.adminSeedDemoContent(
+                                            selectedCategories = cats,
+                                            videosPerCategory = perCat,
+                                            includeUsers = includeUsersFlag
+                                        )
+                                    },
+                                    onClearDemoData = {
+                                        viewModel.adminClearDemoContent()
+                                    }
+                                )
                             }
                         }
 
