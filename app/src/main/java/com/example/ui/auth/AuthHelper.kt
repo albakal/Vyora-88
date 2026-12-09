@@ -12,6 +12,7 @@ import androidx.activity.result.ActivityResult
 import com.google.android.gms.auth.api.signin.GoogleSignIn
 import com.google.android.gms.auth.api.signin.GoogleSignInAccount
 import com.google.android.gms.auth.api.signin.GoogleSignInOptions
+import com.google.android.gms.auth.api.signin.GoogleSignInStatusCodes
 import com.google.android.gms.common.api.ApiException
 import com.google.android.gms.common.api.CommonStatusCodes
 import androidx.credentials.ClearCredentialStateRequest
@@ -348,7 +349,7 @@ private suspend fun signInWithCredentialManagerOption(
     return false
 }
 
-fun createGoogleSignInIntent(context: Context): Intent? {
+private suspend fun prepareGoogleSignInIntent(context: Context): Intent? {
     val serverClientId = context.getString(R.string.default_web_client_id).trim()
     if (serverClientId.isBlank()) return null
     val gso = GoogleSignInOptions.Builder(GoogleSignInOptions.DEFAULT_SIGN_IN)
@@ -356,8 +357,19 @@ fun createGoogleSignInIntent(context: Context): Intent? {
         .requestEmail()
         .build()
     val client = GoogleSignIn.getClient(context, gso)
-    runCatching { client.signOut() }
+    // Wait for signOut() to finish before creating/launching signInIntent to avoid Play Services IPC race conditions
+    runCatching { client.signOut().await() }
     return client.signInIntent
+}
+
+fun createGoogleSignInIntent(context: Context): Intent? {
+    val serverClientId = context.getString(R.string.default_web_client_id).trim()
+    if (serverClientId.isBlank()) return null
+    val gso = GoogleSignInOptions.Builder(GoogleSignInOptions.DEFAULT_SIGN_IN)
+        .requestIdToken(serverClientId)
+        .requestEmail()
+        .build()
+    return GoogleSignIn.getClient(context, gso).signInIntent
 }
 
 fun handleGoogleSignInResult(
@@ -378,6 +390,7 @@ fun handleGoogleSignInResult(
         val account = task.getResult(ApiException::class.java)
         val idToken = account?.idToken
         if (idToken.isNullOrBlank()) {
+            Log.e("Auth", "GoogleSignInClient returned null/blank idToken (email=${account?.email})")
             onError(context.getString(R.string.firebase_google_signin_failed))
             return
         }
@@ -398,13 +411,15 @@ fun handleGoogleSignInResult(
             }
         }
     } catch (e: ApiException) {
-        Log.e("Auth", "GoogleSignInClient failed with statusCode=${e.statusCode}, message=${e.message}")
+        val codeName = GoogleSignInStatusCodes.getStatusCodeString(e.statusCode)
+        Log.e("Auth", "GoogleSignInClient failed with statusCode=${e.statusCode} ($codeName), message=${e.message}", e)
         if (result.resultCode == Activity.RESULT_CANCELED && (e.statusCode == 12501 || e.statusCode == CommonStatusCodes.CANCELED)) {
             onCancelled()
         } else {
-            onError(context.getString(R.string.firebase_google_signin_failed) + " (${e.statusCode})")
+            onError(context.getString(R.string.firebase_google_signin_failed) + " (${e.statusCode}: $codeName)")
         }
     } catch (e: Exception) {
+        Log.e("Auth", "GoogleSignInClient unexpected failure: ${e.message}", e)
         onError(e.localizedMessage ?: context.getString(R.string.firebase_google_signin_failed))
     }
 }
@@ -434,50 +449,128 @@ fun onGoogleSignInClicked(
                 onAuthSuccess()
                 return@launch
             }
-            val intent = createGoogleSignInIntent(context)
-            if (intent != null && onFallbackToGoogleSignInClient != null) {
-                onFallbackToGoogleSignInClient(intent)
-                return@launch
-            }
-            onAuthError(context.getString(R.string.firebase_google_signin_failed))
+            tryGoogleIdOptionThenLegacyFallback(
+                uiContext = uiContext,
+                context = context,
+                credentialManager = credentialManager,
+                serverClientId = serverClientId,
+                prefsRepo = prefsRepo,
+                initialError = "Empty credential result",
+                onAuthSuccess = onAuthSuccess,
+                onAuthError = onAuthError,
+                onAuthCancelled = onAuthCancelled,
+                onFallbackToGoogleSignInClient = onFallbackToGoogleSignInClient
+            )
         } catch (e: CancellationException) {
             throw e
         } catch (e: GetCredentialCancellationException) {
-            Log.w("Auth", "Google Sign-In cancelled: ${e.message}", e)
-            if (isTechnicalPlayServicesCancellation(e.message)) {
-                val intent = createGoogleSignInIntent(context)
-                if (intent != null && onFallbackToGoogleSignInClient != null) {
-                    onFallbackToGoogleSignInClient(intent)
-                    return@launch
-                }
-            }
-            onAuthCancelled(e.message)
-        } catch (e: NoCredentialException) {
-            Log.w("Auth", "SignInWithGoogle NoCredential, falling back to native GoogleSignInClient: ${e.message}")
-            val intent = createGoogleSignInIntent(context)
-            if (intent != null && onFallbackToGoogleSignInClient != null) {
-                onFallbackToGoogleSignInClient(intent)
+            Log.w("Auth", "GetSignInWithGoogleOption cancelled: ${e.message}", e)
+            if (!isTechnicalPlayServicesCancellation(e.message)) {
+                onAuthCancelled(e.message)
                 return@launch
             }
-            onAuthError(context.getString(R.string.firebase_no_google_account))
+            tryGoogleIdOptionThenLegacyFallback(
+                uiContext = uiContext,
+                context = context,
+                credentialManager = credentialManager,
+                serverClientId = serverClientId,
+                prefsRepo = prefsRepo,
+                initialError = e.message,
+                onAuthSuccess = onAuthSuccess,
+                onAuthError = onAuthError,
+                onAuthCancelled = onAuthCancelled,
+                onFallbackToGoogleSignInClient = onFallbackToGoogleSignInClient
+            )
+        } catch (e: NoCredentialException) {
+            Log.w("Auth", "GetSignInWithGoogleOption NoCredential, retrying GetGoogleIdOption: ${e.message}")
+            tryGoogleIdOptionThenLegacyFallback(
+                uiContext = uiContext,
+                context = context,
+                credentialManager = credentialManager,
+                serverClientId = serverClientId,
+                prefsRepo = prefsRepo,
+                initialError = e.message,
+                onAuthSuccess = onAuthSuccess,
+                onAuthError = onAuthError,
+                onAuthCancelled = onAuthCancelled,
+                onFallbackToGoogleSignInClient = onFallbackToGoogleSignInClient
+            )
         } catch (e: GetCredentialException) {
             Log.e("Auth", "Credential Manager failed (${e.type}): ${e.message}", e)
-            val intent = createGoogleSignInIntent(context)
-            if (intent != null && onFallbackToGoogleSignInClient != null) {
-                onFallbackToGoogleSignInClient(intent)
-                return@launch
-            }
-            onAuthError(e.localizedMessage ?: context.getString(R.string.firebase_google_signin_failed))
+            tryGoogleIdOptionThenLegacyFallback(
+                uiContext = uiContext,
+                context = context,
+                credentialManager = credentialManager,
+                serverClientId = serverClientId,
+                prefsRepo = prefsRepo,
+                initialError = "${e.type}: ${e.localizedMessage ?: e.message}",
+                onAuthSuccess = onAuthSuccess,
+                onAuthError = onAuthError,
+                onAuthCancelled = onAuthCancelled,
+                onFallbackToGoogleSignInClient = onFallbackToGoogleSignInClient
+            )
         } catch (e: Exception) {
             Log.e("Auth", "Firebase Google Sign-In failed", e)
-            val intent = createGoogleSignInIntent(context)
-            if (intent != null && onFallbackToGoogleSignInClient != null) {
-                onFallbackToGoogleSignInClient(intent)
-                return@launch
-            }
-            onAuthError(e.localizedMessage ?: context.getString(R.string.firebase_google_signin_failed))
+            tryGoogleIdOptionThenLegacyFallback(
+                uiContext = uiContext,
+                context = context,
+                credentialManager = credentialManager,
+                serverClientId = serverClientId,
+                prefsRepo = prefsRepo,
+                initialError = e.localizedMessage ?: e.message,
+                onAuthSuccess = onAuthSuccess,
+                onAuthError = onAuthError,
+                onAuthCancelled = onAuthCancelled,
+                onFallbackToGoogleSignInClient = onFallbackToGoogleSignInClient
+            )
         }
     }
+}
+
+private suspend fun tryGoogleIdOptionThenLegacyFallback(
+    uiContext: Context,
+    context: Context,
+    credentialManager: CredentialManager,
+    serverClientId: String,
+    prefsRepo: AppPreferencesRepository?,
+    initialError: String?,
+    onAuthSuccess: () -> Unit,
+    onAuthError: (String) -> Unit,
+    onAuthCancelled: (String?) -> Unit,
+    onFallbackToGoogleSignInClient: ((Intent) -> Unit)?
+) {
+    try {
+        val googleIdOption = GetGoogleIdOption.Builder()
+            .setFilterByAuthorizedAccounts(false)
+            .setServerClientId(serverClientId)
+            .setAutoSelectEnabled(false)
+            .build()
+        if (signInWithCredentialManagerOption(uiContext, credentialManager, googleIdOption, prefsRepo)) {
+            onAuthSuccess()
+            return
+        }
+    } catch (e2: CancellationException) {
+        throw e2
+    } catch (e2: GetCredentialCancellationException) {
+        Log.w("Auth", "GetGoogleIdOption cancelled: ${e2.message}", e2)
+        if (!isTechnicalPlayServicesCancellation(e2.message)) {
+            onAuthCancelled(e2.message)
+            return
+        }
+    } catch (e2: Exception) {
+        Log.w("Auth", "GetGoogleIdOption failed: ${e2.message}", e2)
+    }
+
+    if (onFallbackToGoogleSignInClient != null) {
+        val intent = prepareGoogleSignInIntent(context)
+        if (intent != null) {
+            onFallbackToGoogleSignInClient(intent)
+            return
+        }
+    }
+
+    val detail = initialError.orEmpty().ifBlank { context.getString(R.string.firebase_google_signin_failed) }
+    onAuthError(context.getString(R.string.auth_credential_error_no_redirect, detail))
 }
 
 fun onGoogleBrowserSignInClicked(
@@ -539,6 +632,16 @@ fun signOutVyora(
     scope.launch {
         withContext(NonCancellable) {
             runCatching { resolvedPrefs?.markExplicitSignOut() }
+            if (context != null) {
+                runCatching {
+                    val serverClientId = context.getString(R.string.default_web_client_id).trim()
+                    val gso = GoogleSignInOptions.Builder(GoogleSignInOptions.DEFAULT_SIGN_IN).apply {
+                        if (serverClientId.isNotBlank()) requestIdToken(serverClientId)
+                        requestEmail()
+                    }.build()
+                    GoogleSignIn.getClient(context, gso).signOut().await()
+                }
+            }
             try {
                 credentialManager.clearCredentialState(ClearCredentialStateRequest())
             } catch (e: Exception) {
