@@ -27,7 +27,7 @@ class MainActivityLaunchTest {
         assertTrue(FirebaseApp.getApps(context).isNotEmpty())
         composeRule.waitForIdle()
         composeRule.onNodeWithText("VYORA").assertIsDisplayed()
-        composeRule.onNodeWithTag("auth_version_badge").assertIsDisplayed()
+        composeRule.onNodeWithTag("auth_version_badge").assertDoesNotExist()
         composeRule.onNodeWithTag("google_sign_in_button").assertIsDisplayed()
         composeRule.onNodeWithTag("auth_language_toggle").assertIsDisplayed()
     }

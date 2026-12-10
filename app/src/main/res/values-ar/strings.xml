@@ -1432,6 +1432,10 @@
     <string name="reposts_empty_title">لا توجد فيديوهات معاد نشرها</string>
     <string name="reposts_empty_subtitle">الفيديوهات التي تعيد نشرها ستظهر هنا في ملفك الشخصي.</string>
     <string name="duet_action_label">ديو</string>
+    <string name="duet_action_subtitle">تصوير فيديو ثنائي مقسّم الشاشة مع هذا المقطع</string>
+    <string name="report_action_subtitle">الإبلاغ عن محتوى مخالف لسياسات التطبيق</string>
+    <string name="video_more_actions_label">الديو والإبلاغ</string>
+    <string name="video_more_actions_short">المزيد</string>
     <string name="duet_with_creator_pill">ديو مع @%1$s</string>
     <string name="duet_banner_subtitle">فيديو ثنائي (تقسيم الشاشة) مع @%1$s</string>
     <string name="duet_layout_side_by_side">جنباً إلى جنب</string>

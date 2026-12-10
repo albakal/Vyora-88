@@ -612,22 +612,6 @@ fun HomeFeedScreen(
                 onClick = { showWatchWheelDialog = true }
             )
         }
-        Surface(
-            shape = RoundedCornerShape(999.dp),
-            color = Color.Black.copy(alpha = 0.45f),
-            modifier = Modifier
-                .align(Alignment.TopEnd)
-                .statusBarsPadding()
-                .padding(top = 66.dp, end = 14.dp)
-                .testTag("home_version_badge")
-        ) {
-            Text(
-                text = "v${com.example.BuildConfig.VERSION_NAME} • B${com.example.BuildConfig.VERSION_CODE}",
-                style = MaterialTheme.typography.labelSmall,
-                color = Color.White.copy(alpha = 0.85f),
-                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-            )
-        }
     }
 
     if (showWatchWheelDialog) {
@@ -836,6 +820,7 @@ internal fun VideoFeedItem(
     var hasPlaybackError by remember(video.id, video.videoUrl) { mutableStateOf(false) }
     var retryAttempts by remember(video.id, video.videoUrl) { mutableIntStateOf(0) }
     var showHeartBurst by remember(video.id) { mutableStateOf(false) }
+    var showVideoActionsSheet by remember(video.id) { mutableStateOf(false) }
     val currentIsLiked by rememberUpdatedState(isLiked)
     val currentOnToggleLike by rememberUpdatedState(onToggleLike)
 
@@ -1253,157 +1238,38 @@ internal fun VideoFeedItem(
             )
         }
 
-        // Right/End Interaction Rail
-        Column(
+        // Right/End Interaction Rail (compact spacing & merged Duet + Report tab)
+        VideoActionRail(
+            video = video,
+            isOwnVideo = isOwnVideo,
+            isFollowing = isFollowing,
+            isBookmarked = isBookmarked,
+            isLiked = isLiked,
+            isReposted = isReposted,
+            hasCreatorActiveStory = hasCreatorActiveStory,
+            isDownloading = isDownloading,
+            downloadProgress = downloadProgress,
+            discRotation = if (isFocused && !isManuallyPaused) discRotation else 0f,
+            onCreatorClick = { (onCreatorAvatarClick ?: onOpenProfile).invoke() },
+            onFollowCreator = onFollowCreator,
+            onToggleLike = { onToggleLike(false) },
+            onOpenComments = onOpenComments,
+            onToggleBookmark = onToggleBookmark,
+            onToggleRepost = onToggleRepost,
+            onShare = onShare,
+            onDownload = onDownload,
+            onOpenMoreActions = { showVideoActionsSheet = true },
+            onOpenSound = onOpenSound,
             modifier = Modifier
                 .align(Alignment.BottomEnd)
-                .padding(end = 12.dp, bottom = 40.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            Box(contentAlignment = Alignment.BottomCenter) {
-                VyoraAvatar(
-                    avatarUrl = video.creatorAvatarUrl,
-                    name = video.creatorUsername,
-                    size = 48.dp,
-                    hasActiveStory = hasCreatorActiveStory,
-                    onClick = { (onCreatorAvatarClick ?: onOpenProfile).invoke() }
-                )
-                if (!isOwnVideo && !isFollowing) {
-                    Surface(
-                        shape = CircleShape,
-                        color = tokens.tertiary,
-                        modifier = Modifier
-                            .size(22.dp)
-                            .clickable { onFollowCreator() }
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(Icons.Filled.Add, contentDescription = vString(R.string.follow), tint = tokens.onTertiary, modifier = Modifier.size(14.dp))
-                        }
-                    }
-                }
-            }
-
-            ActionRailItem(
-                iconKind = VyoraThemeIconKind.LIKE,
-                isSelected = isLiked,
-                defaultTint = if (isLiked) tokens.tertiary else Color.White,
-                count = formatCompactCount(video.likesCount),
-                onClick = { onToggleLike(false) },
-                tag = "like_button_${video.id}"
-            )
-
-            ActionRailItem(
-                iconKind = VyoraThemeIconKind.COMMENT,
-                isSelected = false,
-                defaultTint = Color.White,
-                count = formatCompactCount(video.commentsCount),
-                onClick = onOpenComments,
-                tag = "comment_button_${video.id}"
-            )
-
-            ActionRailItem(
-                iconKind = VyoraThemeIconKind.BOOKMARK,
-                isSelected = isBookmarked,
-                defaultTint = if (isBookmarked) tokens.secondary else Color.White,
-                count = formatCompactCount(video.bookmarksCount),
-                onClick = onToggleBookmark,
-                tag = "bookmark_button_${video.id}"
-            )
-
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                modifier = Modifier
-                    .minimumInteractiveComponentSize()
-                    .clickable { onToggleRepost() }
-                    .testTag("repost_button_${video.id}")
-            ) {
-                Icon(
-                    imageVector = Icons.Filled.Repeat,
-                    contentDescription = vString(R.string.repost_action_label),
-                    tint = if (isReposted) tokens.secondary else Color.White,
-                    modifier = Modifier.size(29.dp)
-                )
-                Spacer(modifier = Modifier.height(2.dp))
-                Text(
-                    text = formatCompactCount(video.repostsCount),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = if (isReposted) tokens.secondary else Color.White
-                )
-            }
-
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                modifier = Modifier
-                    .minimumInteractiveComponentSize()
-                    .clickable { onStartDuet() }
-                    .testTag("duet_button_${video.id}")
-            ) {
-                Icon(
-                    imageVector = Icons.Filled.Splitscreen,
-                    contentDescription = vString(R.string.duet_action_label),
-                    tint = Color.White,
-                    modifier = Modifier.size(27.dp)
-                )
-                Spacer(modifier = Modifier.height(2.dp))
-                Text(
-                    text = vString(R.string.duet_action_label),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = Color.White
-                )
-            }
-
-            ActionRailItem(
-                iconKind = VyoraThemeIconKind.SHARE,
-                isSelected = false,
-                defaultTint = Color.White,
-                count = formatCompactCount(video.sharesCount),
-                onClick = onShare,
-                tag = "share_button_${video.id}"
-            )
-
-            if (onDownload != null) {
-                DownloadRailItem(
-                    isDownloading = isDownloading,
-                    progressPercent = downloadProgress,
-                    onClick = onDownload,
-                    tag = "download_button_${video.id}"
-                )
-            }
-
-            IconButton(
-                onClick = onReport,
-                modifier = Modifier.minimumInteractiveComponentSize()
-            ) {
-                Icon(Icons.Filled.MoreVert, contentDescription = vString(R.string.report), tint = Color.White)
-            }
-
-            // Rotating Music Disc
-            Surface(
-                shape = CircleShape,
-                color = tokens.surface,
-                modifier = Modifier
-                    .size(44.dp)
-                    .rotate(if (isFocused && !isManuallyPaused) discRotation else 0f)
-                    .clickable { onOpenSound() }
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    VyoraThemeIcon(
-                        kind = VyoraThemeIconKind.MUSIC,
-                        contentDescription = video.soundTitle,
-                        size = 24.dp,
-                        isSelected = true,
-                        tintOverride = if (tokens.id == AppThemeCatalog.THEME_DEFAULT) tokens.secondary else null
-                    )
-                }
-            }
-        }
+                .padding(end = 10.dp, bottom = 22.dp)
+        )
 
         // Bottom Left/Start Metadata Overlay
         Column(
             modifier = Modifier
                 .align(Alignment.BottomStart)
-                .padding(start = 16.dp, end = 86.dp, bottom = 44.dp),
+                .padding(start = 16.dp, end = 78.dp, bottom = 26.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1576,6 +1442,316 @@ internal fun VideoFeedItem(
             }
         }
     }
+
+    if (showVideoActionsSheet) {
+        VideoMoreActionsBottomSheet(
+            videoId = video.id,
+            onDuetClick = {
+                showVideoActionsSheet = false
+                onStartDuet()
+            },
+            onReportClick = {
+                showVideoActionsSheet = false
+                onReport()
+            },
+            onDismiss = { showVideoActionsSheet = false }
+        )
+    }
+}
+
+@Composable
+internal fun VideoActionRail(
+    video: VideoPost,
+    isOwnVideo: Boolean,
+    isFollowing: Boolean,
+    isBookmarked: Boolean,
+    isLiked: Boolean,
+    isReposted: Boolean,
+    hasCreatorActiveStory: Boolean,
+    isDownloading: Boolean,
+    downloadProgress: Int?,
+    discRotation: Float,
+    onCreatorClick: () -> Unit,
+    onFollowCreator: () -> Unit,
+    onToggleLike: () -> Unit,
+    onOpenComments: () -> Unit,
+    onToggleBookmark: () -> Unit,
+    onToggleRepost: () -> Unit,
+    onShare: () -> Unit,
+    onDownload: (() -> Unit)?,
+    onOpenMoreActions: () -> Unit,
+    onOpenSound: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val tokens = VyoraTheme.tokens
+    Column(
+        modifier = modifier,
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(2.dp)
+    ) {
+        Box(contentAlignment = Alignment.BottomCenter) {
+            VyoraAvatar(
+                avatarUrl = video.creatorAvatarUrl,
+                name = video.creatorUsername,
+                size = 42.dp,
+                hasActiveStory = hasCreatorActiveStory,
+                onClick = onCreatorClick
+            )
+            if (!isOwnVideo && !isFollowing) {
+                Surface(
+                    shape = CircleShape,
+                    color = tokens.tertiary,
+                    modifier = Modifier
+                        .size(20.dp)
+                        .clickable { onFollowCreator() }
+                        .testTag("follow_badge_${video.id}")
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            Icons.Filled.Add,
+                            contentDescription = vString(R.string.follow),
+                            tint = tokens.onTertiary,
+                            modifier = Modifier.size(13.dp)
+                        )
+                    }
+                }
+            }
+        }
+
+        ActionRailItem(
+            iconKind = VyoraThemeIconKind.LIKE,
+            isSelected = isLiked,
+            defaultTint = if (isLiked) tokens.tertiary else Color.White,
+            count = formatCompactCount(video.likesCount),
+            onClick = onToggleLike,
+            tag = "like_button_${video.id}"
+        )
+
+        ActionRailItem(
+            iconKind = VyoraThemeIconKind.COMMENT,
+            isSelected = false,
+            defaultTint = Color.White,
+            count = formatCompactCount(video.commentsCount),
+            onClick = onOpenComments,
+            tag = "comment_button_${video.id}"
+        )
+
+        ActionRailItem(
+            iconKind = VyoraThemeIconKind.BOOKMARK,
+            isSelected = isBookmarked,
+            defaultTint = if (isBookmarked) tokens.secondary else Color.White,
+            count = formatCompactCount(video.bookmarksCount),
+            onClick = onToggleBookmark,
+            tag = "bookmark_button_${video.id}"
+        )
+
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            modifier = Modifier
+                .minimumInteractiveComponentSize()
+                .clickable { onToggleRepost() }
+                .testTag("repost_button_${video.id}")
+        ) {
+            Icon(
+                imageVector = Icons.Filled.Repeat,
+                contentDescription = vString(R.string.repost_action_label),
+                tint = if (isReposted) tokens.secondary else Color.White,
+                modifier = Modifier.size(25.dp)
+            )
+            Spacer(modifier = Modifier.height(1.dp))
+            Text(
+                text = formatCompactCount(video.repostsCount),
+                style = MaterialTheme.typography.labelSmall,
+                color = if (isReposted) tokens.secondary else Color.White
+            )
+        }
+
+        ActionRailItem(
+            iconKind = VyoraThemeIconKind.SHARE,
+            isSelected = false,
+            defaultTint = Color.White,
+            count = formatCompactCount(video.sharesCount),
+            onClick = onShare,
+            tag = "share_button_${video.id}"
+        )
+
+        if (onDownload != null) {
+            DownloadRailItem(
+                isDownloading = isDownloading,
+                progressPercent = downloadProgress,
+                onClick = onDownload,
+                tag = "download_button_${video.id}"
+            )
+        }
+
+        // Merged Duet + Report Tab
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            modifier = Modifier
+                .minimumInteractiveComponentSize()
+                .clickable { onOpenMoreActions() }
+                .testTag("more_actions_button_${video.id}")
+        ) {
+            Icon(
+                imageVector = Icons.Filled.MoreVert,
+                contentDescription = vString(R.string.video_more_actions_label),
+                tint = Color.White,
+                modifier = Modifier.size(25.dp)
+            )
+            Spacer(modifier = Modifier.height(1.dp))
+            Text(
+                text = vString(R.string.video_more_actions_short),
+                style = MaterialTheme.typography.labelSmall,
+                color = Color.White
+            )
+        }
+
+        // Rotating Music Disc
+        Surface(
+            shape = CircleShape,
+            color = tokens.surface,
+            modifier = Modifier
+                .size(38.dp)
+                .rotate(discRotation)
+                .clickable { onOpenSound() }
+                .testTag("sound_disc_button_${video.id}")
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                VyoraThemeIcon(
+                    kind = VyoraThemeIconKind.MUSIC,
+                    contentDescription = video.soundTitle,
+                    size = 20.dp,
+                    isSelected = true,
+                    tintOverride = if (tokens.id == AppThemeCatalog.THEME_DEFAULT) tokens.secondary else null
+                )
+            }
+        }
+    }
+}
+
+@kotlin.OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun VideoMoreActionsBottomSheet(
+    videoId: String,
+    onDuetClick: () -> Unit,
+    onReportClick: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val tokens = VyoraTheme.tokens
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = MaterialTheme.colorScheme.surface,
+        contentColor = MaterialTheme.colorScheme.onSurface
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 16.dp, vertical = 8.dp)
+                .testTag("video_more_actions_sheet_$videoId"),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = vString(R.string.video_more_actions_label),
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold
+                )
+                IconButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.minimumInteractiveComponentSize()
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Close,
+                        contentDescription = vString(R.string.pk_battle_close_btn)
+                    )
+                }
+            }
+
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .minimumInteractiveComponentSize()
+                    .clickable { onDuetClick() }
+                    .testTag("duet_button_$videoId")
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Splitscreen,
+                        contentDescription = vString(R.string.duet_action_label),
+                        tint = tokens.secondary,
+                        modifier = Modifier.size(26.dp)
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = vString(R.string.duet_action_label),
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = vString(R.string.duet_action_subtitle),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.28f),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .minimumInteractiveComponentSize()
+                    .clickable { onReportClick() }
+                    .testTag("report_button_$videoId")
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Flag,
+                        contentDescription = vString(R.string.report),
+                        tint = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.size(26.dp)
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = vString(R.string.report),
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                        Text(
+                            text = vString(R.string.report_action_subtitle),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(8.dp))
+        }
+    }
 }
 
 @Composable
@@ -1598,11 +1774,11 @@ private fun ActionRailItem(
         VyoraThemeIcon(
             kind = iconKind,
             contentDescription = null,
-            size = 32.dp,
+            size = 27.dp,
             isSelected = isSelected,
             tintOverride = if (tokens.id == AppThemeCatalog.THEME_DEFAULT) defaultTint else null
         )
-        Spacer(modifier = Modifier.height(2.dp))
+        Spacer(modifier = Modifier.height(1.dp))
         Text(text = count, style = MaterialTheme.typography.labelSmall, color = Color.White)
     }
 }
@@ -1624,16 +1800,16 @@ private fun DownloadRailItem(
     ) {
         if (isDownloading) {
             Box(
-                modifier = Modifier.size(32.dp),
+                modifier = Modifier.size(27.dp),
                 contentAlignment = Alignment.Center
             ) {
                 CircularProgressIndicator(
                     color = tokens.secondary,
-                    strokeWidth = 2.5.dp,
-                    modifier = Modifier.size(26.dp)
+                    strokeWidth = 2.2.dp,
+                    modifier = Modifier.size(22.dp)
                 )
             }
-            Spacer(modifier = Modifier.height(2.dp))
+            Spacer(modifier = Modifier.height(1.dp))
             Text(
                 text = vString(R.string.download_progress_short, progressPercent ?: 0),
                 style = MaterialTheme.typography.labelSmall,
@@ -1643,10 +1819,10 @@ private fun DownloadRailItem(
             VyoraThemeIcon(
                 kind = VyoraThemeIconKind.DOWNLOAD,
                 contentDescription = vString(R.string.download_action_short),
-                size = 32.dp,
+                size = 27.dp,
                 tintOverride = if (tokens.id == AppThemeCatalog.THEME_DEFAULT) Color.White else null
             )
-            Spacer(modifier = Modifier.height(2.dp))
+            Spacer(modifier = Modifier.height(1.dp))
             Text(
                 text = vString(R.string.download_action_short),
                 style = MaterialTheme.typography.labelSmall,

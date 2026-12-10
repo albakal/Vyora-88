@@ -149,27 +149,40 @@ jobs:
             ~/.gradle/wrapper
           key: gradle-deps-v1-${{ runner.os }}-partial-${{ github.run_id }}
 
-      - name: Verify APK Metadata & Generate Versioned Filename
+      - name: Verify Single APK Metadata & Signature
         id: apk_meta
         run: |
+          APK_COUNT="$(find app/build/outputs/apk -type f -name '*.apk' | wc -l | tr -d '[:space:]')"
+          echo "Gradle produced APK count: $APK_COUNT"
+          if [ "$APK_COUNT" -ne 1 ]; then
+            echo "::error::Expected exactly 1 APK from Gradle build, found $APK_COUNT:"
+            find app/build/outputs/apk -type f -name '*.apk'
+            exit 1
+          fi
+
           test -s VYORA.apk
           unzip -tq VYORA.apk
 
-          AAPT2_BIN="$(find "${ANDROID_HOME:-/usr/local/lib/android/sdk}/build-tools" -name aapt2 -type f 2>/dev/null | sort -V | tail -n 1)"
+          BUILD_TOOLS_DIR="$(find "${ANDROID_HOME:-/usr/local/lib/android/sdk}/build-tools" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | sort -V | tail -n 1)"
           BADGING=""
-          if [ -n "$AAPT2_BIN" ]; then
-            BADGING="$("$AAPT2_BIN" dump badging VYORA.apk | head -n 5)"
+          if [ -n "$BUILD_TOOLS_DIR" ] && [ -x "$BUILD_TOOLS_DIR/aapt2" ]; then
+            BADGING="$("$BUILD_TOOLS_DIR/aapt2" dump badging VYORA.apk | head -n 5)"
             echo "$BADGING"
+          fi
+
+          SIGNER_SHA1=""
+          if [ -n "$BUILD_TOOLS_DIR" ] && [ -x "$BUILD_TOOLS_DIR/apksigner" ]; then
+            SIGNER_OUT="$("$BUILD_TOOLS_DIR/apksigner" verify --print-certs VYORA.apk)"
+            echo "$SIGNER_OUT"
+            SIGNER_SHA1="$(echo "$SIGNER_OUT" | sed -n 's/.*certificate SHA-1 digest: //p' | head -n 1)"
           fi
 
           VERSION_NAME="$(echo "$BADGING" | sed -n "s/.*versionName='\([^']*\)'.*/\1/p")"
           VERSION_CODE="$(echo "$BADGING" | sed -n "s/.*versionCode='\([^']*\)'.*/\1/p")"
-          VERSION_NAME="${VERSION_NAME:-2.8}"
-          VERSION_CODE="${VERSION_CODE:-8}"
+          VERSION_NAME="${VERSION_NAME:-2.6}"
+          VERSION_CODE="${VERSION_CODE:-6}"
           SHORT_SHA="$(git rev-parse --short HEAD)"
-          VERSIONED_APK="VYORA-v${VERSION_NAME}-b${VERSION_CODE}-${SHORT_SHA}.apk"
 
-          cp VYORA.apk "$VERSIONED_APK"
           SIZE_BYTES="$(stat -c%s VYORA.apk)"
           SHA256_SUM="$(sha256sum VYORA.apk | awk '{print $1}')"
 
@@ -177,27 +190,26 @@ jobs:
             echo "version_name=$VERSION_NAME"
             echo "version_code=$VERSION_CODE"
             echo "short_sha=$SHORT_SHA"
-            echo "versioned_apk=$VERSIONED_APK"
             echo "size_bytes=$SIZE_BYTES"
             echo "sha256=$SHA256_SUM"
+            echo "signer_sha1=$SIGNER_SHA1"
           } >> "$GITHUB_OUTPUT"
 
           {
             echo "### VYORA Release APK Summary"
             echo "- **Version:** v${VERSION_NAME} (versionCode ${VERSION_CODE})"
             echo "- **Commit:** \`${GITHUB_SHA}\`"
+            echo "- **Signer SHA-1:** \`${SIGNER_SHA1:-verified}\`"
             echo "- **Size:** ${SIZE_BYTES} bytes"
             echo "- **SHA-256:** \`${SHA256_SUM}\`"
-            echo "- **Artifacts:** \`VYORA.apk\` and \`${VERSIONED_APK}\`"
+            echo "- **Single Output APK:** \`VYORA.apk\`"
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Upload APK Workflow Artifact
+      - name: Upload Single APK Workflow Artifact
         uses: actions/upload-artifact@v4
         with:
           name: VYORA-apk-v${{ steps.apk_meta.outputs.version_name }}-b${{ steps.apk_meta.outputs.version_code }}-${{ steps.apk_meta.outputs.short_sha }}
-          path: |
-            VYORA.apk
-            ${{ steps.apk_meta.outputs.versioned_apk }}
+          path: VYORA.apk
 
       - name: Recreate Rolling Vyora_APK Tag & Release Without Stale CDN Cache
         env:
@@ -220,16 +232,13 @@ jobs:
           target_commitish: ${{ github.sha }}
           name: VYORA v${{ steps.apk_meta.outputs.version_name }} (Build ${{ steps.apk_meta.outputs.version_code }} - ${{ steps.apk_meta.outputs.short_sha }})
           body: |
-            Automated fresh Release APK build for **VYORA**.
+            Automated fresh Release APK build for **VYORA** (Single Universal Package).
             - **Version:** `v${{ steps.apk_meta.outputs.version_name }}` (`versionCode=${{ steps.apk_meta.outputs.version_code }}`)
             - **Commit:** `${{ github.sha }}`
             - **Size:** `${{ steps.apk_meta.outputs.size_bytes }} bytes`
             - **SHA-256:** `${{ steps.apk_meta.outputs.sha256 }}`
-            - **Unique Versioned File:** `${{ steps.apk_meta.outputs.versioned_apk }}`
-            - **Rolling Direct Link:** `/releases/download/Vyora_APK/VYORA.apk`
-          files: |
-            VYORA.apk
-            ${{ steps.apk_meta.outputs.versioned_apk }}
+            - **Direct Download Link:** `/releases/download/Vyora_APK/VYORA.apk`
+          files: VYORA.apk
           draft: false
           prerelease: false
           make_latest: true

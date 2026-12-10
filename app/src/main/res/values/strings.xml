@@ -1439,6 +1439,10 @@
     <string name="reposts_empty_title">No Reposts Yet</string>
     <string name="reposts_empty_subtitle">Videos you repost will appear here on your profile.</string>
     <string name="duet_action_label">Duet</string>
+    <string name="duet_action_subtitle">Record a split-screen duet with this video</string>
+    <string name="report_action_subtitle">Flag inappropriate or policy-violating content</string>
+    <string name="video_more_actions_label">Duet &amp; Report</string>
+    <string name="video_more_actions_short">More</string>
     <string name="duet_with_creator_pill">Duet with @%1$s</string>
     <string name="duet_banner_subtitle">Split-Screen Duet with @%1$s</string>
     <string name="duet_layout_side_by_side">Side by Side</string>
