@@ -31,6 +31,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AudioFile
+import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.Interests
@@ -41,8 +42,10 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Report
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Verified
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
@@ -420,7 +423,8 @@ fun VyoraEmptyState(
 fun ReportDialog(
     onDismiss: () -> Unit,
     onSubmit: (reason: String, details: String) -> Unit,
-    onHideVideo: (() -> Unit)? = null
+    onHideVideo: (() -> Unit)? = null,
+    onBlockUser: (() -> Unit)? = null
 ) {
     val reasonIndecent = vString(R.string.report_reason_indecent)
     val reasonImpersonation = vString(R.string.report_reason_impersonation)
@@ -455,6 +459,21 @@ fun ReportDialog(
                         Icon(Icons.Filled.VisibilityOff, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(vString(R.string.hide_video_opt))
+                    }
+                    Spacer(modifier = Modifier.height(4.dp))
+                }
+                if (onBlockUser != null) {
+                    OutlinedButton(
+                        onClick = {
+                            onBlockUser()
+                            onDismiss()
+                        },
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(Icons.Filled.Block, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(vString(R.string.block_user))
                     }
                     Spacer(modifier = Modifier.height(4.dp))
                 }

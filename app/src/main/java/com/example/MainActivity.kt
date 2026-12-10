@@ -819,6 +819,7 @@ private fun VyoraAuthenticatedApp(
                         onOpenSearch = { navController.navigate(VyoraRoutes.DISCOVER) },
                         onOpenNotifications = { navController.navigate(VyoraRoutes.NOTIFICATIONS) },
                         onOpenLiveLobby = { navController.navigate(VyoraRoutes.LIVE_LOBBY) },
+                        onOpenLiveStream = { streamId -> navController.navigate(VyoraRoutes.liveRoom(streamId, false)) },
                         onOpenUserProfile = { uid -> navController.navigate(VyoraRoutes.userProfile(uid)) },
                         onOpenSoundDetail = { id, title, vidId -> navController.navigate(VyoraRoutes.sound(id, title, vidId)) },
                         onOpenCreate = { navController.navigate(VyoraRoutes.CREATE) },

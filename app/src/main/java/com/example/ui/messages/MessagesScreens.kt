@@ -40,8 +40,10 @@ import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Done
 import androidx.compose.material.icons.filled.DoneAll
+import androidx.compose.material.icons.filled.Group
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Videocam
@@ -349,6 +351,14 @@ fun ChatRoomScreen(
     val blockedIds by viewModel.blockedIds.collectAsStateWithLifecycle()
     val messages by viewModel.observeMessages(conversationId)
         .collectAsStateWithLifecycle(initialValue = emptyList())
+    val customRooms by viewModel.vyoraCustomRooms.collectAsStateWithLifecycle()
+    val isRoom = peerId.startsWith("room_")
+    val cleanRoomId = peerId.removePrefix("room_")
+    val currentRoom = if (isRoom) {
+        customRooms.firstOrNull { it.id == cleanRoomId || it.id == peerId || "room_${it.id}" == peerId }
+    } else null
+    var showInvitePrivateSheet by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
 
     val peer = users.firstOrNull { it.userId == peerId }
     val participantIds = remember(viewModel.currentUserId, peerId) {
@@ -399,18 +409,50 @@ fun ChatRoomScreen(
         topBar = {
             TopAppBar(
                 title = {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        VyoraAvatar(avatarUrl = peer?.avatarUrl.orEmpty(), name = peer?.displayName ?: "U", size = 36.dp)
-                        Spacer(modifier = Modifier.width(10.dp))
-                        Text(
-                            text = peer?.displayName ?: "@${peerId.take(8)}",
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false)
-                        )
-                        if (peer?.isVerified == true) {
-                            Spacer(modifier = Modifier.width(5.dp))
-                            VerifiedBlueBadge(size = 16.dp)
+                    if (isRoom) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            if (currentRoom != null && currentRoom.thumbnailUrl.isNotBlank()) {
+                                AsyncImage(
+                                    model = currentRoom.thumbnailUrl,
+                                    contentDescription = currentRoom.name,
+                                    modifier = Modifier
+                                        .size(36.dp)
+                                        .clip(RoundedCornerShape(8.dp))
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                            } else {
+                                Icon(Icons.Filled.Group, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(30.dp))
+                                Spacer(modifier = Modifier.width(8.dp))
+                            }
+                            Column {
+                                Text(
+                                    text = currentRoom?.name ?: "غرفة شات فيورا",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = if (currentRoom?.type == "country") "غرفة دولة 🌍" else "غرفة عامة 🌟",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    } else {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            VyoraAvatar(avatarUrl = peer?.avatarUrl.orEmpty(), name = peer?.displayName ?: "U", size = 36.dp)
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Text(
+                                text = peer?.displayName ?: "@${peerId.take(8)}",
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false)
+                            )
+                            if (peer?.isVerified == true) {
+                                Spacer(modifier = Modifier.width(5.dp))
+                                VerifiedBlueBadge(size = 16.dp)
+                            }
                         }
                     }
                 },
@@ -420,15 +462,25 @@ fun ChatRoomScreen(
                     }
                 },
                 actions = {
-                    IconButton(onClick = {
-                        viewModel.toggleBlockUser(peerId)
-                        onBack()
-                    }) {
-                        Icon(
-                            imageVector = Icons.Filled.Block,
-                            contentDescription = if (peerId in blockedIds) vString(R.string.unblock_user) else vString(R.string.block_user),
-                            tint = MaterialTheme.colorScheme.error
-                        )
+                    if (isRoom) {
+                        IconButton(onClick = { showInvitePrivateSheet = true }) {
+                            Icon(
+                                imageVector = Icons.Filled.PersonAdd,
+                                contentDescription = vString(R.string.vyora_chat_invite_private),
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    } else {
+                        IconButton(onClick = {
+                            viewModel.toggleBlockUser(peerId)
+                            onBack()
+                        }) {
+                            Icon(
+                                imageVector = Icons.Filled.Block,
+                                contentDescription = if (peerId in blockedIds) vString(R.string.unblock_user) else vString(R.string.block_user),
+                                tint = MaterialTheme.colorScheme.error
+                            )
+                        }
                     }
                 }
             )
@@ -454,7 +506,8 @@ fun ChatRoomScreen(
                     ChatBubble(
                         message = msg,
                         isMine = isMine,
-                        isRead = isRead
+                        isRead = isRead,
+                        cleanText = viewModel.filterProfanity(msg.text)
                     )
                 }
             }
@@ -499,15 +552,18 @@ fun ChatRoomScreen(
                     .padding(horizontal = 10.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                IconButton(onClick = {
-                    imagePicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-                }) {
-                    Icon(Icons.Filled.Image, contentDescription = "Photo", tint = tokens.secondary)
-                }
-                IconButton(onClick = {
-                    videoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly))
-                }) {
-                    Icon(Icons.Filled.Videocam, contentDescription = "Video", tint = tokens.primary)
+                val isPrivateChat = participantIds.size <= 2 && peerId.isNotBlank() && !peerId.startsWith("room_")
+                if (isPrivateChat) {
+                    IconButton(onClick = {
+                        imagePicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                    }) {
+                        Icon(Icons.Filled.Image, contentDescription = "Photo", tint = tokens.secondary)
+                    }
+                    IconButton(onClick = {
+                        videoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly))
+                    }) {
+                        Icon(Icons.Filled.Videocam, contentDescription = "Video", tint = tokens.primary)
+                    }
                 }
                 OutlinedTextField(
                     value = messageText,
@@ -560,7 +616,8 @@ fun ChatRoomScreen(
                 } else {
                     IconButton(
                         onClick = {
-                            viewModel.sendChatMessage(conversationId, participantIds, "text", text = messageText.trim())
+                            val clean = viewModel.filterProfanity(messageText.trim())
+                            viewModel.sendChatMessage(conversationId, participantIds, "text", text = clean)
                             messageText = ""
                         },
                         modifier = Modifier
@@ -575,13 +632,62 @@ fun ChatRoomScreen(
             }
         }
     }
+
+    if (showInvitePrivateSheet) {
+        ModalBottomSheet(onDismissRequest = { showInvitePrivateSheet = false }) {
+            Column(modifier = Modifier.padding(16.dp)) {
+                Text(vString(R.string.vyora_chat_invite_private), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                Spacer(modifier = Modifier.height(12.dp))
+                LazyColumn(
+                    modifier = Modifier.height(300.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    val candidates = users.filter { it.userId != viewModel.currentUserId && it.userId !in blockedIds }
+                    items(candidates, key = { it.userId }) { user ->
+                        Surface(
+                            shape = MaterialTheme.shapes.medium,
+                            color = MaterialTheme.colorScheme.surfaceVariant,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    showInvitePrivateSheet = false
+                                    scope.launch {
+                                        val convId = viewModel.openConversationWith(user.userId)
+                                        if (convId != null) {
+                                            viewModel.sendChatMessage(
+                                                conversationId = convId,
+                                                participantIds = listOf(viewModel.currentUserId, user.userId).sorted(),
+                                                type = "text",
+                                                text = "مرحباً! أرسلت لك دعوة محادثة خاصة من ${currentRoom?.name ?: "شات فيورا"} 💬"
+                                            )
+                                            onBack()
+                                        }
+                                    }
+                                }
+                        ) {
+                            Row(modifier = Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                                VyoraAvatar(avatarUrl = user.avatarUrl, name = user.displayName, size = 40.dp)
+                                Spacer(modifier = Modifier.width(12.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(user.displayName, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                                    Text("@${user.username}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                                Text("دعوة للخاص ✉️", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 @Composable
 private fun ChatBubble(
     message: ChatMessage,
     isMine: Boolean,
-    isRead: Boolean
+    isRead: Boolean,
+    cleanText: String = message.text
 ) {
     val context = LocalContext.current
     val tokens = VyoraTheme.tokens
@@ -653,7 +759,7 @@ private fun ChatBubble(
                     }
                     else -> {
                         Text(
-                            text = message.text,
+                            text = cleanText,
                             style = MaterialTheme.typography.bodyLarge,
                             color = if (isMine) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface
                         )
@@ -737,6 +843,16 @@ fun VyoraChatRoomsDialog(
                             modifier = Modifier.padding(12.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
+                            if (room.thumbnailUrl.isNotBlank()) {
+                                AsyncImage(
+                                    model = room.thumbnailUrl,
+                                    contentDescription = room.name,
+                                    modifier = Modifier
+                                        .size(36.dp)
+                                        .clip(RoundedCornerShape(8.dp))
+                                )
+                                Spacer(modifier = Modifier.width(10.dp))
+                            }
                             Text(room.name, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
                             if (isSelected) {
                                 Icon(Icons.Filled.Done, contentDescription = "Selected", tint = MaterialTheme.colorScheme.primary)
@@ -749,10 +865,11 @@ fun VyoraChatRoomsDialog(
             Spacer(modifier = Modifier.height(16.dp))
             Button(
                 onClick = {
-                    if (userPseudonym.isNotBlank()) {
+                    if (userPseudonym.isNotBlank() && birthdate.isNotBlank()) {
                         onDismiss()
                         scope.launch {
-                            val targetPeerId = users.firstOrNull { it.userId != viewModel.currentUserId }?.userId.orEmpty()
+                            val cleanRoomId = selectedRoomId.removePrefix("room_")
+                            val targetPeerId = "room_$cleanRoomId"
                             val convId = viewModel.openConversationWith(targetPeerId)
                             if (convId != null) {
                                 onOpenChat(convId, targetPeerId)
@@ -760,11 +877,14 @@ fun VyoraChatRoomsDialog(
                         }
                     }
                 },
+                enabled = userPseudonym.isNotBlank() && birthdate.isNotBlank(),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Text(vString(R.string.join_room_btn))
             }
         }
     }
+}
+
 
 

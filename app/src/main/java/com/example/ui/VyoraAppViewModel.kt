@@ -606,7 +606,11 @@ class VyoraAppViewModel(
     val hiddenVideoIds: StateFlow<Set<String>> = _hiddenVideoIds.asStateFlow()
 
     fun hideVideo(videoId: String) {
+        if (videoId.isBlank()) return
         _hiddenVideoIds.value = _hiddenVideoIds.value + videoId
+        viewModelScope.launch {
+            prefsRepo?.addHiddenVideoId(videoId)
+        }
     }
 
     private val _wordBlacklist = MutableStateFlow<Set<String>>(setOf("spam", "abuse", "hate", "شتم", "إساءة"))
@@ -616,11 +620,18 @@ class VyoraAppViewModel(
         val clean = word.trim().lowercase()
         if (clean.isNotBlank()) {
             _wordBlacklist.value = _wordBlacklist.value + clean
+            viewModelScope.launch {
+                prefsRepo?.addBlacklistWord(clean)
+            }
         }
     }
 
     fun removeBlacklistWord(word: String) {
-        _wordBlacklist.value = _wordBlacklist.value - word.trim().lowercase()
+        val clean = word.trim().lowercase()
+        _wordBlacklist.value = _wordBlacklist.value - clean
+        viewModelScope.launch {
+            prefsRepo?.removeBlacklistWord(clean)
+        }
     }
 
     fun filterProfanity(text: String): String {
@@ -641,6 +652,38 @@ class VyoraAppViewModel(
         val type: String // "public" or "country"
     )
 
+    private fun serializeCustomRooms(rooms: List<VyoraCustomRoom>): String {
+        val array = org.json.JSONArray()
+        for (r in rooms) {
+            val obj = org.json.JSONObject()
+            obj.put("id", r.id)
+            obj.put("name", r.name)
+            obj.put("thumbnailUrl", r.thumbnailUrl)
+            obj.put("type", r.type)
+            array.put(obj)
+        }
+        return array.toString()
+    }
+
+    private fun parseCustomRoomsFromJson(json: String): List<VyoraCustomRoom> {
+        val result = mutableListOf<VyoraCustomRoom>()
+        try {
+            val array = org.json.JSONArray(json)
+            for (i in 0 until array.length()) {
+                val obj = array.getJSONObject(i)
+                result.add(
+                    VyoraCustomRoom(
+                        id = obj.optString("id"),
+                        name = obj.optString("name"),
+                        thumbnailUrl = obj.optString("thumbnailUrl"),
+                        type = obj.optString("type", "public")
+                    )
+                )
+            }
+        } catch (_: Exception) {}
+        return result
+    }
+
     private val _vyoraCustomRooms = MutableStateFlow<List<VyoraCustomRoom>>(
         listOf(
             VyoraCustomRoom("room_global", "غرفة نجوم فيورا العامة 🌟", "", "public"),
@@ -659,11 +702,19 @@ class VyoraAppViewModel(
             thumbnailUrl = thumbnailUrl.trim(),
             type = type
         )
-        _vyoraCustomRooms.value = _vyoraCustomRooms.value + newRoom
+        val updated = _vyoraCustomRooms.value + newRoom
+        _vyoraCustomRooms.value = updated
+        viewModelScope.launch {
+            prefsRepo?.saveCustomRoomsJson(serializeCustomRooms(updated))
+        }
     }
 
     fun deleteVyoraRoom(roomId: String) {
-        _vyoraCustomRooms.value = _vyoraCustomRooms.value.filter { it.id != roomId }
+        val updated = _vyoraCustomRooms.value.filter { it.id != roomId }
+        _vyoraCustomRooms.value = updated
+        viewModelScope.launch {
+            prefsRepo?.saveCustomRoomsJson(serializeCustomRooms(updated))
+        }
     }
 
     val bookmarkedIds: StateFlow<Set<String>> = videoRepo.observeBookmarkedIds(currentUserId)
@@ -1122,6 +1173,26 @@ class VyoraAppViewModel(
             }
         }
         refreshDrafts()
+        if (prefsRepo != null) {
+            viewModelScope.launch {
+                prefsRepo.preferencesFlow.collect { prefs ->
+                    if (prefs.hiddenVideoIds.isNotEmpty()) {
+                        _hiddenVideoIds.value = _hiddenVideoIds.value + prefs.hiddenVideoIds
+                    }
+                    if (prefs.wordBlacklist.isNotEmpty()) {
+                        _wordBlacklist.value = _wordBlacklist.value + prefs.wordBlacklist
+                    }
+                    if (prefs.customRoomsJson.isNotBlank()) {
+                        runCatching {
+                            val parsed = parseCustomRoomsFromJson(prefs.customRoomsJson)
+                            if (parsed.isNotEmpty()) {
+                                _vyoraCustomRooms.value = parsed
+                            }
+                        }
+                    }
+                }
+            }
+        }
         viewModelScope.launch {
             val user = auth.currentUser
             if (user != null) {
@@ -2321,8 +2392,9 @@ class VyoraAppViewModel(
         replyToUsername: String = ""
     ) {
         val actor = resolveCurrentProfile() ?: return
+        val cleanText = filterProfanity(text.trim())
         viewModelScope.launch {
-            videoRepo.addComment(video, actor, text, parentCommentId, replyToUsername).onFailure {
+            videoRepo.addComment(video, actor, cleanText, parentCommentId, replyToUsername).onFailure {
                 _toastMessage.value = it.localizedMessage
             }
         }
@@ -3416,8 +3488,9 @@ class VyoraAppViewModel(
 
     fun sendLiveComment(streamId: String, text: String) {
         val actor = resolveCurrentProfile() ?: return
+        val cleanText = filterProfanity(text.trim())
         viewModelScope.launch {
-            liveRepo.sendLiveComment(streamId, actor, text)
+            liveRepo.sendLiveComment(streamId, actor, cleanText)
         }
     }
 
@@ -8074,7 +8147,7 @@ class VyoraAppViewModel(
         }
     }
 
-    private companion object {
+    companion object {
         const val TAG = "VyoraAppVM"
     }
 }

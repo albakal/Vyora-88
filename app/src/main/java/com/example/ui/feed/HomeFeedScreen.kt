@@ -62,6 +62,7 @@ import androidx.compose.material.icons.filled.Explore
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.FastForward
+import androidx.compose.material.icons.filled.FiberManualRecord
 import androidx.compose.material.icons.filled.Forward10
 import androidx.compose.material.icons.filled.LiveTv
 import androidx.compose.material.icons.filled.MoreVert
@@ -148,6 +149,7 @@ import coil.request.ImageRequest
 import com.example.R
 import com.example.data.model.CommentReactionType
 import com.example.data.model.InterestCatalog
+import com.example.data.model.LiveStream
 import com.example.data.model.UserStory
 import com.example.data.model.VideoComment
 import com.example.data.model.VideoPost
@@ -171,6 +173,11 @@ import com.example.ui.theme.vString
 import com.example.util.VideoShareLinkBuilder
 import kotlinx.coroutines.delay
 
+sealed class FeedEntry {
+    data class Video(val post: VideoPost) : FeedEntry()
+    data class Live(val stream: LiveStream) : FeedEntry()
+}
+
 @Composable
 fun HomeFeedScreen(
     viewModel: VyoraAppViewModel,
@@ -181,7 +188,8 @@ fun HomeFeedScreen(
     onOpenUserProfile: (String) -> Unit,
     onOpenSoundDetail: (String, String, String) -> Unit,
     onOpenCreate: () -> Unit,
-    onOpenWallet: () -> Unit = {}
+    onOpenWallet: () -> Unit = {},
+    onOpenLiveStream: (String) -> Unit = {}
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -189,6 +197,8 @@ fun HomeFeedScreen(
     val feedState by viewModel.feedVideos.collectAsStateWithLifecycle()
     val followingIds by viewModel.followingIds.collectAsStateWithLifecycle()
     val blockedIds by viewModel.blockedIds.collectAsStateWithLifecycle()
+    val hiddenVideoIds by viewModel.hiddenVideoIds.collectAsStateWithLifecycle()
+    val activeLiveStreams by viewModel.activeLiveStreams.collectAsStateWithLifecycle()
     val bookmarkedIds by viewModel.bookmarkedIds.collectAsStateWithLifecycle()
     val likedVideoIds by viewModel.likedVideoIds.collectAsStateWithLifecycle()
     val repostedIds by viewModel.repostedIds.collectAsStateWithLifecycle()
@@ -298,8 +308,8 @@ fun HomeFeedScreen(
             }
             is UiState.Success -> {
                 val userInterests = currentUserProfile?.interests.orEmpty()
-                val visibleVideos = remember(state.data, selectedTab, followingIds, blockedIds, userInterests) {
-                    val unblocked = state.data.filter { it.userId !in blockedIds }
+                val visibleVideos = remember(state.data, selectedTab, followingIds, blockedIds, hiddenVideoIds, userInterests) {
+                    val unblocked = state.data.filter { it.userId !in blockedIds && it.id !in hiddenVideoIds }
                     if (selectedTab == 1) {
                         unblocked.filter { it.userId in followingIds }
                     } else {
@@ -311,13 +321,38 @@ fun HomeFeedScreen(
                     }
                 }
 
+                val feedEntries = remember(visibleVideos, activeLiveStreams, selectedTab, followingIds) {
+                    if (selectedTab == 1) {
+                        val result = mutableListOf<FeedEntry>()
+                        val followedLives = activeLiveStreams.filter { it.isActive && it.hostId in followingIds }
+                        followedLives.forEach { result.add(FeedEntry.Live(it)) }
+                        visibleVideos.forEach { result.add(FeedEntry.Video(it)) }
+                        result
+                    } else {
+                        val result = mutableListOf<FeedEntry>()
+                        val publicLives = activeLiveStreams.filter { it.isActive && it.isPublicPlatformLive() }
+                        var liveIdx = 0
+                        visibleVideos.forEachIndexed { index, video ->
+                            result.add(FeedEntry.Video(video))
+                            if ((index + 1) % 3 == 0 && liveIdx < publicLives.size) {
+                                result.add(FeedEntry.Live(publicLives[liveIdx]))
+                                liveIdx++
+                            }
+                        }
+                        if (result.none { it is FeedEntry.Live } && publicLives.isNotEmpty()) {
+                            result.add(0, FeedEntry.Live(publicLives.first()))
+                        }
+                        result
+                    }
+                }
+
                 LaunchedEffect(pendingSharedWatchTarget, selectedTab) {
                     if (pendingSharedWatchTarget != null && selectedTab != 0) {
                         selectedTab = 0
                     }
                 }
 
-                if (visibleVideos.isEmpty()) {
+                if (feedEntries.isEmpty()) {
                     VyoraEmptyState(
                         iconKind = VyoraThemeIconKind.VIDEO_CLIP,
                         title = vString(R.string.empty_feed_title),
@@ -327,32 +362,35 @@ fun HomeFeedScreen(
                         modifier = Modifier.align(Alignment.Center)
                     )
                 } else {
-                    val pagerState = rememberPagerState(pageCount = { visibleVideos.size })
+                    val pagerState = rememberPagerState(pageCount = { feedEntries.size })
 
-                    LaunchedEffect(pendingSharedWatchTarget, visibleVideos, selectedTab) {
+                    LaunchedEffect(pendingSharedWatchTarget, feedEntries, selectedTab) {
                         val target = pendingSharedWatchTarget ?: return@LaunchedEffect
                         if (selectedTab != 0) {
                             selectedTab = 0
                             return@LaunchedEffect
                         }
                         val targetCleanUrl = target.videoUrl.substringBefore('?').trim()
-                        val idx = visibleVideos.indexOfFirst { video ->
-                            (target.videoId.isNotBlank() && video.id == target.videoId) ||
-                                (target.videoUrl.isNotBlank() && video.videoUrl == target.videoUrl) ||
-                                (targetCleanUrl.isNotBlank() && video.videoUrl.substringBefore('?').trim() == targetCleanUrl) ||
-                                (target.title.isNotBlank() && video.caption == target.title)
+                        val idx = feedEntries.indexOfFirst { entry ->
+                            entry is FeedEntry.Video && (
+                                (target.videoId.isNotBlank() && entry.post.id == target.videoId) ||
+                                (target.videoUrl.isNotBlank() && entry.post.videoUrl == target.videoUrl) ||
+                                (targetCleanUrl.isNotBlank() && entry.post.videoUrl.substringBefore('?').trim() == targetCleanUrl) ||
+                                (target.title.isNotBlank() && entry.post.caption == target.title)
+                            )
                         }
                         if (idx >= 0) {
                             pagerState.scrollToPage(idx)
                             viewModel.consumePendingSharedWatchTarget()
-                        } else if (visibleVideos.isNotEmpty()) {
+                        } else if (feedEntries.isNotEmpty()) {
                             viewModel.consumePendingSharedWatchTarget()
                         }
                     }
 
-                    LaunchedEffect(pagerState.currentPage, visibleVideos, isScreenActive) {
-                        val currentVideo = visibleVideos.getOrNull(pagerState.currentPage)
-                        if (currentVideo != null && isScreenActive) {
+                    LaunchedEffect(pagerState.currentPage, feedEntries, isScreenActive) {
+                        val currentEntry = feedEntries.getOrNull(pagerState.currentPage)
+                        if (currentEntry is FeedEntry.Video && isScreenActive) {
+                            val currentVideo = currentEntry.post
                             if (lastSwipedTrackedId.isNotEmpty() && lastSwipedTrackedId != currentVideo.id) {
                                 viewModel.onFeedVideoSwiped()
                             }
@@ -360,20 +398,20 @@ fun HomeFeedScreen(
                             currentFocusedVideoId = currentVideo.id
                             playerPool.pauseAllExcept(currentVideo.id)
                             viewModel.recordView(currentVideo.id)
-                            val nextVideo = visibleVideos.getOrNull(pagerState.currentPage + 1)
+                            val nextVideo = (feedEntries.getOrNull(pagerState.currentPage + 1) as? FeedEntry.Video)?.post
                             if (nextVideo != null) {
                                 playerPool.prewarmNextPlayer(nextVideo.id, nextVideo.videoUrl)
                             }
                             val upcomingUrls = listOfNotNull(
-                                visibleVideos.getOrNull(pagerState.currentPage + 1)?.videoUrl,
-                                visibleVideos.getOrNull(pagerState.currentPage + 2)?.videoUrl
+                                (feedEntries.getOrNull(pagerState.currentPage + 1) as? FeedEntry.Video)?.post?.videoUrl,
+                                (feedEntries.getOrNull(pagerState.currentPage + 2) as? FeedEntry.Video)?.post?.videoUrl
                             )
                             if (upcomingUrls.isNotEmpty()) {
                                 playerPool.prefetchUrls(upcomingUrls)
                             }
                             listOfNotNull(
-                                visibleVideos.getOrNull(pagerState.currentPage + 1)?.thumbnailUrl,
-                                visibleVideos.getOrNull(pagerState.currentPage + 2)?.thumbnailUrl
+                                (feedEntries.getOrNull(pagerState.currentPage + 1) as? FeedEntry.Video)?.post?.thumbnailUrl,
+                                (feedEntries.getOrNull(pagerState.currentPage + 2) as? FeedEntry.Video)?.post?.thumbnailUrl
                             ).filter { it.isNotBlank() }.forEach { thumbUrl ->
                                 imageLoader.enqueue(ImageRequest.Builder(context).data(thumbUrl).build())
                             }
@@ -386,61 +424,79 @@ fun HomeFeedScreen(
 
                     VerticalPager(
                         state = pagerState,
-                        key = { pageIndex -> visibleVideos.getOrNull(pageIndex)?.id ?: pageIndex },
+                        key = { pageIndex ->
+                            when (val item = feedEntries.getOrNull(pageIndex)) {
+                                is FeedEntry.Video -> "vid_${item.post.id}"
+                                is FeedEntry.Live -> "live_${item.stream.id}"
+                                null -> pageIndex
+                            }
+                        },
                         modifier = Modifier
                             .fillMaxSize()
                             .testTag("video_vertical_pager"),
                         beyondViewportPageCount = 1
                     ) { pageIndex ->
-                        val video = visibleVideos[pageIndex]
-                        val isPageFocused = isScreenActive && pagerState.currentPage == pageIndex
-                        val isBookmarked = video.id in bookmarkedIds
-                        val isLiked = video.id in likedVideoIds
-                        val isReposted = video.id in repostedIds
-                        val isFollowing = video.userId in followingIds
+                        when (val entry = feedEntries.getOrNull(pageIndex)) {
+                            is FeedEntry.Video -> {
+                                val video = entry.post
+                                val isPageFocused = isScreenActive && pagerState.currentPage == pageIndex
+                                val isBookmarked = video.id in bookmarkedIds
+                                val isLiked = video.id in likedVideoIds
+                                val isReposted = video.id in repostedIds
+                                val isFollowing = video.userId in followingIds
 
-                        VideoFeedItem(
-                            video = video,
-                            playerPool = playerPool,
-                            isFocused = isPageFocused,
-                            isOwnVideo = video.userId == viewModel.currentUserId,
-                            isFollowing = isFollowing,
-                            isBookmarked = isBookmarked,
-                            isLiked = isLiked,
-                            isReposted = isReposted,
-                            isCreatorVerified = video.userId in verifiedUserIds,
-                            hasCreatorActiveStory = userHasActiveStories(activeStories, video.userId),
-                            safetyFilterEnabled = adminSettings.contentSafetyFilterEnabled,
-                            allowSwimwearMode = adminSettings.allowSwimwearMode,
-                            isDownloading = activeDownloadVideoId == video.id,
-                            downloadProgress = if (activeDownloadVideoId == video.id) downloadProgress else null,
-                            onFocusedPlaybackChanged = { active ->
-                                if (isPageFocused) {
-                                    isCurrentVideoActivelyPlaying = active
-                                }
-                            },
-                            onToggleLike = { likeOnly -> viewModel.toggleLike(video, likeOnly = likeOnly) },
-                            onToggleBookmark = { viewModel.toggleBookmark(video.id) },
-                            onToggleRepost = { viewModel.toggleRepost(video) },
-                            onStartDuet = {
-                                viewModel.startDuetForVideo(video)
-                                onOpenCreate()
-                            },
-                            onOpenComments = { commentTargetVideo = video },
-                            onShare = { shareTargetVideo = video },
-                            onDownload = { viewModel.downloadWatermarkedVideo(context, video) },
-                            onFollowCreator = {
-                                viewModel.followOrUnfollowCreator(
-                                    userId = video.userId,
-                                    username = video.creatorUsername,
-                                    avatarUrl = video.creatorAvatarUrl
+                                VideoFeedItem(
+                                    video = video,
+                                    playerPool = playerPool,
+                                    isFocused = isPageFocused,
+                                    isOwnVideo = video.userId == viewModel.currentUserId,
+                                    isFollowing = isFollowing,
+                                    isBookmarked = isBookmarked,
+                                    isLiked = isLiked,
+                                    isReposted = isReposted,
+                                    isCreatorVerified = video.userId in verifiedUserIds,
+                                    hasCreatorActiveStory = userHasActiveStories(activeStories, video.userId),
+                                    safetyFilterEnabled = adminSettings.contentSafetyFilterEnabled,
+                                    allowSwimwearMode = adminSettings.allowSwimwearMode,
+                                    isDownloading = activeDownloadVideoId == video.id,
+                                    downloadProgress = if (activeDownloadVideoId == video.id) downloadProgress else null,
+                                    onFocusedPlaybackChanged = { active ->
+                                        if (isPageFocused) {
+                                            isCurrentVideoActivelyPlaying = active
+                                        }
+                                    },
+                                    onToggleLike = { likeOnly -> viewModel.toggleLike(video, likeOnly = likeOnly) },
+                                    onToggleBookmark = { viewModel.toggleBookmark(video.id) },
+                                    onToggleRepost = { viewModel.toggleRepost(video) },
+                                    onStartDuet = {
+                                        viewModel.startDuetForVideo(video)
+                                        onOpenCreate()
+                                    },
+                                    onOpenComments = { commentTargetVideo = video },
+                                    onShare = { shareTargetVideo = video },
+                                    onDownload = { viewModel.downloadWatermarkedVideo(context, video) },
+                                    onFollowCreator = {
+                                        viewModel.followOrUnfollowCreator(
+                                            userId = video.userId,
+                                            username = video.creatorUsername,
+                                            avatarUrl = video.creatorAvatarUrl
+                                        )
+                                    },
+                                    onCreatorAvatarClick = { avatarChoiceTargetVideo = video },
+                                    onOpenProfile = { onOpenUserProfile(video.userId) },
+                                    onOpenSound = { onOpenSoundDetail(video.soundId, video.soundTitle, video.id) },
+                                    onReport = { reportTargetVideo = video }
                                 )
-                            },
-                            onCreatorAvatarClick = { avatarChoiceTargetVideo = video },
-                            onOpenProfile = { onOpenUserProfile(video.userId) },
-                            onOpenSound = { onOpenSoundDetail(video.soundId, video.soundTitle, video.id) },
-                            onReport = { reportTargetVideo = video }
-                        )
+                            }
+                            is FeedEntry.Live -> {
+                                EmbeddedLiveFeedItem(
+                                    stream = entry.stream,
+                                    isFocused = isScreenActive && pagerState.currentPage == pageIndex,
+                                    onEnterLive = { onOpenLiveStream(entry.stream.id) }
+                                )
+                            }
+                            null -> {}
+                        }
                     }
                 }
             }
@@ -628,6 +684,14 @@ fun HomeFeedScreen(
             onSubmit = { reason, details ->
                 viewModel.submitReport("video", target.id, reason, details)
                 reportTargetVideo = null
+            },
+            onHideVideo = {
+                viewModel.hideVideo(target.id)
+                viewModel.showToast(context.getString(R.string.hide_video_opt))
+            },
+            onBlockUser = {
+                viewModel.toggleBlockUser(target.userId)
+                viewModel.showToast(context.getString(R.string.block_user))
             }
         )
     }
@@ -2206,5 +2270,158 @@ internal fun ShareAndDownloadBottomSheet(
                 }
             }
         )
+    }
+}
+
+@Composable
+fun EmbeddedLiveFeedItem(
+    stream: LiveStream,
+    isFocused: Boolean,
+    onEnterLive: () -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(
+                brush = Brush.verticalGradient(
+                    colors = listOf(
+                        Color(0xFF0F172A),
+                        Color(0xFF1E1B4B),
+                        Color(0xFF020617)
+                    )
+                )
+            )
+            .clickable { onEnterLive() }
+            .testTag("embedded_live_item_${stream.id}")
+    ) {
+        // Decorative radial glow
+        Box(
+            modifier = Modifier
+                .size(280.dp)
+                .align(Alignment.Center)
+                .background(
+                    brush = Brush.radialGradient(
+                        colors = listOf(
+                            Color(0xFFE11D48).copy(alpha = 0.35f),
+                            Color(0xFFF59E0B).copy(alpha = 0.15f),
+                            Color.Transparent
+                        )
+                    ),
+                    shape = CircleShape
+                )
+        )
+
+        // Top-left live badge
+        Row(
+            modifier = Modifier
+                .align(Alignment.TopStart)
+                .statusBarsPadding()
+                .padding(top = 70.dp, start = 16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Surface(
+                color = Color(0xFFE11D48),
+                shape = RoundedCornerShape(12.dp)
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.FiberManualRecord,
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier.size(10.dp)
+                    )
+                    Text(
+                        text = "LIVE بث مباشر",
+                        color = Color.White,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+            Surface(
+                color = Color.Black.copy(alpha = 0.5f),
+                shape = RoundedCornerShape(12.dp)
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Visibility,
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Text(
+                        text = "${stream.viewerCount}",
+                        color = Color.White,
+                        style = MaterialTheme.typography.labelSmall
+                    )
+                }
+            }
+        }
+
+        // Center Content: Host Avatar with pulsating live ring, name, title, and CTA
+        Column(
+            modifier = Modifier
+                .align(Alignment.Center)
+                .padding(horizontal = 24.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(16.dp)
+        ) {
+            VyoraAvatar(
+                avatarUrl = stream.hostAvatarUrl,
+                name = stream.hostUsername,
+                size = 96.dp,
+                isLive = true
+            )
+
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text(
+                    text = "@${stream.hostUsername.ifBlank { "Creator" }}",
+                    color = Color.White,
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold
+                )
+                if (stream.title.isNotBlank()) {
+                    Text(
+                        text = stream.title,
+                        color = Color.LightGray,
+                        style = MaterialTheme.typography.bodyLarge,
+                        textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                    )
+                }
+            }
+
+            Button(
+                onClick = onEnterLive,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = Color(0xFFE11D48),
+                    contentColor = Color.White
+                ),
+                shape = RoundedCornerShape(24.dp),
+                modifier = Modifier
+                    .padding(top = 12.dp)
+                    .height(48.dp)
+                    .testTag("enter_live_stream_btn")
+            ) {
+                Icon(Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = "انضم الآن إلى البث المباشر",
+                    fontWeight = FontWeight.Bold,
+                    style = MaterialTheme.typography.titleSmall
+                )
+            }
+        }
     }
 }

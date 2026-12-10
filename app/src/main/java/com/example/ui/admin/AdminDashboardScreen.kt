@@ -11,6 +11,7 @@ import androidx.compose.ui.draw.clip
 import com.example.ui.components.StandaloneVideoPlayer
 import androidx.compose.material.icons.filled.Flag
 import androidx.compose.material.icons.filled.OpenInFull
+import coil.compose.AsyncImage
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -3633,6 +3634,7 @@ fun AdminDashboardScreen(
                     val customRooms by viewModel.vyoraCustomRooms.collectAsStateWithLifecycle()
                     val wordBlacklist by viewModel.wordBlacklist.collectAsStateWithLifecycle()
                     var newRoomName by remember { mutableStateOf("") }
+                    var newRoomThumbnailUrl by remember { mutableStateOf("") }
                     var newRoomType by remember { mutableStateOf("public") }
                     var newBlackword by remember { mutableStateOf("") }
 
@@ -3653,6 +3655,14 @@ fun AdminDashboardScreen(
                                 singleLine = true
                             )
                             Spacer(modifier = Modifier.height(8.dp))
+                            OutlinedTextField(
+                                value = newRoomThumbnailUrl,
+                                onValueChange = { newRoomThumbnailUrl = it },
+                                label = { Text("رابط الصورة المصغرة للغرفة (اختياري URL)") },
+                                modifier = Modifier.fillMaxWidth(),
+                                singleLine = true
+                            )
+                            Spacer(modifier = Modifier.height(8.dp))
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 FilterChip(
                                     selected = newRoomType == "public",
@@ -3669,8 +3679,9 @@ fun AdminDashboardScreen(
                             Button(
                                 onClick = {
                                     if (newRoomName.isNotBlank()) {
-                                        viewModel.createVyoraRoom(newRoomName, "", newRoomType)
+                                        viewModel.createVyoraRoom(newRoomName, newRoomThumbnailUrl, newRoomType)
                                         newRoomName = ""
+                                        newRoomThumbnailUrl = ""
                                     }
                                 },
                                 modifier = Modifier.fillMaxWidth()
@@ -3691,8 +3702,18 @@ fun AdminDashboardScreen(
                             ) {
                                 Row(
                                     modifier = Modifier.padding(12.dp),
-                                    verticalAlignment = Alignment.CenterVertically
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
                                 ) {
+                                    if (room.thumbnailUrl.isNotBlank()) {
+                                        AsyncImage(
+                                            model = room.thumbnailUrl,
+                                            contentDescription = room.name,
+                                            modifier = Modifier
+                                                .size(44.dp)
+                                                .clip(RoundedCornerShape(8.dp))
+                                        )
+                                    }
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(room.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                                         Text("النوع: ${if (room.type == "country") "دولة" else "عامة"}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)

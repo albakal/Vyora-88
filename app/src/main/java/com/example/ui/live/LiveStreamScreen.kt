@@ -1255,25 +1255,27 @@ fun LiveRoomScreen(
                 }
             }
 
-            // Host quick Voice Call-In + TikTok PK Battle Start Button (always accessible for Host)
-            if (isHost && activeStream != null) {
+            // Host quick Voice Call-In + TikTok PK Battle Start Button (accessible for Host / Co-host)
+            val canInitiateBattle = isHost || isSpeaker || (activeStream != null && (activeStream.hostId == myUid || myUid in activeStream.coHostIds))
+            if (canInitiateBattle && activeStream != null) {
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = if (activeStream.hostAskingAudioInput) EmeraldLive else Color.Black.copy(alpha = 0.58f),
-                        modifier = Modifier
-                            .clickable {
-                                viewModel.setLiveAudioCallInSettings(
-                                    streamId = streamId,
-                                    allowAudioCallIns = true,
-                                    hostAskingAudioInput = !activeStream.hostAskingAudioInput
-                                )
-                            }
-                            .testTag("live_host_toggle_audio_ask_btn")
-                    ) {
+                    if (isHost || (activeStream.hostId == myUid)) {
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = if (activeStream.hostAskingAudioInput) EmeraldLive else Color.Black.copy(alpha = 0.58f),
+                            modifier = Modifier
+                                .clickable {
+                                    viewModel.setLiveAudioCallInSettings(
+                                        streamId = streamId,
+                                        allowAudioCallIns = true,
+                                        hostAskingAudioInput = !activeStream.hostAskingAudioInput
+                                    )
+                                }
+                                .testTag("live_host_toggle_audio_ask_btn")
+                        ) {
                         Row(
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -1296,6 +1298,7 @@ fun LiveRoomScreen(
                                 fontWeight = FontWeight.Bold
                             )
                         }
+                    }
                     }
 
                     if (activeBattle == null) {

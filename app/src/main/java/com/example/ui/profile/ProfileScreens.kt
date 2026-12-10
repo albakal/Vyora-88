@@ -42,6 +42,7 @@ import androidx.compose.material.icons.automirrored.filled.ExitToApp
 import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.AdminPanelSettings
+import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.Bookmarks
 import androidx.compose.material.icons.filled.Business
 import androidx.compose.material.icons.filled.Campaign
@@ -315,6 +316,18 @@ fun ProfileScreen(
                                 contentDescription = vString(R.string.settings_title),
                                 size = 24.dp,
                                 tintOverride = if (tokens.id == AppThemeCatalog.THEME_DEFAULT) MaterialTheme.colorScheme.onSurface else null
+                            )
+                        }
+                    } else if (resolvedTargetUid.isNotBlank() && resolvedTargetUid != viewModel.currentUserId) {
+                        val isBlocked = resolvedTargetUid in blockedIds
+                        IconButton(
+                            onClick = { viewModel.toggleBlockUser(resolvedTargetUid) },
+                            modifier = Modifier.testTag("profile_toggle_block_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Block,
+                                contentDescription = if (isBlocked) vString(R.string.unblock_user) else vString(R.string.block_user),
+                                tint = if (isBlocked) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface
                             )
                         }
                     }

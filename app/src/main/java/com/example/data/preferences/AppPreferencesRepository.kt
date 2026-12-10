@@ -40,7 +40,10 @@ data class AppPreferences(
     val savedGoogleIdToken: String = "",
     val savedFirebaseIdToken: String = "",
     val savedSessionUpdatedAtMs: Long = 0L,
-    val explicitlySignedOut: Boolean = false
+    val explicitlySignedOut: Boolean = false,
+    val hiddenVideoIds: Set<String> = emptySet(),
+    val wordBlacklist: Set<String> = emptySet(),
+    val customRoomsJson: String = ""
 ) {
     fun hasPersistedSession(): Boolean =
         persistSessionEnabled &&
@@ -79,6 +82,9 @@ class AppPreferencesRepository internal constructor(
     private val keySavedFirebaseIdToken = stringPreferencesKey("auth_saved_firebase_id_token")
     private val keySavedSessionUpdatedAtMs = longPreferencesKey("auth_saved_session_updated_at_ms")
     private val keyExplicitlySignedOut = booleanPreferencesKey("auth_explicitly_signed_out")
+    private val keyHiddenVideoIds = stringSetPreferencesKey("hidden_video_ids")
+    private val keyWordBlacklist = stringSetPreferencesKey("word_blacklist")
+    private val keyCustomRoomsJson = stringPreferencesKey("custom_rooms_json")
 
     val preferencesFlow: Flow<AppPreferences> = dataStore.data.map { prefs ->
         AppPreferences(
@@ -106,7 +112,10 @@ class AppPreferencesRepository internal constructor(
             savedGoogleIdToken = prefs[keySavedGoogleIdToken].orEmpty(),
             savedFirebaseIdToken = prefs[keySavedFirebaseIdToken].orEmpty(),
             savedSessionUpdatedAtMs = prefs[keySavedSessionUpdatedAtMs] ?: 0L,
-            explicitlySignedOut = prefs[keyExplicitlySignedOut] ?: false
+            explicitlySignedOut = prefs[keyExplicitlySignedOut] ?: false,
+            hiddenVideoIds = prefs[keyHiddenVideoIds] ?: emptySet(),
+            wordBlacklist = prefs[keyWordBlacklist] ?: emptySet(),
+            customRoomsJson = prefs[keyCustomRoomsJson].orEmpty()
         )
     }
 
@@ -277,5 +286,34 @@ class AppPreferencesRepository internal constructor(
         dataStore.edit { prefs ->
             prefs[keyPersistSessionEnabled] = enabled
         }
+    }
+
+    suspend fun addHiddenVideoId(videoId: String) {
+        if (videoId.isBlank()) return
+        dataStore.edit { prefs ->
+            val cur = prefs[keyHiddenVideoIds] ?: emptySet()
+            prefs[keyHiddenVideoIds] = cur + videoId
+        }
+    }
+
+    suspend fun addBlacklistWord(word: String) {
+        val clean = word.trim().lowercase()
+        if (clean.isBlank()) return
+        dataStore.edit { prefs ->
+            val cur = prefs[keyWordBlacklist] ?: emptySet()
+            prefs[keyWordBlacklist] = cur + clean
+        }
+    }
+
+    suspend fun removeBlacklistWord(word: String) {
+        val clean = word.trim().lowercase()
+        dataStore.edit { prefs ->
+            val cur = prefs[keyWordBlacklist] ?: emptySet()
+            prefs[keyWordBlacklist] = cur - clean
+        }
+    }
+
+    suspend fun saveCustomRoomsJson(json: String) {
+        dataStore.edit { it[keyCustomRoomsJson] = json }
     }
 }
