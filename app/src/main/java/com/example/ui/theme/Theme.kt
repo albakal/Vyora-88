@@ -63,12 +63,14 @@ fun VyoraTheme(
 
     val baseContext = LocalContext.current
     val localizedResources = remember(language, baseContext) {
-        val locale = Locale.forLanguageTag(language)
-        val config = Configuration(baseContext.resources.configuration).apply {
-            setLocale(locale)
-            setLayoutDirection(locale)
-        }
-        baseContext.createConfigurationContext(config).resources
+        runCatching {
+            val locale = Locale.forLanguageTag(language)
+            val config = Configuration(baseContext.resources.configuration).apply {
+                setLocale(locale)
+                setLayoutDirection(locale)
+            }
+            baseContext.createConfigurationContext(config).resources
+        }.getOrElse { baseContext.resources }
     }
     val layoutDirection = if (language == "ar") LayoutDirection.Rtl else LayoutDirection.Ltr
 

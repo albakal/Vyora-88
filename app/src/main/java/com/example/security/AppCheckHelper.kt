@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.Intent
 import android.util.Log
 import com.example.BuildConfig
+import com.example.R
 import com.google.firebase.FirebaseApp
 import com.google.firebase.appcheck.FirebaseAppCheck
 import com.google.firebase.appcheck.debug.DebugAppCheckProviderFactory
@@ -27,7 +28,6 @@ private const val META_MODE_KEY = "provider_mode"
 private const val META_SITE_KEY = "site_key"
 private const val META_VERSION_CODE_KEY = "version_code"
 private const val TRUSTED_INTENT_TOKEN_FLAG = "vyora_trusted_intent_debug_token"
-private const val RECAPTCHA_SITE_KEY_RES = "recaptcha_site_key"
 
 // Increment when App Check provider config or backend project/reCAPTCHA provisioning changes
 // so existing installs automatically purge cached App Check tokens before SDK startup.
@@ -163,12 +163,7 @@ fun configureAppCheck(context: Context, intent: Intent?) {
             hasTrustedSavedDebugToken = hasTrustedSavedDebugToken
         )
 
-        val resId = context.resources.getIdentifier(
-            RECAPTCHA_SITE_KEY_RES,
-            "string",
-            context.packageName
-        )
-        val siteKey = if (resId != 0) context.getString(resId).trim() else ""
+        val siteKey = runCatching { context.getString(R.string.recaptcha_site_key).trim() }.getOrDefault("")
 
         val currentSignature = "${mode.name}|$siteKey|${intentDebugToken.orEmpty()}"
         if (lastConfiguredSignature == currentSignature && intentDebugToken.isNullOrBlank()) {
@@ -265,8 +260,8 @@ fun configureAppCheck(context: Context, intent: Intent?) {
             .addOnFailureListener { err ->
                 Log.w(TAG, "App Check token pre-warm warning: ${err.localizedMessage}")
             }
-    } catch (e: Exception) {
-        Log.e(TAG, "Failed to initialize Firebase App Check", e)
+    } catch (t: Throwable) {
+        Log.e(TAG, "Failed to initialize Firebase App Check", t)
     }
 }
 
@@ -336,8 +331,7 @@ suspend fun ensureValidAppCheckToken(
 
 fun getAppCheckDiagnosticInfo(context: Context): AppCheckDiagnosticInfo {
     val appCtx = context.applicationContext
-    val resId = appCtx.resources.getIdentifier(RECAPTCHA_SITE_KEY_RES, "string", appCtx.packageName)
-    val siteKey = if (resId != 0) appCtx.getString(resId).trim() else ""
+    val siteKey = runCatching { appCtx.getString(R.string.recaptcha_site_key).trim() }.getOrDefault("")
     val siteKeyPreview = if (siteKey.length > 10) "${siteKey.take(10)}…" else siteKey.ifBlank { "missing" }
 
     var hasSaved = false

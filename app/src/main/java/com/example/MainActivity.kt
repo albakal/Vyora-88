@@ -202,15 +202,17 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        configureAppCheck(this, intent)
         enableEdgeToEdge()
-        if (FirebaseApp.getApps(this).isEmpty()) {
-            FirebaseApp.initializeApp(this)
+        runCatching {
+            if (FirebaseApp.getApps(this).isEmpty()) {
+                FirebaseApp.initializeApp(this)
+            }
         }
-        AdMobManager.initialize(this)
-        LocalNotificationHelper.ensureChannel(this)
-        BackgroundNotificationScheduler.ensurePeriodicSync(this)
-        VyoraStorageCleanupScheduler.ensurePeriodicCleanup(this)
+        runCatching { configureAppCheck(this, intent) }
+        runCatching { AdMobManager.initialize(this) }
+        runCatching { LocalNotificationHelper.ensureChannel(this) }
+        runCatching { BackgroundNotificationScheduler.ensurePeriodicSync(this) }
+        runCatching { VyoraStorageCleanupScheduler.ensurePeriodicCleanup(this) }
         captureInviteReferralIntent(intent)
         captureNotificationIntent(intent)
         captureWalletReturnIntent(intent)
@@ -291,7 +293,7 @@ class MainActivity : ComponentActivity() {
                     !prefs.notificationPermissionPrompted
                 ) {
                     prefsRepo.setNotificationPermissionPrompted()
-                    rootNotifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                    runCatching { rootNotifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) }
                 }
             }
 

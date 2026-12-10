@@ -612,6 +612,22 @@ fun HomeFeedScreen(
                 onClick = { showWatchWheelDialog = true }
             )
         }
+        Surface(
+            shape = RoundedCornerShape(999.dp),
+            color = Color.Black.copy(alpha = 0.45f),
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .statusBarsPadding()
+                .padding(top = 66.dp, end = 14.dp)
+                .testTag("home_version_badge")
+        ) {
+            Text(
+                text = "v${com.example.BuildConfig.VERSION_NAME} • B${com.example.BuildConfig.VERSION_CODE}",
+                style = MaterialTheme.typography.labelSmall,
+                color = Color.White.copy(alpha = 0.85f),
+                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+            )
+        }
     }
 
     if (showWatchWheelDialog) {

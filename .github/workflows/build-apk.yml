@@ -70,11 +70,11 @@ jobs:
             echo "$GOOGLE_SERVICES_JSON_BASE64" | tr -d '[:space:]' | base64 -d > app/google-services.json
             echo "Decoded app/google-services.json from GOOGLE_SERVICES_JSON_BASE64 secret."
           else
-            echo "::error::Missing app/google-services.json. Either upload app/google-services.json to your GitHub repo or add GOOGLE_SERVICES_JSON (full JSON contents of app/google-services.json) under Settings -> Secrets and variables -> Actions."
+            echo "::error::Missing app/google-services.json. Either upload app/google-services.json to your GitHub repo or add GOOGLE_SERVICES_JSON under Settings -> Secrets and variables -> Actions."
             exit 1
           fi
 
-      - name: Build Release APK with Local Keystore
+      - name: Build Fresh Release APK with Local Keystore
         run: |
           if [ -f my-release-key.jks ]; then
             echo "Found local my-release-key.jks in repository."
@@ -83,44 +83,100 @@ jobs:
             exit 1
           fi
 
-          ./gradlew :app:assembleRelease --no-daemon
+          rm -rf app/build/outputs/apk
+          ./gradlew :app:assembleRelease --no-daemon --no-build-cache --rerun-tasks
 
-          APK_PATH="$(find app/build/outputs/apk -name "*.apk" | head -n 1)"
-          if [ -n "$APK_PATH" ] && [ -f "$APK_PATH" ]; then
-            cp "$APK_PATH" VYORA.apk
-            echo "Successfully copied $APK_PATH to VYORA.apk"
-          else
-            echo "::error::Could not find compiled APK output."
+          APK_PATH="app/build/outputs/apk/release/app-release.apk"
+          if [ ! -f "$APK_PATH" ]; then
+            echo "::error::Expected release APK missing at $APK_PATH"
+            find app/build/outputs/apk -type f || true
             exit 1
           fi
 
-      - name: Verify APK exists and is a valid archive
+          cp "$APK_PATH" VYORA.apk
+          echo "Copied fresh release APK from $APK_PATH"
+
+      - name: Verify APK Metadata & Generate Versioned Filename
+        id: apk_meta
         run: |
           test -s VYORA.apk
           unzip -tq VYORA.apk
-          ls -lh VYORA.apk
+
+          AAPT2_BIN="$(find "${ANDROID_HOME:-/usr/local/lib/android/sdk}/build-tools" -name aapt2 -type f 2>/dev/null | sort -V | tail -n 1)"
+          BADGING=""
+          if [ -n "$AAPT2_BIN" ]; then
+            BADGING="$("$AAPT2_BIN" dump badging VYORA.apk | head -n 5)"
+            echo "$BADGING"
+          fi
+
+          VERSION_NAME="$(echo "$BADGING" | sed -n "s/.*versionName='\([^']*\)'.*/\1/p")"
+          VERSION_CODE="$(echo "$BADGING" | sed -n "s/.*versionCode='\([^']*\)'.*/\1/p")"
+          VERSION_NAME="${VERSION_NAME:-2.7}"
+          VERSION_CODE="${VERSION_CODE:-7}"
+          SHORT_SHA="$(git rev-parse --short HEAD)"
+          VERSIONED_APK="VYORA-v${VERSION_NAME}-b${VERSION_CODE}-${SHORT_SHA}.apk"
+
+          cp VYORA.apk "$VERSIONED_APK"
+          SIZE_BYTES="$(stat -c%s VYORA.apk)"
+          SHA256_SUM="$(sha256sum VYORA.apk | awk '{print $1}')"
+
+          {
+            echo "version_name=$VERSION_NAME"
+            echo "version_code=$VERSION_CODE"
+            echo "short_sha=$SHORT_SHA"
+            echo "versioned_apk=$VERSIONED_APK"
+            echo "size_bytes=$SIZE_BYTES"
+            echo "sha256=$SHA256_SUM"
+          } >> "$GITHUB_OUTPUT"
+
+          {
+            echo "### VYORA Release APK Summary"
+            echo "- **Version:** v${VERSION_NAME} (versionCode ${VERSION_CODE})"
+            echo "- **Commit:** \`${GITHUB_SHA}\`"
+            echo "- **Size:** ${SIZE_BYTES} bytes"
+            echo "- **SHA-256:** \`${SHA256_SUM}\`"
+            echo "- **Artifacts:** \`VYORA.apk\` and \`${VERSIONED_APK}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload APK Workflow Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: VYORA-apk
-          path: VYORA.apk
+          name: VYORA-apk-v${{ steps.apk_meta.outputs.version_name }}-b${{ steps.apk_meta.outputs.version_code }}-${{ steps.apk_meta.outputs.short_sha }}
+          path: |
+            VYORA.apk
+            ${{ steps.apk_meta.outputs.versioned_apk }}
 
-      - name: Update rolling Vyora_APK Git tag
+      - name: Recreate Rolling Vyora_APK Tag & Release Without Stale CDN Cache
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
+
+          # Delete existing rolling release so old cached asset does not stick
+          gh release delete Vyora_APK --yes || true
+          git push origin --delete Vyora_APK || true
+
           git tag -f Vyora_APK "${{ github.sha }}"
           git push -f origin "refs/tags/Vyora_APK"
 
-      - name: Publish GitHub Release with Direct Download Link
+      - name: Publish Fresh GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: Vyora_APK
           target_commitish: ${{ github.sha }}
-          name: VYORA Latest Android APK
-          body: Automated latest Android APK build for VYORA. Direct download always available at /releases/download/Vyora_APK/VYORA.apk
-          files: VYORA.apk
+          name: VYORA v${{ steps.apk_meta.outputs.version_name }} (Build ${{ steps.apk_meta.outputs.version_code }} - ${{ steps.apk_meta.outputs.short_sha }})
+          body: |
+            Automated fresh Release APK build for **VYORA**.
+            - **Version:** `v${{ steps.apk_meta.outputs.version_name }}` (`versionCode=${{ steps.apk_meta.outputs.version_code }}`)
+            - **Commit:** `${{ github.sha }}`
+            - **Size:** `${{ steps.apk_meta.outputs.size_bytes }} bytes`
+            - **SHA-256:** `${{ steps.apk_meta.outputs.sha256 }}`
+            - **Unique Versioned File:** `${{ steps.apk_meta.outputs.versioned_apk }}`
+            - **Rolling Direct Link:** `/releases/download/Vyora_APK/VYORA.apk`
+          files: |
+            VYORA.apk
+            ${{ steps.apk_meta.outputs.versioned_apk }}
           draft: false
           prerelease: false
           make_latest: true
