@@ -42,17 +42,6 @@ android {
       )
     }
   }
-splits {
-    abi {
-        isEnable = false
-    }
-    density {
-        isEnable = false
-    }
-    language {
-        isEnable = false
-    }
-}
 
   signingConfigs {
     create("release") {
