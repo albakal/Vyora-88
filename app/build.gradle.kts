@@ -16,31 +16,10 @@ android {
     applicationId = "com.aistudio.vyora.m9x7kp"
     minSdk = 26
     targetSdk = 36
-    versionCode = 8
-    versionName = "2.8"
-
-    ndk {
-      abiFilters += listOf("armeabi-v7a", "arm64-v8a", "x86_64")
-    }
+    versionCode = 6
+    versionName = "2.6"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-  }
-
-  androidResources {
-    localeFilters += listOf("ar", "en")
-  }
-
-  packaging {
-    jniLibs {
-      useLegacyPackaging = true
-    }
-    resources {
-      excludes += setOf(
-        "/META-INF/{AL2.0,LGPL2.1}",
-        "**/*.proto",
-        "DebugProbesKt.bin"
-      )
-    }
   }
 
   signingConfigs {
