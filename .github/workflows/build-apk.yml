@@ -111,8 +111,8 @@ jobs:
 
           VERSION_NAME="$(echo "$BADGING" | sed -n "s/.*versionName='\([^']*\)'.*/\1/p")"
           VERSION_CODE="$(echo "$BADGING" | sed -n "s/.*versionCode='\([^']*\)'.*/\1/p")"
-          VERSION_NAME="${VERSION_NAME:-2.7}"
-          VERSION_CODE="${VERSION_CODE:-7}"
+          VERSION_NAME="${VERSION_NAME:-2.8}"
+          VERSION_CODE="${VERSION_CODE:-8}"
           SHORT_SHA="$(git rev-parse --short HEAD)"
           VERSIONED_APK="VYORA-v${VERSION_NAME}-b${VERSION_CODE}-${SHORT_SHA}.apk"
 

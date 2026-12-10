@@ -2,11 +2,23 @@
 -keepattributes Signature,*Annotation*,InnerClasses,EnclosingMethod,SourceFile,LineNumberTable
 -renamesourcefileattribute SourceFile
 
-# Entry point Activity & manifest components
+# Entry point Activity, Application & manifest components
+-keep class com.example.VyoraApplication { *; }
+-keep class com.example.CrashDiagnosticActivity { *; }
 -keep class com.example.MainActivity { *; }
 -keep class com.example.media.VyoraBootReceiver { *; }
 
-# WorkManager workers (instantiated via reflection)
+# Startup Initializers, Providers & Firebase Component Registrars
+-keep class com.google.firebase.provider.FirebaseInitProvider { *; }
+-keep class com.google.firebase.components.** { *; }
+-keep class com.google.mlkit.common.internal.MlKitInitProvider { *; }
+-keep class com.google.android.gms.ads.MobileAdsInitProvider { *; }
+-keep class androidx.startup.** { *; }
+-keep class * implements androidx.startup.Initializer { *; }
+
+# WorkManager workers & Room internals (instantiated via reflection)
+-keep class androidx.work.** { *; }
+-keep class androidx.room.** { *; }
 -keep class com.example.media.BackgroundNotificationWorker { *; }
 -keep class com.example.media.VyoraStorageCleanupWorker { *; }
 -keepclassmembers class * extends androidx.work.Worker {
@@ -46,8 +58,9 @@
     public static ** valueOf(java.lang.String);
 }
 
-# Keep small App Check integration entry points (Google Play Services, Ads, MLKit,
-# Credentials, reCAPTCHA, Play Core, and WebRTC already ship official consumer proguard.txt rules)
+# Keep Credential Manager & App Check integration entry points (credentials-1.5.0 lacks consumer rules)
+-keep class androidx.credentials.** { *; }
+-keep class com.google.android.libraries.identity.googleid.** { *; }
 -keep class com.google.firebase.appcheck.** { *; }
 
 # Suppress harmless missing optional classes in transitive deps

@@ -1,7 +1,7 @@
 {
-  "versionCode": 7,
-  "versionName": "2.7",
+  "versionCode": 8,
+  "versionName": "2.8",
   "downloadUrl": "https://github.com/albakal/Vyora-88/releases/download/Vyora_APK/VYORA.apk",
-  "message": "تحديث VYORA v2.7: إصلاح الإغلاق المفاجئ عند الفتح وتقليل حجم التطبيق وتحسين الأداء",
+  "message": "تحديث VYORA v2.8: إصلاح شامل لمشكلة الإغلاق المفاجئ عند الفتح وتأمين تهيئة Firebase وWorkManager",
   "forceMandatory": false
 }

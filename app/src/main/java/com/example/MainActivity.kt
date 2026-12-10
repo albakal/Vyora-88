@@ -202,31 +202,35 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
-        runCatching {
-            if (FirebaseApp.getApps(this).isEmpty()) {
-                FirebaseApp.initializeApp(this)
-            }
-        }
+        runCatching { enableEdgeToEdge() }
+        VyoraApplication.ensureFirebaseInitialized(this)
         runCatching { configureAppCheck(this, intent) }
-        runCatching { AdMobManager.initialize(this) }
         runCatching { LocalNotificationHelper.ensureChannel(this) }
-        runCatching { BackgroundNotificationScheduler.ensurePeriodicSync(this) }
-        runCatching { VyoraStorageCleanupScheduler.ensurePeriodicCleanup(this) }
-        captureInviteReferralIntent(intent)
-        captureNotificationIntent(intent)
-        captureWalletReturnIntent(intent)
-        captureWatchIntent(intent)
+        runCatching { captureInviteReferralIntent(intent) }
+        runCatching { captureNotificationIntent(intent) }
+        runCatching { captureWalletReturnIntent(intent) }
+        runCatching { captureWatchIntent(intent) }
 
         setContent {
             val context = LocalContext.current
             val scope = rememberCoroutineScope()
-            val auth = remember { FirebaseAuth.getInstance() }
+            val auth = remember {
+                VyoraApplication.ensureFirebaseInitialized(context.applicationContext)
+                FirebaseAuth.getInstance()
+            }
             val prefsRepo = remember(context) { AppPreferencesRepository(context.applicationContext) }
             val credentialManager = remember(context) { CredentialManager.create(context) }
             val prefs by prefsRepo.preferencesFlow.collectAsStateWithLifecycle(initialValue = AppPreferences())
             val currentUser by remember(auth) { observeFirebaseAuthUser(auth) }
                 .collectAsStateWithLifecycle(initialValue = auth.currentUser)
+
+            LaunchedEffect(Unit) {
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    runCatching { AdMobManager.initialize(context.applicationContext) }
+                    runCatching { BackgroundNotificationScheduler.ensurePeriodicSync(context.applicationContext) }
+                    runCatching { VyoraStorageCleanupScheduler.ensurePeriodicCleanup(context.applicationContext) }
+                }
+            }
             val incomingReferral by pendingInviteReferralCode.collectAsStateWithLifecycle()
             val incomingNotifNav by pendingNotificationNav.collectAsStateWithLifecycle()
             val incomingWalletOrder by pendingWalletOrderReturn.collectAsStateWithLifecycle()
@@ -267,13 +271,19 @@ class MainActivity : ComponentActivity() {
             }
 
             LaunchedEffect(Unit) {
-                restoreSessionOnStartup(
-                    context = context,
-                    auth = auth,
-                    credentialManager = credentialManager,
-                    prefsRepo = prefsRepo,
-                    onRestoringChanged = { isRestoringSession = it }
-                )
+                try {
+                    restoreSessionOnStartup(
+                        context = context,
+                        auth = auth,
+                        credentialManager = credentialManager,
+                        prefsRepo = prefsRepo,
+                        onRestoringChanged = { isRestoringSession = it }
+                    )
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (_: Throwable) {
+                    isRestoringSession = false
+                }
             }
 
             val rootNotifPermLauncher = rememberLauncherForActivityResult(
@@ -327,6 +337,7 @@ class MainActivity : ComponentActivity() {
                             factory = viewModelFactory {
                                 initializer {
                                     val appCtx = context.applicationContext
+                                    VyoraApplication.ensureFirebaseInitialized(appCtx)
                                     val dbId = appCtx.getString(R.string.firestore_database_id)
                                     val firestore = FirebaseFirestore.getInstance(dbId)
                                     val firebaseAuth = FirebaseAuth.getInstance()
