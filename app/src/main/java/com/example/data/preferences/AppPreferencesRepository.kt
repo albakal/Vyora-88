@@ -11,6 +11,7 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.map
 
 private val Context.dataStore by preferencesDataStore(name = "vyora_prefs")
@@ -86,7 +87,9 @@ class AppPreferencesRepository internal constructor(
     private val keyWordBlacklist = stringSetPreferencesKey("word_blacklist")
     private val keyCustomRoomsJson = stringPreferencesKey("custom_rooms_json")
 
-    val preferencesFlow: Flow<AppPreferences> = dataStore.data.map { prefs ->
+    val preferencesFlow: Flow<AppPreferences> = dataStore.data
+        .catch { emit(androidx.datastore.preferences.core.emptyPreferences()) }
+        .map { prefs ->
         AppPreferences(
             language = prefs[keyLanguage] ?: "ar",
             themeMode = prefs[keyTheme] ?: "dark",
