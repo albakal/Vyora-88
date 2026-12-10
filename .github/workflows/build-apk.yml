@@ -40,10 +40,21 @@ jobs:
             yes | "$SDKMANAGER_BIN" --licenses > /dev/null || true
           fi
 
+      - name: Restore Gradle dependency cache
+        id: gradle_cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.gradle/caches/modules-2
+            ~/.gradle/wrapper
+          key: gradle-deps-v1-${{ runner.os }}-${{ hashFiles('gradle/libs.versions.toml', 'gradle/wrapper/gradle-wrapper.properties', 'settings.gradle.kts', 'build.gradle.kts', 'app/build.gradle.kts') }}
+          restore-keys: |
+            gradle-deps-v1-${{ runner.os }}-
+
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: 9.3.1
+          cache-disabled: true
 
       - name: Prepare environment config
         env:
@@ -75,6 +86,7 @@ jobs:
           fi
 
       - name: Build Fresh Release APK with Local Keystore
+        id: gradle_build
         run: |
           if [ -f my-release-key.jks ]; then
             echo "Found local my-release-key.jks in repository."
@@ -84,7 +96,28 @@ jobs:
           fi
 
           rm -rf app/build/outputs/apk
-          ./gradlew :app:assembleRelease --no-daemon --no-build-cache --rerun-tasks
+
+          MAX_ATTEMPTS=3
+          ATTEMPT=1
+          BUILD_OK=0
+          while [ "$ATTEMPT" -le "$MAX_ATTEMPTS" ]; do
+            echo "Gradle release build attempt $ATTEMPT/$MAX_ATTEMPTS..."
+            if ./gradlew :app:assembleRelease --no-daemon --no-build-cache --rerun-tasks --max-workers=2; then
+              BUILD_OK=1
+              break
+            fi
+            if [ "$ATTEMPT" -lt "$MAX_ATTEMPTS" ]; then
+              SLEEP_SEC=$((ATTEMPT * 20))
+              echo "Build attempt $ATTEMPT failed (possible transient Maven 429/network error). Waiting ${SLEEP_SEC}s before retry..."
+              sleep "$SLEEP_SEC"
+            fi
+            ATTEMPT=$((ATTEMPT + 1))
+          done
+
+          if [ "$BUILD_OK" -ne 1 ]; then
+            echo "::error::Gradle release build failed after $MAX_ATTEMPTS attempts."
+            exit 1
+          fi
 
           APK_PATH="app/build/outputs/apk/release/app-release.apk"
           if [ ! -f "$APK_PATH" ]; then
@@ -95,6 +128,26 @@ jobs:
 
           cp "$APK_PATH" VYORA.apk
           echo "Copied fresh release APK from $APK_PATH"
+
+      - name: Save complete Gradle dependency cache
+        if: steps.gradle_build.outcome == 'success' && steps.gradle_cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        continue-on-error: true
+        with:
+          path: |
+            ~/.gradle/caches/modules-2
+            ~/.gradle/wrapper
+          key: gradle-deps-v1-${{ runner.os }}-${{ hashFiles('gradle/libs.versions.toml', 'gradle/wrapper/gradle-wrapper.properties', 'settings.gradle.kts', 'build.gradle.kts', 'app/build.gradle.kts') }}
+
+      - name: Save partial Gradle dependency cache on failure
+        if: failure() && steps.gradle_build.outcome == 'failure'
+        uses: actions/cache/save@v4
+        continue-on-error: true
+        with:
+          path: |
+            ~/.gradle/caches/modules-2
+            ~/.gradle/wrapper
+          key: gradle-deps-v1-${{ runner.os }}-partial-${{ github.run_id }}
 
       - name: Verify APK Metadata & Generate Versioned Filename
         id: apk_meta
