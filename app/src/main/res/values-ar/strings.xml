@@ -1438,10 +1438,27 @@
     <string name="video_more_actions_short">المزيد</string>
     <string name="duet_with_creator_pill">ديو مع @%1$s</string>
     <string name="duet_banner_subtitle">فيديو ثنائي (تقسيم الشاشة) مع @%1$s</string>
-    <string name="duet_layout_side_by_side">جنباً إلى جنب</string>
-    <string name="duet_layout_top_bottom">أعلى وأسفل</string>
-    <string name="duet_rendering_progress">جاري دمج فيديو الديو… %1$d%%</string>
-    <string name="duet_cancel_btn">إنهاء الديو</string>
+    <string name="duet_layout_side_by_side">بالعرض (جنباً إلى جنب)</string>
+    <string name="duet_layout_top_bottom">بالطول (أعلى وأسفل)</string>
+    <string name="duet_rendering_progress">جاري تجهيز فيديو الديو المقسّم… %1$d%%</string>
+    <string name="duet_cancel_btn">خروج من الديو</string>
+    <string name="duet_guest_pause">إيقاف الفيديو</string>
+    <string name="duet_guest_play">تشغيل الفيديو</string>
+    <string name="duet_guest_restart">إعادة من البداية</string>
+    <string name="duet_guest_paused_badge">الفيديو متوقف</string>
+    <string name="duet_cam_pause">إيقاف تصويري</string>
+    <string name="duet_cam_resume">استكمال تصويري</string>
+    <string name="duet_cam_paused_badge">تصويرك متوقف</string>
+    <string name="duet_finish_btn">إنهاء وحفظ</string>
+    <string name="duet_retake_btn">إعادة تصوير الديو</string>
+    <string name="duet_exit_confirm_title">هل تريد الخروج من وضع الديو؟</string>
+    <string name="duet_exit_confirm_body">أنت الآن داخل وضع تقسيم الشاشة المقفول للديو. الخروج سيُلغي التسجيل غير المحفوظ.</string>
+    <string name="duet_exit_stay_btn">البقاء في الديو</string>
+    <string name="duet_preparing_title">جاري تجهيز شاشة الديو النصفين…</string>
+    <string name="duet_preparing_subtitle">يتم دمج تصويرك مع الفيديو المختار بالتساوي وبنفس لحظات الإيقاف والتشغيل تماماً للعرض والدرافت والنشر.</string>
+    <string name="duet_prepare_failed">تعذر تجهيز فيديو الديو المقسّم: %1$s</string>
+    <string name="duet_you_label">أنت</string>
+    <string name="duet_locked_badge">تقسيم الشاشة 50/50 مُثبّت</string>
 
     <!-- New Phase Requests: Gifts, Mega Video, Collab Studio, Vyora Chat -->
     <string name="inbox_title">صندوق الورد</string>

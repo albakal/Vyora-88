@@ -1445,10 +1445,27 @@
     <string name="video_more_actions_short">More</string>
     <string name="duet_with_creator_pill">Duet with @%1$s</string>
     <string name="duet_banner_subtitle">Split-Screen Duet with @%1$s</string>
-    <string name="duet_layout_side_by_side">Side by Side</string>
-    <string name="duet_layout_top_bottom">Top &amp; Bottom</string>
-    <string name="duet_rendering_progress">Rendering split-screen Duet… %1$d%%</string>
+    <string name="duet_layout_side_by_side">Horizontal (Side by Side)</string>
+    <string name="duet_layout_top_bottom">Vertical (Top &amp; Bottom)</string>
+    <string name="duet_rendering_progress">Preparing 50/50 split-screen Duet… %1$d%%</string>
     <string name="duet_cancel_btn">Exit Duet</string>
+    <string name="duet_guest_pause">Pause Video</string>
+    <string name="duet_guest_play">Play Video</string>
+    <string name="duet_guest_restart">Restart</string>
+    <string name="duet_guest_paused_badge">Video Paused</string>
+    <string name="duet_cam_pause">Pause My Cam</string>
+    <string name="duet_cam_resume">Resume My Cam</string>
+    <string name="duet_cam_paused_badge">My Camera Paused</string>
+    <string name="duet_finish_btn">Finish</string>
+    <string name="duet_retake_btn">Retake Duet</string>
+    <string name="duet_exit_confirm_title">Exit Duet Mode?</string>
+    <string name="duet_exit_confirm_body">You are currently in locked split-screen Duet mode. Leaving will discard your unsaved recording.</string>
+    <string name="duet_exit_stay_btn">Stay in Duet</string>
+    <string name="duet_preparing_title">Creating 50/50 Split-Screen Duet…</string>
+    <string name="duet_preparing_subtitle">Matching both halves exactly as recorded for preview, drafts, and publishing.</string>
+    <string name="duet_prepare_failed">Unable to merge split-screen Duet: %1$s</string>
+    <string name="duet_you_label">You</string>
+    <string name="duet_locked_badge">Locked 50/50 Split</string>
 
     <!-- New Phase Requests: Gifts, Mega Video, Collab Studio, Vyora Chat -->
     <string name="inbox_title">Box of Roses</string>

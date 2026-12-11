@@ -73,11 +73,25 @@ class DraftsAndMultiHostLiveTest {
         assertEquals(24L, restoredD1.durationSec)
 
         // Updating existing draft replaces it without duplication and bumps order
-        val updatedD1 = d1.copy(caption = "Edited caption", updatedAtMs = 5_000L)
+        val updatedD1 = d1.copy(
+            caption = "Edited caption",
+            updatedAtMs = 5_000L,
+            duetSourceVideoId = "vid_creator_99",
+            duetSourceUsername = "creator_star",
+            duetLayout = "top_bottom",
+            isDuetComposed = true
+        )
         val upserted = VideoDraftJson.upsertDraft(userADrafts, updatedD1)
         assertEquals(2, upserted.size)
         assertEquals("dft_1", upserted.first().id)
         assertEquals("Edited caption", upserted.first().caption)
+
+        val duetReEncoded = VideoDraftJson.toJsonArray(upserted)
+        val duetDecoded = VideoDraftJson.fromJsonArray(duetReEncoded).first()
+        assertEquals("vid_creator_99", duetDecoded.duetSourceVideoId)
+        assertEquals("creator_star", duetDecoded.duetSourceUsername)
+        assertEquals("top_bottom", duetDecoded.duetLayout)
+        assertTrue(duetDecoded.isDuetComposed)
     }
 
     @Test

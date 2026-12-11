@@ -122,6 +122,7 @@ import com.example.media.ChannelMontageRenderer
 import com.example.media.CloudAudioRepository
 import com.example.media.CloudSongCategory
 import com.example.media.DownloadedVideoResult
+import com.example.media.DuetGuestTimelineEvent
 import com.example.media.DuetLayoutMode
 import com.example.media.DuetVideoCompositor
 import com.example.media.FaceFilterPreset
@@ -211,7 +212,15 @@ data class StudioEditorUiState(
     val isExportingSegments: Boolean = false,
     val segmentExportProgress: Int = 0,
     val duetSourceVideo: VideoPost? = null,
-    val duetLayoutMode: DuetLayoutMode = DuetLayoutMode.SIDE_BY_SIDE
+    val duetLayoutMode: DuetLayoutMode = DuetLayoutMode.SIDE_BY_SIDE,
+    val duetRawRecordedUri: Uri? = null,
+    val duetGuestTimeline: List<DuetGuestTimelineEvent> = emptyList(),
+    val duetComposedUri: Uri? = null,
+    val duetComposedLayout: DuetLayoutMode? = null,
+    val isComposingDuet: Boolean = false,
+    val duetComposeProgress: Int = 0,
+    val duetComposeError: String? = null,
+    val isDraftPreComposed: Boolean = false
 )
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -2679,13 +2688,131 @@ class VyoraAppViewModel(
             duetSourceVideo = video,
             duetLayoutMode = DuetLayoutMode.SIDE_BY_SIDE,
             selectedSound = linkedSound,
-            durationSec = video.durationSec.coerceIn(5L, 60L),
+            durationSec = video.durationSec.coerceIn(15L, 180L),
             caption = if (video.creatorUsername.isNotBlank()) "#duet @${video.creatorUsername} " else "#duet "
         )
     }
 
-    fun setStudioDuetLayout(mode: DuetLayoutMode) {
+    fun setStudioDuetLayout(mode: DuetLayoutMode, context: Context? = null) {
+        val snapshot = _studioEditorState.value
+        if (snapshot.duetLayoutMode == mode && (snapshot.duetRawRecordedUri == null || snapshot.duetComposedLayout == mode)) {
+            return
+        }
+        val rawUri = snapshot.duetRawRecordedUri
+        val duetSource = snapshot.duetSourceVideo
         _studioEditorState.update { it.copy(duetLayoutMode = mode) }
+        if (context != null && rawUri != null && duetSource != null && !snapshot.isDraftPreComposed) {
+            prepareDuetRecordedVideo(
+                context = context,
+                recordedUri = rawUri,
+                guestTimeline = snapshot.duetGuestTimeline,
+                layoutOverride = mode
+            )
+        }
+    }
+
+    fun prepareDuetRecordedVideo(
+        context: Context,
+        recordedUri: Uri,
+        guestTimeline: List<DuetGuestTimelineEvent> = emptyList(),
+        layoutOverride: DuetLayoutMode? = null
+    ) {
+        val snapshot = _studioEditorState.value
+        val duetSource = snapshot.duetSourceVideo
+        if (duetSource == null || duetSource.videoUrl.isBlank()) {
+            _studioEditorState.update {
+                it.copy(
+                    selectedVideoUri = recordedUri,
+                    isComposingDuet = false,
+                    duetComposeError = null
+                )
+            }
+            return
+        }
+        val targetLayout = layoutOverride ?: snapshot.duetLayoutMode
+        val appCtx = context.applicationContext
+        _studioEditorState.update {
+            it.copy(
+                duetRawRecordedUri = recordedUri,
+                duetGuestTimeline = guestTimeline,
+                duetLayoutMode = targetLayout,
+                isComposingDuet = true,
+                duetComposeProgress = 2,
+                duetComposeError = null,
+                isDraftPreComposed = false
+            )
+        }
+        viewModelScope.launch {
+            val result = DuetVideoCompositor.composeSplitScreen(
+                context = appCtx,
+                recordedVideoUri = recordedUri,
+                sourceVideoUrl = duetSource.videoUrl,
+                layoutMode = targetLayout,
+                recordedVolume = snapshot.originalVolume,
+                sourceVolume = snapshot.musicVolume.coerceAtLeast(0.55f),
+                guestTimeline = guestTimeline,
+                onProgress = { pct ->
+                    _studioEditorState.update { cur ->
+                        if (cur.isComposingDuet) cur.copy(duetComposeProgress = pct) else cur
+                    }
+                }
+            )
+            result.onSuccess { composedUri ->
+                _studioEditorState.update { cur ->
+                    cur.copy(
+                        selectedVideoUri = composedUri,
+                        duetComposedUri = composedUri,
+                        duetComposedLayout = targetLayout,
+                        isComposingDuet = false,
+                        duetComposeProgress = 100,
+                        duetComposeError = null
+                    )
+                }
+            }.onFailure { err ->
+                val msg = err.localizedMessage ?: "Failed to prepare split-screen duet"
+                _studioEditorState.update { cur ->
+                    cur.copy(
+                        isComposingDuet = false,
+                        duetComposeProgress = 0,
+                        duetComposeError = msg
+                    )
+                }
+            }
+        }
+    }
+
+    fun retryDuetCompose(context: Context) {
+        val snapshot = _studioEditorState.value
+        val rawUri = snapshot.duetRawRecordedUri ?: return
+        if (snapshot.isComposingDuet) return
+        prepareDuetRecordedVideo(
+            context = context,
+            recordedUri = rawUri,
+            guestTimeline = snapshot.duetGuestTimeline
+        )
+    }
+
+    fun retakeDuetRecording() {
+        _uploadState.value = null
+        _videoPrepLabel.value = null
+        _studioEditorState.update { cur ->
+            cur.copy(
+                selectedVideoUri = null,
+                selectedCoverUri = null,
+                videoDurationMs = 0L,
+                videoSegments = emptyList(),
+                isExportingSegments = false,
+                segmentExportProgress = 0,
+                duetRawRecordedUri = null,
+                duetGuestTimeline = emptyList(),
+                duetComposedUri = null,
+                duetComposedLayout = null,
+                isComposingDuet = false,
+                duetComposeProgress = 0,
+                duetComposeError = null,
+                isDraftPreComposed = false
+            )
+        }
     }
 
     fun clearStudioDuet() {
@@ -2734,6 +2861,7 @@ class VyoraAppViewModel(
             deleteVideoDraft(draft.id)
             return false
         }
+        val fileUri = Uri.fromFile(videoFile)
         val coverUri = draft.coverFilePath.takeIf { it.isNotBlank() && File(it).exists() }?.let { Uri.fromFile(File(it)) }
         val sound = if (draft.soundTitle.isNotBlank() || draft.soundAudioUrl.isNotBlank()) {
             SoundTrack(
@@ -2744,9 +2872,18 @@ class VyoraAppViewModel(
                 durationSec = draft.durationSec
             )
         } else null
+        val draftDuetMode = DuetLayoutMode.fromKey(draft.duetLayout)
+        val restoredDuetSource = if (draft.duetSourceVideoId.isNotBlank() || draft.isDuetComposed) {
+            VideoPost(
+                id = draft.duetSourceVideoId,
+                creatorUsername = draft.duetSourceUsername.ifBlank { "creator" },
+                durationSec = draft.durationSec,
+                duetLayout = draftDuetMode.key
+            )
+        } else null
 
         _studioEditorState.value = StudioEditorUiState(
-            selectedVideoUri = Uri.fromFile(videoFile),
+            selectedVideoUri = fileUri,
             selectedCoverUri = coverUri,
             selectedSlideshowPhotos = emptyList(),
             selectedSound = sound,
@@ -2756,7 +2893,12 @@ class VyoraAppViewModel(
             caption = draft.caption,
             originalVolume = draft.originalVolume,
             musicVolume = draft.musicVolume,
-            editingDraftId = draft.id
+            editingDraftId = draft.id,
+            duetSourceVideo = restoredDuetSource,
+            duetLayoutMode = draftDuetMode,
+            duetComposedUri = if (draft.isDuetComposed) fileUri else null,
+            duetComposedLayout = if (draft.isDuetComposed) draftDuetMode else null,
+            isDraftPreComposed = draft.isDuetComposed
         )
         return true
     }
@@ -2843,7 +2985,34 @@ class VyoraAppViewModel(
             try {
                 var effectiveUri = videoUri
                 var effectiveDurationSec = durationSec
-                if (needsSegmentBake) {
+                val duetSource = snapshot.duetSourceVideo
+                val alreadyComposedDuet = snapshot.isDraftPreComposed ||
+                    (snapshot.duetComposedUri == videoUri && snapshot.duetComposedLayout == snapshot.duetLayoutMode)
+
+                if (duetSource != null && !alreadyComposedDuet && duetSource.videoUrl.isNotBlank()) {
+                    _studioEditorState.update { it.copy(isComposingDuet = true, duetComposeProgress = 4) }
+                    val sourceInput = snapshot.duetRawRecordedUri ?: videoUri
+                    val duetResult = DuetVideoCompositor.composeSplitScreen(
+                        context = appCtx,
+                        recordedVideoUri = sourceInput,
+                        sourceVideoUrl = duetSource.videoUrl,
+                        layoutMode = snapshot.duetLayoutMode,
+                        recordedVolume = originalVolume,
+                        sourceVolume = musicVolume.coerceAtLeast(0.55f),
+                        guestTimeline = snapshot.duetGuestTimeline,
+                        onProgress = { pct ->
+                            _studioEditorState.update { it.copy(duetComposeProgress = pct) }
+                        }
+                    )
+                    _studioEditorState.update { it.copy(isComposingDuet = false, duetComposeProgress = 0) }
+                    if (duetResult.isFailure) {
+                        _toastMessage.value = duetResult.exceptionOrNull()?.localizedMessage ?: "Unable to compose duet video"
+                        return@launch
+                    }
+                    val duetUri = duetResult.getOrThrow()
+                    duetUri.path?.let { path -> tempSegmentFile = File(path) }
+                    effectiveUri = duetUri
+                } else if (needsSegmentBake) {
                     _studioEditorState.update { it.copy(isExportingSegments = true, segmentExportProgress = 2) }
                     val segResult = VideoSegmentEditor.exportSelectedSegments(
                         context = appCtx,
@@ -2866,6 +3035,7 @@ class VyoraAppViewModel(
                     }
                 }
 
+                val isSplitDuet = duetSource != null && (alreadyComposedDuet || duetSource.videoUrl.isNotBlank())
                 store.saveDraft(
                     existingDraftId = existingDraftId,
                     userId = currentUserId,
@@ -2880,7 +3050,11 @@ class VyoraAppViewModel(
                     beautyIntensity = beautyIntensity,
                     originalVolume = originalVolume,
                     musicVolume = musicVolume,
-                    durationSec = effectiveDurationSec
+                    durationSec = effectiveDurationSec,
+                    duetSourceVideoId = duetSource?.id.orEmpty(),
+                    duetSourceUsername = duetSource?.creatorUsername.orEmpty(),
+                    duetLayout = if (duetSource != null) snapshot.duetLayoutMode.key else "",
+                    isDuetComposed = isSplitDuet
                 ).onSuccess { savedDraft ->
                     _drafts.value = store.loadDrafts(currentUserId)
                     _toastMessage.value = appCtx.getString(R.string.drafts_saved_toast)
@@ -2947,16 +3121,21 @@ class VyoraAppViewModel(
                 var effectiveVideoUri = videoUri
                 var effectiveDurationSec = durationSec
                 val duetSource = snapshot.duetSourceVideo
-                if (duetSource != null && duetSource.videoUrl.isNotBlank()) {
+                val alreadyComposedDuet = snapshot.isDraftPreComposed ||
+                    (snapshot.duetComposedUri == effectiveVideoUri && snapshot.duetComposedLayout == snapshot.duetLayoutMode)
+
+                if (duetSource != null && !alreadyComposedDuet && duetSource.videoUrl.isNotBlank()) {
                     _uploadState.value = UploadStatus.Progress(2)
                     _videoPrepLabel.value = appCtx.getString(R.string.duet_rendering_progress, 2)
+                    val duetInput = snapshot.duetRawRecordedUri ?: effectiveVideoUri
                     val duetResult = DuetVideoCompositor.composeSplitScreen(
                         context = appCtx,
-                        recordedVideoUri = effectiveVideoUri,
+                        recordedVideoUri = duetInput,
                         sourceVideoUrl = duetSource.videoUrl,
                         layoutMode = snapshot.duetLayoutMode,
                         recordedVolume = originalVolume,
                         sourceVolume = musicVolume.coerceAtLeast(0.55f),
+                        guestTimeline = snapshot.duetGuestTimeline,
                         onProgress = { pct ->
                             val scaled = (2 + pct * 0.22).toInt().coerceIn(2, 24)
                             _uploadState.value = UploadStatus.Progress(scaled)

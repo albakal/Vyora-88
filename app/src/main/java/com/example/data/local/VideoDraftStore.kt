@@ -27,7 +27,11 @@ data class VideoDraft(
     val originalVolume: Float = 1.0f,
     val musicVolume: Float = 0.85f,
     val durationSec: Long = 5L,
-    val updatedAtMs: Long = System.currentTimeMillis()
+    val updatedAtMs: Long = System.currentTimeMillis(),
+    val duetSourceVideoId: String = "",
+    val duetSourceUsername: String = "",
+    val duetLayout: String = "",
+    val isDuetComposed: Boolean = false
 ) {
     fun resolvedFilterPreset(): FaceFilterPreset =
         FaceFilterPreset.entries.firstOrNull { it.name == filterName } ?: FaceFilterPreset.NONE
@@ -53,6 +57,10 @@ object VideoDraftJson {
                 put("musicVolume", d.musicVolume.toDouble())
                 put("durationSec", d.durationSec)
                 put("updatedAtMs", d.updatedAtMs)
+                put("duetSourceVideoId", d.duetSourceVideoId)
+                put("duetSourceUsername", d.duetSourceUsername)
+                put("duetLayout", d.duetLayout)
+                put("isDuetComposed", d.isDuetComposed)
             }
             arr.put(obj)
         }
@@ -86,7 +94,11 @@ object VideoDraftJson {
                         originalVolume = obj.optDouble("originalVolume", 1.0).toFloat().coerceIn(0.0f, 1.0f),
                         musicVolume = obj.optDouble("musicVolume", 0.85).toFloat().coerceIn(0.0f, 1.0f),
                         durationSec = obj.optLong("durationSec", 5L).coerceIn(1L, 300L),
-                        updatedAtMs = obj.optLong("updatedAtMs", 0L)
+                        updatedAtMs = obj.optLong("updatedAtMs", 0L),
+                        duetSourceVideoId = obj.optString("duetSourceVideoId"),
+                        duetSourceUsername = obj.optString("duetSourceUsername"),
+                        duetLayout = obj.optString("duetLayout"),
+                        isDuetComposed = obj.optBoolean("isDuetComposed", false)
                     )
                 )
             }
@@ -133,7 +145,11 @@ class VideoDraftStore(context: Context) {
         beautyIntensity: Float,
         originalVolume: Float,
         musicVolume: Float,
-        durationSec: Long
+        durationSec: Long,
+        duetSourceVideoId: String = "",
+        duetSourceUsername: String = "",
+        duetLayout: String = "",
+        isDuetComposed: Boolean = false
     ): Result<VideoDraft> = withContext(Dispatchers.IO) {
         runCatching {
             val draftId = existingDraftId?.takeIf { it.isNotBlank() }
@@ -182,7 +198,11 @@ class VideoDraftStore(context: Context) {
                 originalVolume = originalVolume.coerceIn(0.0f, 1.0f),
                 musicVolume = musicVolume.coerceIn(0.0f, 1.0f),
                 durationSec = durationSec.coerceIn(1L, 300L),
-                updatedAtMs = System.currentTimeMillis()
+                updatedAtMs = System.currentTimeMillis(),
+                duetSourceVideoId = duetSourceVideoId,
+                duetSourceUsername = duetSourceUsername,
+                duetLayout = duetLayout,
+                isDuetComposed = isDuetComposed
             )
 
             val updated = VideoDraftJson.upsertDraft(existing, draft)

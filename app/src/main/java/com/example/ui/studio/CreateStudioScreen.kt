@@ -11,6 +11,7 @@ import android.provider.MediaStore
 import android.view.LayoutInflater
 import android.view.ViewGroup
 import android.widget.FrameLayout
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -56,21 +57,21 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.FaceRetouchingNatural
 import androidx.compose.material.icons.filled.FiberManualRecord
 import androidx.compose.material.icons.filled.Image
-import androidx.compose.material.icons.filled.LiveTv
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MovieCreation
-import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Replay
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Splitscreen
 import androidx.compose.material.icons.filled.SportsEsports
 import androidx.compose.material.icons.filled.Stop
-import androidx.compose.material.icons.filled.VideoLibrary
-import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -84,12 +85,14 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -98,12 +101,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
@@ -113,7 +118,6 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
-import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
@@ -123,6 +127,7 @@ import com.example.data.local.VideoDraft
 import com.example.data.model.SoundTrack
 import com.example.data.model.VideoPost
 import com.example.data.remote.UploadStatus
+import com.example.media.DuetGuestTimelineEvent
 import com.example.media.DuetLayoutMode
 import com.example.media.FaceFilterPreset
 import com.example.media.FaceFilterProcessor
@@ -232,6 +237,13 @@ fun CreateStudioScreen(
     var isRecording by remember { mutableStateOf(false) }
     var isStartingRecording by remember { mutableStateOf(false) }
     var isPaused by remember { mutableStateOf(false) }
+    var showExitDuetConfirm by remember { mutableStateOf(false) }
+
+    LaunchedEffect(duetSource?.id, duetSource?.durationSec) {
+        if (duetSource != null) {
+            maxDurationSec = duetSource.durationSec.coerceIn(15L, 180L)
+        }
+    }
 
     KeepScreenOnEffect(enabled = isRecording && !isPaused)
     var activeRecording by remember { mutableStateOf<Recording?>(null) }
@@ -249,10 +261,81 @@ fun CreateStudioScreen(
         }
     }
 
-    // Dedicated synchronized playback of creator's video when recording a Split-Screen Duet
+    // Dedicated player for the guest/creator pane in Split-Screen Duet (independent play/pause)
     val duetPreviewPlayer = remember(context) {
         ExoPlayer.Builder(context).build().apply {
             repeatMode = Player.REPEAT_MODE_ONE
+        }
+    }
+    var isGuestPlaying by remember(duetSource?.id) { mutableStateOf(false) }
+    var guestPlayerState by remember(duetSource?.id) { mutableIntStateOf(Player.STATE_IDLE) }
+
+    // Independent timeline tracker recording guest play/freeze intervals strictly while camera records
+    val duetTimelineEvents = remember(duetSource?.id) { mutableListOf<DuetGuestTimelineEvent>() }
+    var segStartWallMs by remember(duetSource?.id) { mutableLongStateOf(0L) }
+    var segStartGuestMs by remember(duetSource?.id) { mutableLongStateOf(0L) }
+    var segWasPlaying by remember(duetSource?.id) { mutableStateOf(false) }
+    var lastObservedGuestMs by remember(duetSource?.id) { mutableLongStateOf(0L) }
+    var segmentOpen by remember(duetSource?.id) { mutableStateOf(false) }
+
+    fun openTimelineSegment(nowWallMs: Long) {
+        val pos = duetPreviewPlayer.currentPosition.coerceAtLeast(0L)
+        segStartWallMs = nowWallMs
+        segStartGuestMs = pos
+        lastObservedGuestMs = pos
+        segWasPlaying = duetPreviewPlayer.playWhenReady
+        segmentOpen = true
+    }
+
+    fun flushTimelineSegment(nowWallMs: Long) {
+        if (!segmentOpen) return
+        val curGuest = duetPreviewPlayer.currentPosition.coerceAtLeast(0L)
+        val wallElapsed = (nowWallMs - segStartWallMs).coerceAtLeast(0L)
+        if (wallElapsed >= 80L) {
+            if (segWasPlaying) {
+                val endPos = curGuest.coerceAtLeast(segStartGuestMs)
+                duetTimelineEvents.add(DuetGuestTimelineEvent.Play(segStartGuestMs, endPos))
+            } else {
+                duetTimelineEvents.add(DuetGuestTimelineEvent.Freeze(frameMs = segStartGuestMs, durationMs = wallElapsed))
+            }
+        }
+        segmentOpen = false
+    }
+
+    DisposableEffect(duetPreviewPlayer) {
+        val listener = object : Player.Listener {
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                guestPlayerState = playbackState
+            }
+
+            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                isGuestPlaying = playWhenReady
+            }
+        }
+        duetPreviewPlayer.addListener(listener)
+        onDispose {
+            duetPreviewPlayer.removeListener(listener)
+        }
+    }
+
+    LaunchedEffect(duetSource?.id, isRecording, isPaused) {
+        while (duetSource != null && isRecording && !isPaused) {
+            delay(150L)
+            if (segmentOpen && segWasPlaying) {
+                val cur = duetPreviewPlayer.currentPosition.coerceAtLeast(0L)
+                if (cur + 400L < lastObservedGuestMs) {
+                    val approxDur = duetPreviewPlayer.duration.takeIf { it > 0L } ?: lastObservedGuestMs
+                    duetTimelineEvents.add(
+                        DuetGuestTimelineEvent.Play(
+                            startMs = segStartGuestMs,
+                            endMs = approxDur.coerceAtLeast(segStartGuestMs)
+                        )
+                    )
+                    segStartWallMs = System.currentTimeMillis()
+                    segStartGuestMs = cur
+                }
+                lastObservedGuestMs = cur
+            }
         }
     }
 
@@ -346,7 +429,108 @@ fun CreateStudioScreen(
         viewModel.setStudioDurationSec(resolvedDur)
     }
 
-    if (selectedSlideshowPhotos.size >= 2 && selectedVideoUri == null) {
+    BackHandler(enabled = duetSource != null && (studioState.isComposingDuet || selectedVideoUri == null)) {
+        if (!isRecording && !isStartingRecording && !studioState.isComposingDuet) {
+            showExitDuetConfirm = true
+        }
+    }
+
+    if (studioState.isComposingDuet || (studioState.duetComposeError != null && selectedVideoUri == null)) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black)
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .padding(28.dp)
+                .testTag("duet_composing_overlay"),
+            contentAlignment = Alignment.Center
+        ) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(16.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Surface(
+                    shape = CircleShape,
+                    color = tokens.secondary.copy(alpha = 0.2f),
+                    modifier = Modifier.size(72.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Filled.Splitscreen,
+                            contentDescription = null,
+                            tint = tokens.secondary,
+                            modifier = Modifier.size(36.dp)
+                        )
+                    }
+                }
+                Text(
+                    text = vString(R.string.duet_preparing_title),
+                    style = MaterialTheme.typography.titleLarge,
+                    color = Color.White,
+                    fontWeight = FontWeight.Bold,
+                    textAlign = TextAlign.Center
+                )
+                Text(
+                    text = vString(R.string.duet_preparing_subtitle),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = Color.White.copy(alpha = 0.78f),
+                    textAlign = TextAlign.Center
+                )
+                if (studioState.isComposingDuet) {
+                    LinearProgressIndicator(
+                        progress = { (studioState.duetComposeProgress / 100f).coerceIn(0.02f, 1f) },
+                        color = tokens.secondary,
+                        trackColor = Color.White.copy(alpha = 0.2f),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(8.dp)
+                            .clip(RoundedCornerShape(4.dp))
+                    )
+                    Text(
+                        text = vString(R.string.duet_rendering_progress, studioState.duetComposeProgress),
+                        style = MaterialTheme.typography.labelLarge,
+                        color = tokens.secondary,
+                        fontWeight = FontWeight.Bold
+                    )
+                } else if (studioState.duetComposeError != null) {
+                    Text(
+                        text = vString(R.string.duet_prepare_failed, studioState.duetComposeError.orEmpty()),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.error,
+                        textAlign = TextAlign.Center
+                    )
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        OutlinedButton(
+                            onClick = {
+                                viewModel.retakeDuetRecording()
+                                elapsedSec = 0L
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("duet_error_retake_btn")
+                        ) {
+                            Text(vString(R.string.duet_retake_btn))
+                        }
+                        Button(
+                            onClick = { viewModel.retryDuetCompose(context) },
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("duet_error_retry_btn")
+                        ) {
+                            Text(vString(R.string.retry))
+                        }
+                    }
+                }
+            }
+        }
+    } else if (selectedSlideshowPhotos.size >= 2 && selectedVideoUri == null) {
         PhotoSlideshowEditorScreen(
             photos = selectedSlideshowPhotos,
             selectedSound = selectedSound,
@@ -391,8 +575,8 @@ fun CreateStudioScreen(
             isSavingDraft = isSavingDraft,
             duetSource = duetSource,
             duetLayoutMode = duetLayout,
-            onSelectDuetLayout = { viewModel.setStudioDuetLayout(it) },
-            onClearDuet = { viewModel.clearStudioDuet() },
+            canSwitchDuetLayout = duetSource != null && !studioState.isDraftPreComposed && studioState.duetRawRecordedUri != null,
+            onSelectDuetLayout = { mode -> viewModel.setStudioDuetLayout(mode, context) },
             onCaptionChange = { viewModel.setStudioCaption(it) },
             onVideoVolumeChange = { viewModel.setStudioOriginalVolume(it) },
             onMusicVolumeChange = { viewModel.setStudioMusicVolume(it) },
@@ -406,12 +590,20 @@ fun CreateStudioScreen(
             },
             onOpenSounds = { showSoundPicker = true },
             onDiscard = {
-                if (uploadState is UploadStatus.Progress || studioState.isExportingSegments) {
+                if (uploadState is UploadStatus.Progress || studioState.isExportingSegments || studioState.isComposingDuet) {
                     viewModel.showToast(context.getString(R.string.upload_in_progress_notice))
                     return@VideoPublishEditor
                 }
-                viewModel.resetStudioEditor()
-                elapsedSec = 0L
+                if (duetSource != null && !studioState.isDraftPreComposed) {
+                    viewModel.retakeDuetRecording()
+                    elapsedSec = 0L
+                } else {
+                    viewModel.resetStudioEditor()
+                    elapsedSec = 0L
+                    if (studioState.isDraftPreComposed) {
+                        onClose()
+                    }
+                }
             },
             onSaveDraft = { caption, origVol, musicVol ->
                 viewModel.saveVideoDraft(
@@ -529,7 +721,12 @@ fun CreateStudioScreen(
                     }
                 }
             } else {
-                val previewView = remember { PreviewView(context) }
+                val previewView = remember {
+                    PreviewView(context).apply {
+                        implementationMode = PreviewView.ImplementationMode.COMPATIBLE
+                        scaleType = PreviewView.ScaleType.FILL_CENTER
+                    }
+                }
 
                 LaunchedEffect(isFrontCamera) {
                     val cameraProviderFuture = ProcessCameraProvider.getInstance(context)
@@ -575,87 +772,243 @@ fun CreateStudioScreen(
                 }
 
                 if (duetSource != null) {
+                    val appLayoutDir = LocalLayoutDirection.current
                     val cameraPane: @Composable (Modifier) -> Unit = { paneModifier ->
-                        Box(modifier = paneModifier) {
-                            AndroidView(
-                                factory = { previewView },
-                                modifier = Modifier.fillMaxSize()
-                            )
-                            FaceFilterOverlayCanvas(
-                                preset = selectedFilter,
-                                faces = detectedFaces,
-                                scaleMode = ViewportScaleMode.FILL_CENTER,
-                                beautyIntensity = beautyIntensity,
-                                modifier = Modifier.fillMaxSize()
-                            )
+                        CompositionLocalProvider(LocalLayoutDirection provides appLayoutDir) {
+                            Box(
+                                modifier = paneModifier
+                                    .clipToBounds()
+                                    .background(Color(0xFF0A0A10))
+                                    .testTag("duet_user_camera_pane")
+                            ) {
+                                AndroidView(
+                                    factory = { previewView },
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                                FaceFilterOverlayCanvas(
+                                    preset = selectedFilter,
+                                    faces = detectedFaces,
+                                    scaleMode = ViewportScaleMode.FILL_CENTER,
+                                    beautyIntensity = beautyIntensity,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = Color.Black.copy(alpha = 0.65f),
+                                    modifier = Modifier
+                                        .align(Alignment.BottomStart)
+                                        .padding(start = 10.dp, bottom = 10.dp)
+                                ) {
+                                    Text(
+                                        text = if (isRecording && isPaused) {
+                                            vString(R.string.duet_cam_paused_badge)
+                                        } else {
+                                            vString(R.string.duet_you_label)
+                                        },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (isRecording && isPaused) tokens.tertiary else Color.White,
+                                        fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                    )
+                                }
+                            }
                         }
                     }
                     @Suppress("UnsafeOptInUsageError")
                     val creatorPane: @Composable (Modifier) -> Unit = { paneModifier ->
-                        Box(
-                            modifier = paneModifier
-                                .background(Color.Black)
-                                .testTag("duet_creator_video_pane")
-                        ) {
-                            AndroidView(
-                                factory = { ctx ->
-                                    (LayoutInflater.from(ctx).inflate(R.layout.view_texture_player, null, false) as PlayerView).apply {
-                                        useController = false
-                                        resizeMode = AspectRatioFrameLayout.RESIZE_MODE_ZOOM
-                                        player = duetPreviewPlayer
-                                        layoutParams = FrameLayout.LayoutParams(
-                                            ViewGroup.LayoutParams.MATCH_PARENT,
-                                            ViewGroup.LayoutParams.MATCH_PARENT
-                                        )
-                                    }
-                                },
-                                update = { view ->
-                                    if (view.player !== duetPreviewPlayer) {
-                                        view.player = duetPreviewPlayer
-                                    }
-                                },
-                                onRelease = { view -> view.player = null },
-                                modifier = Modifier.fillMaxSize()
-                            )
-                            Surface(
-                                shape = RoundedCornerShape(10.dp),
-                                color = Color.Black.copy(alpha = 0.65f),
-                                modifier = Modifier
-                                    .align(Alignment.BottomStart)
-                                    .padding(10.dp)
+                        CompositionLocalProvider(LocalLayoutDirection provides appLayoutDir) {
+                            Box(
+                                modifier = paneModifier
+                                    .clipToBounds()
+                                    .background(Color.Black)
+                                    .testTag("duet_creator_video_pane")
                             ) {
-                                Text(
-                                    text = "@${duetSource.creatorUsername}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = Color.White,
-                                    fontWeight = FontWeight.SemiBold,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                if (duetSource.thumbnailUrl.isNotBlank()) {
+                                    AsyncImage(
+                                        model = duetSource.thumbnailUrl,
+                                        contentDescription = null,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                }
+                                AndroidView(
+                                    factory = { ctx ->
+                                        (LayoutInflater.from(ctx).inflate(R.layout.view_texture_player, null, false) as PlayerView).apply {
+                                            useController = false
+                                            resizeMode = AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                                            setShutterBackgroundColor(android.graphics.Color.TRANSPARENT)
+                                            setKeepContentOnPlayerReset(true)
+                                            player = duetPreviewPlayer
+                                            layoutParams = FrameLayout.LayoutParams(
+                                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                                ViewGroup.LayoutParams.MATCH_PARENT
+                                            )
+                                        }
+                                    },
+                                    update = { view ->
+                                        if (view.player !== duetPreviewPlayer) {
+                                            view.player = duetPreviewPlayer
+                                        }
+                                    },
+                                    onRelease = { view -> view.player = null },
+                                    modifier = Modifier.fillMaxSize()
                                 )
+                                if (guestPlayerState == Player.STATE_BUFFERING && !isGuestPlaying) {
+                                    CircularProgressIndicator(
+                                        color = tokens.secondary,
+                                        strokeWidth = 2.5.dp,
+                                        modifier = Modifier
+                                            .size(30.dp)
+                                            .align(Alignment.Center)
+                                    )
+                                }
+                                // Creator label & paused state indicator
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = Color.Black.copy(alpha = 0.68f),
+                                    modifier = Modifier
+                                        .align(Alignment.BottomStart)
+                                        .padding(10.dp)
+                                ) {
+                                    Text(
+                                        text = if (isRecording && !isGuestPlaying) {
+                                            "@${duetSource.creatorUsername} • ${vString(R.string.duet_guest_paused_badge)}"
+                                        } else {
+                                            "@${duetSource.creatorUsername}"
+                                        },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (isRecording && !isGuestPlaying) tokens.secondary else Color.White,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                    )
+                                }
+                                // Independent Play/Pause & Restart controls for the selected/guest video ONLY
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    modifier = Modifier
+                                        .align(Alignment.BottomEnd)
+                                        .padding(end = 8.dp, bottom = 8.dp)
+                                ) {
+                                    Surface(
+                                        shape = RoundedCornerShape(22.dp),
+                                        color = Color.Black.copy(alpha = 0.72f),
+                                        modifier = Modifier
+                                            .clickable {
+                                                val now = System.currentTimeMillis()
+                                                if (isRecording && !isPaused) {
+                                                    flushTimelineSegment(now)
+                                                }
+                                                duetPreviewPlayer.seekTo(0L)
+                                                if (!isGuestPlaying) {
+                                                    duetPreviewPlayer.playWhenReady = true
+                                                }
+                                                if (isRecording && !isPaused) {
+                                                    openTimelineSegment(now)
+                                                }
+                                            }
+                                            .testTag("duet_guest_restart_btn")
+                                    ) {
+                                        Box(
+                                            contentAlignment = Alignment.Center,
+                                            modifier = Modifier.size(48.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Filled.Replay,
+                                                contentDescription = vString(R.string.duet_guest_restart),
+                                                tint = Color.White,
+                                                modifier = Modifier.size(20.dp)
+                                            )
+                                        }
+                                    }
+                                    Surface(
+                                        shape = RoundedCornerShape(22.dp),
+                                        color = if (isGuestPlaying) {
+                                            tokens.primary.copy(alpha = 0.88f)
+                                        } else {
+                                            tokens.secondary.copy(alpha = 0.92f)
+                                        },
+                                        modifier = Modifier
+                                            .height(48.dp)
+                                            .clickable {
+                                                val now = System.currentTimeMillis()
+                                                if (isRecording && !isPaused) {
+                                                    flushTimelineSegment(now)
+                                                }
+                                                val nextPlay = !duetPreviewPlayer.playWhenReady
+                                                duetPreviewPlayer.playWhenReady = nextPlay
+                                                isGuestPlaying = nextPlay
+                                                if (isRecording && !isPaused) {
+                                                    openTimelineSegment(now)
+                                                }
+                                            }
+                                            .testTag("duet_guest_play_pause_btn")
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = if (isGuestPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                                                contentDescription = vString(
+                                                    if (isGuestPlaying) R.string.duet_guest_pause else R.string.duet_guest_play
+                                                ),
+                                                tint = Color.White,
+                                                modifier = Modifier.size(20.dp)
+                                            )
+                                            Text(
+                                                text = vString(
+                                                    if (isGuestPlaying) R.string.duet_guest_pause else R.string.duet_guest_play
+                                                ),
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = Color.White,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
 
-                    if (duetLayout == DuetLayoutMode.SIDE_BY_SIDE) {
-                        Row(modifier = Modifier.fillMaxSize()) {
-                            cameraPane(Modifier.weight(1f).fillMaxSize())
-                            Box(
-                                modifier = Modifier
-                                    .width(1.5.dp)
-                                    .fillMaxSize()
-                                    .background(Color.White.copy(alpha = 0.45f))
-                            )
-                            creatorPane(Modifier.weight(1f).fillMaxSize())
-                        }
-                    } else {
-                        Column(modifier = Modifier.fillMaxSize()) {
-                            cameraPane(Modifier.weight(1f).fillMaxSize())
-                            Box(
-                                modifier = Modifier
-                                    .height(1.5.dp)
-                                    .fillMaxWidth()
-                                    .background(Color.White.copy(alpha = 0.45f))
-                            )
-                            creatorPane(Modifier.weight(1f).fillMaxSize())
+                    // Position video split inside the stage between Top Banner and Bottom Controls so panes remain sharp & unobstructed
+                    val splitTopPad = if (!isRecording) 152.dp else 128.dp
+                    val splitBottomPad = if (isRecording) 118.dp else 218.dp
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(top = splitTopPad, bottom = splitBottomPad)
+                            .clipToBounds()
+                            .testTag("duet_split_stage")
+                    ) {
+                        if (duetLayout == DuetLayoutMode.SIDE_BY_SIDE) {
+                            // Force LTR inside Row so Left=Camera (-0.5f) and Right=Guest (+0.5f) always match exported MP4
+                            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                                Row(modifier = Modifier.fillMaxSize()) {
+                                    cameraPane(Modifier.weight(1f).fillMaxSize())
+                                    Box(
+                                        modifier = Modifier
+                                            .width(2.dp)
+                                            .fillMaxSize()
+                                            .background(Color.White.copy(alpha = 0.65f))
+                                    )
+                                    creatorPane(Modifier.weight(1f).fillMaxSize())
+                                }
+                            }
+                        } else {
+                            Column(modifier = Modifier.fillMaxSize()) {
+                                cameraPane(Modifier.weight(1f).fillMaxSize())
+                                Box(
+                                    modifier = Modifier
+                                        .height(2.dp)
+                                        .fillMaxWidth()
+                                        .background(Color.White.copy(alpha = 0.65f))
+                                )
+                                creatorPane(Modifier.weight(1f).fillMaxSize())
+                            }
                         }
                     }
                 } else {
@@ -689,7 +1042,7 @@ fun CreateStudioScreen(
                     )
                 }
 
-                // Top Bar: Close, Sound Pill, Games Toggle, Filter Toggle, Flip Camera
+                // Top Bar: Close (locked confirmation during Duet), Sound Pill, Games Toggle, Filter Toggle, Flip Camera
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -697,7 +1050,18 @@ fun CreateStudioScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    IconButton(onClick = onClose) {
+                    IconButton(
+                        onClick = {
+                            if (duetSource != null) {
+                                if (!isRecording && !isStartingRecording) {
+                                    showExitDuetConfirm = true
+                                }
+                            } else {
+                                onClose()
+                            }
+                        },
+                        modifier = Modifier.testTag("studio_close_btn")
+                    ) {
                         Icon(Icons.Filled.Close, contentDescription = "Close", tint = Color.White)
                     }
 
@@ -788,7 +1152,7 @@ fun CreateStudioScreen(
                     if (duetSource != null) {
                         Surface(
                             shape = RoundedCornerShape(14.dp),
-                            color = Color.Black.copy(alpha = 0.72f),
+                            color = Color.Black.copy(alpha = 0.78f),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .testTag("studio_duet_banner")
@@ -804,7 +1168,8 @@ fun CreateStudioScreen(
                                 ) {
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        modifier = Modifier.weight(1f)
                                     ) {
                                         Icon(
                                             imageVector = Icons.Filled.Splitscreen,
@@ -816,19 +1181,33 @@ fun CreateStudioScreen(
                                             text = vString(R.string.duet_banner_subtitle, duetSource.creatorUsername),
                                             style = MaterialTheme.typography.labelMedium,
                                             color = Color.White,
-                                            fontWeight = FontWeight.Bold
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
                                         )
                                     }
-                                    if (!isRecording) {
-                                        Text(
-                                            text = vString(R.string.duet_cancel_btn),
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = tokens.tertiary,
-                                            fontWeight = FontWeight.Bold,
-                                            modifier = Modifier
-                                                .clickable { viewModel.clearStudioDuet() }
-                                                .testTag("studio_clear_duet_btn")
-                                        )
+                                    Surface(
+                                        shape = RoundedCornerShape(999.dp),
+                                        color = tokens.secondary.copy(alpha = 0.22f)
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Filled.Lock,
+                                                contentDescription = null,
+                                                tint = tokens.secondary,
+                                                modifier = Modifier.size(12.dp)
+                                            )
+                                            Text(
+                                                text = vString(R.string.duet_locked_badge),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = tokens.secondary,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                        }
                                     }
                                 }
                                 if (!isRecording) {
@@ -906,7 +1285,7 @@ fun CreateStudioScreen(
                         )
                     }
 
-                    AnimatedVisibility(visible = showFilterBar) {
+                    AnimatedVisibility(visible = showFilterBar && (!isRecording || duetSource == null)) {
                         FaceFilterBar(
                             selectedPreset = selectedFilter,
                             onSelectPreset = {
@@ -926,14 +1305,28 @@ fun CreateStudioScreen(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            listOf(15L to R.string.studio_duration_15, 60L to R.string.studio_duration_60, 180L to R.string.studio_duration_180).forEach { (sec, labelRes) ->
+                            val duetMatchedSec = duetSource?.durationSec?.coerceIn(15L, 180L)
+                            val standardDurations = listOf(15L, 60L, 180L)
+                            val durationChoices = buildList {
+                                addAll(standardDurations)
+                                if (duetMatchedSec != null && duetMatchedSec !in standardDurations) {
+                                    add(duetMatchedSec)
+                                }
+                            }.sorted()
+                            durationChoices.forEach { sec ->
+                                val label = when (sec) {
+                                    15L -> vString(R.string.studio_duration_15)
+                                    60L -> vString(R.string.studio_duration_60)
+                                    180L -> vString(R.string.studio_duration_180)
+                                    else -> "${sec}s"
+                                }
                                 FilterChip(
                                     selected = maxDurationSec == sec,
                                     onClick = { maxDurationSec = sec },
-                                    label = { Text(vString(labelRes)) }
+                                    label = { Text(label) }
                                 )
                             }
-                            if (drafts.isNotEmpty()) {
+                            if (drafts.isNotEmpty() && duetSource == null) {
                                 FilterChip(
                                     selected = false,
                                     onClick = { showDraftsSheet = true },
@@ -957,21 +1350,23 @@ fun CreateStudioScreen(
                         horizontalArrangement = Arrangement.SpaceEvenly,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            modifier = Modifier
-                                .clickable {
-                                    galleryVideoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly))
-                                }
-                                .testTag("pick_gallery_video_btn")
-                        ) {
-                            VyoraThemeIcon(
-                                kind = VyoraThemeIconKind.VIDEO_CLIP,
-                                contentDescription = null,
-                                size = 28.dp,
-                                tintOverride = if (tokens.id == AppThemeCatalog.THEME_DEFAULT) Color.White else null
-                            )
-                            Text(vString(R.string.studio_pick_gallery), style = MaterialTheme.typography.labelSmall, color = Color.White)
+                        if (duetSource == null) {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                modifier = Modifier
+                                    .clickable {
+                                        galleryVideoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly))
+                                    }
+                                    .testTag("pick_gallery_video_btn")
+                            ) {
+                                VyoraThemeIcon(
+                                    kind = VyoraThemeIconKind.VIDEO_CLIP,
+                                    contentDescription = null,
+                                    size = 28.dp,
+                                    tintOverride = if (tokens.id == AppThemeCatalog.THEME_DEFAULT) Color.White else null
+                                )
+                                Text(vString(R.string.studio_pick_gallery), style = MaterialTheme.typography.labelSmall, color = Color.White)
+                            }
                         }
 
                         if (!isRecording) {
@@ -1017,10 +1412,13 @@ fun CreateStudioScreen(
                                                         isRecording = true
                                                         isPaused = false
                                                         elapsedSec = 0L
+                                                        duetTimelineEvents.clear()
                                                         if (duetSource?.videoUrl?.isNotBlank() == true) {
                                                             runCatching {
                                                                 duetPreviewPlayer.seekTo(0L)
                                                                 duetPreviewPlayer.playWhenReady = true
+                                                                isGuestPlaying = true
+                                                                openTimelineSegment(System.currentTimeMillis())
                                                             }
                                                         }
                                                         if (selectedSound?.audioUrl?.isNotBlank() == true) {
@@ -1031,6 +1429,11 @@ fun CreateStudioScreen(
                                                         }
                                                     }
                                                     is VideoRecordEvent.Finalize -> {
+                                                        val now = System.currentTimeMillis()
+                                                        if (duetSource != null && segmentOpen) {
+                                                            flushTimelineSegment(now)
+                                                        }
+                                                        val timelineSnapshot = duetTimelineEvents.toList()
                                                         isStartingRecording = false
                                                         isRecording = false
                                                         isPaused = false
@@ -1038,11 +1441,20 @@ fun CreateStudioScreen(
                                                         runCatching {
                                                             duetPreviewPlayer.pause()
                                                             duetPreviewPlayer.seekTo(0L)
+                                                            isGuestPlaying = false
                                                             recordingMusicPlayer.pause()
                                                             recordingMusicPlayer.seekTo(0L)
                                                         }
                                                         if (!event.hasError()) {
-                                                            viewModel.setStudioVideoUri(event.outputResults.outputUri)
+                                                            if (duetSource != null) {
+                                                                viewModel.prepareDuetRecordedVideo(
+                                                                    context = context,
+                                                                    recordedUri = event.outputResults.outputUri,
+                                                                    guestTimeline = timelineSnapshot
+                                                                )
+                                                            } else {
+                                                                viewModel.setStudioVideoUri(event.outputResults.outputUri)
+                                                            }
                                                         } else {
                                                             viewModel.showToast(
                                                                 context.getString(R.string.recording_failed_error, event.error)
@@ -1069,78 +1481,124 @@ fun CreateStudioScreen(
                                 }
                             }
                         } else {
-                            Row(horizontalArrangement = Arrangement.spacedBy(16.dp), verticalAlignment = Alignment.CenterVertically) {
-                                IconButton(
-                                    onClick = {
-                                        runCatching {
-                                            if (isPaused) {
-                                                activeRecording?.resume()
-                                                if (duetSource?.videoUrl?.isNotBlank() == true) {
-                                                    duetPreviewPlayer.playWhenReady = true
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Surface(
+                                    shape = RoundedCornerShape(26.dp),
+                                    color = if (isPaused) tokens.secondary else tokens.primary,
+                                    modifier = Modifier
+                                        .height(52.dp)
+                                        .clickable {
+                                            runCatching {
+                                                val now = System.currentTimeMillis()
+                                                if (isPaused) {
+                                                    activeRecording?.resume()
+                                                    // Keep guest video state strictly independent from camera resume unless in solo sound mode
+                                                    if (selectedSound?.audioUrl?.isNotBlank() == true) {
+                                                        recordingMusicPlayer.playWhenReady = true
+                                                    }
+                                                    isPaused = false
+                                                    if (duetSource != null) {
+                                                        openTimelineSegment(now)
+                                                    }
+                                                } else {
+                                                    if (duetSource != null) {
+                                                        flushTimelineSegment(now)
+                                                    }
+                                                    activeRecording?.pause()
+                                                    recordingMusicPlayer.pause()
+                                                    isPaused = true
                                                 }
-                                                if (selectedSound?.audioUrl?.isNotBlank() == true) {
-                                                    recordingMusicPlayer.playWhenReady = true
-                                                }
-                                                isPaused = false
-                                            } else {
-                                                activeRecording?.pause()
-                                                duetPreviewPlayer.pause()
-                                                recordingMusicPlayer.pause()
-                                                isPaused = true
                                             }
                                         }
-                                    },
-                                    modifier = Modifier
-                                        .size(54.dp)
-                                        .clip(CircleShape)
-                                        .background(tokens.primary)
+                                        .testTag("duet_camera_pause_resume_btn")
                                 ) {
-                                    Icon(
-                                        imageVector = if (isPaused) Icons.Filled.PlayArrow else Icons.Filled.Pause,
-                                        contentDescription = null,
-                                        tint = tokens.onPrimary
-                                    )
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        modifier = Modifier.padding(horizontal = 14.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = if (isPaused) Icons.Filled.PlayArrow else Icons.Filled.Pause,
+                                            contentDescription = null,
+                                            tint = Color.White
+                                        )
+                                        if (duetSource != null) {
+                                            Text(
+                                                text = vString(
+                                                    if (isPaused) R.string.duet_cam_resume else R.string.duet_cam_pause
+                                                ),
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = Color.White,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                        }
+                                    }
                                 }
-                                IconButton(
-                                    onClick = { runCatching { activeRecording?.stop() } },
+                                Surface(
+                                    shape = RoundedCornerShape(28.dp),
+                                    color = tokens.tertiary,
                                     modifier = Modifier
-                                        .size(64.dp)
-                                        .clip(CircleShape)
-                                        .background(tokens.tertiary)
+                                        .height(56.dp)
+                                        .clickable { runCatching { activeRecording?.stop() } }
+                                        .testTag("stop_record_button")
                                 ) {
-                                    Icon(Icons.Filled.Stop, contentDescription = vString(R.string.studio_stop_rec), tint = tokens.onTertiary, modifier = Modifier.size(32.dp))
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        modifier = Modifier.padding(horizontal = 18.dp)
+                                    ) {
+                                        Icon(
+                                            Icons.Filled.Stop,
+                                            contentDescription = vString(R.string.studio_stop_rec),
+                                            tint = tokens.onTertiary,
+                                            modifier = Modifier.size(26.dp)
+                                        )
+                                        if (duetSource != null) {
+                                            Text(
+                                                text = vString(R.string.duet_finish_btn),
+                                                style = MaterialTheme.typography.labelLarge,
+                                                color = tokens.onTertiary,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }
 
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            modifier = Modifier
-                                .clickable {
-                                    multiPhotoSlideshowPicker.launch(
-                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                                    )
-                                }
-                                .testTag("studio_photos_to_video_btn")
-                        ) {
-                            Icon(Icons.Filled.MovieCreation, contentDescription = null, tint = tokens.secondary, modifier = Modifier.size(28.dp))
-                            Text(vString(R.string.studio_photos_to_video), style = MaterialTheme.typography.labelSmall, color = Color.White)
-                        }
+                        if (duetSource == null) {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                modifier = Modifier
+                                    .clickable {
+                                        multiPhotoSlideshowPicker.launch(
+                                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                        )
+                                    }
+                                    .testTag("studio_photos_to_video_btn")
+                            ) {
+                                Icon(Icons.Filled.MovieCreation, contentDescription = null, tint = tokens.secondary, modifier = Modifier.size(28.dp))
+                                Text(vString(R.string.studio_photos_to_video), style = MaterialTheme.typography.labelSmall, color = Color.White)
+                            }
 
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            modifier = Modifier
-                                .clickable { onGoLive() }
-                                .testTag("studio_go_live_btn")
-                        ) {
-                            VyoraThemeIcon(
-                                kind = VyoraThemeIconKind.LIVE,
-                                contentDescription = null,
-                                size = 28.dp,
-                                isSelected = true,
-                                tintOverride = if (tokens.id == AppThemeCatalog.THEME_DEFAULT) tokens.tertiary else null
-                            )
-                            Text(vString(R.string.tab_live), style = MaterialTheme.typography.labelSmall, color = Color.White)
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                modifier = Modifier
+                                    .clickable { onGoLive() }
+                                    .testTag("studio_go_live_btn")
+                            ) {
+                                VyoraThemeIcon(
+                                    kind = VyoraThemeIconKind.LIVE,
+                                    contentDescription = null,
+                                    size = 28.dp,
+                                    isSelected = true,
+                                    tintOverride = if (tokens.id == AppThemeCatalog.THEME_DEFAULT) tokens.tertiary else null
+                                )
+                                Text(vString(R.string.tab_live), style = MaterialTheme.typography.labelSmall, color = Color.White)
+                            }
                         }
                     }
                 }
@@ -1148,7 +1606,9 @@ fun CreateStudioScreen(
 
             if (!hasPermissions) {
                 IconButton(
-                    onClick = onClose,
+                    onClick = {
+                        if (duetSource != null) showExitDuetConfirm = true else onClose()
+                    },
                     modifier = Modifier
                         .align(Alignment.TopStart)
                         .padding(16.dp)
@@ -1251,6 +1711,34 @@ fun CreateStudioScreen(
         }
     }
 
+    if (showExitDuetConfirm) {
+        AlertDialog(
+            onDismissRequest = { showExitDuetConfirm = false },
+            title = { Text(vString(R.string.duet_exit_confirm_title), fontWeight = FontWeight.Bold) },
+            text = { Text(vString(R.string.duet_exit_confirm_body)) },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showExitDuetConfirm = false
+                        viewModel.resetStudioEditor()
+                        onClose()
+                    },
+                    modifier = Modifier.testTag("confirm_exit_duet_btn")
+                ) {
+                    Text(vString(R.string.duet_cancel_btn), color = tokens.tertiary)
+                }
+            },
+            dismissButton = {
+                Button(
+                    onClick = { showExitDuetConfirm = false },
+                    modifier = Modifier.testTag("stay_in_duet_btn")
+                ) {
+                    Text(vString(R.string.duet_exit_stay_btn))
+                }
+            }
+        )
+    }
+
     if (showSoundPicker) {
         val selectedCategory by viewModel.selectedAudioCategory.collectAsStateWithLifecycle()
         SoundPickerBottomSheet(
@@ -1293,8 +1781,8 @@ private fun VideoPublishEditor(
     isSavingDraft: Boolean = false,
     duetSource: VideoPost? = null,
     duetLayoutMode: DuetLayoutMode = DuetLayoutMode.SIDE_BY_SIDE,
+    canSwitchDuetLayout: Boolean = false,
     onSelectDuetLayout: (DuetLayoutMode) -> Unit = {},
-    onClearDuet: () -> Unit = {},
     onCaptionChange: (String) -> Unit,
     onVideoVolumeChange: (Float) -> Unit,
     onMusicVolumeChange: (Float) -> Unit,
@@ -1425,6 +1913,12 @@ private fun VideoPublishEditor(
 
     val isBusy = uploadState is UploadStatus.Progress || isSavingDraft || isExportingSegments
 
+    BackHandler(enabled = duetSource != null) {
+        if (!isBusy) {
+            onDiscard()
+        }
+    }
+
     Scaffold(
         topBar = {
             TopAppBar(
@@ -1446,6 +1940,7 @@ private fun VideoPublishEditor(
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             if (duetSource != null) {
+                val isArabicUi = LocalLayoutDirection.current == LayoutDirection.Rtl
                 Surface(
                     shape = RoundedCornerShape(14.dp),
                     color = tokens.secondary.copy(alpha = 0.14f),
@@ -1464,39 +1959,53 @@ private fun VideoPublishEditor(
                         ) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.weight(1f)
                             ) {
                                 Icon(Icons.Filled.Splitscreen, contentDescription = null, tint = tokens.secondary, modifier = Modifier.size(18.dp))
                                 Text(
                                     text = vString(R.string.duet_banner_subtitle, duetSource.creatorUsername),
                                     style = MaterialTheme.typography.titleSmall,
                                     fontWeight = FontWeight.Bold,
-                                    color = tokens.secondary
+                                    color = tokens.secondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
-                            Text(
-                                text = vString(R.string.duet_cancel_btn),
-                                style = MaterialTheme.typography.labelMedium,
-                                color = tokens.tertiary,
-                                fontWeight = FontWeight.Bold,
-                                modifier = Modifier
-                                    .clickable { onClearDuet() }
-                                    .testTag("editor_clear_duet_btn")
-                            )
+                            if (canSwitchDuetLayout) {
+                                Text(
+                                    text = vString(R.string.duet_retake_btn),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = tokens.primary,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier
+                                        .clickable { onDiscard() }
+                                        .testTag("editor_retake_duet_btn")
+                                )
+                            } else {
+                                Text(
+                                    text = duetLayoutMode.localizedLabel(isArabicUi),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = tokens.secondary,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
                         }
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            FilterChip(
-                                selected = duetLayoutMode == DuetLayoutMode.SIDE_BY_SIDE,
-                                onClick = { onSelectDuetLayout(DuetLayoutMode.SIDE_BY_SIDE) },
-                                label = { Text(vString(R.string.duet_layout_side_by_side)) },
-                                modifier = Modifier.testTag("editor_duet_side_by_side")
-                            )
-                            FilterChip(
-                                selected = duetLayoutMode == DuetLayoutMode.TOP_BOTTOM,
-                                onClick = { onSelectDuetLayout(DuetLayoutMode.TOP_BOTTOM) },
-                                label = { Text(vString(R.string.duet_layout_top_bottom)) },
-                                modifier = Modifier.testTag("editor_duet_top_bottom")
-                            )
+                        if (canSwitchDuetLayout) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                FilterChip(
+                                    selected = duetLayoutMode == DuetLayoutMode.SIDE_BY_SIDE,
+                                    onClick = { onSelectDuetLayout(DuetLayoutMode.SIDE_BY_SIDE) },
+                                    label = { Text(vString(R.string.duet_layout_side_by_side)) },
+                                    modifier = Modifier.testTag("editor_duet_side_by_side")
+                                )
+                                FilterChip(
+                                    selected = duetLayoutMode == DuetLayoutMode.TOP_BOTTOM,
+                                    onClick = { onSelectDuetLayout(DuetLayoutMode.TOP_BOTTOM) },
+                                    label = { Text(vString(R.string.duet_layout_top_bottom)) },
+                                    modifier = Modifier.testTag("editor_duet_top_bottom")
+                                )
+                            }
                         }
                     }
                 }

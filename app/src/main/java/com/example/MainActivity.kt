@@ -781,6 +781,7 @@ private fun VyoraAuthenticatedApp(
             onStartDuet = {
                 viewModel.consumeCompletedDownload()
                 viewModel.startDuetForVideo(downloaded.sourceVideo)
+                navController.navigate(VyoraRoutes.CREATE)
             },
             onDismiss = { viewModel.consumeCompletedDownload() }
         )
