@@ -167,6 +167,63 @@ data class FollowRequest(
 )
 
 @IgnoreExtraProperties
+data class FriendEdge(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val username: String = "",
+    val displayName: String = "",
+    val avatarUrl: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null
+)
+
+@IgnoreExtraProperties
+data class FriendRequest(
+    @DocumentId val id: String = "",
+    val requesterId: String = "",
+    val requesterUsername: String = "",
+    val requesterDisplayName: String = "",
+    val requesterAvatarUrl: String = "",
+    val targetId: String = "",
+    val targetUsername: String = "",
+    val targetDisplayName: String = "",
+    val targetAvatarUrl: String = "",
+    val status: String = "pending",
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+enum class FriendshipStatus {
+    NONE,
+    OUTGOING_PENDING,
+    INCOMING_PENDING,
+    FRIENDS
+}
+
+fun resolveFriendshipStatus(
+    targetUserId: String,
+    currentUserId: String,
+    friendIds: Set<String>,
+    incomingRequests: List<FriendRequest>,
+    outgoingRequests: List<FriendRequest>
+): FriendshipStatus {
+    val cleanTarget = targetUserId.trim()
+    val cleanSelf = currentUserId.trim()
+    if (cleanTarget.isEmpty() || cleanSelf.isEmpty() || cleanTarget == cleanSelf) {
+        return FriendshipStatus.NONE
+    }
+    if (cleanTarget in friendIds) {
+        return FriendshipStatus.FRIENDS
+    }
+    if (incomingRequests.any { it.requesterId == cleanTarget && it.status == "pending" }) {
+        return FriendshipStatus.INCOMING_PENDING
+    }
+    if (outgoingRequests.any { it.targetId == cleanTarget && it.status == "pending" }) {
+        return FriendshipStatus.OUTGOING_PENDING
+    }
+    return FriendshipStatus.NONE
+}
+
+@IgnoreExtraProperties
 data class VideoPost(
     @DocumentId val id: String = "",
     val userId: String = "",

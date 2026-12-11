@@ -1430,7 +1430,7 @@ fun NotificationsScreen(
                             "like" -> Icons.Filled.Favorite to tokens.tertiary
                             "comment" -> Icons.AutoMirrored.Filled.Chat to tokens.secondary
                             "message" -> Icons.AutoMirrored.Filled.Chat to tokens.secondary
-                            "follow", "follow_request" -> Icons.Filled.PersonAdd to tokens.primary
+                            "follow", "follow_request", "friend_request", "friend_accept" -> Icons.Filled.PersonAdd to tokens.primary
                             "share" -> Icons.Filled.Share to AmberGold
                             "live" -> Icons.Filled.LiveTv to tokens.tertiary
                             "vyora_tv_channel" -> Icons.Filled.LiveTv to tokens.primary

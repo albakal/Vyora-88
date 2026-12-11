@@ -21,12 +21,14 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -38,19 +40,23 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.automirrored.filled.ExitToApp
 import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.AccountCircle
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.Bookmarks
 import androidx.compose.material.icons.filled.Business
 import androidx.compose.material.icons.filled.Campaign
 import androidx.compose.material.icons.filled.CardGiftcard
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Group
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Notifications
@@ -58,6 +64,7 @@ import androidx.compose.material.icons.filled.PauseCircle
 import androidx.compose.material.icons.filled.People
 import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.PhotoCamera
+import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SupportAgent
@@ -71,10 +78,13 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
@@ -122,9 +132,12 @@ import coil.imageLoader
 import coil.request.ImageRequest
 import com.example.R
 import com.example.data.model.FollowEdge
+import com.example.data.model.FriendRequest
+import com.example.data.model.FriendshipStatus
 import com.example.data.model.UserProfile
 import com.example.data.model.UserStory
 import com.example.data.model.VideoPost
+import com.example.data.model.resolveFriendshipStatus
 import com.example.earn.EarnLogic
 import com.example.media.BackgroundNotificationScheduler
 import com.example.media.LocalNotificationHelper
@@ -193,6 +206,9 @@ fun ProfileScreen(
     val isAdmin by viewModel.isAdmin.collectAsStateWithLifecycle()
     val followingIds by viewModel.followingIds.collectAsStateWithLifecycle()
     val blockedIds by viewModel.blockedIds.collectAsStateWithLifecycle()
+    val friendIds by viewModel.friendIds.collectAsStateWithLifecycle()
+    val incomingFriendRequests by viewModel.incomingFriendRequests.collectAsStateWithLifecycle()
+    val outgoingFriendRequests by viewModel.outgoingFriendRequests.collectAsStateWithLifecycle()
     val bookmarkedIds by viewModel.bookmarkedIds.collectAsStateWithLifecycle()
     val bookmarkedVideos by viewModel.bookmarkedVideos.collectAsStateWithLifecycle()
     val myRepostedVideos by viewModel.repostedVideos.collectAsStateWithLifecycle()
@@ -236,6 +252,8 @@ fun ProfileScreen(
     var showProfilePhotoPreview by remember { mutableStateOf(false) }
     var activeProfileStories by remember { mutableStateOf<List<UserStory>>(emptyList()) }
     var followListSheetTab by remember { mutableStateOf<Int?>(null) } // 0 = Following, 1 = Followers
+    var isOpeningChat by remember { mutableStateOf(false) }
+    var showRemoveFriendDialog by remember { mutableStateOf(false) }
 
     val resolvedTargetUid = profile?.resolvedUserId()?.ifBlank { targetUserId } ?: targetUserId
     val profileUserStories = remember(activeStories, resolvedTargetUid) {
@@ -634,27 +652,312 @@ fun ProfileScreen(
                                 Text(vString(R.string.admin_dashboard))
                             }
                         }
-                    } else if (profile != null) {
-                        val profileUid = profile.resolvedUserId().ifBlank { targetUserId }
-                        val isFollowing = profileUid in followingIds
-                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                    } else if (resolvedTargetUid.isNotBlank() && resolvedTargetUid != viewModel.currentUserId) {
+                        val targetProfileForActions = profile ?: UserProfile(
+                            id = resolvedTargetUid,
+                            userId = resolvedTargetUid,
+                            username = "creator"
+                        )
+                        val isFollowing = resolvedTargetUid in followingIds
+                        val friendshipStatus = resolveFriendshipStatus(
+                            targetUserId = resolvedTargetUid,
+                            currentUserId = viewModel.currentUserId,
+                            friendIds = friendIds,
+                            incomingRequests = incomingFriendRequests,
+                            outgoingRequests = outgoingFriendRequests
+                        )
+                        val incomingRequest = incomingFriendRequests.firstOrNull {
+                            it.requesterId == resolvedTargetUid && it.status == "pending"
+                        }
+
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
                             Button(
-                                onClick = { viewModel.followOrUnfollow(profile) },
-                                modifier = Modifier.weight(1f)
+                                onClick = { viewModel.followOrUnfollow(targetProfileForActions) },
+                                colors = if (isFollowing) {
+                                    ButtonDefaults.buttonColors(
+                                        containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                                        contentColor = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                } else {
+                                    ButtonDefaults.buttonColors(
+                                        containerColor = tokens.primary,
+                                        contentColor = tokens.onPrimary
+                                    )
+                                },
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .testTag("profile_follow_button")
                             ) {
-                                Text(if (isFollowing) vString(R.string.following_label) else vString(R.string.follow))
+                                Text(
+                                    text = if (isFollowing) vString(R.string.following_label) else vString(R.string.follow),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
                             }
-                            OutlinedButton(
+
+                            FilledTonalButton(
+                                enabled = !isOpeningChat,
                                 onClick = {
-                                    scope.launch {
-                                        val convId = viewModel.openConversationWith(profileUid)
-                                        if (convId != null) onOpenChat(convId, profileUid)
+                                    if (!isOpeningChat) {
+                                        isOpeningChat = true
+                                        scope.launch {
+                                            try {
+                                                val convId = viewModel.openConversationWith(resolvedTargetUid)
+                                                if (convId != null) {
+                                                    onOpenChat(convId, resolvedTargetUid)
+                                                }
+                                            } finally {
+                                                isOpeningChat = false
+                                            }
+                                        }
                                     }
                                 },
-                                modifier = Modifier.weight(1f)
+                                colors = ButtonDefaults.filledTonalButtonColors(
+                                    containerColor = MaterialTheme.colorScheme.primaryContainer,
+                                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer
+                                ),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .testTag("profile_messages_button")
                             ) {
-                                Text(vString(R.string.nav_messages))
+                                if (isOpeningChat) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(18.dp),
+                                        strokeWidth = 2.dp
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Filled.Chat,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = vString(R.string.nav_messages),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
                             }
+
+                            val addFriendBg = when (friendshipStatus) {
+                                FriendshipStatus.NONE -> tokens.primary
+                                FriendshipStatus.OUTGOING_PENDING -> MaterialTheme.colorScheme.secondaryContainer
+                                FriendshipStatus.INCOMING_PENDING -> tokens.secondary
+                                FriendshipStatus.FRIENDS -> EmeraldLive.copy(alpha = 0.2f)
+                            }
+                            val addFriendTint = when (friendshipStatus) {
+                                FriendshipStatus.NONE -> tokens.onPrimary
+                                FriendshipStatus.OUTGOING_PENDING -> MaterialTheme.colorScheme.onSecondaryContainer
+                                FriendshipStatus.INCOMING_PENDING -> Color.White
+                                FriendshipStatus.FRIENDS -> EmeraldLive
+                            }
+                            val addFriendIcon = when (friendshipStatus) {
+                                FriendshipStatus.NONE -> Icons.Filled.Add
+                                FriendshipStatus.OUTGOING_PENDING -> Icons.Filled.Schedule
+                                FriendshipStatus.INCOMING_PENDING -> Icons.Filled.Check
+                                FriendshipStatus.FRIENDS -> Icons.Filled.Group
+                            }
+                            val addFriendDesc = when (friendshipStatus) {
+                                FriendshipStatus.NONE -> vString(R.string.add_friend)
+                                FriendshipStatus.OUTGOING_PENDING -> vString(R.string.friend_request_sent)
+                                FriendshipStatus.INCOMING_PENDING -> vString(R.string.accept_friend)
+                                FriendshipStatus.FRIENDS -> vString(R.string.friends_status_badge)
+                            }
+
+                            FilledTonalIconButton(
+                                onClick = {
+                                    when (friendshipStatus) {
+                                        FriendshipStatus.NONE -> viewModel.sendFriendRequest(targetProfileForActions)
+                                        FriendshipStatus.OUTGOING_PENDING -> viewModel.cancelFriendRequest(resolvedTargetUid)
+                                        FriendshipStatus.INCOMING_PENDING -> {
+                                            if (incomingRequest != null) {
+                                                viewModel.respondToFriendRequest(incomingRequest, accept = true)
+                                            }
+                                        }
+                                        FriendshipStatus.FRIENDS -> showRemoveFriendDialog = true
+                                    }
+                                },
+                                colors = IconButtonDefaults.filledTonalIconButtonColors(
+                                    containerColor = addFriendBg,
+                                    contentColor = addFriendTint
+                                ),
+                                modifier = Modifier
+                                    .widthIn(min = 52.dp)
+                                    .height(48.dp)
+                                    .then(
+                                        if (friendshipStatus == FriendshipStatus.FRIENDS) {
+                                            Modifier.border(1.dp, EmeraldLive.copy(alpha = 0.7f), CircleShape)
+                                        } else {
+                                            Modifier
+                                        }
+                                    )
+                                    .testTag("profile_add_friend_button")
+                            ) {
+                                Icon(
+                                    imageVector = addFriendIcon,
+                                    contentDescription = addFriendDesc,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                            }
+                        }
+
+                        if (friendshipStatus != FriendshipStatus.NONE) {
+                            Spacer(modifier = Modifier.height(8.dp))
+                            when (friendshipStatus) {
+                                FriendshipStatus.OUTGOING_PENDING -> {
+                                    Surface(
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.6f),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable { viewModel.cancelFriendRequest(resolvedTargetUid) }
+                                            .testTag("profile_friend_pending_banner")
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.Center
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Filled.Schedule,
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Text(
+                                                text = vString(R.string.friend_request_cancel_hint),
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = MaterialTheme.colorScheme.onSecondaryContainer
+                                            )
+                                        }
+                                    }
+                                }
+
+                                FriendshipStatus.INCOMING_PENDING -> {
+                                    Surface(
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("profile_friend_incoming_banner")
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Filled.PersonAdd,
+                                                contentDescription = null,
+                                                tint = tokens.primary,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                            Text(
+                                                text = vString(R.string.friend_request_received_banner),
+                                                style = MaterialTheme.typography.labelLarge,
+                                                fontWeight = FontWeight.SemiBold,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                            if (incomingRequest != null) {
+                                                Button(
+                                                    onClick = { viewModel.respondToFriendRequest(incomingRequest, accept = true) },
+                                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                                                    modifier = Modifier
+                                                        .heightIn(min = 38.dp)
+                                                        .testTag("profile_accept_friend_button")
+                                                ) {
+                                                    Text(vString(R.string.accept_friend), style = MaterialTheme.typography.labelMedium)
+                                                }
+                                                OutlinedButton(
+                                                    onClick = { viewModel.respondToFriendRequest(incomingRequest, accept = false) },
+                                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                                    modifier = Modifier
+                                                        .heightIn(min = 38.dp)
+                                                        .testTag("profile_reject_friend_button")
+                                                ) {
+                                                    Text(vString(R.string.reject_friend), style = MaterialTheme.typography.labelMedium)
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                FriendshipStatus.FRIENDS -> {
+                                    Surface(
+                                        shape = RoundedCornerShape(20.dp),
+                                        color = EmeraldLive.copy(alpha = 0.14f),
+                                        modifier = Modifier
+                                            .clickable { showRemoveFriendDialog = true }
+                                            .testTag("profile_friends_badge")
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Filled.Group,
+                                                contentDescription = null,
+                                                tint = EmeraldLive,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                            Text(
+                                                text = vString(R.string.friends_status_badge),
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = EmeraldLive,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                        }
+                                    }
+                                }
+
+                                FriendshipStatus.NONE -> Unit
+                            }
+                        }
+
+                        if (showRemoveFriendDialog) {
+                            AlertDialog(
+                                onDismissRequest = { showRemoveFriendDialog = false },
+                                title = { Text(vString(R.string.remove_friend_title)) },
+                                text = {
+                                    Text(
+                                        vString(
+                                            R.string.remove_friend_confirm,
+                                            profile?.username?.ifBlank { "user" } ?: "user"
+                                        )
+                                    )
+                                },
+                                confirmButton = {
+                                    Button(
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = MaterialTheme.colorScheme.error,
+                                            contentColor = MaterialTheme.colorScheme.onError
+                                        ),
+                                        onClick = {
+                                            showRemoveFriendDialog = false
+                                            viewModel.removeFriend(resolvedTargetUid)
+                                        },
+                                        modifier = Modifier.testTag("confirm_remove_friend_button")
+                                    ) {
+                                        Text(vString(R.string.remove_friend_action))
+                                    }
+                                },
+                                dismissButton = {
+                                    TextButton(onClick = { showRemoveFriendDialog = false }) {
+                                        Text(vString(R.string.cancel_action))
+                                    }
+                                }
+                            )
                         }
                     }
                 }

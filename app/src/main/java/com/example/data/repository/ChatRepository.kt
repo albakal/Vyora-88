@@ -14,12 +14,14 @@ import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.FirebaseFirestoreException
 import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.tasks.await
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.UUID
 
 class ChatRepository(
@@ -168,22 +170,37 @@ class ChatRepository(
 
     suspend fun getOrCreateConversation(peerId: String): Result<String> = runCatching {
         val uid = requireUid()
-        val sorted = listOf(uid, peerId).sorted()
+        val cleanPeerId = peerId.trim()
+        require(cleanPeerId.isNotEmpty() && cleanPeerId != uid) { "Invalid conversation recipient" }
+        val sorted = listOf(uid, cleanPeerId).sorted()
         val convId = "${sorted[0]}_${sorted[1]}"
         val convRef = db.collection("conversations").document(convId)
-        val snap = convRef.get().await()
-        if (!snap.exists()) {
-            convRef.set(
-                mapOf(
-                    "participantIds" to sorted,
-                    "lastMessage" to "",
-                    "lastMessageType" to "text",
-                    "lastSenderId" to uid,
-                    "lastMessageAt" to FieldValue.serverTimestamp(),
-                    "createdAt" to FieldValue.serverTimestamp(),
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
-            ).await()
+        val snap = withTimeoutOrNull(2500L) {
+            runCatching { convRef.get().await() }.getOrNull()
+        }
+        if (snap == null || !snap.exists()) {
+            val createAttempt = withTimeoutOrNull(2500L) {
+                runCatching {
+                    convRef.set(
+                        mapOf(
+                            "participantIds" to sorted,
+                            "lastMessage" to "",
+                            "lastMessageType" to "text",
+                            "lastSenderId" to uid,
+                            "lastMessageAt" to FieldValue.serverTimestamp(),
+                            "createdAt" to FieldValue.serverTimestamp(),
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    ).await()
+                }
+            }
+            val err = createAttempt?.exceptionOrNull()
+            if (err is CancellationException) throw err
+            if (err is FirebaseFirestoreException &&
+                err.code == FirebaseFirestoreException.Code.PERMISSION_DENIED
+            ) {
+                throw err
+            }
         }
         convId
     }.onFailure { err ->

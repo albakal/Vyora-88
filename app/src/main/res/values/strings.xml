@@ -912,6 +912,8 @@
     <string name="story_delete">Delete Story</string>
     <string name="story_delete_confirm">Permanently delete this story and its media file from the cloud?</string>
     <string name="story_deleted_toast">Story permanently deleted ✓</string>
+    <string name="story_video_load_error">Unable to play story video</string>
+    <string name="story_video_retry">Retry</string>
 
     <!-- Ad Download Now CTA & Admin Global Themes -->
     <string name="ad_download_now_btn">Download Now</string>
@@ -1513,4 +1515,24 @@
     <string name="vyora_chat_private_media_only">Photos, videos, and voice notes are reserved for private 1-on-1 chats</string>
     <string name="vyora_chat_tap_play_video">Video • Tap to play</string>
     <string name="vyora_chat_close_preview">Close</string>
+
+    <!-- Add Friend & Profile Messaging -->
+    <string name="add_friend">Add Friend</string>
+    <string name="friend_request_sent">Friend Request Sent</string>
+    <string name="friend_request_cancel_hint">Friend request sent • Tap to cancel</string>
+    <string name="friend_request_sent_toast">Friend request sent</string>
+    <string name="friend_request_cancelled_toast">Friend request cancelled</string>
+    <string name="friend_request_received_banner">Sent you a friend request</string>
+    <string name="accept_friend">Accept</string>
+    <string name="reject_friend">Decline</string>
+    <string name="friend_accepted_toast">You are now friends!</string>
+    <string name="friend_rejected_toast">Friend request declined</string>
+    <string name="friends_status_badge">Friends ✓</string>
+    <string name="friend_badge_short">Friend</string>
+    <string name="remove_friend_title">Remove Friend?</string>
+    <string name="remove_friend_confirm">Are you sure you want to remove @%1$s from your friends list?</string>
+    <string name="remove_friend_action">Remove Friend</string>
+    <string name="friend_removed_toast">Removed from friends</string>
+    <string name="cannot_message_blocked_user">You cannot message a blocked user</string>
+    <string name="incoming_friend_requests_title">Friend Requests</string>
 </resources>

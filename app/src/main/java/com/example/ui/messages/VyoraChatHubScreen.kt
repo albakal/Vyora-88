@@ -472,6 +472,7 @@ fun VyoraChatHubScreen(
     val currentUserId = viewModel.currentUserId
     val currentUserProfile by viewModel.currentUserProfile.collectAsStateWithLifecycle()
     val followingIds by viewModel.followingIds.collectAsStateWithLifecycle()
+    val friendIds by viewModel.friendIds.collectAsStateWithLifecycle()
     val blockedIds by viewModel.blockedIds.collectAsStateWithLifecycle()
     val verifiedUserIds by viewModel.verifiedUserIds.collectAsStateWithLifecycle()
     val chatPresences by viewModel.vyoraChatPresences.collectAsStateWithLifecycle()
@@ -539,8 +540,11 @@ fun VyoraChatHubScreen(
             .filter { it.resolvedUserId() != currentUserId }
             .sortedByDescending { it.lastActiveMs }
     }
-    val friendsInChat = remember(availableInChat, followingIds) {
-        availableInChat.filter { it.resolvedUserId() in followingIds }
+    val friendsInChat = remember(availableInChat, followingIds, friendIds) {
+        availableInChat.filter {
+            val uid = it.resolvedUserId()
+            uid in friendIds || uid in followingIds
+        }
     }
 
     val publicMessages by viewModel.observePublicRoomMessages(effectiveRoomId)

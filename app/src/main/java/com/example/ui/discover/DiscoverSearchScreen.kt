@@ -836,9 +836,9 @@ private fun ExploreReelOverlay(
         }
     }
 
-    LaunchedEffect(pagerState.currentPage, videos, isInterstitialShowing) {
+    LaunchedEffect(pagerState.currentPage, videos, isInterstitialShowing, activeUserStories.isEmpty()) {
         val current = videos.getOrNull(pagerState.currentPage)
-        if (current == null || isInterstitialShowing) {
+        if (current == null || isInterstitialShowing || activeUserStories.isNotEmpty()) {
             playerPool.pauseAll()
         } else {
             if (lastTrackedReelVideoId.isNotEmpty() && lastTrackedReelVideoId != current.id) {
@@ -884,7 +884,7 @@ private fun ExploreReelOverlay(
             VideoFeedItem(
                 video = video,
                 playerPool = playerPool,
-                isFocused = (pagerState.currentPage == pageIndex) && !isInterstitialShowing,
+                isFocused = (pagerState.currentPage == pageIndex) && !isInterstitialShowing && activeUserStories.isEmpty(),
                 isOwnVideo = video.userId == viewModel.currentUserId,
                 isFollowing = video.userId in followingIds,
                 isBookmarked = video.id in bookmarkedIds,

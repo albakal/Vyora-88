@@ -4,6 +4,8 @@ import android.content.Context
 import com.example.R
 import com.example.data.model.FollowEdge
 import com.example.data.model.FollowRequest
+import com.example.data.model.FriendEdge
+import com.example.data.model.FriendRequest
 import com.example.data.model.UserProfile
 import com.example.data.remote.FirestoreErrorHandler
 import com.example.data.remote.OperationType
@@ -17,6 +19,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.tasks.await
 import java.util.UUID
@@ -161,6 +164,72 @@ class UserRepository(
                 FirestoreErrorHandler.handleFirestoreError(err as Exception, OperationType.LIST, "follow_requests", auth)
                 emit(emptyList())
             }
+
+    fun observeFriendIds(userId: String): Flow<Set<String>> {
+        if (userId.isBlank()) return flowOf(emptySet())
+        return db.collection("users").document(userId).collection("friends")
+            .snapshots()
+            .map { snap ->
+                snap.documents.mapNotNull { it.getString("userId")?.takeIf(String::isNotBlank) ?: it.id }.toSet()
+            }
+            .catch { err ->
+                if (err is CancellationException) throw err
+                FirestoreErrorHandler.handleFirestoreError(err as Exception, OperationType.LIST, "users/$userId/friends", auth)
+                emit(emptySet())
+            }
+    }
+
+    fun observeFriends(userId: String): Flow<List<FriendEdge>> {
+        if (userId.isBlank()) return flowOf(emptyList())
+        return db.collection("users").document(userId).collection("friends")
+            .snapshots()
+            .map { snap ->
+                snap.documents.mapNotNull { doc ->
+                    doc.toObject(FriendEdge::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                }.sortedByDescending { it.createdAt ?: Timestamp(0, 0) }
+            }
+            .catch { err ->
+                if (err is CancellationException) throw err
+                FirestoreErrorHandler.handleFirestoreError(err as Exception, OperationType.LIST, "users/$userId/friends", auth)
+                emit(emptyList())
+            }
+    }
+
+    fun observeIncomingFriendRequests(userId: String): Flow<List<FriendRequest>> {
+        if (userId.isBlank()) return flowOf(emptyList())
+        return db.collection("friend_requests")
+            .whereEqualTo("targetId", userId)
+            .snapshots()
+            .map { snap ->
+                snap.documents.mapNotNull { doc ->
+                    doc.toObject(FriendRequest::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                }.filter { it.status == "pending" }
+                    .sortedByDescending { it.createdAt ?: Timestamp(0, 0) }
+            }
+            .catch { err ->
+                if (err is CancellationException) throw err
+                FirestoreErrorHandler.handleFirestoreError(err as Exception, OperationType.LIST, "friend_requests", auth)
+                emit(emptyList())
+            }
+    }
+
+    fun observeOutgoingFriendRequests(userId: String): Flow<List<FriendRequest>> {
+        if (userId.isBlank()) return flowOf(emptyList())
+        return db.collection("friend_requests")
+            .whereEqualTo("requesterId", userId)
+            .snapshots()
+            .map { snap ->
+                snap.documents.mapNotNull { doc ->
+                    doc.toObject(FriendRequest::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                }.filter { it.status == "pending" }
+                    .sortedByDescending { it.createdAt ?: Timestamp(0, 0) }
+            }
+            .catch { err ->
+                if (err is CancellationException) throw err
+                FirestoreErrorHandler.handleFirestoreError(err as Exception, OperationType.LIST, "friend_requests", auth)
+                emit(emptyList())
+            }
+    }
 
     suspend fun getUser(userId: String): Result<UserProfile?> = runCatching {
         val cleanId = userId.trim()
@@ -649,6 +718,188 @@ class UserRepository(
     }.onFailure { err ->
         if (err is CancellationException) throw err
         FirestoreErrorHandler.handleFirestoreError(err as Exception, OperationType.UPDATE, "follow_requests/${request.id}", auth)
+    }
+
+    suspend fun sendFriendRequest(currentUser: UserProfile, targetUser: UserProfile): Result<String> = runCatching {
+        val uid = requireUid()
+        val targetId = targetUser.resolvedUserId().trim()
+        require(targetId.isNotEmpty()) { "Invalid user ID" }
+        require(uid != targetId) { "Cannot add yourself as a friend" }
+
+        val myFriendSnap = db.collection("users").document(uid).collection("friends").document(targetId).get().await()
+        if (myFriendSnap.exists()) {
+            return@runCatching "already_friends"
+        }
+
+        // If the target user already sent us a pending request, accept it automatically.
+        val reverseReqId = "${targetId}_$uid"
+        val reverseReqSnap = runCatching {
+            db.collection("friend_requests").document(reverseReqId).get().await()
+        }.getOrNull()
+        if (reverseReqSnap != null && reverseReqSnap.exists() && reverseReqSnap.getString("status") == "pending") {
+            val reverseReq = reverseReqSnap.toObject(FriendRequest::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                ?.copy(id = reverseReqSnap.id)
+                ?: FriendRequest(
+                    id = reverseReqSnap.id,
+                    requesterId = targetId,
+                    requesterUsername = reverseReqSnap.getString("requesterUsername") ?: targetUser.username,
+                    requesterDisplayName = reverseReqSnap.getString("requesterDisplayName") ?: targetUser.displayName,
+                    requesterAvatarUrl = reverseReqSnap.getString("requesterAvatarUrl") ?: targetUser.avatarUrl,
+                    targetId = uid,
+                    status = "pending"
+                )
+            respondToFriendRequest(reverseReq, currentUser, accept = true).getOrThrow()
+            return@runCatching "accepted"
+        }
+
+        val liveTargetSnap = db.collection("profiles").document(targetId).get().await()
+        require(liveTargetSnap.exists()) { "User profile does not exist" }
+        val resolvedTargetUsername = liveTargetSnap.getString("username")?.takeIf { it.isNotBlank() }
+            ?: targetUser.username.ifBlank { "creator" }
+        val resolvedTargetDisplay = liveTargetSnap.getString("displayName")?.takeIf { it.isNotBlank() }
+            ?: targetUser.displayName.ifBlank { resolvedTargetUsername }
+        val resolvedTargetAvatar = liveTargetSnap.getString("avatarUrl")?.takeIf { it.isNotBlank() }
+            ?: targetUser.avatarUrl
+
+        val reqId = "${uid}_$targetId"
+        db.collection("friend_requests").document(reqId).set(
+            mapOf(
+                "requesterId" to uid,
+                "requesterUsername" to currentUser.username.ifBlank { "creator" }.take(80),
+                "requesterDisplayName" to currentUser.displayName.ifBlank { currentUser.username }.take(120),
+                "requesterAvatarUrl" to currentUser.avatarUrl.take(2000),
+                "targetId" to targetId,
+                "targetUsername" to resolvedTargetUsername.take(80),
+                "targetDisplayName" to resolvedTargetDisplay.take(120),
+                "targetAvatarUrl" to resolvedTargetAvatar.take(2000),
+                "status" to "pending",
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+        ).await()
+
+        sendFollowNotification(
+            recipientId = targetId,
+            actor = currentUser,
+            type = "friend_request",
+            message = "أرسل لك طلب صداقة"
+        )
+        "requested"
+    }.onFailure { err ->
+        if (err is CancellationException) throw err
+        FirestoreErrorHandler.handleFirestoreError(err as Exception, OperationType.WRITE, "friend_requests", auth)
+    }
+
+    suspend fun cancelFriendRequest(targetUserId: String): Result<Unit> = runCatching {
+        val uid = requireUid()
+        val cleanTargetId = targetUserId.trim()
+        require(cleanTargetId.isNotEmpty()) { "Invalid user ID" }
+        val reqRef = db.collection("friend_requests").document("${uid}_$cleanTargetId")
+        val snap = reqRef.get().await()
+        if (snap.exists()) {
+            reqRef.delete().await()
+        }
+        Unit
+    }.onFailure { err ->
+        if (err is CancellationException) throw err
+        FirestoreErrorHandler.handleFirestoreError(err as Exception, OperationType.DELETE, "friend_requests/${auth.currentUser?.uid}_$targetUserId", auth)
+    }
+
+    suspend fun respondToFriendRequest(
+        request: FriendRequest,
+        currentUser: UserProfile,
+        accept: Boolean
+    ): Result<Unit> = runCatching {
+        val uid = requireUid()
+        val requestId = request.id.ifBlank { "${request.requesterId}_$uid" }
+        val reqRef = db.collection("friend_requests").document(requestId)
+        val myFriendRef = db.collection("users").document(uid).collection("friends").document(request.requesterId)
+        val theirFriendRef = db.collection("users").document(request.requesterId).collection("friends").document(uid)
+
+        db.runTransaction { tx ->
+            val reqSnap = tx.get(reqRef)
+            require(reqSnap.exists()) { "Friend request not found" }
+            val currentStatus = reqSnap.getString("status") ?: "pending"
+            require(currentStatus == "pending") { "Friend request already handled" }
+            val myFriendSnap = if (accept) tx.get(myFriendRef) else null
+            val theirFriendSnap = if (accept) tx.get(theirFriendRef) else null
+
+            tx.update(
+                reqRef,
+                mapOf(
+                    "status" to if (accept) "accepted" else "rejected",
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            )
+
+            if (accept) {
+                val reqUsername = (reqSnap.getString("requesterUsername") ?: request.requesterUsername).ifBlank { "creator" }.take(80)
+                val reqDisplay = (reqSnap.getString("requesterDisplayName") ?: request.requesterDisplayName).ifBlank { reqUsername }.take(120)
+                val reqAvatar = (reqSnap.getString("requesterAvatarUrl") ?: request.requesterAvatarUrl).take(2000)
+
+                if (myFriendSnap == null || !myFriendSnap.exists()) {
+                    tx.set(
+                        myFriendRef,
+                        mapOf(
+                            "userId" to request.requesterId,
+                            "username" to reqUsername,
+                            "displayName" to reqDisplay,
+                            "avatarUrl" to reqAvatar,
+                            "createdAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                }
+                if (theirFriendSnap == null || !theirFriendSnap.exists()) {
+                    tx.set(
+                        theirFriendRef,
+                        mapOf(
+                            "userId" to uid,
+                            "username" to currentUser.username.ifBlank { "creator" }.take(80),
+                            "displayName" to currentUser.displayName.ifBlank { currentUser.username }.take(120),
+                            "avatarUrl" to currentUser.avatarUrl.take(2000),
+                            "createdAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                }
+            }
+        }.await()
+
+        if (accept) {
+            sendFollowNotification(
+                recipientId = request.requesterId,
+                actor = currentUser,
+                type = "friend_accept",
+                message = "قبل طلب صداقتك"
+            )
+        }
+        Unit
+    }.onFailure { err ->
+        if (err is CancellationException) throw err
+        FirestoreErrorHandler.handleFirestoreError(err as Exception, OperationType.UPDATE, "friend_requests/${request.id}", auth)
+    }
+
+    suspend fun removeFriend(targetUserId: String): Result<Unit> = runCatching {
+        val uid = requireUid()
+        val cleanTargetId = targetUserId.trim()
+        require(cleanTargetId.isNotEmpty() && cleanTargetId != uid) { "Invalid user ID" }
+
+        val batch = db.batch()
+        batch.delete(db.collection("users").document(uid).collection("friends").document(cleanTargetId))
+        batch.delete(db.collection("users").document(cleanTargetId).collection("friends").document(uid))
+        batch.commit().await()
+
+        listOf("${uid}_$cleanTargetId", "${cleanTargetId}_$uid").forEach { reqId ->
+            runCatching {
+                val reqRef = db.collection("friend_requests").document(reqId)
+                if (reqRef.get().await().exists()) {
+                    reqRef.delete().await()
+                }
+            }
+        }
+        Unit
+    }.onFailure { err ->
+        if (err is CancellationException) throw err
+        FirestoreErrorHandler.handleFirestoreError(err as Exception, OperationType.DELETE, "users/${auth.currentUser?.uid}/friends/$targetUserId", auth)
     }
 
     suspend fun toggleBlockUser(targetUserId: String, currentlyBlocked: Boolean): Result<Unit> = runCatching {

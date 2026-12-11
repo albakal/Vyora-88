@@ -295,6 +295,29 @@ service cloud.firestore {
     function isValidFollowRequest(data) {
       return data is map;
     }
+    function isValidFriendEdge(data) {
+      return data is map &&
+             data.keys().hasAll(['userId', 'createdAt']) &&
+             data.keys().hasOnly(['userId', 'username', 'displayName', 'avatarUrl', 'createdAt']) &&
+             data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             (!('username' in data) || (data.username is string && data.username.size() <= 80)) &&
+             (!('displayName' in data) || (data.displayName is string && data.displayName.size() <= 120)) &&
+             (!('avatarUrl' in data) || (data.avatarUrl is string && data.avatarUrl.size() <= 2000)) &&
+             isValidTimestamp(data.createdAt);
+    }
+    function isValidFriendRequest(data) {
+      return data is map &&
+             data.requesterId is string && data.requesterId.size() >= 1 && data.requesterId.size() <= 128 &&
+             data.targetId is string && data.targetId.size() >= 1 && data.targetId.size() <= 128 &&
+             data.requesterId != data.targetId &&
+             data.status in ['pending', 'accepted', 'rejected'] &&
+             (!('requesterUsername' in data) || (data.requesterUsername is string && data.requesterUsername.size() <= 80)) &&
+             (!('requesterDisplayName' in data) || (data.requesterDisplayName is string && data.requesterDisplayName.size() <= 120)) &&
+             (!('requesterAvatarUrl' in data) || (data.requesterAvatarUrl is string && data.requesterAvatarUrl.size() <= 2000)) &&
+             (!('targetUsername' in data) || (data.targetUsername is string && data.targetUsername.size() <= 80)) &&
+             (!('targetDisplayName' in data) || (data.targetDisplayName is string && data.targetDisplayName.size() <= 120)) &&
+             (!('targetAvatarUrl' in data) || (data.targetAvatarUrl is string && data.targetAvatarUrl.size() <= 2000));
+    }
     function isValidBlocked(data) {
       return data is map;
     }
@@ -757,6 +780,68 @@ service cloud.firestore {
                                    incoming().targetId == existing().targetId &&
                                    incoming().createdAt == existing().createdAt &&
                                    incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+                                 )
+                               );
+      allow delete: if isSignedIn() && isValidId(requestId) &&
+                       (existing().requesterId == request.auth.uid || existing().targetId == request.auth.uid || isAdmin());
+    }
+    match /users/{userId}/friends/{friendId} {
+      allow get, list: if isSignedIn() && (isOwner(userId) || isAdmin());
+      allow create: if isSignedIn() && isValidId(userId) && isValidId(friendId) &&
+                       incoming().userId == friendId &&
+                       isValidFriendEdge(incoming()) &&
+                       (
+                         isOwner(userId) ||
+                         (
+                           request.auth.uid == friendId &&
+                           exists(/databases/$(database)/documents/friend_requests/$(userId + '_' + friendId)) &&
+                           get(/databases/$(database)/documents/friend_requests/$(userId + '_' + friendId)).data.status == 'pending' &&
+                           getAfter(/databases/$(database)/documents/friend_requests/$(userId + '_' + friendId)).data.status == 'accepted'
+                         )
+                       );
+      allow delete: if isSignedIn() && isValidId(userId) && isValidId(friendId) &&
+                       (isOwner(userId) || request.auth.uid == friendId || isAdmin());
+    }
+    match /friend_requests/{requestId} {
+      allow get: if isSignedIn() && isValidId(requestId) && (
+        (resource != null && (existing().targetId == request.auth.uid || existing().requesterId == request.auth.uid || isAdmin())) ||
+        (resource == null && (
+          requestId.matches('^' + request.auth.uid + '_[a-zA-Z0-9_\\-]+$') ||
+          requestId.matches('^[a-zA-Z0-9_\\-]+_' + request.auth.uid + '$')
+        ))
+      );
+      allow list: if isSignedIn() && (
+        existing().targetId == request.auth.uid ||
+        existing().requesterId == request.auth.uid ||
+        isAdmin()
+      );
+      allow create, update: if isSignedIn() && isValidId(requestId) &&
+                               isValidFriendRequest(incoming()) && (
+                                 (
+                                   (resource == null || existing().status == 'rejected') &&
+                                   incoming().requesterId == request.auth.uid &&
+                                   requestId == incoming().requesterId + '_' + incoming().targetId &&
+                                   incoming().status == 'pending' &&
+                                   incoming().keys().hasAll(['requesterId', 'targetId', 'status', 'createdAt']) &&
+                                   incoming().keys().hasOnly([
+                                     'requesterId', 'requesterUsername', 'requesterDisplayName', 'requesterAvatarUrl',
+                                     'targetId', 'targetUsername', 'targetDisplayName', 'targetAvatarUrl',
+                                     'status', 'createdAt', 'updatedAt'
+                                   ]) &&
+                                   isValidTimestamp(incoming().createdAt) &&
+                                   (!('updatedAt' in incoming()) || isValidTimestamp(incoming().updatedAt)) &&
+                                   exists(/databases/$(database)/documents/profiles/$(incoming().targetId))
+                                 ) ||
+                                 (
+                                   resource != null &&
+                                   existing().targetId == request.auth.uid &&
+                                   existing().status == 'pending' &&
+                                   incoming().status in ['accepted', 'rejected'] &&
+                                   incoming().requesterId == existing().requesterId &&
+                                   incoming().targetId == existing().targetId &&
+                                   incoming().createdAt == existing().createdAt &&
+                                   incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']) &&
+                                   isValidTimestamp(incoming().updatedAt)
                                  )
                                );
       allow delete: if isSignedIn() && isValidId(requestId) &&

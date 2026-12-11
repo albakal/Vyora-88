@@ -905,6 +905,8 @@
     <string name="story_delete">حذف القصة</string>
     <string name="story_delete_confirm">هل تريد حذف هذه القصة وملفها نهائياً من قاعدة البيانات والتخزين السحابي؟</string>
     <string name="story_deleted_toast">تم حذف القصة نهائياً ✓</string>
+    <string name="story_video_load_error">تعذر تشغيل فيديو القصة</string>
+    <string name="story_video_retry">إعادة المحاولة</string>
 
     <!-- زر تنزيل الآن للإعلانات وإدارة سمات التطبيق -->
     <string name="ad_download_now_btn">تنزيل الآن</string>
@@ -1506,4 +1508,24 @@
     <string name="vyora_chat_private_media_only">مشاركة الصور والفيديوهات والرسائل الصوتية متاحة في الشات الخاص فقط</string>
     <string name="vyora_chat_tap_play_video">فيديو • اضغط للتشغيل</string>
     <string name="vyora_chat_close_preview">إغلاق</string>
+
+    <!-- إضافة صديق وتفعيل الرسائل -->
+    <string name="add_friend">إضافة صديق</string>
+    <string name="friend_request_sent">تم إرسال طلب الصداقة</string>
+    <string name="friend_request_cancel_hint">تم إرسال طلب الصداقة • اضغط لإلغاء الطلب</string>
+    <string name="friend_request_sent_toast">تم إرسال طلب الصداقة بنجاح</string>
+    <string name="friend_request_cancelled_toast">تم إلغاء طلب الصداقة</string>
+    <string name="friend_request_received_banner">أرسل لك طلب صداقة</string>
+    <string name="accept_friend">قبول</string>
+    <string name="reject_friend">رفض</string>
+    <string name="friend_accepted_toast">أصبحتما أصدقاء الآن!</string>
+    <string name="friend_rejected_toast">تم رفض طلب الصداقة</string>
+    <string name="friends_status_badge">أصدقاء ✓</string>
+    <string name="friend_badge_short">صديق</string>
+    <string name="remove_friend_title">إزالة الصديق؟</string>
+    <string name="remove_friend_confirm">هل تريد إزالة @%1$s من قائمة أصدقائك؟</string>
+    <string name="remove_friend_action">إزالة الصداق</string>
+    <string name="friend_removed_toast">تمت الإزالة من قائمة الأصدقاء</string>
+    <string name="cannot_message_blocked_user">لا يمكن مراسلة مستخدم محظور</string>
+    <string name="incoming_friend_requests_title">طلبات الصداقة</string>
 </resources>

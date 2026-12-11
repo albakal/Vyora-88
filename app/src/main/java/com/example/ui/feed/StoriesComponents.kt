@@ -3,6 +3,7 @@ package com.example.ui.feed
 import android.content.ClipData
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import android.view.LayoutInflater
 import android.view.ViewGroup
 import android.widget.FrameLayout
@@ -40,10 +41,13 @@ import androidx.compose.material.icons.filled.DownloadDone
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Public
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Splitscreen
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -60,6 +64,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -75,21 +80,33 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.media3.common.C
 import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.datasource.cache.CacheDataSource
+import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import coil.compose.AsyncImage
 import com.example.R
 import com.example.data.model.UserStory
+import com.example.data.model.VideoPost
 import com.example.media.DownloadedVideoResult
+import com.example.media.VyoraMediaCache
 import com.example.ui.components.KeepScreenOnEffect
 import com.example.ui.components.VerifiedBlueBadge
 import com.example.ui.components.VyoraAvatar
@@ -165,6 +182,82 @@ fun StoriesStrip(
     }
 }
 
+enum class StoryPlaybackKind {
+    VIDEO,
+    IMAGE,
+    EMPTY
+}
+
+private val STATIC_IMAGE_EXTENSIONS = setOf(
+    "jpg", "jpeg", "png", "webp", "gif", "bmp", "heic", "heif"
+)
+
+internal fun isLikelyStaticImageUrl(url: String): Boolean {
+    val cleanPath = url.trim()
+        .substringBefore('?')
+        .substringBefore('#')
+        .lowercase()
+    if (cleanPath.isBlank()) return false
+    val ext = cleanPath.substringAfterLast('.', "")
+    return ext in STATIC_IMAGE_EXTENSIONS
+}
+
+internal fun resolveStoryPlaybackUrl(
+    story: UserStory,
+    sourceVideo: VideoPost? = null
+): String {
+    val rawMedia = story.mediaUrl.trim()
+    val rawThumb = story.thumbnailUrl.trim()
+    val fallbackVideo = sourceVideo?.videoUrl?.trim().orEmpty()
+    val hasValidFallbackVideo = fallbackVideo.isNotBlank() && !isLikelyStaticImageUrl(fallbackVideo)
+
+    return when {
+        hasValidFallbackVideo && rawMedia.isBlank() -> fallbackVideo
+        hasValidFallbackVideo && isLikelyStaticImageUrl(rawMedia) -> fallbackVideo
+        hasValidFallbackVideo && rawThumb.isNotBlank() && rawMedia == rawThumb -> fallbackVideo
+        rawMedia.isNotBlank() -> rawMedia
+        else -> fallbackVideo
+    }
+}
+
+internal fun resolveStoryPlaybackKind(
+    story: UserStory,
+    resolvedMediaUrl: String = story.mediaUrl.trim()
+): StoryPlaybackKind {
+    val cleanUrl = resolvedMediaUrl.trim()
+    if (cleanUrl.isBlank()) {
+        return if (story.thumbnailUrl.isNotBlank()) StoryPlaybackKind.IMAGE else StoryPlaybackKind.EMPTY
+    }
+    if (story.mediaType.equals("image", ignoreCase = true) || isLikelyStaticImageUrl(cleanUrl)) {
+        return StoryPlaybackKind.IMAGE
+    }
+    return StoryPlaybackKind.VIDEO
+}
+
+internal fun enrichStoriesWithVideos(
+    stories: List<UserStory>,
+    videosById: Map<String, VideoPost>
+): List<UserStory> {
+    if (stories.isEmpty()) return stories
+    return stories.mapNotNull { story ->
+        val sourceVideo = if (story.sourceVideoId.isNotBlank()) videosById[story.sourceVideoId] else null
+        val resolvedUrl = resolveStoryPlaybackUrl(story, sourceVideo)
+        val hasAnyVisual = resolvedUrl.isNotBlank() || story.thumbnailUrl.isNotBlank()
+        if (!hasAnyVisual) {
+            null
+        } else if (resolvedUrl != story.mediaUrl.trim() && resolvedUrl.isNotBlank()) {
+            story.copy(
+                mediaUrl = resolvedUrl,
+                mediaType = if (isLikelyStaticImageUrl(resolvedUrl)) "image" else "video",
+                thumbnailUrl = story.thumbnailUrl.ifBlank { sourceVideo?.thumbnailUrl.orEmpty() },
+                durationSec = if (story.durationSec > 0L) story.durationSec else (sourceVideo?.durationSec ?: 15L)
+            )
+        } else {
+            story
+        }
+    }
+}
+
 @OptIn(UnstableApi::class)
 @Composable
 fun StoryViewerDialog(
@@ -178,84 +271,198 @@ fun StoryViewerDialog(
 ) {
     if (stories.isEmpty()) return
     val context = LocalContext.current
+    val appContext = remember(context) { context.applicationContext }
     var currentIndex by remember(stories) { mutableIntStateOf(initialIndex.coerceIn(0, stories.lastIndex)) }
     val currentStory = stories.getOrNull(currentIndex) ?: return
 
-    var isFirstFrameRendered by remember(currentStory.id) { mutableStateOf(false) }
+    val playbackUrl = remember(currentStory.id, currentStory.mediaUrl, currentStory.thumbnailUrl, currentStory.mediaType) {
+        resolveStoryPlaybackUrl(currentStory)
+    }
+    val playbackKind = remember(currentStory.id, playbackUrl, currentStory.mediaType, currentStory.thumbnailUrl) {
+        resolveStoryPlaybackKind(currentStory, playbackUrl)
+    }
+    val fallbackImageUrl = remember(currentStory.id, currentStory.thumbnailUrl, playbackUrl) {
+        currentStory.thumbnailUrl.trim().ifBlank {
+            if (playbackKind == StoryPlaybackKind.IMAGE) playbackUrl else ""
+        }
+    }
+
+    var isVideoFrameVisible by remember(currentStory.id) { mutableStateOf(false) }
     var isStoryVideoPlaying by remember(currentStory.id) { mutableStateOf(false) }
-    var elapsedProgress by remember(currentStory.id) { mutableStateOf(0f) }
+    var isBuffering by remember(currentStory.id) { mutableStateOf(playbackKind == StoryPlaybackKind.VIDEO) }
+    var hasPlaybackError by remember(currentStory.id) { mutableStateOf(false) }
+    var retryAttempts by remember(currentStory.id) { mutableIntStateOf(0) }
+    var retryNonce by remember(currentStory.id) { mutableIntStateOf(0) }
+    var isHoldPaused by remember(currentStory.id) { mutableStateOf(false) }
+    var elapsedProgress by remember(currentStory.id) { mutableFloatStateOf(0f) }
     var showDeleteConfirm by remember(currentStory.id) { mutableStateOf(false) }
 
-    val exoPlayer = remember(context) {
-        ExoPlayer.Builder(context).build().apply {
-            repeatMode = Player.REPEAT_MODE_OFF
-        }
+    val exoPlayer = remember(appContext) {
+        val cache = VyoraMediaCache.getCache(appContext)
+        val httpFactory = DefaultHttpDataSource.Factory()
+            .setUserAgent("VYORA-Android/1.2")
+            .setAllowCrossProtocolRedirects(true)
+            .setConnectTimeoutMs(6_000)
+            .setReadTimeoutMs(12_000)
+        val upstreamFactory = DefaultDataSource.Factory(appContext, httpFactory)
+        val cacheDataSourceFactory = CacheDataSource.Factory()
+            .setCache(cache)
+            .setUpstreamDataSourceFactory(upstreamFactory)
+            .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+        val loadControl = DefaultLoadControl.Builder()
+            .setBufferDurationsMs(1_000, 15_000, 200, 500)
+            .setPrioritizeTimeOverSizeThresholds(true)
+            .build()
+        val renderersFactory = DefaultRenderersFactory(appContext)
+            .setEnableDecoderFallback(true)
+        ExoPlayer.Builder(appContext, renderersFactory)
+            .setMediaSourceFactory(DefaultMediaSourceFactory(cacheDataSourceFactory))
+            .setLoadControl(loadControl)
+            .setHandleAudioBecomingNoisy(true)
+            .build()
+            .apply {
+                repeatMode = Player.REPEAT_MODE_OFF
+                videoScalingMode = C.VIDEO_SCALING_MODE_SCALE_TO_FIT_WITH_CROPPING
+            }
     }
 
     DisposableEffect(exoPlayer) {
         onDispose {
-            exoPlayer.release()
+            runCatching {
+                exoPlayer.playWhenReady = false
+                exoPlayer.stop()
+                exoPlayer.clearVideoSurface()
+                exoPlayer.release()
+            }
         }
     }
 
-    LaunchedEffect(currentStory.id) {
+    DisposableEffect(exoPlayer, currentStory.id, playbackUrl, playbackKind, retryNonce) {
         onMarkViewed(currentStory.id)
-        isFirstFrameRendered = false
+        isVideoFrameVisible = false
         isStoryVideoPlaying = false
+        hasPlaybackError = false
+        isHoldPaused = false
         elapsedProgress = 0f
-        if (currentStory.mediaUrl.isNotBlank()) {
-            exoPlayer.setMediaItem(MediaItem.fromUri(currentStory.mediaUrl))
-            exoPlayer.prepare()
-            exoPlayer.playWhenReady = true
-        } else {
-            exoPlayer.stop()
-        }
-    }
+        isBuffering = (playbackKind == StoryPlaybackKind.VIDEO && playbackUrl.isNotBlank())
 
-    DisposableEffect(exoPlayer, currentStory.id) {
         val listener = object : Player.Listener {
             override fun onRenderedFirstFrame() {
-                isFirstFrameRendered = true
+                isVideoFrameVisible = true
+                isBuffering = false
+                hasPlaybackError = false
+                retryAttempts = 0
             }
 
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 isStoryVideoPlaying = isPlaying
+                if (isPlaying) {
+                    isVideoFrameVisible = true
+                    isBuffering = false
+                    hasPlaybackError = false
+                }
+            }
+
+            override fun onVideoSizeChanged(videoSize: VideoSize) {
+                if (videoSize.width > 0 && videoSize.height > 0 && exoPlayer.playbackState == Player.STATE_READY) {
+                    isVideoFrameVisible = true
+                }
             }
 
             override fun onPlaybackStateChanged(playbackState: Int) {
-                if (playbackState == Player.STATE_ENDED) {
-                    if (currentIndex < stories.lastIndex) {
-                        currentIndex += 1
-                    } else {
-                        onDismiss()
+                when (playbackState) {
+                    Player.STATE_BUFFERING -> {
+                        if (playbackKind == StoryPlaybackKind.VIDEO) {
+                            isBuffering = true
+                        }
                     }
+                    Player.STATE_READY -> {
+                        isBuffering = false
+                        hasPlaybackError = false
+                        if (exoPlayer.videoSize.width > 0) {
+                            isVideoFrameVisible = true
+                        }
+                    }
+                    Player.STATE_ENDED -> {
+                        isBuffering = false
+                        if (currentIndex < stories.lastIndex) {
+                            currentIndex += 1
+                        } else {
+                            onDismiss()
+                        }
+                    }
+                    else -> Unit
+                }
+            }
+
+            override fun onPlayerError(error: PlaybackException) {
+                if (playbackUrl.isNotBlank()) {
+                    VyoraMediaCache.evictVideoUrl(appContext, playbackUrl)
+                }
+                if (retryAttempts < 1 && playbackKind == StoryPlaybackKind.VIDEO && playbackUrl.isNotBlank()) {
+                    retryAttempts += 1
+                    isVideoFrameVisible = false
+                    isBuffering = true
+                    hasPlaybackError = false
+                    exoPlayer.stop()
+                    exoPlayer.setMediaItem(MediaItem.fromUri(Uri.parse(playbackUrl)))
+                    exoPlayer.prepare()
+                    exoPlayer.playWhenReady = !isHoldPaused
+                } else {
+                    isBuffering = false
+                    isStoryVideoPlaying = false
+                    hasPlaybackError = true
                 }
             }
         }
+
+        // Attach listener BEFORE preparing so onRenderedFirstFrame / STATE_READY cannot be missed
         exoPlayer.addListener(listener)
-        onDispose { exoPlayer.removeListener(listener) }
+        if (playbackKind == StoryPlaybackKind.VIDEO && playbackUrl.isNotBlank()) {
+            exoPlayer.stop()
+            exoPlayer.clearMediaItems()
+            exoPlayer.setMediaItem(MediaItem.fromUri(Uri.parse(playbackUrl)))
+            exoPlayer.prepare()
+            exoPlayer.playWhenReady = true
+        } else {
+            exoPlayer.stop()
+            exoPlayer.clearMediaItems()
+        }
+
+        onDispose {
+            exoPlayer.removeListener(listener)
+        }
     }
 
-    LaunchedEffect(currentStory.id) {
-        val totalMs = (currentStory.durationSec.coerceIn(5L, 45L)) * 1000L
-        val stepMs = 80L
-        var acc = 0L
-        while (acc < totalMs) {
-            delay(stepMs)
-            val dur = exoPlayer.duration
-            val pos = exoPlayer.currentPosition
-            elapsedProgress = if (dur > 0L) {
-                (pos.toFloat() / dur.toFloat()).coerceIn(0f, 1f)
-            } else {
-                acc += stepMs
-                (acc.toFloat() / totalMs.toFloat()).coerceIn(0f, 1f)
-            }
-            if (currentStory.mediaUrl.isBlank()) {
-                acc += stepMs
-                if (acc >= totalMs) break
-            }
+    LaunchedEffect(exoPlayer, isHoldPaused, playbackKind, hasPlaybackError) {
+        if (playbackKind == StoryPlaybackKind.VIDEO && !hasPlaybackError) {
+            exoPlayer.playWhenReady = !isHoldPaused
         }
-        if (currentStory.mediaUrl.isBlank()) {
+    }
+
+    LaunchedEffect(currentStory.id, playbackKind, hasPlaybackError, isHoldPaused) {
+        if (playbackKind == StoryPlaybackKind.VIDEO) {
+            while (true) {
+                delay(80L)
+                if (!hasPlaybackError) {
+                    val dur = exoPlayer.duration
+                    val pos = exoPlayer.currentPosition
+                    if (dur > 0L && dur != C.TIME_UNSET) {
+                        elapsedProgress = (pos.toFloat() / dur.toFloat()).coerceIn(0f, 1f)
+                    }
+                }
+            }
+        } else {
+            val totalMs = (currentStory.durationSec.coerceIn(5L, 45L)) * 1000L
+            val stepMs = 80L
+            var acc = 0L
+            while (acc < totalMs) {
+                delay(stepMs)
+                if (!isHoldPaused) {
+                    acc += stepMs
+                    elapsedProgress = (acc.toFloat() / totalMs.toFloat()).coerceIn(0f, 1f)
+                }
+            }
             if (currentIndex < stories.lastIndex) currentIndex += 1 else onDismiss()
         }
     }
@@ -264,28 +471,60 @@ fun StoryViewerDialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
-        KeepScreenOnEffect(enabled = currentStory.mediaUrl.isBlank() || isStoryVideoPlaying)
+        KeepScreenOnEffect(enabled = playbackKind != StoryPlaybackKind.VIDEO || isStoryVideoPlaying || isBuffering)
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .background(Color.Black)
                 .testTag("story_viewer_dialog")
-                .pointerInput(currentIndex, stories.size) {
-                    detectTapGestures { offset ->
-                        if (offset.x < size.width * 0.35f) {
-                            if (currentIndex > 0) currentIndex -= 1
-                        } else {
-                            if (currentIndex < stories.lastIndex) currentIndex += 1 else onDismiss()
+                .pointerInput(currentIndex, stories.size, playbackKind) {
+                    detectTapGestures(
+                        onPress = {
+                            try {
+                                tryAwaitRelease()
+                            } finally {
+                                if (isHoldPaused) {
+                                    isHoldPaused = false
+                                }
+                            }
+                        },
+                        onLongPress = {
+                            isHoldPaused = true
+                        },
+                        onTap = { offset ->
+                            if (offset.x < size.width * 0.35f) {
+                                if (currentIndex > 0) {
+                                    currentIndex -= 1
+                                } else if (playbackKind == StoryPlaybackKind.VIDEO) {
+                                    exoPlayer.seekTo(0L)
+                                }
+                            } else {
+                                if (currentIndex < stories.lastIndex) currentIndex += 1 else onDismiss()
+                            }
                         }
-                    }
+                    )
                 }
         ) {
-            if (currentStory.mediaUrl.isNotBlank()) {
+            // Backdrop thumbnail ONLY while video first frame hasn't drawn yet, or for image stories / errors.
+            // Placed BEHIND PlayerView so a static image can NEVER obscure live decoded video frames.
+            if (fallbackImageUrl.isNotBlank() && (playbackKind != StoryPlaybackKind.VIDEO || hasPlaybackError || !isVideoFrameVisible)) {
+                AsyncImage(
+                    model = fallbackImageUrl,
+                    contentDescription = currentStory.caption,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+
+            if (playbackKind == StoryPlaybackKind.VIDEO && !hasPlaybackError && playbackUrl.isNotBlank()) {
                 AndroidView(
                     factory = { ctx ->
                         (LayoutInflater.from(ctx).inflate(R.layout.view_texture_player, null, false) as PlayerView).apply {
                             useController = false
                             resizeMode = AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                            setShowBuffering(PlayerView.SHOW_BUFFERING_NEVER)
+                            setKeepContentOnPlayerReset(false)
+                            setShutterBackgroundColor(android.graphics.Color.TRANSPARENT)
                             layoutParams = FrameLayout.LayoutParams(
                                 ViewGroup.LayoutParams.MATCH_PARENT,
                                 ViewGroup.LayoutParams.MATCH_PARENT
@@ -299,17 +538,62 @@ fun StoryViewerDialog(
                         }
                     },
                     onRelease = { view -> view.player = null },
-                    modifier = Modifier.fillMaxSize()
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .testTag("story_video_player_view")
                 )
             }
 
-            if (!isFirstFrameRendered && currentStory.thumbnailUrl.isNotBlank()) {
-                AsyncImage(
-                    model = currentStory.thumbnailUrl,
-                    contentDescription = currentStory.caption,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize()
+            if (playbackKind == StoryPlaybackKind.VIDEO && isBuffering && !hasPlaybackError) {
+                CircularProgressIndicator(
+                    color = VyoraTheme.tokens.secondary,
+                    strokeWidth = 3.dp,
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .size(44.dp)
+                        .testTag("story_video_buffering_indicator")
                 )
+            }
+
+            if (playbackKind == StoryPlaybackKind.VIDEO && hasPlaybackError) {
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = Color.Black.copy(alpha = 0.72f),
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .padding(horizontal = 24.dp)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 16.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Text(
+                            text = vString(R.string.story_video_load_error),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = Color.White,
+                            textAlign = TextAlign.Center
+                        )
+                        Button(
+                            onClick = {
+                                retryAttempts = 0
+                                hasPlaybackError = false
+                                retryNonce += 1
+                            },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = VyoraTheme.tokens.secondary,
+                                contentColor = Color.Black
+                            ),
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("retry_story_video_btn")
+                        ) {
+                            Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(vString(R.string.story_video_retry), fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
             }
 
             // Top gradient + segmented progress + user row

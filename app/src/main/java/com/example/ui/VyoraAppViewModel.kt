@@ -49,6 +49,8 @@ import com.example.data.model.EarnDashboardState
 import com.example.data.model.EarnProgramConfig
 import com.example.data.model.FollowEdge
 import com.example.data.model.FollowRequest
+import com.example.data.model.FriendEdge
+import com.example.data.model.FriendRequest
 import com.example.data.model.GiftCatalogEntry
 import com.example.data.model.BattleTapBatcher
 import com.example.data.model.HashtagItem
@@ -300,6 +302,7 @@ class VyoraAppViewModel(
     private val _optimisticLikes = MutableStateFlow<Map<String, OptimisticLikeState>>(emptyMap())
     private val _optimisticFollows = MutableStateFlow<Map<String, Boolean>>(emptyMap())
     private val followingInFlightIds = HashSet<String>()
+    private val friendActionInFlightIds = HashSet<String>()
 
     private val _myCommentReactions = MutableStateFlow<Map<String, CommentReactionType>>(emptyMap())
     val myCommentReactions: StateFlow<Map<String, CommentReactionType>> = _myCommentReactions.asStateFlow()
@@ -768,6 +771,22 @@ class VyoraAppViewModel(
         .catch { e -> if (e is CancellationException) throw e }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
 
+    val friendIds: StateFlow<Set<String>> = userRepo.observeFriendIds(currentUserId)
+        .catch { e -> if (e is CancellationException) throw e }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptySet())
+
+    val friendsList: StateFlow<List<FriendEdge>> = userRepo.observeFriends(currentUserId)
+        .catch { e -> if (e is CancellationException) throw e }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    val incomingFriendRequests: StateFlow<List<FriendRequest>> = userRepo.observeIncomingFriendRequests(currentUserId)
+        .catch { e -> if (e is CancellationException) throw e }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    val outgoingFriendRequests: StateFlow<List<FriendRequest>> = userRepo.observeOutgoingFriendRequests(currentUserId)
+        .catch { e -> if (e is CancellationException) throw e }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
     val conversations: StateFlow<List<Conversation>> = chatRepo.observeConversations(currentUserId)
         .catch { e -> if (e is CancellationException) throw e }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
@@ -780,7 +799,14 @@ class VyoraAppViewModel(
         .catch { e -> if (e is CancellationException) throw e }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
 
-    val activeStories: StateFlow<List<UserStory>> = videoRepo.observeActiveStories()
+    val activeStories: StateFlow<List<UserStory>> = combine(
+        videoRepo.observeActiveStories(),
+        feedVideos
+    ) { stories, feedState ->
+        val feedVideosById = ((feedState as? UiState.Success)?.data ?: emptyList())
+            .associateBy { it.id }
+        com.example.ui.feed.enrichStoriesWithVideos(stories, feedVideosById)
+    }
         .catch { e -> if (e is CancellationException) throw e }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
 
@@ -2291,9 +2317,14 @@ class VyoraAppViewModel(
             return
         }
         val appCtx = context.applicationContext
+        val mediaUrl = video.videoUrl.trim()
+        if (mediaUrl.isBlank()) {
+            _toastMessage.value = appCtx.getString(R.string.story_video_load_error)
+            onComplete(false)
+            return
+        }
         viewModelScope.launch {
             _isPublishingStory.value = true
-            val mediaUrl = video.videoUrl.trim()
             val result = videoRepo.publishStory(
                 actor = actor,
                 mediaUrl = mediaUrl,
@@ -2553,6 +2584,99 @@ class VyoraAppViewModel(
         viewModelScope.launch {
             userRepo.respondToFollowRequest(request, me, accept).onFailure {
                 _toastMessage.value = it.localizedMessage
+            }
+        }
+    }
+
+    fun sendFriendRequest(targetUser: UserProfile) {
+        val actor = resolveCurrentProfile() ?: return
+        val targetId = targetUser.resolvedUserId().trim()
+        if (targetId.isEmpty() || targetId == currentUserId || targetId in friendActionInFlightIds) return
+        if (targetId in blockedIds.value) {
+            _toastMessage.value = appContext?.getString(R.string.cannot_message_blocked_user)
+                ?: "لا يمكن تنفيذ هذا الإجراء لمستخدم محظور"
+            return
+        }
+        friendActionInFlightIds.add(targetId)
+        viewModelScope.launch {
+            try {
+                userRepo.sendFriendRequest(actor, targetUser)
+                    .onSuccess { status ->
+                        _toastMessage.value = when (status) {
+                            "accepted" -> appContext?.getString(R.string.friend_accepted_toast) ?: "أصبحتما أصدقاء الآن!"
+                            "already_friends" -> appContext?.getString(R.string.friends_status_badge) ?: "أصدقاء ✓"
+                            else -> appContext?.getString(R.string.friend_request_sent_toast) ?: "تم إرسال طلب الصداقة بنجاح"
+                        }
+                    }
+                    .onFailure { err ->
+                        _toastMessage.value = err.localizedMessage
+                    }
+            } finally {
+                friendActionInFlightIds.remove(targetId)
+            }
+        }
+    }
+
+    fun cancelFriendRequest(targetUserId: String) {
+        val cleanId = targetUserId.trim()
+        if (cleanId.isEmpty() || cleanId == currentUserId || cleanId in friendActionInFlightIds) return
+        friendActionInFlightIds.add(cleanId)
+        viewModelScope.launch {
+            try {
+                userRepo.cancelFriendRequest(cleanId)
+                    .onSuccess {
+                        _toastMessage.value = appContext?.getString(R.string.friend_request_cancelled_toast)
+                            ?: "تم إلغاء طلب الصداقة"
+                    }
+                    .onFailure { err ->
+                        _toastMessage.value = err.localizedMessage
+                    }
+            } finally {
+                friendActionInFlightIds.remove(cleanId)
+            }
+        }
+    }
+
+    fun respondToFriendRequest(request: FriendRequest, accept: Boolean) {
+        val me = resolveCurrentProfile() ?: return
+        val keyId = request.requesterId.ifBlank { request.id }
+        if (keyId.isEmpty() || keyId in friendActionInFlightIds) return
+        friendActionInFlightIds.add(keyId)
+        viewModelScope.launch {
+            try {
+                userRepo.respondToFriendRequest(request, me, accept)
+                    .onSuccess {
+                        _toastMessage.value = if (accept) {
+                            appContext?.getString(R.string.friend_accepted_toast) ?: "أصبحتما أصدقاء الآن!"
+                        } else {
+                            appContext?.getString(R.string.friend_rejected_toast) ?: "تم رفض طلب الصداقة"
+                        }
+                    }
+                    .onFailure { err ->
+                        _toastMessage.value = err.localizedMessage
+                    }
+            } finally {
+                friendActionInFlightIds.remove(keyId)
+            }
+        }
+    }
+
+    fun removeFriend(targetUserId: String) {
+        val cleanId = targetUserId.trim()
+        if (cleanId.isEmpty() || cleanId == currentUserId || cleanId in friendActionInFlightIds) return
+        friendActionInFlightIds.add(cleanId)
+        viewModelScope.launch {
+            try {
+                userRepo.removeFriend(cleanId)
+                    .onSuccess {
+                        _toastMessage.value = appContext?.getString(R.string.friend_removed_toast)
+                            ?: "تمت الإزالة من قائمة الأصدقاء"
+                    }
+                    .onFailure { err ->
+                        _toastMessage.value = err.localizedMessage
+                    }
+            } finally {
+                friendActionInFlightIds.remove(cleanId)
             }
         }
     }
@@ -3480,7 +3604,14 @@ class VyoraAppViewModel(
     }
 
     suspend fun openConversationWith(peerId: String): String? {
-        return chatRepo.getOrCreateConversation(peerId).onFailure {
+        val cleanPeerId = peerId.trim()
+        if (cleanPeerId.isBlank() || cleanPeerId == currentUserId) return null
+        if (cleanPeerId in blockedIds.value) {
+            _toastMessage.value = appContext?.getString(R.string.cannot_message_blocked_user)
+                ?: "لا يمكن مراسلة مستخدم محظور"
+            return null
+        }
+        return chatRepo.getOrCreateConversation(cleanPeerId).onFailure {
             _toastMessage.value = it.localizedMessage
         }.getOrNull()
     }

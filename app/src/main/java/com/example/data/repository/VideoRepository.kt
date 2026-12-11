@@ -1018,7 +1018,7 @@ class VideoRepository(
                 snap.documents.mapNotNull { doc ->
                     doc.toObject(UserStory::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
                 }
-                    .filter { it.mediaUrl.isNotBlank() && !it.isExpired(nowMs) }
+                    .filter { (it.mediaUrl.isNotBlank() || it.sourceVideoId.isNotBlank()) && !it.isExpired(nowMs) }
                     .sortedByDescending { it.createdAt ?: Timestamp(0, 0) }
             }
             .catch { err ->

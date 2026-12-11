@@ -102,6 +102,7 @@ import com.example.ui.feed.StoriesStrip
 import com.example.ui.feed.StoryViewerDialog
 import com.example.data.model.UserStory
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.io.File
@@ -473,9 +474,12 @@ fun ChatRoomScreen(
         chatPresences.filter { it.isCurrentlyOnline(nowMs) && it.resolvedUserId() !in blockedIds }
     }
 
-    val peer = users.firstOrNull { it.userId == peerId }
+    val observedPeer by remember(peerId, isRoom) {
+        if (isRoom || peerId.isBlank()) flowOf(null) else viewModel.observeUserProfile(peerId)
+    }.collectAsStateWithLifecycle(initialValue = null)
+    val peer = observedPeer ?: users.firstOrNull { it.resolvedUserId() == peerId }
     val participantIds = remember(viewModel.currentUserId, peerId) {
-        listOf(viewModel.currentUserId, peerId).sorted()
+        listOf(viewModel.currentUserId, peerId).filter { it.isNotBlank() }.distinct().sorted()
     }
     var messageText by remember { mutableStateOf("") }
     var isRecordingAudio by remember { mutableStateOf(false) }

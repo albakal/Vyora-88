@@ -4103,3 +4103,116 @@ test("Vyora Chat public rooms allow text-only shared messages and reject media; 
   );
 });
 
+test("Friend requests & mutual friends list enforce zero-trust validation and mutual accept", async () => {
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const adminDb = dbFor(ctx);
+    await adminDb.collection("profiles").doc(ALICE_UID).set({
+      userId: ALICE_UID,
+      username: "alice",
+      displayName: "Alice",
+      createdAt: pastTimestamp(),
+    });
+    await adminDb.collection("profiles").doc(BOB_UID).set({
+      userId: BOB_UID,
+      username: "bob",
+      displayName: "Bob",
+      createdAt: pastTimestamp(),
+    });
+  });
+
+  const alice = dbFor(testEnv.authenticatedContext(ALICE_UID, { email: "alice@example.com", email_verified: true }));
+  const bob = dbFor(testEnv.authenticatedContext(BOB_UID, { email: "bob@example.com", email_verified: true }));
+  const charlie = dbFor(testEnv.authenticatedContext("charlie_789", { email: "charlie@example.com", email_verified: true }));
+
+  const reqId = `${ALICE_UID}_${BOB_UID}`;
+
+  // Spoofed requester or self-friend request fails
+  await assertFails(
+    bob.collection("friend_requests").doc(reqId).set({
+      requesterId: ALICE_UID,
+      targetId: BOB_UID,
+      status: "pending",
+      createdAt: pastTimestamp(),
+      updatedAt: pastTimestamp(),
+    })
+  );
+  await assertFails(
+    alice.collection("friend_requests").doc(`${ALICE_UID}_${ALICE_UID}`).set({
+      requesterId: ALICE_UID,
+      targetId: ALICE_UID,
+      status: "pending",
+      createdAt: pastTimestamp(),
+      updatedAt: pastTimestamp(),
+    })
+  );
+
+  // Alice sends valid friend request to Bob
+  await assertSucceeds(
+    alice.collection("friend_requests").doc(reqId).set({
+      requesterId: ALICE_UID,
+      requesterUsername: "alice",
+      requesterDisplayName: "Alice",
+      requesterAvatarUrl: "",
+      targetId: BOB_UID,
+      targetUsername: "bob",
+      targetDisplayName: "Bob",
+      targetAvatarUrl: "",
+      status: "pending",
+      createdAt: pastTimestamp(),
+      updatedAt: pastTimestamp(),
+    })
+  );
+
+  // Unrelated third party cannot read or respond
+  await assertFails(charlie.collection("friend_requests").doc(reqId).get());
+  await assertFails(
+    charlie.collection("friend_requests").doc(reqId).update({
+      status: "accepted",
+      updatedAt: pastTimestamp(),
+    })
+  );
+
+  // Direct forge of Alice's friends list by Bob without atomic accept fails
+  await assertFails(
+    bob.collection("users").doc(ALICE_UID).collection("friends").doc(BOB_UID).set({
+      userId: BOB_UID,
+      username: "bob",
+      displayName: "Bob",
+      avatarUrl: "",
+      createdAt: pastTimestamp(),
+    })
+  );
+
+  // Bob accepts friend request atomically via batch writing both mutual friend docs
+  const acceptBatch = bob.batch();
+  acceptBatch.update(bob.collection("friend_requests").doc(reqId), {
+    status: "accepted",
+    updatedAt: pastTimestamp(),
+  });
+  acceptBatch.set(bob.collection("users").doc(BOB_UID).collection("friends").doc(ALICE_UID), {
+    userId: ALICE_UID,
+    username: "alice",
+    displayName: "Alice",
+    avatarUrl: "",
+    createdAt: pastTimestamp(),
+  });
+  acceptBatch.set(bob.collection("users").doc(ALICE_UID).collection("friends").doc(BOB_UID), {
+    userId: BOB_UID,
+    username: "bob",
+    displayName: "Bob",
+    avatarUrl: "",
+    createdAt: pastTimestamp(),
+  });
+  await assertSucceeds(acceptBatch.commit());
+
+  // Unrelated user cannot read Alice's friends
+  await assertFails(charlie.collection("users").doc(ALICE_UID).collection("friends").get());
+
+  // Alice can unfriend Bob from both sides
+  const removeBatch = alice.batch();
+  removeBatch.delete(alice.collection("users").doc(ALICE_UID).collection("friends").doc(BOB_UID));
+  removeBatch.delete(alice.collection("users").doc(BOB_UID).collection("friends").doc(ALICE_UID));
+  await assertSucceeds(removeBatch.commit());
+});
+
+

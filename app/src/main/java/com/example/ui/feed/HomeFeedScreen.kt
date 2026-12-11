@@ -387,9 +387,9 @@ fun HomeFeedScreen(
                         }
                     }
 
-                    LaunchedEffect(pagerState.currentPage, feedEntries, isScreenActive) {
+                    LaunchedEffect(pagerState.currentPage, feedEntries, isScreenActive, activeUserStories.isEmpty()) {
                         val currentEntry = feedEntries.getOrNull(pagerState.currentPage)
-                        if (currentEntry is FeedEntry.Video && isScreenActive) {
+                        if (currentEntry is FeedEntry.Video && isScreenActive && activeUserStories.isEmpty()) {
                             val currentVideo = currentEntry.post
                             if (lastSwipedTrackedId.isNotEmpty() && lastSwipedTrackedId != currentVideo.id) {
                                 viewModel.onFeedVideoSwiped()
@@ -439,7 +439,7 @@ fun HomeFeedScreen(
                         when (val entry = feedEntries.getOrNull(pageIndex)) {
                             is FeedEntry.Video -> {
                                 val video = entry.post
-                                val isPageFocused = isScreenActive && pagerState.currentPage == pageIndex
+                                val isPageFocused = isScreenActive && activeUserStories.isEmpty() && pagerState.currentPage == pageIndex
                                 val isBookmarked = video.id in bookmarkedIds
                                 val isLiked = video.id in likedVideoIds
                                 val isReposted = video.id in repostedIds

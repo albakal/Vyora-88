@@ -110,8 +110,10 @@ fun FriendsScreen(
     val users by viewModel.activeUsers.collectAsStateWithLifecycle()
     val verifiedUserIds by viewModel.verifiedUserIds.collectAsStateWithLifecycle()
     val followingIds by viewModel.followingIds.collectAsStateWithLifecycle()
+    val friendIds by viewModel.friendIds.collectAsStateWithLifecycle()
     val blockedIds by viewModel.blockedIds.collectAsStateWithLifecycle()
     val followRequests by viewModel.followRequests.collectAsStateWithLifecycle()
+    val incomingFriendRequests by viewModel.incomingFriendRequests.collectAsStateWithLifecycle()
     val feedState by viewModel.feedVideos.collectAsStateWithLifecycle()
     val bookmarkedIds by viewModel.bookmarkedIds.collectAsStateWithLifecycle()
     val likedVideoIds by viewModel.likedVideoIds.collectAsStateWithLifecycle()
@@ -172,9 +174,9 @@ fun FriendsScreen(
         }.filter { it.username.lowercase().contains(q) || it.displayName.lowercase().contains(q) }
     }
 
-    val friendsVideos = remember(feedState, followingIds, blockedIds) {
+    val friendsVideos = remember(feedState, followingIds, friendIds, blockedIds) {
         val all = (feedState as? UiState.Success)?.data ?: emptyList()
-        all.filter { it.userId in followingIds && it.userId !in blockedIds }
+        all.filter { (it.userId in followingIds || it.userId in friendIds) && it.userId !in blockedIds }
     }
 
     Box(
@@ -208,9 +210,9 @@ fun FriendsScreen(
                     val pagerState = rememberPagerState(pageCount = { friendsVideos.size })
                     var lastTrackedFriendVideoId by remember { mutableStateOf("") }
 
-                    LaunchedEffect(pagerState.currentPage, friendsVideos, isScreenActive) {
+                    LaunchedEffect(pagerState.currentPage, friendsVideos, isScreenActive, activeUserStories.isEmpty()) {
                         val currentVideo = friendsVideos.getOrNull(pagerState.currentPage)
-                        if (currentVideo != null && isScreenActive) {
+                        if (currentVideo != null && isScreenActive && activeUserStories.isEmpty()) {
                             if (lastTrackedFriendVideoId.isNotEmpty() && lastTrackedFriendVideoId != currentVideo.id) {
                                 viewModel.onFeedVideoSwiped()
                             }
@@ -247,7 +249,7 @@ fun FriendsScreen(
                         beyondViewportPageCount = 1
                     ) { pageIndex ->
                         val video = friendsVideos[pageIndex]
-                        val isPageFocused = isScreenActive && pagerState.currentPage == pageIndex
+                        val isPageFocused = isScreenActive && activeUserStories.isEmpty() && pagerState.currentPage == pageIndex
                         val isBookmarked = video.id in bookmarkedIds
                         val isLiked = video.id in likedVideoIds
                         val isReposted = video.id in repostedIds
@@ -371,7 +373,8 @@ fun FriendsScreen(
                         .testTag("friends_search_input")
                 )
 
-                if (followRequests.isNotEmpty()) {
+                val totalPendingRequests = followRequests.size + incomingFriendRequests.size
+                if (totalPendingRequests > 0) {
                     Surface(
                         shape = RoundedCornerShape(14.dp),
                         color = tokens.overlayBarBg,
@@ -383,12 +386,12 @@ fun FriendsScreen(
                         Box(modifier = Modifier.padding(12.dp), contentAlignment = Alignment.Center) {
                             BadgedBox(badge = {
                                 Badge(containerColor = tokens.tertiary) {
-                                    Text("${followRequests.size}", color = tokens.onTertiary)
+                                    Text("$totalPendingRequests", color = tokens.onTertiary)
                                 }
                             }) {
                                 VyoraThemeIcon(
                                     kind = VyoraThemeIconKind.NOTIFICATIONS,
-                                    contentDescription = vString(R.string.follow_requests_title),
+                                    contentDescription = vString(R.string.incoming_friend_requests_title),
                                     size = 24.dp,
                                     tintOverride = if (tokens.id == AppThemeCatalog.THEME_DEFAULT) tokens.secondary else null
                                 )
@@ -398,7 +401,7 @@ fun FriendsScreen(
                 }
             }
 
-            if (showRequestsDrawer && followRequests.isNotEmpty()) {
+            if (showRequestsDrawer && (followRequests.isNotEmpty() || incomingFriendRequests.isNotEmpty())) {
                 Surface(
                     shape = RoundedCornerShape(14.dp),
                     color = tokens.overlayBarBg,
@@ -410,30 +413,72 @@ fun FriendsScreen(
                         modifier = Modifier.padding(10.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Text(
-                            text = vString(R.string.follow_requests_title),
-                            style = MaterialTheme.typography.titleSmall,
-                            color = tokens.secondary,
-                            fontWeight = FontWeight.Bold
-                        )
-                        followRequests.take(4).forEach { req ->
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                VyoraAvatar(avatarUrl = req.requesterAvatarUrl, name = req.requesterUsername, size = 36.dp)
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text(
-                                    text = "@${req.requesterUsername}",
-                                    color = Color.White,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                IconButton(onClick = { viewModel.respondToFollowRequest(req, true) }) {
-                                    Icon(Icons.Filled.Check, contentDescription = vString(R.string.accept), tint = tokens.secondary)
+                        if (incomingFriendRequests.isNotEmpty()) {
+                            Text(
+                                text = vString(R.string.incoming_friend_requests_title),
+                                style = MaterialTheme.typography.titleSmall,
+                                color = tokens.primary,
+                                fontWeight = FontWeight.Bold
+                            )
+                            incomingFriendRequests.take(5).forEach { req ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable { onOpenUserProfile(req.requesterId) },
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    VyoraAvatar(avatarUrl = req.requesterAvatarUrl, name = req.requesterUsername, size = 36.dp)
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = req.requesterDisplayName.ifBlank { "@${req.requesterUsername}" },
+                                            color = Color.White,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = "@${req.requesterUsername}",
+                                            color = Color.White.copy(alpha = 0.65f),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            maxLines = 1
+                                        )
+                                    }
+                                    IconButton(onClick = { viewModel.respondToFriendRequest(req, true) }) {
+                                        Icon(Icons.Filled.Check, contentDescription = vString(R.string.accept_friend), tint = tokens.secondary)
+                                    }
+                                    IconButton(onClick = { viewModel.respondToFriendRequest(req, false) }) {
+                                        Icon(Icons.Filled.Close, contentDescription = vString(R.string.reject_friend), tint = MaterialTheme.colorScheme.error)
+                                    }
                                 }
-                                IconButton(onClick = { viewModel.respondToFollowRequest(req, false) }) {
-                                    Icon(Icons.Filled.Close, contentDescription = vString(R.string.reject), tint = MaterialTheme.colorScheme.error)
+                            }
+                        }
+                        if (followRequests.isNotEmpty()) {
+                            Text(
+                                text = vString(R.string.follow_requests_title),
+                                style = MaterialTheme.typography.titleSmall,
+                                color = tokens.secondary,
+                                fontWeight = FontWeight.Bold
+                            )
+                            followRequests.take(4).forEach { req ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    VyoraAvatar(avatarUrl = req.requesterAvatarUrl, name = req.requesterUsername, size = 36.dp)
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(
+                                        text = "@${req.requesterUsername}",
+                                        color = Color.White,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    IconButton(onClick = { viewModel.respondToFollowRequest(req, true) }) {
+                                        Icon(Icons.Filled.Check, contentDescription = vString(R.string.accept), tint = tokens.secondary)
+                                    }
+                                    IconButton(onClick = { viewModel.respondToFollowRequest(req, false) }) {
+                                        Icon(Icons.Filled.Close, contentDescription = vString(R.string.reject), tint = MaterialTheme.colorScheme.error)
+                                    }
                                 }
                             }
                         }
