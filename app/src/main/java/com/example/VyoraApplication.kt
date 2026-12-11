@@ -25,8 +25,31 @@ class VyoraApplication : Application() {
         super.onCreate()
         if (!isCrashProcess(this)) {
             ensureFirebaseInitialized(this)
+            runDataMigrationOnUpdate(this)
         }
     }
+
+        private fun runDataMigrationOnUpdate(context: Context) {
+            runCatching {
+                val prefs = context.getSharedPreferences("vyora_version_migration", Context.MODE_PRIVATE)
+                val lastVersion = prefs.getInt("last_version_code", 0)
+                val currentVersion = BuildConfig.VERSION_CODE
+                if (lastVersion < currentVersion) {
+                    val cacheDirs = listOf(context.cacheDir, context.externalCacheDir)
+                    cacheDirs.forEach { dir ->
+                        dir?.listFiles()?.forEach { file ->
+                            if (file.name.startsWith("vyora_") && file.isDirectory) {
+                                runCatching { file.deleteRecursively() }
+                            }
+                        }
+                    }
+                    prefs.edit().putInt("last_version_code", currentVersion).apply()
+                    Log.i(TAG, "Successfully migrated data from version $lastVersion to $currentVersion")
+                }
+            }.onFailure { err ->
+                Log.e(TAG, "Data migration on update failed", err)
+            }
+        }
 
     companion object {
         private const val TAG = "VyoraApp"

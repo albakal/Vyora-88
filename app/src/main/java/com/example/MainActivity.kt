@@ -775,6 +775,10 @@ private fun VyoraAuthenticatedApp(
             onOpenSavedVideo = {
                 openSavedVideoInGallery(context, downloaded)
             },
+            onStartDuet = {
+                viewModel.consumeCompletedDownload()
+                viewModel.startDuetForVideo(downloaded.sourceVideo)
+            },
             onDismiss = { viewModel.consumeCompletedDownload() }
         )
     }

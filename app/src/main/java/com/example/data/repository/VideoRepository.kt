@@ -53,7 +53,14 @@ class VideoRepository(
                     doc.toObject(VideoPost::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
                 }
                     .filter { !it.isReplayExpired(nowMs) }
-                    .sortedByDescending { it.createdAt ?: Timestamp(0, 0) }
+                    .sortedWith(
+                        compareByDescending<VideoPost> { v ->
+                            val t = v.createdAt?.toDate()?.time ?: 0L
+                            val ageHours = (nowMs - t).coerceAtLeast(0L) / (1000 * 60 * 60)
+                            val freshnessBonus = if (ageHours < 48) (48 - ageHours) * 100000L else 0L
+                            freshnessBonus + t
+                        }.thenByDescending { it.viewsCount + it.likesCount * 3L }
+                    )
                 UiState.Success(list) as UiState<List<VideoPost>>
             }
             .catch { err ->
@@ -73,7 +80,14 @@ class VideoRepository(
                     doc.toObject(VideoPost::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
                 }
                     .filter { !it.isReplayExpired(nowMs) }
-                    .sortedByDescending { it.createdAt ?: Timestamp(0, 0) }
+                    .sortedWith(
+                        compareByDescending<VideoPost> { v ->
+                            val t = v.createdAt?.toDate()?.time ?: 0L
+                            val ageHours = (nowMs - t).coerceAtLeast(0L) / (1000 * 60 * 60)
+                            val freshnessBonus = if (ageHours < 48) (48 - ageHours) * 100000L else 0L
+                            freshnessBonus + t
+                        }.thenByDescending { it.viewsCount + it.likesCount * 3L }
+                    )
             }
             .catch { err ->
                 if (err is CancellationException) throw err

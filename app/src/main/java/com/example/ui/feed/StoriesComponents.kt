@@ -41,6 +41,7 @@ import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.Splitscreen
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
@@ -480,6 +481,7 @@ fun PostDownloadShareSheet(
     onShareFacebookStory: () -> Unit,
     onShareMoreApps: () -> Unit,
     onOpenSavedVideo: () -> Unit,
+    onStartDuet: (() -> Unit)? = null,
     onDismiss: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -567,6 +569,17 @@ fun PostDownloadShareSheet(
                 testTag = "post_dl_share_more_btn",
                 onClick = onShareMoreApps
             )
+
+            if (onStartDuet != null) {
+                PostDownloadOptionRow(
+                    icon = Icons.Filled.Splitscreen,
+                    accentColor = VyoraTheme.tokens.secondary,
+                    title = vString(R.string.duet_action_label),
+                    subtitle = vString(R.string.duet_action_subtitle),
+                    testTag = "post_dl_share_duet_btn",
+                    onClick = onStartDuet
+                )
+            }
 
             Row(
                 modifier = Modifier.fillMaxWidth(),

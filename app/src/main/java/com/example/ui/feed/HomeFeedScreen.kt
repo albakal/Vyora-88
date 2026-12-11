@@ -1446,10 +1446,6 @@ internal fun VideoFeedItem(
     if (showVideoActionsSheet) {
         VideoMoreActionsBottomSheet(
             videoId = video.id,
-            onDuetClick = {
-                showVideoActionsSheet = false
-                onStartDuet()
-            },
             onReportClick = {
                 showVideoActionsSheet = false
                 onReport()
@@ -1633,7 +1629,6 @@ internal fun VideoActionRail(
 @Composable
 internal fun VideoMoreActionsBottomSheet(
     videoId: String,
-    onDuetClick: () -> Unit,
     onReportClick: () -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -1671,43 +1666,6 @@ internal fun VideoMoreActionsBottomSheet(
                         imageVector = Icons.Filled.Close,
                         contentDescription = vString(R.string.pk_battle_close_btn)
                     )
-                }
-            }
-
-            Surface(
-                shape = RoundedCornerShape(16.dp),
-                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .minimumInteractiveComponentSize()
-                    .clickable { onDuetClick() }
-                    .testTag("duet_button_$videoId")
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 14.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(14.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.Splitscreen,
-                        contentDescription = vString(R.string.duet_action_label),
-                        tint = tokens.secondary,
-                        modifier = Modifier.size(26.dp)
-                    )
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = vString(R.string.duet_action_label),
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        Text(
-                            text = vString(R.string.duet_action_subtitle),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
                 }
             }
 

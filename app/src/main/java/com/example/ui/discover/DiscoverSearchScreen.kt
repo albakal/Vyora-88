@@ -232,19 +232,7 @@ fun DiscoverSearchScreen(
         topBar = {
             TopAppBar(
                 title = {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        VyoraThemeIcon(
-                            kind = VyoraThemeIconKind.EXPLORE,
-                            contentDescription = null,
-                            size = 24.dp,
-                            isSelected = true,
-                            tintOverride = if (VyoraTheme.tokens.id == AppThemeCatalog.THEME_DEFAULT) VyoraTheme.tokens.secondary else null
-                        )
-                        Text(vString(R.string.explore_tab_label), fontWeight = FontWeight.Bold)
-                    }
+                    Text(vString(R.string.search_hint).substringBefore(" "), fontWeight = FontWeight.Bold)
                 },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
