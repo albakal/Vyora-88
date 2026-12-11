@@ -568,19 +568,7 @@ fun HomeFeedScreen(
                             )
                         }
                     }
-                    IconButton(
-                        onClick = onOpenSearch,
-                        modifier = Modifier
-                            .minimumInteractiveComponentSize()
-                            .testTag("top_explore_button")
-                    ) {
-                        VyoraThemeIcon(
-                            kind = VyoraThemeIconKind.EXPLORE,
-                            contentDescription = vString(R.string.explore_tab_label),
-                            size = 24.dp,
-                            tintOverride = if (tokens.id == AppThemeCatalog.THEME_DEFAULT) tokens.secondary else null
-                        )
-                    }
+
                     IconButton(
                         onClick = onOpenSearch,
                         modifier = Modifier

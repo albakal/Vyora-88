@@ -1,7 +1,7 @@
 {
-  "versionCode": 6,
-  "versionName": "2.6",
+  "versionCode": 9,
+  "versionName": "2.9",
   "downloadUrl": "https://github.com/albakal/Vyora-88/releases/download/Vyora_APK/VYORA.apk",
-  "message": "تحديث VYORA v2.6: نفس التوقيع المعتمد SHA-1، ثبات الإقلاع الكامل، وحزمة APK واحدة شاملة",
+  "message": "تحديث VYORA v2.9: إصلاح تدوير الشاشة وأبعادها، معالجة ترحيل البيانات، تحسين الدمج في الدايو، وإزالة أيقونات الإكسبلورر المكررة",
   "forceMandatory": false
 }
