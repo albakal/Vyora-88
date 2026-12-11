@@ -1,17 +1,12 @@
 package com.example.ui.messages
 
-import android.Manifest
 import android.app.DatePickerDialog
-import android.content.Context
-import android.content.pm.PackageManager
-import android.media.MediaRecorder
-import android.net.Uri
-import android.os.Build
 import androidx.activity.compose.BackHandler
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.PickVisualMediaRequest
-import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -19,6 +14,8 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -26,44 +23,47 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.CameraAlt
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Done
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Forum
-import androidx.compose.material.icons.filled.Group
-import androidx.compose.material.icons.filled.Image
-import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.Groups
+import androidx.compose.material.icons.filled.Mood
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PeopleAlt
-import androidx.compose.material.icons.filled.PersonAdd
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.SwapHoriz
-import androidx.compose.material.icons.filled.Videocam
-import androidx.compose.material.icons.filled.WifiTethering
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -75,43 +75,111 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.core.content.ContextCompat
+import androidx.compose.ui.unit.sp
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import com.example.R
+import com.example.data.model.VyoraChatPresence
+import com.example.data.model.VyoraPublicRoomMessage
 import com.example.ui.VyoraAppViewModel
 import com.example.ui.components.VerifiedBlueBadge
 import com.example.ui.components.VyoraAvatar
-import com.example.ui.theme.VyoraTheme
 import com.example.ui.theme.vString
-import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import java.io.File
+import java.text.SimpleDateFormat
 import java.util.Calendar
+import java.util.Date
+import java.util.Locale
+
+private val RoseHeaderStart = Color(0xFFFFDCE8)
+private val RoseHeaderEnd = Color(0xFFFFC3D7)
+private val RoseCardBg = Color(0xFFFFFAFC)
+private val RoseCardMineBg = Color(0xFFFFEAF2)
+private val RoseCardBorder = Color(0xFFF3BBD0)
+private val RoseCardMineBorder = Color(0xFFEC407A)
+private val RoseAccentDark = Color(0xFFD81B60)
+private val RoseInk = Color(0xFF3A1424)
+private val RoseMuted = Color(0xFF7B5263)
+private val RoseInputBarStart = Color(0xFFF48FB1)
+private val RoseInputBarEnd = Color(0xFFEC407A)
+private val ChatNavyBar = Color(0xFF132B54)
+private val ChatCenterBlue = Color(0xFF2196F3)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun VyoraChatRegistrationDialog(
     viewModel: VyoraAppViewModel,
+    existingProfile: VyoraChatProfile? = null,
     onDismiss: () -> Unit,
     onRegistered: (VyoraChatProfile) -> Unit
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val customRooms by viewModel.vyoraCustomRooms.collectAsStateWithLifecycle()
     val currentUserProfile by viewModel.currentUserProfile.collectAsStateWithLifecycle()
+    val chatPresences by viewModel.vyoraChatPresences.collectAsStateWithLifecycle()
+    val blockedIds by viewModel.blockedIds.collectAsStateWithLifecycle()
 
-    var name by remember { mutableStateOf(currentUserProfile?.displayName.orEmpty()) }
-    var pseudonym by remember { mutableStateOf(currentUserProfile?.username.orEmpty()) }
-    var birthdate by remember { mutableStateOf("") }
-    var avatarUri by remember { mutableStateOf(currentUserProfile?.avatarUrl.orEmpty()) }
-    var selectedRoomId by remember { mutableStateOf(customRooms.firstOrNull()?.id ?: "room_global") }
+    var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(Unit) {
+        while (isActive) {
+            delay(15_000L)
+            nowMs = System.currentTimeMillis()
+        }
+    }
+    val activePresences = remember(chatPresences, blockedIds, nowMs) {
+        chatPresences.filter { it.isCurrentlyOnline(nowMs) && it.resolvedUserId() !in blockedIds }
+    }
+
+    var name by remember {
+        mutableStateOf(
+            existingProfile?.name?.ifBlank { currentUserProfile?.displayName.orEmpty() }
+                ?: currentUserProfile?.displayName.orEmpty()
+        )
+    }
+    var pseudonym by remember {
+        mutableStateOf(
+            existingProfile?.pseudonym?.ifBlank { currentUserProfile?.username.orEmpty() }
+                ?: currentUserProfile?.username.orEmpty()
+        )
+    }
+    var birthdate by remember { mutableStateOf(existingProfile?.birthdate.orEmpty()) }
+    var avatarUri by remember {
+        mutableStateOf(
+            existingProfile?.avatarUri?.ifBlank { currentUserProfile?.avatarUrl.orEmpty() }
+                ?: currentUserProfile?.avatarUrl.orEmpty()
+        )
+    }
+    var selectedRoomId by remember {
+        mutableStateOf(
+            existingProfile?.selectedRoomId?.ifBlank { customRooms.firstOrNull()?.id ?: "room_global" }
+                ?: customRooms.firstOrNull()?.id
+                ?: "room_global"
+        )
+    }
+    var isSaving by remember { mutableStateOf(false) }
 
     val photoPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
@@ -137,7 +205,7 @@ fun VyoraChatRegistrationDialog(
     }
 
     ModalBottomSheet(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (!isSaving) onDismiss() },
         dragHandle = null
     ) {
         Column(
@@ -148,26 +216,32 @@ fun VyoraChatRegistrationDialog(
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             Text(
-                text = vString(R.string.vyora_chat_register_title),
+                text = if (existingProfile?.isRegistered == true) {
+                    vString(R.string.vyora_chat_edit_profile)
+                } else {
+                    vString(R.string.vyora_chat_register_title)
+                },
                 style = MaterialTheme.typography.titleLarge,
                 fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.primary
+                color = RoseAccentDark
             )
             Spacer(modifier = Modifier.height(4.dp))
             Text(
                 text = vString(R.string.vyora_chat_register_desc),
                 style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center
             )
-            Spacer(modifier = Modifier.height(16.dp))
+            Spacer(modifier = Modifier.height(14.dp))
 
             // Avatar photo selection with round preview
             Box(
                 modifier = Modifier
                     .size(86.dp)
                     .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.primaryContainer)
-                    .clickable {
+                    .background(RoseHeaderStart)
+                    .border(2.dp, RoseAccentDark.copy(alpha = 0.35f), CircleShape)
+                    .clickable(enabled = !isSaving) {
                         photoPickerLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
                     },
                 contentAlignment = Alignment.Center
@@ -175,7 +249,7 @@ fun VyoraChatRegistrationDialog(
                 if (avatarUri.isNotBlank()) {
                     AsyncImage(
                         model = avatarUri,
-                        contentDescription = "Avatar",
+                        contentDescription = vString(R.string.vyora_chat_avatar_title),
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize()
                     )
@@ -183,60 +257,73 @@ fun VyoraChatRegistrationDialog(
                     Icon(
                         imageVector = Icons.Filled.CameraAlt,
                         contentDescription = vString(R.string.vyora_chat_pick_avatar),
-                        tint = MaterialTheme.colorScheme.primary,
+                        tint = RoseAccentDark,
                         modifier = Modifier.size(34.dp)
                     )
                 }
             }
             TextButton(
+                enabled = !isSaving,
                 onClick = {
                     photoPickerLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
                 }
             ) {
-                Text(if (avatarUri.isBlank()) vString(R.string.vyora_chat_pick_avatar) else vString(R.string.vyora_chat_change_avatar))
+                Text(
+                    text = if (avatarUri.isBlank()) vString(R.string.vyora_chat_pick_avatar) else vString(R.string.vyora_chat_change_avatar),
+                    color = RoseAccentDark
+                )
             }
 
-            Spacer(modifier = Modifier.height(8.dp))
+            Spacer(modifier = Modifier.height(6.dp))
 
-            // Full Name Input
             OutlinedTextField(
                 value = name,
                 onValueChange = { name = it },
+                enabled = !isSaving,
                 label = { Text(vString(R.string.vyora_chat_full_name_hint)) },
                 modifier = Modifier.fillMaxWidth(),
                 singleLine = true
             )
             Spacer(modifier = Modifier.height(10.dp))
 
-            // Pseudonym / Alias Input
             OutlinedTextField(
                 value = pseudonym,
                 onValueChange = { pseudonym = it },
+                enabled = !isSaving,
                 label = { Text(vString(R.string.vyora_chat_pseudonym_hint)) },
                 modifier = Modifier.fillMaxWidth(),
                 singleLine = true
             )
             Spacer(modifier = Modifier.height(10.dp))
 
-            // Birthdate with interactive Calendar button
-            OutlinedTextField(
-                value = birthdate,
-                onValueChange = { birthdate = it },
-                label = { Text(vString(R.string.vyora_chat_birthdate_hint)) },
-                trailingIcon = {
-                    IconButton(onClick = { datePickerDialog.show() }) {
-                        Icon(
-                            imageVector = Icons.Filled.CalendarMonth,
-                            contentDescription = vString(R.string.vyora_chat_select_birthdate),
-                            tint = MaterialTheme.colorScheme.primary
-                        )
-                    }
-                },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable { datePickerDialog.show() },
-                singleLine = true
-            )
+            Box(modifier = Modifier.fillMaxWidth()) {
+                OutlinedTextField(
+                    value = birthdate,
+                    onValueChange = { birthdate = it },
+                    enabled = !isSaving,
+                    label = { Text(vString(R.string.vyora_chat_birthdate_hint)) },
+                    trailingIcon = {
+                        IconButton(
+                            enabled = !isSaving,
+                            onClick = { datePickerDialog.show() }
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.CalendarMonth,
+                                contentDescription = vString(R.string.vyora_chat_select_birthdate),
+                                tint = RoseAccentDark
+                            )
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true
+                )
+                Box(
+                    modifier = Modifier
+                        .matchParentSize()
+                        .padding(end = 48.dp)
+                        .clickable(enabled = !isSaving) { datePickerDialog.show() }
+                )
+            }
 
             Spacer(modifier = Modifier.height(14.dp))
             Row(
@@ -249,7 +336,12 @@ fun VyoraChatRegistrationDialog(
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.SemiBold
                 )
-                GreenOnlineLamp(showLabel = true)
+                if (activePresences.isNotEmpty()) {
+                    GreenOnlineLamp(
+                        showLabel = true,
+                        label = vString(R.string.vyora_chat_online_count, activePresences.size)
+                    )
+                }
             }
             Spacer(modifier = Modifier.height(6.dp))
 
@@ -259,25 +351,38 @@ fun VyoraChatRegistrationDialog(
             ) {
                 items(customRooms, key = { it.id }) { room ->
                     val isSelected = selectedRoomId == room.id
+                    val roomCount = activePresences.count {
+                        it.currentRoomId == room.id || (room.id == "room_global" && it.currentRoomId.isBlank())
+                    }
                     Surface(
                         shape = MaterialTheme.shapes.medium,
-                        color = if (isSelected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
+                        color = if (isSelected) RoseHeaderStart else MaterialTheme.colorScheme.surfaceVariant,
+                        border = if (isSelected) BorderStroke(1.dp, RoseAccentDark.copy(alpha = 0.45f)) else null,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clickable { selectedRoomId = room.id }
+                            .clickable(enabled = !isSaving) { selectedRoomId = room.id }
                     ) {
                         Row(
                             modifier = Modifier.padding(10.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                text = room.name,
+                                text = "🌸 ${room.name}",
                                 style = MaterialTheme.typography.bodyMedium,
                                 fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
+                                color = if (isSelected) RoseInk else MaterialTheme.colorScheme.onSurface,
                                 modifier = Modifier.weight(1f)
                             )
+                            if (roomCount > 0) {
+                                GreenOnlineLamp(
+                                    size = 7.dp,
+                                    showLabel = true,
+                                    label = roomCount.toString()
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                            }
                             if (isSelected) {
-                                Icon(Icons.Filled.Done, contentDescription = "Selected", tint = MaterialTheme.colorScheme.primary)
+                                Icon(Icons.Filled.Done, contentDescription = "Selected", tint = RoseAccentDark)
                             }
                         }
                     }
@@ -287,23 +392,46 @@ fun VyoraChatRegistrationDialog(
             Spacer(modifier = Modifier.height(14.dp))
             Button(
                 onClick = {
-                    if (name.isNotBlank() && pseudonym.isNotBlank()) {
-                        val profile = VyoraChatProfile(
-                            name = name.trim(),
-                            pseudonym = pseudonym.trim(),
-                            birthdate = birthdate.trim(),
-                            avatarUri = avatarUri.trim(),
-                            isRegistered = true,
-                            selectedRoomId = selectedRoomId
-                        )
-                        VyoraChatPrefs.saveProfile(context, profile)
-                        onRegistered(profile)
+                    if (name.isNotBlank() && pseudonym.isNotBlank() && !isSaving) {
+                        scope.launch {
+                            isSaving = true
+                            val resolvedAvatar = viewModel.uploadVyoraChatAvatarIfNeeded(avatarUri)
+                            val profile = VyoraChatProfile(
+                                name = name.trim(),
+                                pseudonym = pseudonym.trim(),
+                                birthdate = birthdate.trim(),
+                                avatarUri = resolvedAvatar,
+                                isRegistered = true,
+                                selectedRoomId = selectedRoomId
+                            )
+                            VyoraChatPrefs.saveProfile(context, profile)
+                            isSaving = false
+                            onRegistered(profile)
+                        }
                     }
                 },
-                enabled = name.isNotBlank() && pseudonym.isNotBlank(),
-                modifier = Modifier.fillMaxWidth()
+                enabled = name.isNotBlank() && pseudonym.isNotBlank() && !isSaving,
+                colors = ButtonDefaults.buttonColors(containerColor = RoseAccentDark, contentColor = Color.White),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("vyora_chat_register_submit")
             ) {
-                Text(vString(R.string.vyora_chat_start_btn), fontWeight = FontWeight.Bold)
+                if (isSaving) {
+                    CircularProgressIndicator(
+                        color = Color.White,
+                        strokeWidth = 2.dp,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                }
+                Text(
+                    text = if (existingProfile?.isRegistered == true) {
+                        vString(R.string.save)
+                    } else {
+                        vString(R.string.vyora_chat_start_btn)
+                    },
+                    fontWeight = FontWeight.Bold
+                )
             }
         }
     }
@@ -319,152 +447,418 @@ fun VyoraChatHubScreen(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val tokens = VyoraTheme.tokens
 
+    var chatProfile by remember { mutableStateOf(VyoraChatPrefs.getProfile(context)) }
     var currentTab by remember { mutableStateOf(VyoraChatSectionTab.ROOMS) }
     val customRooms by viewModel.vyoraCustomRooms.collectAsStateWithLifecycle()
-    var activeRoomId by remember { mutableStateOf(initialRoomId) }
+    var activeRoomId by remember {
+        mutableStateOf(
+            initialRoomId.ifBlank { chatProfile.selectedRoomId }.ifBlank { "room_global" }
+        )
+    }
     var showSwitchRoomSheet by remember { mutableStateOf(false) }
+    var showEditProfileSheet by remember { mutableStateOf(false) }
+    var showOverflowMenu by remember { mutableStateOf(false) }
+    var isSearchVisible by remember { mutableStateOf(false) }
+    var messageSearchQuery by remember { mutableStateOf("") }
+    var showEmojiStrip by remember { mutableStateOf(false) }
 
     val activeRoom = remember(customRooms, activeRoomId) {
         customRooms.firstOrNull { it.id == activeRoomId } ?: customRooms.firstOrNull()
     }
-    val targetPeerId = remember(activeRoom) {
-        "room_${activeRoom?.id?.removePrefix("room_") ?: "global"}"
+    val effectiveRoomId = activeRoom?.id ?: activeRoomId.ifBlank { "room_global" }
+    val activeRoomName = activeRoom?.name ?: vString(R.string.vyora_chat_tab_rooms)
+
+    val currentUserId = viewModel.currentUserId
+    val currentUserProfile by viewModel.currentUserProfile.collectAsStateWithLifecycle()
+    val followingIds by viewModel.followingIds.collectAsStateWithLifecycle()
+    val blockedIds by viewModel.blockedIds.collectAsStateWithLifecycle()
+    val verifiedUserIds by viewModel.verifiedUserIds.collectAsStateWithLifecycle()
+    val chatPresences by viewModel.vyoraChatPresences.collectAsStateWithLifecycle()
+
+    var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(Unit) {
+        while (isActive) {
+            delay(15_000L)
+            nowMs = System.currentTimeMillis()
+        }
     }
 
-    var conversationId by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(targetPeerId) {
-        val cid = viewModel.openConversationWith(targetPeerId)
-        conversationId = cid
+    val effectiveChatDisplayName = remember(chatProfile, currentUserProfile) {
+        chatProfile.pseudonym.ifBlank { chatProfile.name }
+            .ifBlank { currentUserProfile?.displayName.orEmpty() }
+            .ifBlank { currentUserProfile?.username.orEmpty() }
+            .ifBlank { "عضو فيورا" }
+    }
+    val effectiveChatAvatar = remember(chatProfile, currentUserProfile) {
+        chatProfile.avatarUri.ifBlank { currentUserProfile?.avatarUrl.orEmpty() }
     }
 
-    val messages by (conversationId?.let { viewModel.observeMessages(it) } ?: flowOf(emptyList()))
+    // Real in-chat presence heartbeat & cleanup on exit
+    LaunchedEffect(effectiveRoomId, effectiveChatDisplayName, effectiveChatAvatar, currentUserId) {
+        if (currentUserId.isBlank()) return@LaunchedEffect
+        val httpsAvatar = viewModel.uploadVyoraChatAvatarIfNeeded(effectiveChatAvatar)
+        if (httpsAvatar.isNotBlank() && chatProfile.avatarUri != httpsAvatar) {
+            val synced = chatProfile.copy(avatarUri = httpsAvatar, selectedRoomId = effectiveRoomId)
+            chatProfile = synced
+            VyoraChatPrefs.saveProfile(context, synced)
+        }
+        while (isActive) {
+            viewModel.updateVyoraChatPresence(
+                roomId = effectiveRoomId,
+                displayName = effectiveChatDisplayName,
+                avatarUrl = httpsAvatar.ifBlank { effectiveChatAvatar },
+                inChat = true
+            )
+            delay(25_000L)
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            viewModel.leaveVyoraChatPresence(
+                roomId = effectiveRoomId,
+                displayName = effectiveChatDisplayName,
+                avatarUrl = effectiveChatAvatar
+            )
+        }
+    }
+
+    // Strict active in-chat members only (never whole platform users!)
+    val activePresences = remember(chatPresences, blockedIds, nowMs) {
+        chatPresences.filter { it.isCurrentlyOnline(nowMs) && it.resolvedUserId() !in blockedIds }
+    }
+    val roomOnlineCount = remember(activePresences, effectiveRoomId) {
+        activePresences.count {
+            it.currentRoomId == effectiveRoomId ||
+                (effectiveRoomId == "room_global" && it.currentRoomId.isBlank())
+        }
+    }
+    val availableInChat = remember(activePresences, currentUserId) {
+        activePresences
+            .filter { it.resolvedUserId() != currentUserId }
+            .sortedByDescending { it.lastActiveMs }
+    }
+    val friendsInChat = remember(availableInChat, followingIds) {
+        availableInChat.filter { it.resolvedUserId() in followingIds }
+    }
+
+    val publicMessages by viewModel.observePublicRoomMessages(effectiveRoomId)
         .collectAsStateWithLifecycle(initialValue = emptyList())
 
-    val users by viewModel.activeUsers.collectAsStateWithLifecycle()
-    val currentUserId = viewModel.currentUserId
+    val visibleRoomMessages = remember(publicMessages, messageSearchQuery) {
+        if (messageSearchQuery.isBlank()) publicMessages
+        else publicMessages.filter {
+            it.text.contains(messageSearchQuery, ignoreCase = true) ||
+                it.senderName.contains(messageSearchQuery, ignoreCase = true)
+        }
+    }
 
     var messageText by remember { mutableStateOf("") }
-    var isRecordingAudio by remember { mutableStateOf(false) }
-    var audioStartMs by remember { mutableLongStateOf(0L) }
-    var mediaRecorder by remember { mutableStateOf<MediaRecorder?>(null) }
-    var audioFile by remember { mutableStateOf<File?>(null) }
+    val roomListState = rememberLazyListState()
 
-    val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
-        if (uri != null && conversationId != null) {
-            val pIds = listOf(currentUserId, targetPeerId).sorted()
-            viewModel.sendChatMessage(conversationId!!, pIds, "image", mediaUri = uri)
-        }
-    }
-    val videoPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
-        if (uri != null && conversationId != null) {
-            val pIds = listOf(currentUserId, targetPeerId).sorted()
-            viewModel.sendChatMessage(conversationId!!, pIds, "video", mediaUri = uri)
-        }
-    }
-    val micPermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (!granted) {
-            viewModel.showToast("Microphone permission required for voice notes")
+    LaunchedEffect(visibleRoomMessages.size, currentTab, messageSearchQuery) {
+        if (currentTab == VyoraChatSectionTab.ROOMS &&
+            messageSearchQuery.isBlank() &&
+            visibleRoomMessages.isNotEmpty()
+        ) {
+            roomListState.animateScrollToItem(visibleRoomMessages.lastIndex)
         }
     }
 
-    DisposableEffect(conversationId) {
-        if (conversationId != null) {
-            viewModel.setActiveChatConversation(conversationId)
-        }
-        onDispose {
-            viewModel.setActiveChatConversation(null)
-            try {
-                mediaRecorder?.release()
-            } catch (_: Exception) {}
+    BackHandler {
+        if (isSearchVisible) {
+            isSearchVisible = false
+            messageSearchQuery = ""
+        } else if (currentTab != VyoraChatSectionTab.ROOMS) {
+            currentTab = VyoraChatSectionTab.ROOMS
+        } else {
+            onBack()
         }
     }
 
-    BackHandler { onBack() }
+    val openPrivateChatWithMember: (String) -> Unit = { peerId ->
+        if (peerId.isNotBlank() && peerId != currentUserId) {
+            scope.launch {
+                val convId = viewModel.openConversationWith(peerId)
+                if (convId != null) {
+                    onOpenPrivateChat(convId, peerId)
+                }
+            }
+        }
+    }
 
     Scaffold(
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
         topBar = {
-            TopAppBar(
-                title = {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+            when (currentTab) {
+                VyoraChatSectionTab.ROOMS -> {
+                    Surface(
+                        color = Color.Transparent,
+                        shadowElevation = 3.dp
                     ) {
-                        Column {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Text(
-                                    text = when (currentTab) {
-                                        VyoraChatSectionTab.ROOMS -> activeRoom?.name ?: vString(R.string.vyora_chat_tab_rooms)
-                                        VyoraChatSectionTab.FRIENDS -> vString(R.string.vyora_chat_tab_friends)
-                                        VyoraChatSectionTab.AVAILABLE_USERS -> vString(R.string.vyora_chat_tab_available)
-                                    },
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.Bold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(
+                                    Brush.horizontalGradient(listOf(RoseHeaderStart, RoseHeaderEnd))
                                 )
-                                GreenOnlineLamp(showLabel = true)
-                            }
-                            Text(
-                                text = when (currentTab) {
-                                    VyoraChatSectionTab.ROOMS -> if (activeRoom?.type == "country") "غرفة دولة 🌍" else "غرفة عامة 🌟"
-                                    VyoraChatSectionTab.FRIENDS -> "أصدقاؤك المتصلون الآن"
-                                    VyoraChatSectionTab.AVAILABLE_USERS -> "مجتمع فيورا التفاعلي"
-                                },
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
-                },
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
-                    }
-                },
-                actions = {
-                    if (currentTab == VyoraChatSectionTab.ROOMS) {
-                        OutlinedButton(
-                            onClick = { showSwitchRoomSheet = true },
-                            shape = RoundedCornerShape(14.dp),
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                            modifier = Modifier.padding(end = 4.dp)
+                                .statusBarsPadding()
                         ) {
-                            Icon(Icons.Filled.SwapHoriz, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text(vString(R.string.vyora_chat_switch_room), style = MaterialTheme.typography.labelMedium)
+                            // Subtle floral corner accents matching reference style
+                            Text(
+                                text = "🌸🌹",
+                                fontSize = 24.sp,
+                                modifier = Modifier
+                                    .align(Alignment.TopStart)
+                                    .padding(start = 8.dp, top = 2.dp)
+                                    .alpha(0.32f)
+                            )
+                            Text(
+                                text = "🌺🌸",
+                                fontSize = 22.sp,
+                                modifier = Modifier
+                                    .align(Alignment.BottomEnd)
+                                    .padding(end = 10.dp, bottom = 2.dp)
+                                    .alpha(0.28f)
+                            )
+
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(60.dp)
+                                    .padding(horizontal = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                IconButton(
+                                    onClick = onBack,
+                                    modifier = Modifier.testTag("vyora_chat_back_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                        contentDescription = vString(R.string.back),
+                                        tint = RoseInk
+                                    )
+                                }
+
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    horizontalAlignment = Alignment.CenterHorizontally
+                                ) {
+                                    Text(
+                                        text = "🌸 $activeRoomName",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = RoseInk,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                    ) {
+                                        if (roomOnlineCount > 0) {
+                                            GreenOnlineLamp(size = 7.dp)
+                                        }
+                                        Text(
+                                            text = vString(R.string.vyora_chat_online_count, roomOnlineCount),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Medium,
+                                            color = RoseMuted
+                                        )
+                                    }
+                                }
+
+                                IconButton(
+                                    onClick = {
+                                        isSearchVisible = !isSearchVisible
+                                        if (!isSearchVisible) messageSearchQuery = ""
+                                    },
+                                    modifier = Modifier.testTag("vyora_chat_search_button")
+                                ) {
+                                    Icon(
+                                        imageVector = if (isSearchVisible) Icons.Filled.Close else Icons.Filled.Search,
+                                        contentDescription = vString(R.string.vyora_chat_search_messages),
+                                        tint = RoseInk
+                                    )
+                                }
+
+                                Box {
+                                    IconButton(
+                                        onClick = { showOverflowMenu = true },
+                                        modifier = Modifier.testTag("vyora_chat_more_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.MoreVert,
+                                            contentDescription = vString(R.string.vyora_chat_switch_room),
+                                            tint = RoseInk
+                                        )
+                                    }
+                                    DropdownMenu(
+                                        expanded = showOverflowMenu,
+                                        onDismissRequest = { showOverflowMenu = false }
+                                    ) {
+                                        DropdownMenuItem(
+                                            text = { Text(vString(R.string.vyora_chat_switch_room)) },
+                                            leadingIcon = { Icon(Icons.Filled.SwapHoriz, contentDescription = null) },
+                                            onClick = {
+                                                showOverflowMenu = false
+                                                showSwitchRoomSheet = true
+                                            }
+                                        )
+                                        DropdownMenuItem(
+                                            text = { Text(vString(R.string.vyora_chat_edit_profile)) },
+                                            leadingIcon = { Icon(Icons.Filled.Edit, contentDescription = null) },
+                                            onClick = {
+                                                showOverflowMenu = false
+                                                showEditProfileSheet = true
+                                            }
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
                 }
-            )
+
+                VyoraChatSectionTab.FRIENDS, VyoraChatSectionTab.AVAILABLE_USERS -> {
+                    val isFriendsTab = currentTab == VyoraChatSectionTab.FRIENDS
+                    val count = if (isFriendsTab) friendsInChat.size else availableInChat.size
+                    Surface(
+                        color = RoseHeaderStart,
+                        shadowElevation = 3.dp
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .statusBarsPadding()
+                                .height(60.dp)
+                                .padding(horizontal = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            IconButton(onClick = onBack) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                    contentDescription = vString(R.string.back),
+                                    tint = RoseInk
+                                )
+                            }
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                horizontalAlignment = Alignment.CenterHorizontally
+                            ) {
+                                Text(
+                                    text = if (isFriendsTab) vString(R.string.vyora_chat_tab_friends) else vString(R.string.vyora_chat_tab_available),
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = RoseInk
+                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                ) {
+                                    if (count > 0) {
+                                        GreenOnlineLamp(size = 7.dp)
+                                    }
+                                    Text(
+                                        text = vString(R.string.vyora_chat_online_count, count),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = RoseMuted
+                                    )
+                                }
+                            }
+                            IconButton(onClick = { showEditProfileSheet = true }) {
+                                Icon(
+                                    imageVector = Icons.Filled.Edit,
+                                    contentDescription = vString(R.string.vyora_chat_edit_profile),
+                                    tint = RoseInk
+                                )
+                            }
+                        }
+                    }
+                }
+            }
         },
         bottomBar = {
-            NavigationBar(
-                modifier = Modifier.navigationBarsPadding(),
-                containerColor = MaterialTheme.colorScheme.surface
+            // Outer navy surface touches the very bottom edge (navigationBarsPadding is inside) to eliminate any black bar gap
+            Surface(
+                color = ChatNavyBar,
+                shadowElevation = 12.dp,
+                modifier = Modifier.fillMaxWidth()
             ) {
-                NavigationBarItem(
-                    selected = currentTab == VyoraChatSectionTab.ROOMS,
-                    onClick = { currentTab = VyoraChatSectionTab.ROOMS },
-                    icon = { Icon(Icons.Filled.Forum, contentDescription = null) },
-                    label = { Text(vString(R.string.vyora_chat_tab_rooms)) }
-                )
-                NavigationBarItem(
-                    selected = currentTab == VyoraChatSectionTab.FRIENDS,
-                    onClick = { currentTab = VyoraChatSectionTab.FRIENDS },
-                    icon = { Icon(Icons.Filled.PeopleAlt, contentDescription = null) },
-                    label = { Text(vString(R.string.vyora_chat_tab_friends)) }
-                )
-                NavigationBarItem(
-                    selected = currentTab == VyoraChatSectionTab.AVAILABLE_USERS,
-                    onClick = { currentTab = VyoraChatSectionTab.AVAILABLE_USERS },
-                    icon = { Icon(Icons.Filled.WifiTethering, contentDescription = null) },
-                    label = { Text(vString(R.string.vyora_chat_tab_available)) }
-                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .navigationBarsPadding()
+                        .height(64.dp)
+                        .padding(horizontal = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceEvenly
+                ) {
+                    VyoraBottomNavItem(
+                        icon = Icons.Filled.Person,
+                        label = "ملفي",
+                        selected = showEditProfileSheet,
+                        badgeCount = 0,
+                        onClick = { showEditProfileSheet = true },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("vyora_chat_nav_profile")
+                    )
+
+                    VyoraBottomNavItem(
+                        icon = Icons.Filled.Forum,
+                        label = vString(R.string.vyora_chat_tab_rooms),
+                        selected = currentTab == VyoraChatSectionTab.ROOMS,
+                        badgeCount = 0,
+                        onClick = { currentTab = VyoraChatSectionTab.ROOMS },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("vyora_chat_nav_rooms")
+                    )
+
+                    // Center circular '+' room switcher button matching reference
+                    Box(
+                        modifier = Modifier
+                            .padding(horizontal = 6.dp)
+                            .size(50.dp)
+                            .clip(CircleShape)
+                            .background(ChatCenterBlue)
+                            .border(3.dp, ChatNavyBar, CircleShape)
+                            .clickable { showSwitchRoomSheet = true }
+                            .testTag("vyora_chat_switch_room_center_btn"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Add,
+                            contentDescription = vString(R.string.vyora_chat_switch_room),
+                            tint = Color.White,
+                            modifier = Modifier.size(28.dp)
+                        )
+                    }
+
+                    VyoraBottomNavItem(
+                        icon = Icons.Filled.PeopleAlt,
+                        label = vString(R.string.vyora_chat_tab_friends),
+                        selected = currentTab == VyoraChatSectionTab.FRIENDS,
+                        badgeCount = friendsInChat.size,
+                        onClick = { currentTab = VyoraChatSectionTab.FRIENDS },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("vyora_chat_nav_friends")
+                    )
+
+                    VyoraBottomNavItem(
+                        icon = Icons.Filled.Groups,
+                        label = vString(R.string.vyora_chat_tab_available),
+                        selected = currentTab == VyoraChatSectionTab.AVAILABLE_USERS,
+                        badgeCount = availableInChat.size,
+                        onClick = { currentTab = VyoraChatSectionTab.AVAILABLE_USERS },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("vyora_chat_nav_available")
+                    )
+                }
             }
         }
     ) { padding ->
@@ -472,346 +866,272 @@ fun VyoraChatHubScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding)
+                .consumeWindowInsets(padding)
         ) {
             when (currentTab) {
                 VyoraChatSectionTab.ROOMS -> {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .imePadding()
-                    ) {
-                        // Room Banner with Switch Room quick trigger
-                        Surface(
-                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
-                            modifier = Modifier.fillMaxWidth()
+                    Box(modifier = Modifier.fillMaxSize()) {
+                        // Pink Rose Wallpaper Background
+                        Image(
+                            painter = painterResource(id = R.drawable.img_rose_chat_bg_1797000022996),
+                            contentDescription = null,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(Color(0xFFFFEBF2).copy(alpha = 0.25f))
+                        )
+
+                        Column(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .imePadding()
                         ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 14.dp, vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            AnimatedVisibility(visible = isSearchVisible) {
+                                Surface(
+                                    color = RoseCardBg.copy(alpha = 0.96f),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                                    shape = RoundedCornerShape(14.dp),
+                                    border = BorderStroke(1.dp, RoseCardBorder)
                                 ) {
-                                    Icon(Icons.Filled.Group, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
-                                    Text(
-                                        text = "${activeRoom?.name ?: ""} • ${vString(R.string.vyora_chat_active_room)}",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        fontWeight = FontWeight.Bold,
-                                        color = MaterialTheme.colorScheme.primary
+                                    OutlinedTextField(
+                                        value = messageSearchQuery,
+                                        onValueChange = { messageSearchQuery = it },
+                                        placeholder = { Text(vString(R.string.vyora_chat_search_messages)) },
+                                        leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null, tint = RoseAccentDark) },
+                                        singleLine = true,
+                                        modifier = Modifier.fillMaxWidth()
                                     )
                                 }
-                                TextButton(onClick = { showSwitchRoomSheet = true }) {
-                                    Text(vString(R.string.vyora_chat_switch_room), style = MaterialTheme.typography.labelSmall)
-                                }
                             }
-                        }
 
-                        // Sequential Messages List
-                        if (messages.isEmpty()) {
-                            Box(
+                            // Pinned Rose Welcome Notice
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = Color(0xFFFFFBFC).copy(alpha = 0.94f),
+                                border = BorderStroke(1.dp, RoseCardBorder),
+                                shadowElevation = 1.dp,
                                 modifier = Modifier
-                                    .weight(1f)
                                     .fillMaxWidth()
-                                    .padding(24.dp),
-                                contentAlignment = Alignment.Center
+                                    .padding(horizontal = 12.dp, vertical = 8.dp)
                             ) {
                                 Text(
-                                    text = vString(R.string.vyora_chat_no_messages_in_room),
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    text = vString(R.string.vyora_chat_rose_welcome, activeRoomName),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = FontWeight.Medium,
+                                    color = RoseInk,
+                                    textAlign = TextAlign.Center,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp)
                                 )
                             }
-                        } else {
-                            LazyColumn(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .fillMaxWidth(),
-                                contentPadding = PaddingValues(16.dp),
-                                verticalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                items(messages, key = { it.id }) { msg ->
-                                    val isMine = msg.senderId == currentUserId
-                                    val senderUser = users.firstOrNull { it.userId == msg.senderId }
-                                    Column(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalAlignment = if (isMine) Alignment.End else Alignment.Start
+
+                            // Public Room Messages List (Text-Only + Sender Header on EVERY message)
+                            if (visibleRoomMessages.isEmpty()) {
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .fillMaxWidth()
+                                        .padding(24.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Surface(
+                                        shape = RoundedCornerShape(16.dp),
+                                        color = RoseCardBg.copy(alpha = 0.92f),
+                                        border = BorderStroke(1.dp, RoseCardBorder)
                                     ) {
-                                        if (!isMine) {
-                                            Row(
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                                modifier = Modifier.padding(bottom = 2.dp, start = 4.dp)
-                                            ) {
-                                                VyoraAvatar(
-                                                    avatarUrl = senderUser?.avatarUrl.orEmpty(),
-                                                    name = senderUser?.displayName ?: "User",
-                                                    size = 20.dp
-                                                )
-                                                Text(
-                                                    text = senderUser?.displayName ?: "عضو فيورا",
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    fontWeight = FontWeight.Bold,
-                                                    color = MaterialTheme.colorScheme.primary
-                                                )
-                                            }
-                                        }
-                                        Surface(
-                                            shape = RoundedCornerShape(18.dp),
-                                            color = if (isMine) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
-                                            modifier = Modifier.widthIn(max = 280.dp)
-                                        ) {
+                                        Text(
+                                            text = vString(R.string.vyora_chat_no_messages_in_room),
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = RoseInk,
+                                            textAlign = TextAlign.Center,
+                                            modifier = Modifier.padding(18.dp)
+                                        )
+                                    }
+                                }
+                            } else {
+                                LazyColumn(
+                                    state = roomListState,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .fillMaxWidth(),
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    items(visibleRoomMessages, key = { it.id }) { msg ->
+                                        PublicRoseMessageCard(
+                                            message = msg,
+                                            isMine = msg.senderId == currentUserId,
+                                            isVerified = msg.senderId in verifiedUserIds,
+                                            onOpenPrivateChat = { openPrivateChatWithMember(msg.senderId) }
+                                        )
+                                    }
+                                }
+                            }
+
+                            AnimatedVisibility(visible = showEmojiStrip) {
+                                Surface(
+                                    color = Color(0xFFFFE5EF),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                                        horizontalArrangement = Arrangement.SpaceEvenly
+                                    ) {
+                                        listOf("🌹", "🌸", "🌺", "💖", "✨", "👋", "😊", "🎉").forEach { emoji ->
                                             Text(
-                                                text = msg.text,
-                                                style = MaterialTheme.typography.bodyLarge,
-                                                color = if (isMine) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
-                                                modifier = Modifier.padding(12.dp)
+                                                text = emoji,
+                                                fontSize = 22.sp,
+                                                modifier = Modifier
+                                                    .clip(CircleShape)
+                                                    .clickable { messageText += emoji }
+                                                    .padding(6.dp)
                                             )
                                         }
                                     }
                                 }
                             }
-                        }
 
-                        // Chat Input Bar
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 10.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            IconButton(onClick = {
-                                imagePicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-                            }) {
-                                Icon(Icons.Filled.Image, contentDescription = "Photo", tint = tokens.secondary)
-                            }
-                            IconButton(onClick = {
-                                videoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly))
-                            }) {
-                                Icon(Icons.Filled.Videocam, contentDescription = "Video", tint = tokens.primary)
-                            }
-
-                            OutlinedTextField(
-                                value = messageText,
-                                onValueChange = { messageText = it },
-                                placeholder = { Text(vString(R.string.type_message)) },
-                                singleLine = true,
-                                shape = RoundedCornerShape(24.dp),
+                            // Strictly Text-Only Pink Rose Input Bar (NO image/video/audio uploads in public rooms)
+                            Box(
                                 modifier = Modifier
-                                    .weight(1f)
-                                    .testTag("chat_message_input")
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-
-                            IconButton(
-                                onClick = {
-                                    val clean = viewModel.filterProfanity(messageText.trim())
-                                    if (clean.isNotBlank() && conversationId != null) {
-                                        val pIds = listOf(currentUserId, targetPeerId).sorted()
-                                        viewModel.sendChatMessage(conversationId!!, pIds, "text", text = clean)
-                                        messageText = ""
-                                    }
-                                },
-                                enabled = messageText.isNotBlank(),
-                                modifier = Modifier
-                                    .size(46.dp)
-                                    .clip(CircleShape)
-                                    .background(if (messageText.isNotBlank()) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant)
-                                    .testTag("send_message_button")
+                                    .fillMaxWidth()
+                                    .background(
+                                        Brush.horizontalGradient(listOf(RoseInputBarStart, RoseInputBarEnd))
+                                    )
+                                    .padding(horizontal = 12.dp, vertical = 9.dp)
                             ) {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Filled.Send,
-                                    contentDescription = vString(R.string.send),
-                                    tint = if (messageText.isNotBlank()) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant
-                                )
+                                Surface(
+                                    shape = RoundedCornerShape(28.dp),
+                                    color = Color.White,
+                                    shadowElevation = 2.dp,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(36.dp)
+                                                .clip(CircleShape)
+                                                .clickable { messageText += "🌹 " },
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Text(text = "🌹", fontSize = 20.sp)
+                                        }
+
+                                        Box(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .padding(horizontal = 6.dp, vertical = 8.dp),
+                                            contentAlignment = Alignment.CenterStart
+                                        ) {
+                                            if (messageText.isEmpty()) {
+                                                Text(
+                                                    text = vString(R.string.type_message),
+                                                    style = MaterialTheme.typography.bodyMedium,
+                                                    color = Color(0xFF9E7B89)
+                                                )
+                                            }
+                                            BasicTextField(
+                                                value = messageText,
+                                                onValueChange = { messageText = it },
+                                                textStyle = TextStyle(
+                                                    color = RoseInk,
+                                                    fontSize = 15.sp
+                                                ),
+                                                singleLine = false,
+                                                maxLines = 4,
+                                                cursorBrush = SolidColor(RoseAccentDark),
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .testTag("vyora_public_message_input")
+                                            )
+                                        }
+
+                                        IconButton(
+                                            onClick = { showEmojiStrip = !showEmojiStrip },
+                                            modifier = Modifier.size(38.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Filled.Mood,
+                                                contentDescription = "Emojis",
+                                                tint = RoseInputBarEnd
+                                            )
+                                        }
+
+                                        Spacer(modifier = Modifier.width(4.dp))
+
+                                        IconButton(
+                                            onClick = {
+                                                val clean = viewModel.filterProfanity(messageText.trim())
+                                                if (clean.isNotBlank()) {
+                                                    viewModel.sendPublicRoomMessage(
+                                                        roomId = effectiveRoomId,
+                                                        senderName = effectiveChatDisplayName,
+                                                        senderAvatarUrl = effectiveChatAvatar,
+                                                        text = clean
+                                                    )
+                                                    messageText = ""
+                                                    showEmojiStrip = false
+                                                }
+                                            },
+                                            enabled = messageText.isNotBlank(),
+                                            modifier = Modifier
+                                                .size(40.dp)
+                                                .clip(CircleShape)
+                                                .background(if (messageText.isNotBlank()) RoseAccentDark else Color(0xFFE0B4C5))
+                                                .testTag("vyora_public_send_button")
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.AutoMirrored.Filled.Send,
+                                                contentDescription = vString(R.string.send),
+                                                tint = Color.White,
+                                                modifier = Modifier.size(20.dp)
+                                            )
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
                 }
 
                 VyoraChatSectionTab.FRIENDS -> {
-                    var friendSearchQuery by remember { mutableStateOf("") }
-                    val filteredFriends = remember(users, currentUserId, friendSearchQuery) {
-                        users.filter {
-                            it.userId != currentUserId &&
-                                (friendSearchQuery.isBlank() || it.displayName.contains(friendSearchQuery, ignoreCase = true) || it.username.contains(friendSearchQuery, ignoreCase = true))
-                        }
-                    }
-
-                    Column(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(16.dp)
-                    ) {
-                        OutlinedTextField(
-                            value = friendSearchQuery,
-                            onValueChange = { friendSearchQuery = it },
-                            placeholder = { Text("بحث في الأصدقاء…") },
-                            leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
-                            singleLine = true,
-                            shape = RoundedCornerShape(16.dp),
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        Spacer(modifier = Modifier.height(12.dp))
-
-                        LazyColumn(
-                            modifier = Modifier.fillMaxSize(),
-                            verticalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            items(filteredFriends, key = { it.userId }) { friend ->
-                                Surface(
-                                    shape = MaterialTheme.shapes.medium,
-                                    color = MaterialTheme.colorScheme.surface,
-                                    tonalElevation = 2.dp,
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(12.dp),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Box {
-                                            VyoraAvatar(avatarUrl = friend.avatarUrl, name = friend.displayName, size = 48.dp)
-                                            GreenOnlineLamp(
-                                                size = 11.dp,
-                                                modifier = Modifier.align(Alignment.BottomEnd)
-                                            )
-                                        }
-                                        Spacer(modifier = Modifier.width(12.dp))
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Row(
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                            ) {
-                                                Text(friend.displayName, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                                                if (friend.isVerified) {
-                                                    VerifiedBlueBadge(size = 15.dp)
-                                                }
-                                            }
-                                            Text("@${friend.username}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                        }
-
-                                        Button(
-                                            onClick = {
-                                                scope.launch {
-                                                    val convId = viewModel.openConversationWith(friend.userId)
-                                                    if (convId != null) {
-                                                        onOpenPrivateChat(convId, friend.userId)
-                                                    }
-                                                }
-                                            },
-                                            shape = RoundedCornerShape(12.dp),
-                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
-                                        ) {
-                                            Text(vString(R.string.vyora_chat_private_chat), style = MaterialTheme.typography.labelSmall)
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
+                    InChatMembersTabContent(
+                        presences = friendsInChat,
+                        customRooms = customRooms,
+                        verifiedUserIds = verifiedUserIds,
+                        searchPlaceholder = "بحث في الأصدقاء المتواجدين…",
+                        emptyMessage = vString(R.string.vyora_chat_no_friends_in_chat),
+                        onOpenPrivateChat = openPrivateChatWithMember
+                    )
                 }
 
                 VyoraChatSectionTab.AVAILABLE_USERS -> {
-                    var availableSearchQuery by remember { mutableStateOf("") }
-                    val availableUsers = remember(users, currentUserId, availableSearchQuery) {
-                        users.filter {
-                            it.userId != currentUserId &&
-                                (availableSearchQuery.isBlank() || it.displayName.contains(availableSearchQuery, ignoreCase = true) || it.username.contains(availableSearchQuery, ignoreCase = true))
-                        }
-                    }
-
-                    Column(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(16.dp)
-                    ) {
-                        OutlinedTextField(
-                            value = availableSearchQuery,
-                            onValueChange = { availableSearchQuery = it },
-                            placeholder = { Text("بحث في الأشخاص المتاحين…") },
-                            leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
-                            singleLine = true,
-                            shape = RoundedCornerShape(16.dp),
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        Spacer(modifier = Modifier.height(12.dp))
-
-                        LazyColumn(
-                            modifier = Modifier.fillMaxSize(),
-                            verticalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            items(availableUsers, key = { it.userId }) { user ->
-                                Surface(
-                                    shape = MaterialTheme.shapes.medium,
-                                    color = MaterialTheme.colorScheme.surface,
-                                    tonalElevation = 2.dp,
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(12.dp),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Box {
-                                            VyoraAvatar(avatarUrl = user.avatarUrl, name = user.displayName, size = 48.dp)
-                                            GreenOnlineLamp(
-                                                size = 11.dp,
-                                                modifier = Modifier.align(Alignment.BottomEnd)
-                                            )
-                                        }
-                                        Spacer(modifier = Modifier.width(12.dp))
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Row(
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                            ) {
-                                                Text(user.displayName, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                                                if (user.isVerified) {
-                                                    VerifiedBlueBadge(size = 15.dp)
-                                                }
-                                            }
-                                            Row(
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                            ) {
-                                                GreenOnlineLamp(size = 8.dp, showLabel = true, label = vString(R.string.vyora_chat_online_lamp))
-                                                Text("• @${user.username}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                            }
-                                        }
-
-                                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                            Button(
-                                                onClick = {
-                                                    scope.launch {
-                                                        val convId = viewModel.openConversationWith(user.userId)
-                                                        if (convId != null) {
-                                                            onOpenPrivateChat(convId, user.userId)
-                                                        }
-                                                    }
-                                                },
-                                                shape = RoundedCornerShape(12.dp),
-                                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)
-                                            ) {
-                                                Text(vString(R.string.vyora_chat_private_chat), style = MaterialTheme.typography.labelSmall)
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
+                    InChatMembersTabContent(
+                        presences = availableInChat,
+                        customRooms = customRooms,
+                        verifiedUserIds = verifiedUserIds,
+                        searchPlaceholder = "بحث في المتاحين داخل الدردشة…",
+                        emptyMessage = vString(R.string.vyora_chat_no_available_in_chat),
+                        onOpenPrivateChat = openPrivateChatWithMember
+                    )
                 }
             }
         }
     }
 
-    // Modal Sheet to Switch Rooms
     if (showSwitchRoomSheet) {
-        ModalBottomSheet(
-            onDismissRequest = { showSwitchRoomSheet = false }
-        ) {
+        ModalBottomSheet(onDismissRequest = { showSwitchRoomSheet = false }) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -826,25 +1146,39 @@ fun VyoraChatHubScreen(
                     Text(
                         text = vString(R.string.vyora_chat_switch_room),
                         style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.Bold
+                        fontWeight = FontWeight.Bold,
+                        color = RoseInk
                     )
-                    GreenOnlineLamp(showLabel = true)
+                    if (activePresences.isNotEmpty()) {
+                        GreenOnlineLamp(
+                            showLabel = true,
+                            label = vString(R.string.vyora_chat_online_count, activePresences.size)
+                        )
+                    }
                 }
                 Spacer(modifier = Modifier.height(14.dp))
 
                 LazyColumn(
-                    modifier = Modifier.height(280.dp),
+                    modifier = Modifier.height(290.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     items(customRooms, key = { it.id }) { room ->
-                        val isSelected = activeRoomId == room.id
+                        val isSelected = effectiveRoomId == room.id
+                        val count = activePresences.count {
+                            it.currentRoomId == room.id || (room.id == "room_global" && it.currentRoomId.isBlank())
+                        }
                         Surface(
                             shape = MaterialTheme.shapes.medium,
-                            color = if (isSelected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
+                            color = if (isSelected) RoseHeaderStart else MaterialTheme.colorScheme.surfaceVariant,
+                            border = if (isSelected) BorderStroke(1.dp, RoseAccentDark.copy(alpha = 0.5f)) else null,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clickable {
                                     activeRoomId = room.id
+                                    val updatedProfile = chatProfile.copy(selectedRoomId = room.id)
+                                    chatProfile = updatedProfile
+                                    VyoraChatPrefs.saveProfile(context, updatedProfile)
+                                    currentTab = VyoraChatSectionTab.ROOMS
                                     showSwitchRoomSheet = false
                                 }
                         ) {
@@ -856,20 +1190,389 @@ fun VyoraChatHubScreen(
                                     AsyncImage(
                                         model = room.thumbnailUrl,
                                         contentDescription = room.name,
+                                        contentScale = ContentScale.Crop,
                                         modifier = Modifier
-                                            .size(36.dp)
+                                            .size(38.dp)
                                             .clip(RoundedCornerShape(8.dp))
                                     )
                                     Spacer(modifier = Modifier.width(10.dp))
                                 }
                                 Column(modifier = Modifier.weight(1f)) {
-                                    Text(room.name, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold)
-                                    Text(if (room.type == "country") "غرفة دولة 🌍" else "غرفة عامة 🌟", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    Text(
+                                        text = "🌸 ${room.name}",
+                                        style = MaterialTheme.typography.bodyLarge,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = if (isSelected) RoseInk else MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Text(
+                                        text = if (room.type == "country") "غرفة دولة 🌍" else "غرفة عامة 🌹",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (isSelected) RoseMuted else MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
                                 }
-                                GreenOnlineLamp(size = 8.dp)
+                                if (count > 0) {
+                                    GreenOnlineLamp(
+                                        size = 8.dp,
+                                        showLabel = true,
+                                        label = count.toString()
+                                    )
+                                }
                                 if (isSelected) {
                                     Spacer(modifier = Modifier.width(8.dp))
-                                    Icon(Icons.Filled.Done, contentDescription = "Selected", tint = MaterialTheme.colorScheme.primary)
+                                    Icon(Icons.Filled.Done, contentDescription = "Selected", tint = RoseAccentDark)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showEditProfileSheet) {
+        VyoraChatRegistrationDialog(
+            viewModel = viewModel,
+            existingProfile = chatProfile,
+            onDismiss = { showEditProfileSheet = false },
+            onRegistered = { updated ->
+                chatProfile = updated
+                activeRoomId = updated.selectedRoomId
+                showEditProfileSheet = false
+            }
+        )
+    }
+}
+
+@Composable
+private fun VyoraBottomNavItem(
+    icon: ImageVector,
+    label: String,
+    selected: Boolean,
+    badgeCount: Int,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val tint = if (selected) Color(0xFF64B5F6) else Color.White.copy(alpha = 0.78f)
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(onClick = onClick)
+            .padding(vertical = 6.dp, horizontal = 2.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
+    ) {
+        Box(contentAlignment = Alignment.TopEnd) {
+            Icon(
+                imageVector = icon,
+                contentDescription = label,
+                tint = tint,
+                modifier = Modifier.size(22.dp)
+            )
+            if (badgeCount > 0) {
+                Box(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(RoseAccentDark)
+                        .padding(horizontal = 4.dp, vertical = 1.dp)
+                ) {
+                    Text(
+                        text = if (badgeCount > 99) "99+" else badgeCount.toString(),
+                        color = Color.White,
+                        fontSize = 9.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+        }
+        Spacer(modifier = Modifier.height(2.dp))
+        Text(
+            text = label,
+            color = tint,
+            fontSize = 10.sp,
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@Composable
+private fun PublicRoseMessageCard(
+    message: VyoraPublicRoomMessage,
+    isMine: Boolean,
+    isVerified: Boolean,
+    onOpenPrivateChat: () -> Unit
+) {
+    val timeLabel = remember(message.createdAt) {
+        val date: Date? = message.createdAt?.toDate()
+        if (date != null) {
+            SimpleDateFormat("h:mm a", Locale.getDefault()).format(date)
+        } else {
+            ""
+        }
+    }
+    val senderTitle = message.senderName.ifBlank { "عضو فيورا" }
+    val canStartPrivateChat = !isMine && message.senderId.isNotBlank()
+
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = (if (isMine) RoseCardMineBg else RoseCardBg).copy(alpha = 0.96f),
+        border = BorderStroke(1.dp, if (isMine) RoseCardMineBorder.copy(alpha = 0.55f) else RoseCardBorder),
+        shadowElevation = 1.dp,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp)
+        ) {
+            // Sender Avatar + Name Header shown at the top of EVERY message
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(10.dp))
+                        .then(
+                            if (canStartPrivateChat) Modifier.clickable(onClick = onOpenPrivateChat)
+                            else Modifier
+                        )
+                        .padding(vertical = 2.dp)
+                ) {
+                    VyoraAvatar(
+                        avatarUrl = message.senderAvatarUrl,
+                        name = senderTitle,
+                        size = 40.dp
+                    )
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Text(
+                        text = senderTitle,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = if (canStartPrivateChat) RoseInk else RoseAccentDark,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    if (isVerified) {
+                        Spacer(modifier = Modifier.width(4.dp))
+                        VerifiedBlueBadge(size = 15.dp)
+                    }
+                    if (isMine) {
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = RoseAccentDark.copy(alpha = 0.14f)
+                        ) {
+                            Text(
+                                text = "أنت",
+                                color = RoseAccentDark,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
+                }
+
+                if (timeLabel.isNotBlank()) {
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = timeLabel,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = RoseMuted
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(6.dp))
+
+            val styledBody = remember(message.text) {
+                buildAnnotatedString {
+                    val raw = message.text
+                    append(raw)
+                    val mentionRegex = Regex("@[\\p{L}0-9_\\.]+")
+                    mentionRegex.findAll(raw).forEach { match ->
+                        addStyle(
+                            style = SpanStyle(
+                                color = RoseAccentDark,
+                                fontWeight = FontWeight.SemiBold
+                            ),
+                            start = match.range.first,
+                            end = match.range.last + 1
+                        )
+                    }
+                }
+            }
+
+            Text(
+                text = styledBody,
+                style = MaterialTheme.typography.bodyLarge,
+                color = RoseInk,
+                modifier = Modifier.padding(start = 50.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun InChatMembersTabContent(
+    presences: List<VyoraChatPresence>,
+    customRooms: List<VyoraAppViewModel.VyoraCustomRoom>,
+    verifiedUserIds: Set<String>,
+    searchPlaceholder: String,
+    emptyMessage: String,
+    onOpenPrivateChat: (String) -> Unit
+) {
+    var query by remember { mutableStateOf("") }
+    val filtered = remember(presences, query) {
+        if (query.isBlank()) presences
+        else presences.filter {
+            it.displayName.contains(query, ignoreCase = true) ||
+                it.username.contains(query, ignoreCase = true)
+        }
+    }
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        Image(
+            painter = painterResource(id = R.drawable.img_rose_chat_bg_1797000022996),
+            contentDescription = null,
+            contentScale = ContentScale.Crop,
+            modifier = Modifier.fillMaxSize()
+        )
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color(0xFFFFF2F7).copy(alpha = 0.65f))
+        )
+
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(16.dp)
+        ) {
+            OutlinedTextField(
+                value = query,
+                onValueChange = { query = it },
+                placeholder = { Text(searchPlaceholder) },
+                leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null, tint = RoseAccentDark) },
+                singleLine = true,
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(RoseCardBg, RoundedCornerShape(16.dp))
+            )
+            Spacer(modifier = Modifier.height(12.dp))
+
+            if (filtered.isEmpty()) {
+                Box(
+                    modifier = Modifier.fillMaxSize(),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = RoseCardBg,
+                        border = BorderStroke(1.dp, RoseCardBorder)
+                    ) {
+                        Text(
+                            text = emptyMessage,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = RoseInk,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.padding(20.dp)
+                        )
+                    }
+                }
+            } else {
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    items(filtered, key = { it.resolvedUserId() }) { member ->
+                        val uid = member.resolvedUserId()
+                        val roomLabel = remember(member.currentRoomId, customRooms) {
+                            customRooms.firstOrNull { it.id == member.currentRoomId }?.name
+                                ?: customRooms.firstOrNull()?.name
+                                ?: "الغرفة العامة"
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = RoseCardBg,
+                            border = BorderStroke(1.dp, RoseCardBorder),
+                            tonalElevation = 1.dp,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(12.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Box {
+                                    VyoraAvatar(
+                                        avatarUrl = member.avatarUrl,
+                                        name = member.displayName.ifBlank { "عضو" },
+                                        size = 48.dp
+                                    )
+                                    GreenOnlineLamp(
+                                        size = 11.dp,
+                                        modifier = Modifier.align(Alignment.BottomEnd)
+                                    )
+                                }
+                                Spacer(modifier = Modifier.width(12.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Text(
+                                            text = member.displayName.ifBlank { "عضو فيورا" },
+                                            style = MaterialTheme.typography.titleMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = RoseInk,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f, fill = false)
+                                        )
+                                        if (member.isVerified || uid in verifiedUserIds) {
+                                            VerifiedBlueBadge(size = 15.dp)
+                                        }
+                                    }
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        GreenOnlineLamp(
+                                            size = 8.dp,
+                                            showLabel = true,
+                                            label = vString(R.string.vyora_chat_online_lamp)
+                                        )
+                                        Text(
+                                            text = "• 🌸 $roomLabel",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = RoseMuted,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Button(
+                                    onClick = { onOpenPrivateChat(uid) },
+                                    shape = RoundedCornerShape(12.dp),
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = RoseAccentDark,
+                                        contentColor = Color.White
+                                    ),
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                                ) {
+                                    Text(
+                                        text = vString(R.string.vyora_chat_private_chat),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold
+                                    )
                                 }
                             }
                         }

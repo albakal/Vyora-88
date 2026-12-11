@@ -5,6 +5,8 @@ import com.example.R
 import com.example.data.model.ChatMessage
 import com.example.data.model.Conversation
 import com.example.data.model.UserProfile
+import com.example.data.model.VyoraChatPresence
+import com.example.data.model.VyoraPublicRoomMessage
 import com.example.data.remote.FirestoreErrorHandler
 import com.example.data.remote.OperationType
 import com.google.firebase.Timestamp
@@ -61,6 +63,108 @@ class ChatRepository(
                 FirestoreErrorHandler.handleFirestoreError(err as Exception, OperationType.LIST, "conversations/$conversationId/messages", auth)
                 emit(emptyList())
             }
+
+    fun observePublicRoomMessages(roomId: String): Flow<List<VyoraPublicRoomMessage>> {
+        val cleanRoomId = roomId.trim().ifBlank { "room_global" }
+        return db.collection("vyora_chat_rooms").document(cleanRoomId).collection("messages")
+            .limit(200)
+            .snapshots()
+            .map { snap ->
+                snap.documents.mapNotNull { doc ->
+                    doc.toObject(VyoraPublicRoomMessage::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                }.sortedBy { it.createdAt ?: Timestamp(0, 0) }
+            }
+            .catch { err ->
+                if (err is CancellationException) throw err
+                FirestoreErrorHandler.handleFirestoreError(err as Exception, OperationType.LIST, "vyora_chat_rooms/$cleanRoomId/messages", auth)
+                emit(emptyList())
+            }
+    }
+
+    suspend fun sendPublicRoomMessage(
+        roomId: String,
+        senderName: String,
+        senderAvatarUrl: String,
+        text: String
+    ): Result<Unit> = runCatching {
+        val uid = requireUid()
+        val cleanRoomId = roomId.trim().ifBlank { "room_global" }.take(128)
+        val cleanText = text.trim().take(2000)
+        require(cleanText.isNotEmpty()) { "Message text cannot be empty." }
+        val safeName = senderName.trim().ifBlank { "عضو فيورا" }.take(80)
+        val safeAvatar = senderAvatarUrl.trim().take(2000).let {
+            if (it.startsWith("https://")) it else ""
+        }
+        val msgId = UUID.randomUUID().toString().replace("-", "")
+        db.collection("vyora_chat_rooms").document(cleanRoomId)
+            .collection("messages").document(msgId)
+            .set(
+                mapOf(
+                    "roomId" to cleanRoomId,
+                    "senderId" to uid,
+                    "senderName" to safeName,
+                    "senderAvatarUrl" to safeAvatar,
+                    "type" to "text",
+                    "text" to cleanText,
+                    "createdAt" to FieldValue.serverTimestamp()
+                )
+            )
+            .await()
+        Unit
+    }.onFailure { err ->
+        if (err is CancellationException) throw err
+        FirestoreErrorHandler.handleFirestoreError(err as Exception, OperationType.WRITE, "vyora_chat_rooms/$roomId/messages", auth)
+    }
+
+    fun observeVyoraChatPresences(): Flow<List<VyoraChatPresence>> =
+        db.collection("vyora_chat_presence")
+            .snapshots()
+            .map { snap ->
+                snap.documents.mapNotNull { doc ->
+                    doc.toObject(VyoraChatPresence::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                }
+            }
+            .catch { err ->
+                if (err is CancellationException) throw err
+                FirestoreErrorHandler.handleFirestoreError(err as Exception, OperationType.LIST, "vyora_chat_presence", auth)
+                emit(emptyList())
+            }
+
+    suspend fun updateVyoraChatPresence(
+        displayName: String,
+        username: String,
+        avatarUrl: String,
+        isVerified: Boolean,
+        inChat: Boolean,
+        currentRoomId: String
+    ): Result<Unit> = runCatching {
+        val uid = requireUid()
+        val safeName = displayName.trim().ifBlank { "عضو فيورا" }.take(80)
+        val safeUsername = username.trim().take(60)
+        val safeAvatar = avatarUrl.trim().take(2000).let {
+            if (it.startsWith("https://")) it else ""
+        }
+        val safeRoomId = currentRoomId.trim().take(128)
+        db.collection("vyora_chat_presence").document(uid)
+            .set(
+                mapOf(
+                    "userId" to uid,
+                    "displayName" to safeName,
+                    "username" to safeUsername,
+                    "avatarUrl" to safeAvatar,
+                    "isVerified" to isVerified,
+                    "inChat" to inChat,
+                    "currentRoomId" to safeRoomId,
+                    "lastActiveMs" to System.currentTimeMillis(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            )
+            .await()
+        Unit
+    }.onFailure { err ->
+        if (err is CancellationException) throw err
+        FirestoreErrorHandler.handleFirestoreError(err as Exception, OperationType.WRITE, "vyora_chat_presence", auth)
+    }
 
     suspend fun getOrCreateConversation(peerId: String): Result<String> = runCatching {
         val uid = requireUid()

@@ -131,6 +131,7 @@ import com.example.ui.live.LiveLobbyScreen
 import com.example.ui.live.LiveRoomScreen
 import com.example.ui.messages.ChatRoomScreen
 import com.example.ui.messages.ConversationsListScreen
+import com.example.ui.messages.VyoraChatHubScreen
 import com.example.ui.profile.CreateAdScreen
 import com.example.ui.profile.ProfileScreen
 import com.example.ui.profile.SupportScreen
@@ -175,6 +176,7 @@ object VyoraRoutes {
     const val CHANNEL_OWNER_DASHBOARD = "channel_owner_dashboard/{channelId}"
     const val BUY_CHANNEL = "buy_channel"
     const val CHAT = "chat/{convId}/{peerId}"
+    const val VYORA_CHAT = "vyora_chat?roomId={roomId}"
     const val USER_PROFILE = "user_profile/{userId}"
     const val SOUND = "sound?id={soundId}&title={soundTitle}&videoId={sourceVideoId}"
 
@@ -183,6 +185,7 @@ object VyoraRoutes {
     fun channelDetail(channelId: String) = "channel_detail/${Uri.encode(channelId)}"
     fun channelOwnerDashboard(channelId: String) = "channel_owner_dashboard/${Uri.encode(channelId)}"
     fun chat(convId: String, peerId: String) = "chat/${Uri.encode(convId)}/${Uri.encode(peerId)}"
+    fun vyoraChat(roomId: String = "room_global") = "vyora_chat?roomId=${Uri.encode(roomId)}"
     fun userProfile(userId: String) = "user_profile/${Uri.encode(userId)}"
     fun sound(soundId: String, soundTitle: String, sourceVideoId: String = "") =
         "sound?id=${Uri.encode(soundId)}&title=${Uri.encode(soundTitle)}&videoId=${Uri.encode(sourceVideoId)}"
@@ -858,7 +861,8 @@ private fun VyoraAuthenticatedApp(
                 composable(VyoraRoutes.MESSAGES) {
                     ConversationsListScreen(
                         viewModel = viewModel,
-                        onOpenChat = { convId, peerId -> navController.navigate(VyoraRoutes.chat(convId, peerId)) }
+                        onOpenChat = { convId, peerId -> navController.navigate(VyoraRoutes.chat(convId, peerId)) },
+                        onOpenVyoraChat = { roomId -> navController.navigate(VyoraRoutes.vyoraChat(roomId)) }
                     )
                 }
 
@@ -1097,6 +1101,27 @@ private fun VyoraAuthenticatedApp(
                         peerId = peerId,
                         viewModel = viewModel,
                         onBack = { navController.popBackStack() }
+                    )
+                }
+
+                composable(
+                    route = VyoraRoutes.VYORA_CHAT,
+                    arguments = listOf(
+                        navArgument("roomId") {
+                            type = NavType.StringType
+                            defaultValue = "room_global"
+                        }
+                    )
+                ) { entry ->
+                    val roomId = Uri.decode(entry.arguments?.getString("roomId").orEmpty())
+                        .ifBlank { "room_global" }
+                    VyoraChatHubScreen(
+                        viewModel = viewModel,
+                        initialRoomId = roomId,
+                        onBack = { navController.popBackStack() },
+                        onOpenPrivateChat = { cid, pid ->
+                            navController.navigate(VyoraRoutes.chat(cid, pid))
+                        }
                     )
                 }
 

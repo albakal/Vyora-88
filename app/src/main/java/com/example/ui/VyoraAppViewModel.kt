@@ -78,6 +78,8 @@ import com.example.data.model.UserProfile
 import com.example.data.model.UserStory
 import com.example.data.model.VideoComment
 import com.example.data.model.VideoPost
+import com.example.data.model.VyoraChatPresence
+import com.example.data.model.VyoraPublicRoomMessage
 import com.example.data.model.VyoraChannel
 import com.example.data.model.VyoraNewsDefaults
 import com.example.data.model.Wallet
@@ -1788,7 +1790,104 @@ class VyoraAppViewModel(
             FeedInteractionReducer.applyOptimisticLikesToVideos(videos, overrides)
         }
 
+    val vyoraChatPresences: StateFlow<List<VyoraChatPresence>> = chatRepo.observeVyoraChatPresences()
+        .catch { e -> if (e is CancellationException) throw e }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
     fun observeMessages(conversationId: String) = chatRepo.observeMessages(conversationId, currentUserId)
+    fun observePublicRoomMessages(roomId: String): Flow<List<VyoraPublicRoomMessage>> =
+        chatRepo.observePublicRoomMessages(roomId)
+
+    fun sendPublicRoomMessage(
+        roomId: String,
+        senderName: String,
+        senderAvatarUrl: String,
+        text: String
+    ) {
+        val actor = resolveCurrentProfile()
+        val resolvedName = senderName.trim()
+            .ifBlank { actor?.displayName.orEmpty() }
+            .ifBlank { actor?.username.orEmpty() }
+            .ifBlank { "عضو فيورا" }
+        val resolvedAvatar = senderAvatarUrl.trim().let { raw ->
+            if (raw.startsWith("https://")) raw else actor?.avatarUrl.orEmpty()
+        }
+        val filtered = filterProfanity(text.trim())
+        if (filtered.isBlank()) return
+        viewModelScope.launch {
+            chatRepo.sendPublicRoomMessage(
+                roomId = roomId,
+                senderName = resolvedName,
+                senderAvatarUrl = resolvedAvatar,
+                text = filtered
+            ).onFailure { err ->
+                _toastMessage.value = err.localizedMessage
+            }
+        }
+    }
+
+    suspend fun uploadVyoraChatAvatarIfNeeded(rawUri: String): String {
+        val clean = rawUri.trim()
+        if (clean.startsWith("https://")) return clean
+        if (clean.startsWith("content://") || clean.startsWith("file://")) {
+            val uid = currentUserId
+            if (uid.isNotBlank()) {
+                val uploaded = storageRepo.uploadMediaFile(uid, "chat_avatars", Uri.parse(clean), "jpg")
+                if (uploaded.isSuccess) {
+                    val url = uploaded.getOrNull().orEmpty().trim()
+                    if (url.startsWith("https://")) return url
+                }
+            }
+        }
+        return currentUserProfile.value?.avatarUrl.orEmpty().trim().takeIf { it.startsWith("https://") } ?: ""
+    }
+
+    suspend fun updateVyoraChatPresence(
+        roomId: String,
+        displayName: String,
+        avatarUrl: String,
+        inChat: Boolean
+    ) {
+        if (currentUserId.isBlank()) return
+        val profile = resolveCurrentProfile()
+        val resolvedName = displayName.trim()
+            .ifBlank { profile?.displayName.orEmpty() }
+            .ifBlank { profile?.username.orEmpty() }
+            .ifBlank { "عضو فيورا" }
+        val resolvedAvatar = avatarUrl.trim().let { raw ->
+            if (raw.startsWith("https://")) raw else profile?.avatarUrl.orEmpty()
+        }
+        chatRepo.updateVyoraChatPresence(
+            displayName = resolvedName,
+            username = profile?.username.orEmpty(),
+            avatarUrl = resolvedAvatar,
+            isVerified = profile?.isVerified == true,
+            inChat = inChat,
+            currentRoomId = roomId
+        )
+    }
+
+    fun leaveVyoraChatPresence(roomId: String, displayName: String, avatarUrl: String) {
+        if (currentUserId.isBlank()) return
+        val profile = resolveCurrentProfile()
+        val resolvedName = displayName.trim()
+            .ifBlank { profile?.displayName.orEmpty() }
+            .ifBlank { "عضو فيورا" }
+        val resolvedAvatar = avatarUrl.trim().let { raw ->
+            if (raw.startsWith("https://")) raw else profile?.avatarUrl.orEmpty()
+        }
+        viewModelScope.launch(kotlinx.coroutines.NonCancellable) {
+            chatRepo.updateVyoraChatPresence(
+                displayName = resolvedName,
+                username = profile?.username.orEmpty(),
+                avatarUrl = resolvedAvatar,
+                isVerified = profile?.isVerified == true,
+                inChat = false,
+                currentRoomId = roomId
+            )
+        }
+    }
+
     fun observeLiveComments(streamId: String) = liveRepo.observeLiveComments(streamId)
     fun observeLiveGifts(streamId: String): Flow<List<LiveGift>> = liveRepo.observeLiveGifts(streamId)
     fun observeLiveStream(streamId: String) = liveRepo.observeStream(streamId)

@@ -1487,4 +1487,13 @@
     <string name="vyora_chat_no_messages_in_room">No messages yet. Say hello to the room!</string>
     <string name="vyora_chat_room_users_count">%1$d active</string>
     <string name="vyora_chat_open_hub_btn">Enter Vyora Chat</string>
+    <string name="vyora_chat_rose_welcome">🌹 Welcome to %1$s! Please be kind &amp; respectful • Tap any member to chat privately</string>
+    <string name="vyora_chat_search_messages">Search messages…</string>
+    <string name="vyora_chat_no_friends_in_chat">None of your friends are active inside Vyora Chat right now.</string>
+    <string name="vyora_chat_no_available_in_chat">No other members are active inside Vyora Chat right now.</string>
+    <string name="vyora_chat_online_count">%1$d online</string>
+    <string name="vyora_chat_edit_profile">Edit Chat Profile</string>
+    <string name="vyora_chat_private_media_only">Photos, videos, and voice notes are reserved for private 1-on-1 chats</string>
+    <string name="vyora_chat_tap_play_video">Video • Tap to play</string>
+    <string name="vyora_chat_close_preview">Close</string>
 </resources>

@@ -81,12 +81,15 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import com.example.R
 import com.example.data.model.ChatMessage
 import com.example.ui.VyoraAppViewModel
+import com.example.ui.components.StandaloneVideoPlayer
 import com.example.ui.components.VerifiedBlueBadge
 import com.example.ui.components.VyoraAvatar
 import com.example.ui.components.VyoraEmptyState
@@ -98,6 +101,8 @@ import com.example.ui.theme.vString
 import com.example.ui.feed.StoriesStrip
 import com.example.ui.feed.StoryViewerDialog
 import com.example.data.model.UserStory
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.io.File
 
@@ -105,41 +110,41 @@ import java.io.File
 @Composable
 fun ConversationsListScreen(
     viewModel: VyoraAppViewModel,
-    onOpenChat: (conversationId: String, peerId: String) -> Unit
+    onOpenChat: (conversationId: String, peerId: String) -> Unit,
+    onOpenVyoraChat: (roomId: String) -> Unit = {}
 ) {
     val scope = rememberCoroutineScope()
     val conversations by viewModel.conversations.collectAsStateWithLifecycle()
     val users by viewModel.activeUsers.collectAsStateWithLifecycle()
     val blockedIds by viewModel.blockedIds.collectAsStateWithLifecycle()
     val activeStories by viewModel.activeStories.collectAsStateWithLifecycle()
+    val chatPresences by viewModel.vyoraChatPresences.collectAsStateWithLifecycle()
     val currentUserId = viewModel.currentUserId
     val verifiedUserIds by viewModel.verifiedUserIds.collectAsStateWithLifecycle()
     val context = LocalContext.current
     var showNewChatSheet by remember { mutableStateOf(false) }
-    var showVyoraChatHub by remember { mutableStateOf(false) }
     var showRegistrationDialog by remember { mutableStateOf(false) }
-    var initialHubRoomId by remember { mutableStateOf("room_global") }
     var selectedStoryIndex by remember { mutableStateOf<Int?>(null) }
     var searchQuery by remember { mutableStateOf("") }
+    var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
 
-    if (showVyoraChatHub) {
-        VyoraChatHubScreen(
-            viewModel = viewModel,
-            initialRoomId = initialHubRoomId,
-            onBack = { showVyoraChatHub = false },
-            onOpenPrivateChat = { cid, pid ->
-                showVyoraChatHub = false
-                onOpenChat(cid, pid)
-            }
-        )
-        return
+    LaunchedEffect(Unit) {
+        while (isActive) {
+            delay(15_000L)
+            nowMs = System.currentTimeMillis()
+        }
+    }
+
+    val realActiveInChatCount = remember(chatPresences, blockedIds, nowMs) {
+        chatPresences.count { it.isCurrentlyOnline(nowMs) && it.resolvedUserId() !in blockedIds }
     }
 
     val openVyoraChat = {
         if (!VyoraChatPrefs.isRegistered(context)) {
             showRegistrationDialog = true
         } else {
-            showVyoraChatHub = true
+            val savedRoomId = VyoraChatPrefs.getProfile(context).selectedRoomId
+            onOpenVyoraChat(savedRoomId)
         }
     }
 
@@ -183,7 +188,9 @@ fun ConversationsListScreen(
                                 fontWeight = FontWeight.Bold,
                                 color = MaterialTheme.colorScheme.primary
                             )
-                            GreenOnlineLamp(size = 7.dp)
+                            if (realActiveInChatCount > 0) {
+                                GreenOnlineLamp(size = 7.dp)
+                            }
                         }
                     }
                 }
@@ -219,7 +226,9 @@ fun ConversationsListScreen(
                     onStoryClick = { idx -> selectedStoryIndex = idx },
                     modifier = Modifier.padding(vertical = 8.dp)
                 )
-            // Interactive Vyora Chat Entry Card with Live Green Status Lamp
+            }
+
+            // Interactive Vyora Chat Entry Card with Real Active In-Chat Presence Count
             Surface(
                 shape = RoundedCornerShape(16.dp),
                 color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
@@ -258,7 +267,13 @@ fun ConversationsListScreen(
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold
                             )
-                            GreenOnlineLamp(size = 9.dp, showLabel = true)
+                            if (realActiveInChatCount > 0) {
+                                GreenOnlineLamp(
+                                    size = 9.dp,
+                                    showLabel = true,
+                                    label = vString(R.string.vyora_chat_online_count, realActiveInChatCount)
+                                )
+                            }
                         }
                         Text(
                             text = "غرف الدردشة • الأصدقاء • الأشخاص المتاحون",
@@ -273,6 +288,8 @@ fun ConversationsListScreen(
                     )
                 }
             }
+
+            if (visibleConversations.isEmpty()) {
                 VyoraEmptyState(
                     iconKind = VyoraThemeIconKind.MESSAGES,
                     title = vString(R.string.box_of_roses_title),
@@ -365,8 +382,7 @@ fun ConversationsListScreen(
             onDismiss = { showRegistrationDialog = false },
             onRegistered = { profile ->
                 showRegistrationDialog = false
-                initialHubRoomId = profile.selectedRoomId
-                showVyoraChatHub = true
+                onOpenVyoraChat(profile.selectedRoomId)
             }
         )
     }
@@ -445,6 +461,17 @@ fun ChatRoomScreen(
     var showInvitePrivateSheet by remember { mutableStateOf(false) }
     var showSwitchRoomSheet by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
+    val chatPresences by viewModel.vyoraChatPresences.collectAsStateWithLifecycle()
+    var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(Unit) {
+        while (isActive) {
+            delay(15_000L)
+            nowMs = System.currentTimeMillis()
+        }
+    }
+    val activePresences = remember(chatPresences, blockedIds, nowMs) {
+        chatPresences.filter { it.isCurrentlyOnline(nowMs) && it.resolvedUserId() !in blockedIds }
+    }
 
     val peer = users.firstOrNull { it.userId == peerId }
     val participantIds = remember(viewModel.currentUserId, peerId) {
@@ -522,7 +549,16 @@ fun ChatRoomScreen(
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
-                                    GreenOnlineLamp(size = 8.dp, showLabel = true)
+                                    val roomActiveCount = activePresences.count {
+                                        it.currentRoomId == currentRoom?.id || it.currentRoomId == peerId
+                                    }
+                                    if (roomActiveCount > 0) {
+                                        GreenOnlineLamp(
+                                            size = 8.dp,
+                                            showLabel = true,
+                                            label = vString(R.string.vyora_chat_online_count, roomActiveCount)
+                                        )
+                                    }
                                 }
                                 Text(
                                     text = if (currentRoom?.type == "country") "غرفة دولة 🌍" else "غرفة عامة 🌟",
@@ -545,8 +581,6 @@ fun ChatRoomScreen(
                                 Spacer(modifier = Modifier.width(5.dp))
                                 VerifiedBlueBadge(size = 16.dp)
                             }
-                            Spacer(modifier = Modifier.width(6.dp))
-                            GreenOnlineLamp(size = 7.dp)
                         }
                     }
                 },
@@ -705,7 +739,7 @@ fun ChatRoomScreen(
                         .testTag("chat_message_input")
                 )
                 Spacer(modifier = Modifier.width(6.dp))
-                if (messageText.isBlank()) {
+                if (messageText.isBlank() && isPrivateChat) {
                     IconButton(
                         onClick = {
                             val hasMic = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
@@ -746,16 +780,23 @@ fun ChatRoomScreen(
                     IconButton(
                         onClick = {
                             val clean = viewModel.filterProfanity(messageText.trim())
-                            viewModel.sendChatMessage(conversationId, participantIds, "text", text = clean)
-                            messageText = ""
+                            if (clean.isNotBlank()) {
+                                viewModel.sendChatMessage(conversationId, participantIds, "text", text = clean)
+                                messageText = ""
+                            }
                         },
+                        enabled = messageText.isNotBlank(),
                         modifier = Modifier
                             .size(48.dp)
                             .clip(CircleShape)
-                            .background(MaterialTheme.colorScheme.primary)
+                            .background(if (messageText.isNotBlank()) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant)
                             .testTag("send_message_button")
                     ) {
-                        Icon(Icons.AutoMirrored.Filled.Send, contentDescription = vString(R.string.send), tint = MaterialTheme.colorScheme.onPrimary)
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.Send,
+                            contentDescription = vString(R.string.send),
+                            tint = if (messageText.isNotBlank()) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     }
                 }
             }
@@ -828,7 +869,12 @@ fun ChatRoomScreen(
                         style = MaterialTheme.typography.titleLarge,
                         fontWeight = FontWeight.Bold
                     )
-                    GreenOnlineLamp(showLabel = true)
+                    if (activePresences.isNotEmpty()) {
+                        GreenOnlineLamp(
+                            showLabel = true,
+                            label = vString(R.string.vyora_chat_online_count, activePresences.size)
+                        )
+                    }
                 }
                 Spacer(modifier = Modifier.height(12.dp))
 
@@ -838,6 +884,9 @@ fun ChatRoomScreen(
                 ) {
                     items(customRooms, key = { it.id }) { room ->
                         val isSelected = room.id == cleanRoomId || room.id == peerId || "room_${room.id}" == peerId
+                        val roomCount = activePresences.count {
+                            it.currentRoomId == room.id || (room.id == "room_global" && it.currentRoomId.isBlank())
+                        }
                         Surface(
                             shape = MaterialTheme.shapes.medium,
                             color = if (isSelected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
@@ -872,7 +921,9 @@ fun ChatRoomScreen(
                                     Text(room.name, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold)
                                     Text(if (room.type == "country") "غرفة دولة 🌍" else "غرفة عامة 🌟", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
-                                GreenOnlineLamp(size = 8.dp)
+                                if (roomCount > 0) {
+                                    GreenOnlineLamp(size = 8.dp, showLabel = true, label = roomCount.toString())
+                                }
                                 if (isSelected) {
                                     Spacer(modifier = Modifier.width(8.dp))
                                     Icon(Icons.Filled.Done, contentDescription = "Selected", tint = MaterialTheme.colorScheme.primary)
@@ -896,6 +947,17 @@ private fun ChatBubble(
     val context = LocalContext.current
     val tokens = VyoraTheme.tokens
     var isPlayingVoice by remember { mutableStateOf(false) }
+    var activeMediaPlayer by remember { mutableStateOf<MediaPlayer?>(null) }
+    var showVideoDialog by remember { mutableStateOf(false) }
+    var showImageDialog by remember { mutableStateOf(false) }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            runCatching { activeMediaPlayer?.stop() }
+            runCatching { activeMediaPlayer?.release() }
+            activeMediaPlayer = null
+        }
+    }
 
     Column(
         modifier = Modifier.fillMaxWidth(),
@@ -915,34 +977,81 @@ private fun ChatBubble(
                                 contentDescription = "Photo",
                                 contentScale = ContentScale.Crop,
                                 modifier = Modifier
-                                    .size(200.dp)
+                                    .size(210.dp)
                                     .clip(RoundedCornerShape(12.dp))
+                                    .clickable { showImageDialog = true }
                             )
                         }
                     }
                     "video" -> {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Filled.Videocam, contentDescription = null, tint = if (isMine) MaterialTheme.colorScheme.onPrimary else tokens.secondary)
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text("Video attachment", color = if (isMine) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface)
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = if (isMine) Color.Black.copy(alpha = 0.24f) else MaterialTheme.colorScheme.surface,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    if (message.mediaUrl.isNotBlank()) {
+                                        showVideoDialog = true
+                                    }
+                                }
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(38.dp)
+                                        .clip(CircleShape)
+                                        .background(tokens.primary),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.PlayArrow,
+                                        contentDescription = vString(R.string.vyora_chat_tap_play_video),
+                                        tint = Color.White,
+                                        modifier = Modifier.size(22.dp)
+                                    )
+                                }
+                                Spacer(modifier = Modifier.width(10.dp))
+                                Text(
+                                    text = vString(R.string.vyora_chat_tap_play_video),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (isMine) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface
+                                )
+                            }
                         }
                     }
                     "audio" -> {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier.clickable {
-                                if (!isPlayingVoice && message.mediaUrl.isNotBlank()) {
+                                if (isPlayingVoice) {
+                                    runCatching { activeMediaPlayer?.stop() }
+                                    runCatching { activeMediaPlayer?.release() }
+                                    activeMediaPlayer = null
+                                    isPlayingVoice = false
+                                } else if (message.mediaUrl.isNotBlank()) {
                                     isPlayingVoice = true
                                     try {
-                                        MediaPlayer().apply {
+                                        val mp = MediaPlayer().apply {
                                             setDataSource(context, Uri.parse(message.mediaUrl))
                                             setOnPreparedListener { start() }
-                                            setOnCompletionListener {
+                                            setOnCompletionListener { player ->
                                                 isPlayingVoice = false
-                                                release()
+                                                runCatching { player.release() }
+                                                activeMediaPlayer = null
+                                            }
+                                            setOnErrorListener { player, _, _ ->
+                                                isPlayingVoice = false
+                                                runCatching { player.release() }
+                                                activeMediaPlayer = null
+                                                true
                                             }
                                             prepareAsync()
                                         }
+                                        activeMediaPlayer = mp
                                     } catch (_: Exception) {
                                         isPlayingVoice = false
                                     }
@@ -983,6 +1092,66 @@ private fun ChatBubble(
             }
         }
     }
+
+    if (showVideoDialog && message.mediaUrl.isNotBlank()) {
+        Dialog(
+            onDismissRequest = { showVideoDialog = false },
+            properties = DialogProperties(usePlatformDefaultWidth = false)
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black)
+            ) {
+                StandaloneVideoPlayer(
+                    videoUrl = message.mediaUrl,
+                    useController = true,
+                    loop = false,
+                    modifier = Modifier.fillMaxSize()
+                )
+                Button(
+                    onClick = { showVideoDialog = false },
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .statusBarsPadding()
+                        .padding(16.dp)
+                ) {
+                    Text(vString(R.string.vyora_chat_close_preview))
+                }
+            }
+        }
+    }
+
+    if (showImageDialog && message.mediaUrl.isNotBlank()) {
+        Dialog(
+            onDismissRequest = { showImageDialog = false },
+            properties = DialogProperties(usePlatformDefaultWidth = false)
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black)
+                    .clickable { showImageDialog = false },
+                contentAlignment = Alignment.Center
+            ) {
+                AsyncImage(
+                    model = message.mediaUrl,
+                    contentDescription = "Photo",
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier.fillMaxSize()
+                )
+                Button(
+                    onClick = { showImageDialog = false },
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .statusBarsPadding()
+                        .padding(16.dp)
+                ) {
+                    Text(vString(R.string.vyora_chat_close_preview))
+                }
+            }
+        }
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -1012,6 +1181,12 @@ fun VyoraChatRoomsDialog(
         )
     } else {
         val customRooms by viewModel.vyoraCustomRooms.collectAsStateWithLifecycle()
+        val chatPresences by viewModel.vyoraChatPresences.collectAsStateWithLifecycle()
+        val blockedIds by viewModel.blockedIds.collectAsStateWithLifecycle()
+        val activePresences = remember(chatPresences, blockedIds) {
+            val now = System.currentTimeMillis()
+            chatPresences.filter { it.isCurrentlyOnline(now) && it.resolvedUserId() !in blockedIds }
+        }
         var selectedRoomId by remember { mutableStateOf(customRooms.firstOrNull()?.id ?: "room_global") }
 
         ModalBottomSheet(onDismissRequest = onDismiss) {
@@ -1027,7 +1202,12 @@ fun VyoraChatRoomsDialog(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(vString(R.string.vyora_chat_title), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                    GreenOnlineLamp(showLabel = true)
+                    if (activePresences.isNotEmpty()) {
+                        GreenOnlineLamp(
+                            showLabel = true,
+                            label = vString(R.string.vyora_chat_online_count, activePresences.size)
+                        )
+                    }
                 }
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(vString(R.string.vyora_chat_subtitle), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -1042,6 +1222,9 @@ fun VyoraChatRoomsDialog(
                 ) {
                     items(customRooms, key = { it.id }) { room ->
                         val isSelected = selectedRoomId == room.id
+                        val roomCount = activePresences.count {
+                            it.currentRoomId == room.id || (room.id == "room_global" && it.currentRoomId.isBlank())
+                        }
                         Surface(
                             shape = MaterialTheme.shapes.medium,
                             color = if (isSelected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
@@ -1064,7 +1247,9 @@ fun VyoraChatRoomsDialog(
                                     Spacer(modifier = Modifier.width(10.dp))
                                 }
                                 Text(room.name, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
-                                GreenOnlineLamp(size = 8.dp)
+                                if (roomCount > 0) {
+                                    GreenOnlineLamp(size = 8.dp, showLabel = true, label = roomCount.toString())
+                                }
                                 if (isSelected) {
                                     Spacer(modifier = Modifier.width(8.dp))
                                     Icon(Icons.Filled.Done, contentDescription = "Selected", tint = MaterialTheme.colorScheme.primary)

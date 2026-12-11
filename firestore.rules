@@ -2426,5 +2426,50 @@ service cloud.firestore {
       allow create, update: if hasChannelAdminPermission() && isValidId(pkgId) && isValidChannelPackage(incoming());
       allow delete: if hasChannelAdminPermission() && isValidId(pkgId);
     }
+    match /vyora_chat_rooms/{roomId}/messages/{messageId} {
+      allow get, list: if isSignedIn();
+      allow create: if isSignedIn() && isValidId(roomId) && isValidId(messageId) &&
+                       incoming() is map &&
+                       incoming().roomId == roomId &&
+                       incoming().senderId == request.auth.uid &&
+                       incoming().senderName is string &&
+                       incoming().senderName.size() >= 1 &&
+                       incoming().senderName.size() <= 80 &&
+                       incoming().get('senderAvatarUrl', '') is string &&
+                       incoming().get('senderAvatarUrl', '').size() <= 2000 &&
+                       incoming().type == 'text' &&
+                       incoming().text is string &&
+                       incoming().text.size() >= 1 &&
+                       incoming().text.size() <= 2000 &&
+                       incoming().keys().hasAll(['roomId', 'senderId', 'senderName', 'type', 'text', 'createdAt']) &&
+                       incoming().keys().hasOnly(['roomId', 'senderId', 'senderName', 'senderAvatarUrl', 'type', 'text', 'createdAt']) &&
+                       isValidTimestamp(incoming().createdAt);
+      allow update: if false;
+      allow delete: if isSignedIn() && isValidId(roomId) && isValidId(messageId) &&
+                       (existing().senderId == request.auth.uid || isAdmin());
+    }
+    match /vyora_chat_presence/{userId} {
+      allow get, list: if isSignedIn();
+      allow create, update: if isSignedIn() && isValidId(userId) && isOwner(userId) &&
+                               incoming() is map &&
+                               incoming().userId == request.auth.uid &&
+                               incoming().displayName is string &&
+                               incoming().displayName.size() >= 1 &&
+                               incoming().displayName.size() <= 80 &&
+                               incoming().get('username', '') is string &&
+                               incoming().get('username', '').size() <= 60 &&
+                               incoming().get('avatarUrl', '') is string &&
+                               incoming().get('avatarUrl', '').size() <= 2000 &&
+                               (!('isVerified' in incoming()) || incoming().isVerified is bool) &&
+                               incoming().inChat is bool &&
+                               incoming().currentRoomId is string &&
+                               incoming().currentRoomId.size() <= 128 &&
+                               incoming().lastActiveMs is int &&
+                               incoming().lastActiveMs >= 0 &&
+                               incoming().keys().hasAll(['userId', 'displayName', 'inChat', 'currentRoomId', 'lastActiveMs', 'updatedAt']) &&
+                               incoming().keys().hasOnly(['userId', 'displayName', 'username', 'avatarUrl', 'isVerified', 'inChat', 'currentRoomId', 'lastActiveMs', 'updatedAt']) &&
+                               isValidTimestamp(incoming().updatedAt);
+      allow delete: if isSignedIn() && isValidId(userId) && (isOwner(userId) || isAdmin());
+    }
   }
 }

@@ -1505,4 +1505,39 @@ data class UserStory(
     }
 }
 
+@IgnoreExtraProperties
+data class VyoraPublicRoomMessage(
+    @DocumentId val id: String = "",
+    val roomId: String = "",
+    val senderId: String = "",
+    val senderName: String = "",
+    val senderAvatarUrl: String = "",
+    val type: String = "text",
+    val text: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null
+)
 
+@IgnoreExtraProperties
+data class VyoraChatPresence(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val displayName: String = "",
+    val username: String = "",
+    val avatarUrl: String = "",
+    @get:PropertyName("isVerified") val isVerified: Boolean = false,
+    val inChat: Boolean = false,
+    val currentRoomId: String = "",
+    val lastActiveMs: Long = 0L,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+) {
+    @Exclude
+    fun resolvedUserId(): String = userId.ifBlank { id }.trim()
+
+    @Exclude
+    fun isCurrentlyOnline(nowMs: Long = System.currentTimeMillis()): Boolean =
+        inChat && lastActiveMs > 0L && (nowMs - lastActiveMs) <= PRESENCE_TIMEOUT_MS
+
+    companion object {
+        const val PRESENCE_TIMEOUT_MS: Long = 90_000L
+    }
+}

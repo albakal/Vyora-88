@@ -4004,11 +4004,102 @@ test("Direct Video Repost, Split-Screen Duet metadata, and Admin Content Safety 
   await assertSucceeds(unpostBatch.commit());
 });
 
+test("Vyora Chat public rooms allow text-only shared messages and reject media; in-chat presence enforces owner writes", async () => {
+  const unauth = dbFor(testEnv.unauthenticatedContext());
+  const alice = dbFor(testEnv.authenticatedContext(ALICE_UID));
+  const bob = dbFor(testEnv.authenticatedContext(BOB_UID));
 
+  // Unauthenticated access fails
+  await assertFails(unauth.collection("vyora_chat_rooms").doc("room_global").collection("messages").get());
+  await assertFails(unauth.collection("vyora_chat_presence").get());
 
+  // Alice sends valid text message to shared public room
+  await assertSucceeds(
+    alice.collection("vyora_chat_rooms").doc("room_global").collection("messages").doc("msg_1").set({
+      roomId: "room_global",
+      senderId: ALICE_UID,
+      senderName: "زهور الورد",
+      senderAvatarUrl: "https://cdn.vyora.example/alice.jpg",
+      type: "text",
+      text: "أهلاً بكم جميعاً في غرفة الورد!",
+      createdAt: pastTimestamp(),
+    })
+  );
 
+  // Bob can read messages in the shared room
+  await assertSucceeds(
+    bob.collection("vyora_chat_rooms").doc("room_global").collection("messages").get()
+  );
 
+  // Image, video, or audio messages in public rooms MUST fail
+  await assertFails(
+    alice.collection("vyora_chat_rooms").doc("room_global").collection("messages").doc("msg_img").set({
+      roomId: "room_global",
+      senderId: ALICE_UID,
+      senderName: "زهور الورد",
+      senderAvatarUrl: "",
+      type: "image",
+      text: "[Photo]",
+      createdAt: pastTimestamp(),
+    })
+  );
+  await assertFails(
+    alice.collection("vyora_chat_rooms").doc("room_global").collection("messages").doc("msg_vid").set({
+      roomId: "room_global",
+      senderId: ALICE_UID,
+      senderName: "زهور الورد",
+      senderAvatarUrl: "",
+      type: "video",
+      text: "[Video]",
+      mediaUrl: "https://cdn.vyora.example/v.mp4",
+      createdAt: pastTimestamp(),
+    })
+  );
 
+  // Spoofing another senderId in public room fails
+  await assertFails(
+    bob.collection("vyora_chat_rooms").doc("room_global").collection("messages").doc("msg_spoof").set({
+      roomId: "room_global",
+      senderId: ALICE_UID,
+      senderName: "Fake Alice",
+      senderAvatarUrl: "",
+      type: "text",
+      text: "Spoof",
+      createdAt: pastTimestamp(),
+    })
+  );
 
+  // Bob cannot delete Alice's message; Alice can delete her own
+  await assertFails(bob.collection("vyora_chat_rooms").doc("room_global").collection("messages").doc("msg_1").delete());
+  await assertSucceeds(alice.collection("vyora_chat_rooms").doc("room_global").collection("messages").doc("msg_1").delete());
 
+  // Real in-chat presence: Alice writes her own presence; Bob can list/read; Bob cannot forge Alice's presence
+  await assertSucceeds(
+    alice.collection("vyora_chat_presence").doc(ALICE_UID).set({
+      userId: ALICE_UID,
+      displayName: "زهور الورد",
+      username: "alice",
+      avatarUrl: "https://cdn.vyora.example/alice.jpg",
+      isVerified: false,
+      inChat: true,
+      currentRoomId: "room_global",
+      lastActiveMs: Date.now(),
+      updatedAt: pastTimestamp(),
+    })
+  );
+  await assertSucceeds(bob.collection("vyora_chat_presence").get());
+  await assertFails(
+    bob.collection("vyora_chat_presence").doc(ALICE_UID).set({
+      userId: ALICE_UID,
+      displayName: "Hijacked",
+      username: "alice",
+      avatarUrl: "",
+      isVerified: false,
+      inChat: true,
+      currentRoomId: "room_global",
+      lastActiveMs: Date.now(),
+      updatedAt: pastTimestamp(),
+    })
+  );
+});
 

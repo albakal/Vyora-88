@@ -1448,6 +1448,44 @@
     "/storage_operation_logs/{logId}": {
       "schema": { "$ref": "#/entities/StorageOperationLog" },
       "description": "Immutable audit logs of cloud upload, failover, threshold alert, and error events."
+    },
+    "/vyora_chat_rooms/{roomId}/messages/{messageId}": {
+      "schema": {
+        "title": "VyoraPublicRoomMessage",
+        "description": "Text-only public message inside a Vyora Chat room.",
+        "type": "object",
+        "properties": {
+          "roomId": { "type": "string" },
+          "senderId": { "type": "string" },
+          "senderName": { "type": "string" },
+          "senderAvatarUrl": { "type": "string" },
+          "type": { "type": "string", "enum": ["text"] },
+          "text": { "type": "string" },
+          "createdAt": { "type": "string", "format": "date-time" }
+        },
+        "required": ["roomId", "senderId", "senderName", "type", "text", "createdAt"]
+      },
+      "description": "Shared text-only messages inside Vyora public chat rooms."
+    },
+    "/vyora_chat_presence/{userId}": {
+      "schema": {
+        "title": "VyoraChatPresence",
+        "description": "Real-time presence record for users currently active inside Vyora Chat.",
+        "type": "object",
+        "properties": {
+          "userId": { "type": "string" },
+          "displayName": { "type": "string" },
+          "username": { "type": "string" },
+          "avatarUrl": { "type": "string" },
+          "isVerified": { "type": "boolean" },
+          "inChat": { "type": "boolean" },
+          "currentRoomId": { "type": "string" },
+          "lastActiveMs": { "type": "integer" },
+          "updatedAt": { "type": "string", "format": "date-time" }
+        },
+        "required": ["userId", "displayName", "inChat", "currentRoomId", "lastActiveMs", "updatedAt"]
+      },
+      "description": "Live in-chat presence heartbeats and active room membership for Vyora Chat."
     }
   }
 }

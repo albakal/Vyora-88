@@ -1480,4 +1480,13 @@
     <string name="vyora_chat_no_messages_in_room">لا توجد رسائل بعد. كن أول من يرحب بالجميع في هذه الغرفة!</string>
     <string name="vyora_chat_room_users_count">%1$d متواجد</string>
     <string name="vyora_chat_open_hub_btn">دخول دردشة فيورا</string>
+    <string name="vyora_chat_rose_welcome">🌹 أهلاً بكم في %1$s! يرجى الاحترام المتبادل • اضغط على اسم أو صورة أي عضو لبدء محادثة خاصة</string>
+    <string name="vyora_chat_search_messages">ابحث في رسائل الغرفة…</string>
+    <string name="vyora_chat_no_friends_in_chat">لا يوجد أصدقاء متواجدون حالياً داخل دردشة فيورا.</string>
+    <string name="vyora_chat_no_available_in_chat">لا يوجد أعضاء آخرون متواجدون داخل دردشة فيورا الآن.</string>
+    <string name="vyora_chat_online_count">%1$d متصل</string>
+    <string name="vyora_chat_edit_profile">تعديل ملف الدردشة</string>
+    <string name="vyora_chat_private_media_only">مشاركة الصور والفيديوهات والرسائل الصوتية متاحة في الشات الخاص فقط</string>
+    <string name="vyora_chat_tap_play_video">فيديو • اضغط للتشغيل</string>
+    <string name="vyora_chat_close_preview">إغلاق</string>
 </resources>
