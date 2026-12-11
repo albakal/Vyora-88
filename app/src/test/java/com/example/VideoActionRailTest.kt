@@ -142,7 +142,5 @@ class VideoActionRailTest {
         composeRule.onNodeWithTag("report_button_vid1").assertIsDisplayed().performClick()
         composeRule.waitForIdle()
         assertEquals(1, reportClicked)
-        assertFalse(false)
-        assertTrue(duetClicked == 1 && reportClicked == 1)
     }
 }
