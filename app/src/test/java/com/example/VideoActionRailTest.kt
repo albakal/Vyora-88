@@ -88,10 +88,6 @@ class VideoActionRailTest {
                     if (showMoreSheet) {
                         VideoMoreActionsBottomSheet(
                             videoId = sampleVideo.id,
-                            onDuetClick = {
-                                showMoreSheet = false
-                                duetClicked++
-                            },
                             onReportClick = {
                                 showMoreSheet = false
                                 reportClicked++
@@ -103,8 +99,7 @@ class VideoActionRailTest {
             }
         }
 
-        // Duet & Report are merged — not separate on the initial rail
-        composeRule.onNodeWithTag("duet_button_vid1").assertDoesNotExist()
+        // Report is merged inside more actions sheet
         composeRule.onNodeWithTag("report_button_vid1").assertDoesNotExist()
         composeRule.onNodeWithTag("more_actions_button_vid1").assertIsDisplayed()
 
@@ -127,18 +122,10 @@ class VideoActionRailTest {
         assertEquals(1, downloadClicked)
         assertEquals(1, soundClicked)
 
-        // Open merged More tab -> tap Duet
+        // Open More tab -> tap Report
         composeRule.onNodeWithTag("more_actions_button_vid1").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("video_more_actions_sheet_vid1").assertIsDisplayed()
-        composeRule.onNodeWithTag("duet_button_vid1").assertIsDisplayed().performClick()
-        composeRule.waitForIdle()
-        assertEquals(1, duetClicked)
-        composeRule.onNodeWithTag("video_more_actions_sheet_vid1").assertDoesNotExist()
-
-        // Re-open merged More tab -> tap Report
-        composeRule.onNodeWithTag("more_actions_button_vid1").performClick()
-        composeRule.waitForIdle()
         composeRule.onNodeWithTag("report_button_vid1").assertIsDisplayed().performClick()
         composeRule.waitForIdle()
         assertEquals(1, reportClicked)

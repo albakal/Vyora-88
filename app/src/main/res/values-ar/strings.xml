@@ -1458,4 +1458,26 @@
     <string name="smart_template_trend">ريمكس تريند الإيقاع</string>
     <string name="smart_template_cinematic">مدونة سينمائية احترافية</string>
     <string name="fullscreen_gift_banner">🌟 احتفال هدية فيورا الكبرى 🌟</string>
+    <string name="vyora_chat_register_title">إنشاء حساب دردشة فيورا</string>
+    <string name="vyora_chat_register_desc">سجّل بياناتك للانضمام إلى غرف الدردشة والتواصل مع الأصدقاء والأشخاص المتاحين</string>
+    <string name="vyora_chat_full_name_hint">الاسم الكامل / المعروض</string>
+    <string name="vyora_chat_pseudonym_hint">الاسم المستعار (الكنية في الغرف)</string>
+    <string name="vyora_chat_birthdate_hint">تاريخ الميلاد (اختر من التقويم)</string>
+    <string name="vyora_chat_select_birthdate">اختيار تاريخ الميلاد</string>
+    <string name="vyora_chat_avatar_title">الصورة الشخصية للدردشة</string>
+    <string name="vyora_chat_pick_avatar">اختيار صورة</string>
+    <string name="vyora_chat_change_avatar">تغيير الصورة</string>
+    <string name="vyora_chat_select_room">اختر غرفة الدردشة للدخول:</string>
+    <string name="vyora_chat_start_btn">تسجيل ودخول الغرفة الآن ✨</string>
+    <string name="vyora_chat_tab_rooms">غرف الدردشة</string>
+    <string name="vyora_chat_tab_friends">الأصدقاء</string>
+    <string name="vyora_chat_tab_available">الأشخاص المتاحون</string>
+    <string name="vyora_chat_switch_room">تغيير الغرفة</string>
+    <string name="vyora_chat_active_room">الغرفة الحالية</string>
+    <string name="vyora_chat_online_lamp">متصل الآن</string>
+    <string name="vyora_chat_invite_btn">دعوة للغرفة</string>
+    <string name="vyora_chat_private_chat">دردشة خاصة</string>
+    <string name="vyora_chat_no_messages_in_room">لا توجد رسائل بعد. كن أول من يرحب بالجميع في هذه الغرفة!</string>
+    <string name="vyora_chat_room_users_count">%1$d متواجد</string>
+    <string name="vyora_chat_open_hub_btn">دخول دردشة فيورا</string>
 </resources>

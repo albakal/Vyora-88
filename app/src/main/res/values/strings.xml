@@ -1465,4 +1465,26 @@
     <string name="smart_template_trend">Trending Beat Remix</string>
     <string name="smart_template_cinematic">Cinematic Vlog Suite</string>
     <string name="fullscreen_gift_banner">🌟 IMMERSIVE GIFT CELEBRATION 🌟</string>
+    <string name="vyora_chat_register_title">Join Vyora Chat</string>
+    <string name="vyora_chat_register_desc">Set up your profile to enter chat rooms and connect with friends</string>
+    <string name="vyora_chat_full_name_hint">Full / Display Name</string>
+    <string name="vyora_chat_pseudonym_hint">Pseudonym / Nickname</string>
+    <string name="vyora_chat_birthdate_hint">Birthdate (Pick via Calendar)</string>
+    <string name="vyora_chat_select_birthdate">Choose Birthdate</string>
+    <string name="vyora_chat_avatar_title">Chat Profile Picture</string>
+    <string name="vyora_chat_pick_avatar">Pick Photo</string>
+    <string name="vyora_chat_change_avatar">Change Photo</string>
+    <string name="vyora_chat_select_room">Select Chat Room to Enter:</string>
+    <string name="vyora_chat_start_btn">Register &amp; Join Room</string>
+    <string name="vyora_chat_tab_rooms">Chat Rooms</string>
+    <string name="vyora_chat_tab_friends">Friends</string>
+    <string name="vyora_chat_tab_available">Available Users</string>
+    <string name="vyora_chat_switch_room">Change Room</string>
+    <string name="vyora_chat_active_room">Current Room</string>
+    <string name="vyora_chat_online_lamp">Active &amp; Online</string>
+    <string name="vyora_chat_invite_btn">Invite to Room</string>
+    <string name="vyora_chat_private_chat">Private Chat</string>
+    <string name="vyora_chat_no_messages_in_room">No messages yet. Say hello to the room!</string>
+    <string name="vyora_chat_room_users_count">%1$d active</string>
+    <string name="vyora_chat_open_hub_btn">Enter Vyora Chat</string>
 </resources>
