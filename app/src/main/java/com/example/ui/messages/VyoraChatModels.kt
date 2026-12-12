@@ -30,6 +30,7 @@ data class VyoraChatProfile(
     val pseudonym: String = "",
     val birthdate: String = "",
     val age: Int = 0,
+    val country: String = "",
     val avatarUri: String = "",
     val isRegistered: Boolean = false,
     val selectedRoomId: String = "room_global",
@@ -43,6 +44,7 @@ object VyoraChatPrefs {
     private const val KEY_PSEUDONYM = "pseudonym"
     private const val KEY_BIRTHDATE = "birthdate"
     private const val KEY_AGE = "age"
+    private const val KEY_COUNTRY = "country"
     private const val KEY_AVATAR = "avatar_uri"
     private const val KEY_SELECTED_ROOM = "selected_room"
     private const val KEY_RANK = "vyora_rank"
@@ -59,6 +61,7 @@ object VyoraChatPrefs {
             pseudonym = sp.getString(KEY_PSEUDONYM, "").orEmpty(),
             birthdate = sp.getString(KEY_BIRTHDATE, "").orEmpty(),
             age = sp.getInt(KEY_AGE, 0).coerceIn(0, 120),
+            country = sp.getString(KEY_COUNTRY, "").orEmpty(),
             avatarUri = sp.getString(KEY_AVATAR, "").orEmpty(),
             isRegistered = sp.getBoolean(KEY_REGISTERED, false),
             selectedRoomId = sp.getString(KEY_SELECTED_ROOM, "room_global").orEmpty().ifBlank { "room_global" },
@@ -74,6 +77,7 @@ object VyoraChatPrefs {
             .putString(KEY_PSEUDONYM, profile.pseudonym)
             .putString(KEY_BIRTHDATE, profile.birthdate)
             .putInt(KEY_AGE, profile.age.coerceIn(0, 120))
+            .putString(KEY_COUNTRY, profile.country)
             .putString(KEY_AVATAR, profile.avatarUri)
             .putString(KEY_SELECTED_ROOM, profile.selectedRoomId)
             .putInt(KEY_RANK, profile.vyoraRank.coerceIn(1, 20))

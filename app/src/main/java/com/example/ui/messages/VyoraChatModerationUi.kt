@@ -197,6 +197,7 @@ fun VyoraChatUserProfileDialog(
     memberPseudonym: String,
     memberAvatarUrl: String,
     memberAge: Int,
+    memberCountry: String,
     memberBirthdate: String,
     memberRank: Int,
     rankConfigs: List<VyoraRankConfig>,
@@ -287,24 +288,37 @@ fun VyoraChatUserProfileDialog(
                 modifier = Modifier.fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                if (memberAge > 0 || memberBirthdate.isNotBlank()) {
+                if (memberAge > 0 || memberCountry.isNotBlank() || memberBirthdate.isNotBlank()) {
                     Surface(
                         shape = RoundedCornerShape(12.dp),
                         color = Color.White,
                         border = BorderStroke(1.dp, RedRoseCardBorder),
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Row(
+                        Column(
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
-                            if (memberAge > 0) {
-                                Text(
-                                    text = vString(R.string.vyora_chat_age_label, memberAge),
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = RedRoseInk
-                                )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                if (memberAge > 0) {
+                                    Text(
+                                        text = vString(R.string.vyora_chat_age_label, memberAge),
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = RedRoseInk
+                                    )
+                                }
+                                if (memberCountry.isNotBlank()) {
+                                    Text(
+                                        text = vString(R.string.vyora_chat_country_label, memberCountry),
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = RedRosePrimary
+                                    )
+                                }
                             }
                             if (memberBirthdate.isNotBlank()) {
                                 Text(

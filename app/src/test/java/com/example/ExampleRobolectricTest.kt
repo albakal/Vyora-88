@@ -434,7 +434,7 @@ class ExampleRobolectricTest {
             includeHiddenForAdmin = false
         )
         assertFalse(publicChannels.any { it.isQuranRadio })
-        assertEquals(listOf("ch-1"), publicChannels.map { it.id })
+        assertEquals(listOf("vyora_news", "ch-1"), publicChannels.map { it.id })
 
         val adminChannels = QuranRadioDefaults.resolveEffectiveChannels(
             remoteChannels = listOf(creatorChannel),

@@ -131,4 +131,35 @@ class VyoraChatRankAndSeparationTest {
             )
         )
     }
+
+    @Test
+    fun vyoraChatProfileAndCloudProfilePreserveCountryAndRank() {
+        val cloudProfile = com.example.data.model.VyoraChatUserProfile(
+            id = "u_123",
+            userId = "u_123",
+            name = "سارة",
+            pseudonym = "زهرة فيورا",
+            birthdate = "1998-05-12",
+            age = 27,
+            country = "مصر",
+            rank = 14
+        )
+        assertEquals("مصر", cloudProfile.country)
+        assertEquals(27, cloudProfile.age)
+        assertEquals(14, cloudProfile.rank)
+        assertEquals("u_123", cloudProfile.resolvedUserId())
+
+        val localProfile = com.example.ui.messages.VyoraChatProfile(
+            name = cloudProfile.name,
+            pseudonym = cloudProfile.pseudonym,
+            birthdate = cloudProfile.birthdate,
+            age = cloudProfile.age,
+            country = cloudProfile.country,
+            isRegistered = true,
+            vyoraRank = cloudProfile.rank
+        )
+        assertEquals("مصر", localProfile.country)
+        assertEquals("زهرة فيورا", localProfile.pseudonym)
+        assertTrue(localProfile.isRegistered)
+    }
 }

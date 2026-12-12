@@ -42,6 +42,8 @@ object AdMobManager {
         }.getOrDefault("").ifBlank { INTERSTITIAL_AD_UNIT_ID }
     }
 
+    private val mainHandler by lazy { android.os.Handler(android.os.Looper.getMainLooper()) }
+
     fun initialize(context: Context) {
         val appCtx = context.applicationContext
         if (initialized.compareAndSet(false, true)) {
@@ -50,6 +52,7 @@ object AdMobManager {
                     preloadInterstitial(appCtx)
                 }
             }.onFailure { err ->
+                initialized.set(false)
                 Log.w(TAG, "MobileAds initialization deferred/unavailable: ${err.localizedMessage}")
             }
         } else {
@@ -60,29 +63,36 @@ object AdMobManager {
     fun preloadInterstitial(context: Context, adUnitId: String = resolveInterstitialUnitId(context)) {
         if (cachedInterstitial != null || !isLoading.compareAndSet(false, true)) return
         val appCtx = context.applicationContext
-        runCatching {
-            val request = AdRequest.Builder().build()
-            InterstitialAd.load(
-                appCtx,
-                adUnitId,
-                request,
-                object : InterstitialAdLoadCallback() {
-                    override fun onAdLoaded(ad: InterstitialAd) {
-                        isLoading.set(false)
-                        cachedInterstitial = ad
-                        _isInterstitialReady.value = true
-                    }
+        val loadRunnable = Runnable {
+            runCatching {
+                val request = AdRequest.Builder().build()
+                InterstitialAd.load(
+                    appCtx,
+                    adUnitId,
+                    request,
+                    object : InterstitialAdLoadCallback() {
+                        override fun onAdLoaded(ad: InterstitialAd) {
+                            isLoading.set(false)
+                            cachedInterstitial = ad
+                            _isInterstitialReady.value = true
+                        }
 
-                    override fun onAdFailedToLoad(error: LoadAdError) {
-                        isLoading.set(false)
-                        cachedInterstitial = null
-                        _isInterstitialReady.value = false
-                        Log.d(TAG, "AdMob interstitial not loaded (${error.code}): ${error.message}")
+                        override fun onAdFailedToLoad(error: LoadAdError) {
+                            isLoading.set(false)
+                            cachedInterstitial = null
+                            _isInterstitialReady.value = false
+                            Log.d(TAG, "AdMob interstitial not loaded (${error.code}): ${error.message}")
+                        }
                     }
-                }
-            )
-        }.onFailure {
-            isLoading.set(false)
+                )
+            }.onFailure {
+                isLoading.set(false)
+            }
+        }
+        if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+            loadRunnable.run()
+        } else {
+            mainHandler.post(loadRunnable)
         }
     }
 

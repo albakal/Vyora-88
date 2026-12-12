@@ -1598,4 +1598,7 @@
     <string name="admin_rank_updated_toast">User updated to Rank %1$d ✓</string>
     <string name="admin_ranks_config_saved_toast">Rank permissions (1–20) saved ✓</string>
     <string name="report_submitted">Report submitted to moderation ✓</string>
+    <string name="vyora_chat_country_hint">Country / الدولة</string>
+    <string name="vyora_chat_country_label">Country: %1$s</string>
+    <string name="vyora_chat_rooms_btn">الغرف</string>
 </resources>

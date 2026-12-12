@@ -188,6 +188,11 @@ fun VyoraChatRegistrationDialog(
         mutableStateOf(existingProfile?.age?.takeIf { it > 0 }?.toString().orEmpty())
     }
     var birthdate by remember { mutableStateOf(existingProfile?.birthdate.orEmpty()) }
+    var country by remember {
+        mutableStateOf(
+            existingProfile?.country.orEmpty()
+        )
+    }
     var avatarUri by remember {
         mutableStateOf(
             existingProfile?.avatarUri?.ifBlank { currentUserProfile?.avatarUrl.orEmpty() }
@@ -402,6 +407,18 @@ fun VyoraChatRegistrationDialog(
                 }
             }
 
+            Spacer(modifier = Modifier.height(8.dp))
+            OutlinedTextField(
+                value = country,
+                onValueChange = { country = it },
+                enabled = !isSaving,
+                label = { Text(vString(R.string.vyora_chat_country_hint)) },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("vyora_chat_country_input"),
+                singleLine = true
+            )
+
             Spacer(modifier = Modifier.height(12.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -484,6 +501,7 @@ fun VyoraChatRegistrationDialog(
                                 pseudonym = finalPseudonym,
                                 birthdate = birthdate.trim(),
                                 age = parsedAge,
+                                country = country.trim(),
                                 avatarUri = resolvedAvatar,
                                 isRegistered = true,
                                 selectedRoomId = selectedRoomId,
@@ -495,6 +513,7 @@ fun VyoraChatRegistrationDialog(
                                 pseudonym = profile.pseudonym,
                                 birthdate = profile.birthdate,
                                 age = profile.age,
+                                country = profile.country,
                                 avatarUri = profile.avatarUri,
                                 selectedRoomId = profile.selectedRoomId
                             )
@@ -963,25 +982,16 @@ fun VyoraChatHubScreen(
                             .testTag("vyora_chat_nav_rooms")
                     )
 
-                    // Center circular '+' room switcher button matching reference
-                    Box(
+                    VyoraBottomNavItem(
+                        icon = Icons.Filled.Groups,
+                        label = vString(R.string.vyora_chat_rooms_btn),
+                        selected = false,
+                        badgeCount = 0,
+                        onClick = { showSwitchRoomSheet = true },
                         modifier = Modifier
-                            .padding(horizontal = 6.dp)
-                            .size(50.dp)
-                            .clip(CircleShape)
-                            .background(ChatCenterBlue)
-                            .border(3.dp, ChatNavyBar, CircleShape)
-                            .clickable { showSwitchRoomSheet = true }
-                            .testTag("vyora_chat_switch_room_center_btn"),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.Add,
-                            contentDescription = vString(R.string.vyora_chat_switch_room),
-                            tint = Color.White,
-                            modifier = Modifier.size(28.dp)
-                        )
-                    }
+                            .weight(1f)
+                            .testTag("vyora_chat_switch_room_center_btn")
+                    )
 
                     VyoraBottomNavItem(
                         icon = Icons.Filled.PeopleAlt,
@@ -1475,6 +1485,7 @@ fun VyoraChatHubScreen(
         val up = activeUsersMap[uid]
         val pseudonym = cp?.pseudonym.orEmpty().ifBlank { up?.username.orEmpty() }
         val age = cp?.age ?: 0
+        val country = cp?.country.orEmpty()
         val birthdate = cp?.birthdate.orEmpty()
         val isBlocked = uid in blockedIds
         VyoraChatUserProfileDialog(
@@ -1482,6 +1493,7 @@ fun VyoraChatHubScreen(
             memberPseudonym = pseudonym,
             memberAvatarUrl = resolvedAvatar,
             memberAge = age,
+            memberCountry = country,
             memberBirthdate = birthdate,
             memberRank = resolvedRank,
             rankConfigs = rankConfigs,

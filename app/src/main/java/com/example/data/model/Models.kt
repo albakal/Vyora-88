@@ -1621,6 +1621,7 @@ data class VyoraChatUserProfile(
     val pseudonym: String = "",
     val birthdate: String = "",
     val age: Int = 0,
+    val country: String = "",
     val avatarUri: String = "",
     val selectedRoomId: String = "room_global",
     val rank: Int = 1,

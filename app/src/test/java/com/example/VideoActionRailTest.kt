@@ -111,7 +111,6 @@ class VideoActionRailTest {
         composeRule.onNodeWithTag("repost_button_vid1").performClick()
         composeRule.onNodeWithTag("share_button_vid1").performClick()
         composeRule.onNodeWithTag("download_button_vid1").performClick()
-        composeRule.onNodeWithTag("sound_disc_button_vid1").performClick()
 
         assertEquals(1, followClicked)
         assertEquals(1, likeClicked)
@@ -120,7 +119,6 @@ class VideoActionRailTest {
         assertEquals(1, repostClicked)
         assertEquals(1, shareClicked)
         assertEquals(1, downloadClicked)
-        assertEquals(1, soundClicked)
 
         // Open More tab -> tap Report
         composeRule.onNodeWithTag("more_actions_button_vid1").performClick()

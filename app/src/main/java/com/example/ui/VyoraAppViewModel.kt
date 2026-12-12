@@ -2045,6 +2045,7 @@ class VyoraAppViewModel(
         pseudonym: String,
         birthdate: String,
         age: Int,
+        country: String,
         avatarUri: String,
         selectedRoomId: String
     ) {
@@ -2054,6 +2055,7 @@ class VyoraAppViewModel(
                 pseudonym = pseudonym,
                 birthdate = birthdate,
                 age = age,
+                country = country,
                 avatarUri = avatarUri,
                 selectedRoomId = selectedRoomId
             )

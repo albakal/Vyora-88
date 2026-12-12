@@ -510,6 +510,7 @@ class ChatRepository(
         pseudonym: String,
         birthdate: String,
         age: Int,
+        country: String,
         avatarUri: String,
         selectedRoomId: String
     ): Result<Unit> = runCatching {
@@ -525,6 +526,7 @@ class ChatRepository(
                     "pseudonym" to pseudonym.trim().take(60),
                     "birthdate" to birthdate.trim().take(32),
                     "age" to age.coerceIn(0, 120),
+                    "country" to country.trim().take(64),
                     "avatarUri" to safeAvatar,
                     "selectedRoomId" to selectedRoomId.trim().ifBlank { "room_global" }.take(128),
                     "updatedAt" to FieldValue.serverTimestamp()
