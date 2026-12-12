@@ -81,7 +81,14 @@ import com.example.data.model.UserStory
 import com.example.data.model.VideoComment
 import com.example.data.model.VideoPost
 import com.example.data.model.VyoraChatPresence
+import com.example.data.model.VyoraChatReport
+import com.example.data.model.VyoraChatRoomDoc
+import com.example.data.model.VyoraChatUserProfile
+import com.example.data.model.VyoraPrivateChat
+import com.example.data.model.VyoraPrivateMessage
 import com.example.data.model.VyoraPublicRoomMessage
+import com.example.data.model.VyoraRankConfig
+import com.example.data.model.VyoraRankDefaults
 import com.example.data.model.VyoraChannel
 import com.example.data.model.VyoraNewsDefaults
 import com.example.data.model.Wallet
@@ -133,6 +140,7 @@ import com.example.media.MontageCredits
 import com.example.media.MontageRenderResult
 import com.example.media.MontageSceneInput
 import com.example.media.MontageStyleTemplate
+import com.example.media.NotificationSoundToggles
 import com.example.media.PhotoSlideshowMaker
 import com.example.media.SlideshowTransition
 import com.example.media.VideoAudioMixer
@@ -142,6 +150,7 @@ import com.example.media.VideoSegmentEditor
 import com.example.media.VideoSegmentMath
 import com.example.media.VideoWatermarkDownloader
 import com.example.media.VyoraAudioExtractor
+import com.example.media.VyoraChatSoundPlayer
 import com.example.media.VyoraVideoCompressor
 import com.example.security.DeviceIntegrityHelper
 import com.example.security.DeviceIntegrityInfo
@@ -149,6 +158,7 @@ import com.example.ui.feed.WatchWheelLogic
 import com.example.ui.feed.WatchWheelUiState
 import com.example.util.StorageCredentialCipher
 import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.messaging.FirebaseMessaging
 import java.io.File
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
@@ -663,71 +673,131 @@ class VyoraAppViewModel(
         val id: String,
         val name: String,
         val thumbnailUrl: String,
-        val type: String // "public" or "country"
+        val type: String, // "public" or "country"
+        val minRank: Int = 1
     )
 
-    private fun serializeCustomRooms(rooms: List<VyoraCustomRoom>): String {
-        val array = org.json.JSONArray()
-        for (r in rooms) {
-            val obj = org.json.JSONObject()
-            obj.put("id", r.id)
-            obj.put("name", r.name)
-            obj.put("thumbnailUrl", r.thumbnailUrl)
-            obj.put("type", r.type)
-            array.put(obj)
-        }
-        return array.toString()
-    }
+    private val defaultBuiltInVyoraRooms = listOf(
+        VyoraCustomRoom("room_global", "غرفة نجوم فيورا العامة 🌟", "", "public"),
+        VyoraCustomRoom("room_egypt", "غرفة مصر والمحبة 🇪🇬", "", "country"),
+        VyoraCustomRoom("room_saudi", "غرفة الخليج العربي 🇸🇦", "", "country"),
+        VyoraCustomRoom("room_trends", "غرفة التريند والاستعراض 💃", "", "public")
+    )
 
-    private fun parseCustomRoomsFromJson(json: String): List<VyoraCustomRoom> {
-        val result = mutableListOf<VyoraCustomRoom>()
-        try {
-            val array = org.json.JSONArray(json)
-            for (i in 0 until array.length()) {
-                val obj = array.getJSONObject(i)
-                result.add(
-                    VyoraCustomRoom(
-                        id = obj.optString("id"),
-                        name = obj.optString("name"),
-                        thumbnailUrl = obj.optString("thumbnailUrl"),
-                        type = obj.optString("type", "public")
+    private val remoteVyoraChatRooms: StateFlow<List<VyoraChatRoomDoc>> =
+        chatRepo.observeVyoraChatRooms()
+            .catch { e -> if (e is CancellationException) throw e }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    val vyoraCustomRooms: StateFlow<List<VyoraCustomRoom>> = remoteVyoraChatRooms
+        .map { remoteDocs ->
+            val remoteById = remoteDocs.associateBy { it.id }
+            val result = mutableListOf<VyoraCustomRoom>()
+            for (def in defaultBuiltInVyoraRooms) {
+                val overrideDoc = remoteById[def.id]
+                if (overrideDoc == null) {
+                    result.add(def)
+                } else if (overrideDoc.isActive) {
+                    result.add(
+                        VyoraCustomRoom(
+                            id = overrideDoc.id,
+                            name = overrideDoc.name.ifBlank { def.name },
+                            thumbnailUrl = overrideDoc.thumbnailUrl,
+                            type = overrideDoc.type.ifBlank { def.type },
+                            minRank = overrideDoc.minRank.coerceIn(1, 20)
+                        )
                     )
-                )
+                }
             }
-        } catch (_: Exception) {}
-        return result
+            val builtInIds = defaultBuiltInVyoraRooms.map { it.id }.toSet()
+            for (doc in remoteDocs) {
+                if (doc.id !in builtInIds && doc.isActive && doc.name.isNotBlank()) {
+                    result.add(
+                        VyoraCustomRoom(
+                            id = doc.id,
+                            name = doc.name,
+                            thumbnailUrl = doc.thumbnailUrl,
+                            type = doc.type.ifBlank { "public" },
+                            minRank = doc.minRank.coerceIn(1, 20)
+                        )
+                    )
+                }
+            }
+            if (result.isEmpty()) defaultBuiltInVyoraRooms else result
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), defaultBuiltInVyoraRooms)
+
+    val notificationSoundToggles: StateFlow<NotificationSoundToggles> = (
+        prefsRepo?.preferencesFlow?.map { it.toSoundToggles() } ?: flowOf(NotificationSoundToggles())
+    ).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), NotificationSoundToggles())
+
+    fun setNotificationSoundEnabled(categoryKey: String, enabled: Boolean) {
+        viewModelScope.launch {
+            prefsRepo?.setNotificationSoundEnabled(categoryKey, enabled)
+            appContext?.let { LocalNotificationHelper.ensureChannel(it) }
+        }
     }
 
-    private val _vyoraCustomRooms = MutableStateFlow<List<VyoraCustomRoom>>(
-        listOf(
-            VyoraCustomRoom("room_global", "غرفة نجوم فيورا العامة 🌟", "", "public"),
-            VyoraCustomRoom("room_egypt", "غرفة مصر والمحبة 🇪🇬", "", "country"),
-            VyoraCustomRoom("room_saudi", "غرفة الخليج العربي 🇸🇦", "", "country"),
-            VyoraCustomRoom("room_trends", "غرفة التريند والاستعراض 💃", "", "public")
-        )
-    )
-    val vyoraCustomRooms: StateFlow<List<VyoraCustomRoom>> = _vyoraCustomRooms.asStateFlow()
+    val vyoraRankConfigs: StateFlow<List<VyoraRankConfig>> =
+        chatRepo.observeVyoraRankConfigs()
+            .catch { e -> if (e is CancellationException) throw e }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), VyoraRankDefaults.defaultConfigs())
 
-    fun createVyoraRoom(name: String, thumbnailUrl: String, type: String) {
+    val vyoraChatProfilesMap: StateFlow<Map<String, VyoraChatUserProfile>> =
+        chatRepo.observeVyoraChatProfiles()
+            .map { list -> list.associateBy { it.resolvedUserId() } }
+            .catch { e -> if (e is CancellationException) throw e }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyMap())
+
+    val vyoraPrivateChats: StateFlow<List<VyoraPrivateChat>> =
+        chatRepo.observeVyoraPrivateChats(currentUserId)
+            .catch { e -> if (e is CancellationException) throw e }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    val vyoraChatUnreadCount: StateFlow<Int> = combine(
+        vyoraPrivateChats,
+        blockedIds
+    ) { chats, blocked ->
+        VyoraRankDefaults.computeVyoraPrivateUnreadCount(chats, currentUserId, blocked)
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), 0)
+
+    val vyoraChatReports: StateFlow<List<VyoraChatReport>> = _isAdmin
+        .flatMapLatest { admin ->
+            if (admin) chatRepo.observeVyoraChatReports() else flowOf(emptyList())
+        }
+        .catch { e -> if (e is CancellationException) throw e }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    fun createVyoraRoom(name: String, thumbnailUrl: String, type: String, minRank: Int = 1) {
         if (name.isBlank()) return
-        val newRoom = VyoraCustomRoom(
-            id = "room_" + System.currentTimeMillis(),
-            name = name.trim(),
-            thumbnailUrl = thumbnailUrl.trim(),
-            type = type
-        )
-        val updated = _vyoraCustomRooms.value + newRoom
-        _vyoraCustomRooms.value = updated
+        val roomId = "room_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(4)}"
         viewModelScope.launch {
-            prefsRepo?.saveCustomRoomsJson(serializeCustomRooms(updated))
+            chatRepo.createVyoraRoom(
+                roomId = roomId,
+                name = name.trim(),
+                thumbnailUrl = thumbnailUrl.trim(),
+                type = type,
+                minRank = minRank
+            ).onSuccess {
+                _toastMessage.value = appContext?.getString(R.string.vyora_chat_room_created_toast)
+                    ?: "تمت إضافة الغرفة وظهورها لجميع الأعضاء"
+            }.onFailure { err ->
+                _toastMessage.value = err.localizedMessage ?: "Failed to create room"
+            }
         }
     }
 
     fun deleteVyoraRoom(roomId: String) {
-        val updated = _vyoraCustomRooms.value.filter { it.id != roomId }
-        _vyoraCustomRooms.value = updated
+        val builtIn = defaultBuiltInVyoraRooms.firstOrNull { it.id == roomId }
         viewModelScope.launch {
-            prefsRepo?.saveCustomRoomsJson(serializeCustomRooms(updated))
+            val res = if (builtIn != null) {
+                chatRepo.hideBuiltInVyoraRoom(builtIn.id, builtIn.name, builtIn.type)
+            } else {
+                chatRepo.deleteVyoraRoom(roomId)
+            }
+            res.onFailure { err ->
+                _toastMessage.value = err.localizedMessage ?: "Failed to delete room"
+            }
         }
     }
 
@@ -1219,13 +1289,49 @@ class VyoraAppViewModel(
                     if (prefs.wordBlacklist.isNotEmpty()) {
                         _wordBlacklist.value = _wordBlacklist.value + prefs.wordBlacklist
                     }
-                    if (prefs.customRoomsJson.isNotBlank()) {
-                        runCatching {
-                            val parsed = parseCustomRoomsFromJson(prefs.customRoomsJson)
-                            if (parsed.isNotEmpty()) {
-                                _vyoraCustomRooms.value = parsed
-                            }
-                        }
+                    appContext?.let { ctx ->
+                        ctx.getSharedPreferences(AppPreferencesRepository.SOUND_PREFS_NAME, Context.MODE_PRIVATE)
+                            .edit()
+                            .putBoolean(AppPreferencesRepository.SOUND_KEY_MESSAGES, prefs.soundMessagesEnabled)
+                            .putBoolean(AppPreferencesRepository.SOUND_KEY_VIDEOS, prefs.soundVideosEnabled)
+                            .putBoolean(AppPreferencesRepository.SOUND_KEY_LIVE, prefs.soundLiveEnabled)
+                            .putBoolean(AppPreferencesRepository.SOUND_KEY_FOLLOWERS, prefs.soundFollowersEnabled)
+                            .putBoolean(AppPreferencesRepository.SOUND_KEY_INTERACTIONS, prefs.soundInteractionsEnabled)
+                            .putBoolean(AppPreferencesRepository.SOUND_KEY_GIFTS, prefs.soundGiftsEnabled)
+                            .putBoolean(AppPreferencesRepository.SOUND_KEY_VYORA_CHAT_TICK, prefs.soundVyoraChatPrivateTickEnabled)
+                            .apply()
+                    }
+                }
+            }
+        }
+        // Observe incoming Vyora Chat private messages to play a single soft short tick (independent of platform sounds)
+        viewModelScope.launch {
+            var initialized = false
+            val seenMsgIds = mutableSetOf<String>()
+            vyoraPrivateChats.collect { chats ->
+                if (!initialized) {
+                    initialized = true
+                    chats.forEach { c ->
+                        if (c.lastMessageId.isNotBlank()) seenMsgIds.add(c.lastMessageId)
+                    }
+                    return@collect
+                }
+                val blocked = blockedIds.value
+                val newestIncoming = chats.firstOrNull { chat ->
+                    val peer = chat.peerIdFor(currentUserId)
+                    chat.unreadCountFor(currentUserId) > 0 &&
+                        chat.lastSenderId.isNotBlank() &&
+                        chat.lastSenderId != currentUserId &&
+                        chat.lastMessageId.isNotBlank() &&
+                        chat.lastMessageId !in seenMsgIds &&
+                        peer !in blocked
+                }
+                chats.forEach { c ->
+                    if (c.lastMessageId.isNotBlank()) seenMsgIds.add(c.lastMessageId)
+                }
+                if (newestIncoming != null) {
+                    appContext?.let { ctx ->
+                        VyoraChatSoundPlayer.playPrivateTickIfAllowed(ctx, newestIncoming.lastMessageId)
                     }
                 }
             }
@@ -1267,6 +1373,17 @@ class VyoraAppViewModel(
                 val adminStatus = accessState.hasAccess
                 _isAdmin.value = adminStatus
                 refreshAccountingSync()
+                runCatching {
+                    FirebaseMessaging.getInstance().token.addOnSuccessListener { token ->
+                        val clean = token?.trim().orEmpty()
+                        if (clean.isNotEmpty()) {
+                            viewModelScope.launch {
+                                prefsRepo?.saveFcmToken(clean)
+                                notifRepo.registerFcmToken(user.uid, clean)
+                            }
+                        }
+                    }
+                }
 
                 val device = resolveDeviceIntegrity()
                 earnRepo.registerDeviceAndCode(device)
@@ -1920,6 +2037,209 @@ class VyoraAppViewModel(
                 inChat = false,
                 currentRoomId = roomId
             )
+        }
+    }
+
+    fun syncVyoraChatProfileToCloud(
+        name: String,
+        pseudonym: String,
+        birthdate: String,
+        age: Int,
+        avatarUri: String,
+        selectedRoomId: String
+    ) {
+        viewModelScope.launch {
+            chatRepo.upsertVyoraChatUserProfile(
+                name = name,
+                pseudonym = pseudonym,
+                birthdate = birthdate,
+                age = age,
+                avatarUri = avatarUri,
+                selectedRoomId = selectedRoomId
+            )
+        }
+    }
+
+    fun observeVyoraPrivateMessages(chatId: String): Flow<List<VyoraPrivateMessage>> =
+        chatRepo.observeVyoraPrivateMessages(chatId, currentUserId)
+
+    suspend fun openVyoraPrivateChat(
+        peerId: String,
+        peerName: String,
+        peerAvatarUrl: String,
+        selfName: String,
+        selfAvatarUrl: String
+    ): String? {
+        val cleanPeerId = peerId.trim()
+        if (cleanPeerId.isBlank() || cleanPeerId == currentUserId) return null
+        if (cleanPeerId in blockedIds.value) {
+            _toastMessage.value = appContext?.getString(R.string.cannot_message_blocked_user)
+                ?: "لا يمكن مراسلة مستخدم محظور"
+            return null
+        }
+        return chatRepo.openVyoraPrivateChatWith(
+            peerId = cleanPeerId,
+            selfName = selfName,
+            selfAvatarUrl = selfAvatarUrl,
+            peerName = peerName,
+            peerAvatarUrl = peerAvatarUrl
+        ).onFailure { err ->
+            _toastMessage.value = err.localizedMessage
+        }.getOrNull()
+    }
+
+    fun sendVyoraPrivateMessage(
+        chatId: String,
+        participantIds: List<String>,
+        senderName: String,
+        senderAvatarUrl: String,
+        type: String,
+        text: String = "",
+        mediaUri: Uri? = null,
+        audioDurationMs: Long = 0L
+    ) {
+        viewModelScope.launch {
+            var mediaUrl = ""
+            var tempVideoFile: File? = null
+            try {
+                if (mediaUri != null) {
+                    val ext = when (type) {
+                        "video" -> "mp4"
+                        "audio" -> "m4a"
+                        else -> "jpg"
+                    }
+                    val uploadSourceUri = if (type == "video" && appContext != null) {
+                        val compressed = VyoraVideoCompressor.compressForUpload(
+                            context = appContext,
+                            inputUri = mediaUri,
+                            targetShortSide = VyoraVideoCompressor.CHAT_SHORT_SIDE_PX,
+                            targetBitrateBps = VyoraVideoCompressor.CHAT_TARGET_BITRATE_BPS
+                        ).getOrNull()
+                        tempVideoFile = compressed?.tempFile
+                        compressed?.outputUri ?: mediaUri
+                    } else {
+                        mediaUri
+                    }
+                    val uploaded = storageRepo.uploadMediaFile(currentUserId, "vyora_chat_media", uploadSourceUri, ext)
+                    if (uploaded.isFailure) {
+                        _toastMessage.value = uploaded.exceptionOrNull()?.localizedMessage ?: "Media upload failed"
+                        return@launch
+                    }
+                    mediaUrl = uploaded.getOrThrow()
+                }
+                chatRepo.sendVyoraPrivateMessage(
+                    chatId = chatId,
+                    participantIds = participantIds,
+                    senderName = senderName,
+                    senderAvatarUrl = senderAvatarUrl,
+                    type = type,
+                    text = if (type == "text") filterProfanity(text) else text,
+                    mediaUrl = mediaUrl,
+                    audioDurationMs = audioDurationMs
+                ).onFailure { err ->
+                    if (mediaUrl.isNotBlank()) {
+                        smartStorageRepo?.purgeMediaUrlsImmediately(
+                            urls = listOf(mediaUrl),
+                            ownerUid = currentUserId,
+                            isAdminActor = _isAdmin.value
+                        )
+                    }
+                    _toastMessage.value = err.localizedMessage
+                }
+            } finally {
+                runCatching { tempVideoFile?.delete() }
+            }
+        }
+    }
+
+    fun markVyoraPrivateChatRead(chatId: String) {
+        viewModelScope.launch {
+            chatRepo.markVyoraPrivateChatRead(chatId)
+        }
+    }
+
+    fun clearVyoraPrivateChat(chatId: String) {
+        viewModelScope.launch {
+            chatRepo.clearVyoraPrivateChatForMe(chatId)
+                .onSuccess {
+                    _toastMessage.value = appContext?.getString(R.string.vyora_chat_cleared_toast)
+                        ?: "تم مسح محتوى الشات لديك"
+                }
+                .onFailure { err ->
+                    _toastMessage.value = err.localizedMessage
+                }
+        }
+    }
+
+    fun submitVyoraChatReport(
+        reportedUserId: String,
+        reportedUsername: String,
+        reason: String,
+        details: String = "",
+        chatId: String = ""
+    ) {
+        val actorName = currentUserProfile.value?.username?.ifBlank { currentUserProfile.value?.displayName.orEmpty() }
+            ?: "عضو فيورا"
+        viewModelScope.launch {
+            chatRepo.submitVyoraChatReport(
+                reporterUsername = actorName,
+                reportedUserId = reportedUserId,
+                reportedUsername = reportedUsername,
+                reason = reason,
+                details = details,
+                chatId = chatId
+            ).onSuccess {
+                _toastMessage.value = appContext?.getString(R.string.report_submitted)
+                    ?: "تم إرسال البلاغ بنجاح"
+            }.onFailure { err ->
+                _toastMessage.value = err.localizedMessage
+            }
+        }
+    }
+
+    fun adminSetUserVyoraRank(targetUserId: String, rank: Int) {
+        viewModelScope.launch {
+            chatRepo.adminUpdateUserRank(targetUserId, rank)
+                .onSuccess {
+                    _toastMessage.value = appContext?.getString(R.string.admin_rank_updated_toast, VyoraRankDefaults.normalizeRank(rank))
+                        ?: "تم تحديث الرتبة بنجاح"
+                }
+                .onFailure { err ->
+                    _toastMessage.value = err.localizedMessage
+                }
+        }
+    }
+
+    fun adminSaveVyoraRankConfigs(configs: List<VyoraRankConfig>) {
+        viewModelScope.launch {
+            chatRepo.adminSaveVyoraRankConfigs(configs)
+                .onSuccess {
+                    _toastMessage.value = appContext?.getString(R.string.admin_ranks_config_saved_toast)
+                        ?: "تم حفظ صلاحيات الرتب (1-20)"
+                }
+                .onFailure { err ->
+                    _toastMessage.value = err.localizedMessage
+                }
+        }
+    }
+
+    fun adminResolveVyoraChatReport(
+        reportId: String,
+        newStatus: String,
+        banUser: Boolean = false,
+        reportedUserId: String = ""
+    ) {
+        viewModelScope.launch {
+            chatRepo.adminResolveVyoraChatReport(reportId, newStatus)
+                .onSuccess {
+                    if (banUser && reportedUserId.isNotBlank()) {
+                        adminSetUserBanned(reportedUserId, true)
+                    }
+                    _toastMessage.value = "تم تحديث حالة البلاغ ✓"
+                }
+                .onFailure { err ->
+                    _toastMessage.value = err.localizedMessage
+                }
         }
     }
 

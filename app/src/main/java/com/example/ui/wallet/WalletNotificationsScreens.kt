@@ -47,6 +47,7 @@ import androidx.compose.material.icons.filled.Radio
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Stars
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Verified
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.foundation.layout.heightIn
@@ -1302,6 +1303,7 @@ fun NotificationsScreen(
     val notifications by viewModel.notifications.collectAsStateWithLifecycle()
     var notifEnabled by remember { mutableStateOf(LocalNotificationHelper.areNotificationsEnabled(context)) }
     var promptedThisScreen by remember { mutableStateOf(false) }
+    var showSoundSettingsDialog by remember { mutableStateOf(false) }
 
     DisposableEffect(lifecycleOwner, context) {
         val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
@@ -1333,6 +1335,15 @@ fun NotificationsScreen(
                     }
                 },
                 actions = {
+                    IconButton(
+                        onClick = { showSoundSettingsDialog = true },
+                        modifier = Modifier.testTag("notifications_sound_settings_btn")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Tune,
+                            contentDescription = vString(R.string.notif_sound_settings_title)
+                        )
+                    }
                     if (notifications.any { !it.isRead }) {
                         TextButton(
                             onClick = { viewModel.markNotificationsRead(notifications) },
@@ -1523,5 +1534,12 @@ fun NotificationsScreen(
                 }
             }
         }
+    }
+
+    if (showSoundSettingsDialog) {
+        NotificationSoundSettingsDialog(
+            viewModel = viewModel,
+            onDismiss = { showSoundSettingsDialog = false }
+        )
     }
 }

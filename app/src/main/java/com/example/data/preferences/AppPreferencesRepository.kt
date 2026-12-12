@@ -44,7 +44,15 @@ data class AppPreferences(
     val explicitlySignedOut: Boolean = false,
     val hiddenVideoIds: Set<String> = emptySet(),
     val wordBlacklist: Set<String> = emptySet(),
-    val customRoomsJson: String = ""
+    val customRoomsJson: String = "",
+    val soundMessagesEnabled: Boolean = true,
+    val soundVideosEnabled: Boolean = true,
+    val soundLiveEnabled: Boolean = true,
+    val soundFollowersEnabled: Boolean = true,
+    val soundInteractionsEnabled: Boolean = true,
+    val soundGiftsEnabled: Boolean = true,
+    val soundVyoraChatPrivateTickEnabled: Boolean = true,
+    val fcmToken: String = ""
 ) {
     fun hasPersistedSession(): Boolean =
         persistSessionEnabled &&
@@ -52,12 +60,24 @@ data class AppPreferences(
             (savedSessionUid.isNotBlank() ||
                 savedGoogleIdToken.isNotBlank() ||
                 savedFirebaseIdToken.isNotBlank())
+
+    fun toSoundToggles(): com.example.media.NotificationSoundToggles =
+        com.example.media.NotificationSoundToggles(
+            messagesEnabled = soundMessagesEnabled,
+            videosEnabled = soundVideosEnabled,
+            liveEnabled = soundLiveEnabled,
+            followersEnabled = soundFollowersEnabled,
+            interactionsEnabled = soundInteractionsEnabled,
+            giftsEnabled = soundGiftsEnabled,
+            vyoraChatPrivateTickEnabled = soundVyoraChatPrivateTickEnabled
+        )
 }
 
 class AppPreferencesRepository internal constructor(
-    private val dataStore: DataStore<Preferences>
+    private val dataStore: DataStore<Preferences>,
+    private val appContext: Context? = null
 ) {
-    constructor(context: Context) : this(context.dataStore)
+    constructor(context: Context) : this(context.dataStore, context.applicationContext)
     private val keyLanguage = stringPreferencesKey("language")
     private val keyTheme = stringPreferencesKey("theme_mode")
     private val keyPendingReferral = stringPreferencesKey("pending_referral_code")
@@ -86,6 +106,14 @@ class AppPreferencesRepository internal constructor(
     private val keyHiddenVideoIds = stringSetPreferencesKey("hidden_video_ids")
     private val keyWordBlacklist = stringSetPreferencesKey("word_blacklist")
     private val keyCustomRoomsJson = stringPreferencesKey("custom_rooms_json")
+    private val keySoundMessages = booleanPreferencesKey("notif_sound_messages")
+    private val keySoundVideos = booleanPreferencesKey("notif_sound_videos")
+    private val keySoundLive = booleanPreferencesKey("notif_sound_live")
+    private val keySoundFollowers = booleanPreferencesKey("notif_sound_followers")
+    private val keySoundInteractions = booleanPreferencesKey("notif_sound_interactions")
+    private val keySoundGifts = booleanPreferencesKey("notif_sound_gifts")
+    private val keySoundVyoraChatTick = booleanPreferencesKey("notif_sound_vyora_chat_tick")
+    private val keyFcmToken = stringPreferencesKey("fcm_token")
 
     val preferencesFlow: Flow<AppPreferences> = dataStore.data
         .catch { emit(androidx.datastore.preferences.core.emptyPreferences()) }
@@ -118,7 +146,15 @@ class AppPreferencesRepository internal constructor(
             explicitlySignedOut = prefs[keyExplicitlySignedOut] ?: false,
             hiddenVideoIds = prefs[keyHiddenVideoIds] ?: emptySet(),
             wordBlacklist = prefs[keyWordBlacklist] ?: emptySet(),
-            customRoomsJson = prefs[keyCustomRoomsJson].orEmpty()
+            customRoomsJson = prefs[keyCustomRoomsJson].orEmpty(),
+            soundMessagesEnabled = prefs[keySoundMessages] ?: true,
+            soundVideosEnabled = prefs[keySoundVideos] ?: true,
+            soundLiveEnabled = prefs[keySoundLive] ?: true,
+            soundFollowersEnabled = prefs[keySoundFollowers] ?: true,
+            soundInteractionsEnabled = prefs[keySoundInteractions] ?: true,
+            soundGiftsEnabled = prefs[keySoundGifts] ?: true,
+            soundVyoraChatPrivateTickEnabled = prefs[keySoundVyoraChatTick] ?: true,
+            fcmToken = prefs[keyFcmToken].orEmpty()
         )
     }
 
@@ -318,5 +354,56 @@ class AppPreferencesRepository internal constructor(
 
     suspend fun saveCustomRoomsJson(json: String) {
         dataStore.edit { it[keyCustomRoomsJson] = json }
+    }
+
+    suspend fun setNotificationSoundEnabled(categoryKey: String, enabled: Boolean) {
+        val targetKey = when (categoryKey) {
+            SOUND_KEY_MESSAGES -> keySoundMessages
+            SOUND_KEY_VIDEOS -> keySoundVideos
+            SOUND_KEY_LIVE -> keySoundLive
+            SOUND_KEY_FOLLOWERS -> keySoundFollowers
+            SOUND_KEY_INTERACTIONS -> keySoundInteractions
+            SOUND_KEY_GIFTS -> keySoundGifts
+            SOUND_KEY_VYORA_CHAT_TICK -> keySoundVyoraChatTick
+            else -> return
+        }
+        dataStore.edit { it[targetKey] = enabled }
+        appContext?.getSharedPreferences(SOUND_PREFS_NAME, Context.MODE_PRIVATE)
+            ?.edit()
+            ?.putBoolean(categoryKey, enabled)
+            ?.apply()
+    }
+
+    suspend fun saveFcmToken(token: String) {
+        val clean = token.trim()
+        dataStore.edit { it[keyFcmToken] = clean }
+        appContext?.getSharedPreferences(SOUND_PREFS_NAME, Context.MODE_PRIVATE)
+            ?.edit()
+            ?.putString("cached_fcm_token", clean)
+            ?.apply()
+    }
+
+    companion object {
+        const val SOUND_PREFS_NAME = "vyora_notif_sound_prefs"
+        const val SOUND_KEY_MESSAGES = "sound_messages"
+        const val SOUND_KEY_VIDEOS = "sound_videos"
+        const val SOUND_KEY_LIVE = "sound_live"
+        const val SOUND_KEY_FOLLOWERS = "sound_followers"
+        const val SOUND_KEY_INTERACTIONS = "sound_interactions"
+        const val SOUND_KEY_GIFTS = "sound_gifts"
+        const val SOUND_KEY_VYORA_CHAT_TICK = "sound_vyora_chat_tick"
+
+        fun readSoundTogglesSync(context: Context): com.example.media.NotificationSoundToggles {
+            val sp = context.applicationContext.getSharedPreferences(SOUND_PREFS_NAME, Context.MODE_PRIVATE)
+            return com.example.media.NotificationSoundToggles(
+                messagesEnabled = sp.getBoolean(SOUND_KEY_MESSAGES, true),
+                videosEnabled = sp.getBoolean(SOUND_KEY_VIDEOS, true),
+                liveEnabled = sp.getBoolean(SOUND_KEY_LIVE, true),
+                followersEnabled = sp.getBoolean(SOUND_KEY_FOLLOWERS, true),
+                interactionsEnabled = sp.getBoolean(SOUND_KEY_INTERACTIONS, true),
+                giftsEnabled = sp.getBoolean(SOUND_KEY_GIFTS, true),
+                vyoraChatPrivateTickEnabled = sp.getBoolean(SOUND_KEY_VYORA_CHAT_TICK, true)
+            )
+        }
     }
 }

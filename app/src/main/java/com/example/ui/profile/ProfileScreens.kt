@@ -67,7 +67,9 @@ import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Stars
 import androidx.compose.material.icons.filled.SupportAgent
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Verified
 import androidx.compose.material.icons.filled.VideoLibrary
 import androidx.compose.material3.AlertDialog
@@ -137,6 +139,7 @@ import com.example.data.model.FriendshipStatus
 import com.example.data.model.UserProfile
 import com.example.data.model.UserStory
 import com.example.data.model.VideoPost
+import com.example.data.model.VyoraRankDefaults
 import com.example.data.model.resolveFriendshipStatus
 import com.example.earn.EarnLogic
 import com.example.media.BackgroundNotificationScheduler
@@ -168,6 +171,7 @@ import com.example.ui.theme.VyoraTheme
 import com.example.ui.theme.VyoraThemeIcon
 import com.example.ui.theme.VyoraThemeIconKind
 import com.example.ui.theme.vString
+import com.example.ui.wallet.NotificationSoundSettingsDialog
 import com.example.util.VideoShareLinkBuilder
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
@@ -223,6 +227,7 @@ fun ProfileScreen(
     val isAccountActionBusy by viewModel.isAccountActionBusy.collectAsStateWithLifecycle()
     val activeStories by viewModel.activeStories.collectAsStateWithLifecycle()
     val verifiedUserIds by viewModel.verifiedUserIds.collectAsStateWithLifecycle()
+    val vyoraRankConfigs by viewModel.vyoraRankConfigs.collectAsStateWithLifecycle()
 
     val quickAvatarPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri != null) {
@@ -244,6 +249,7 @@ fun ProfileScreen(
     var selectedTab by remember { mutableIntStateOf(0) } // 0 = Videos, 1 = Reposts, 2 = Saved (own), 3 = Drafts (own)
     var showEditProfile by remember { mutableStateOf(false) }
     var showSettings by remember { mutableStateOf(false) }
+    var showNotificationSoundDialog by remember { mutableStateOf(false) }
     var accountStep by remember { mutableStateOf<String?>(null) } // "menu" | "deactivate_reason" | "delete_reason" | "delete_7day_notice"
     var accountActionReason by remember { mutableStateOf("") }
     var editCaptionVideo by remember { mutableStateOf<VideoPost?>(null) }
@@ -449,6 +455,38 @@ fun ProfileScreen(
                         )
                         if (profile?.isVerified == true) {
                             VerifiedBlueBadge(size = 20.dp)
+                        }
+                    }
+                    if (!isOwnProfile && profile != null) {
+                        val isArRank = java.util.Locale.getDefault().language.startsWith("ar", ignoreCase = true)
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = tokens.primary.copy(alpha = 0.14f),
+                            modifier = Modifier.testTag("profile_other_user_rank_badge")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Stars,
+                                    contentDescription = null,
+                                    tint = AmberGold,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Text(
+                                    text = VyoraRankDefaults.formatRankBadgeText(
+                                        rank = profile.vyoraRank,
+                                        isArabic = isArRank,
+                                        configs = vyoraRankConfigs
+                                    ),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = tokens.primary
+                                )
+                            }
                         }
                     }
                     if (!profile?.bio.isNullOrBlank()) {
@@ -1356,6 +1394,25 @@ fun ProfileScreen(
                 OutlinedButton(
                     onClick = {
                         showSettings = false
+                        showNotificationSoundDialog = true
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("settings_notification_sounds_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Tune,
+                        contentDescription = null,
+                        tint = tokens.primary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(vString(R.string.notif_sound_settings_title))
+                }
+
+                OutlinedButton(
+                    onClick = {
+                        showSettings = false
                         onOpenWallet()
                     },
                     modifier = Modifier
@@ -1475,6 +1532,13 @@ fun ProfileScreen(
                 Spacer(modifier = Modifier.height(16.dp))
             }
         }
+    }
+
+    if (showNotificationSoundDialog) {
+        NotificationSoundSettingsDialog(
+            viewModel = viewModel,
+            onDismiss = { showNotificationSoundDialog = false }
+        )
     }
 
     when (accountStep) {

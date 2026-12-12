@@ -1535,4 +1535,67 @@
     <string name="friend_removed_toast">Removed from friends</string>
     <string name="cannot_message_blocked_user">You cannot message a blocked user</string>
     <string name="incoming_friend_requests_title">Friend Requests</string>
+
+    <!-- FCM Push Sound Settings -->
+    <string name="notif_sound_settings_title">Notification Sound Settings</string>
+    <string name="notif_sound_settings_subtitle">Control alert sounds for each category independently, or adjust phone volume and system channels below.</string>
+    <string name="notif_sound_messages">Private Messages (Platform)</string>
+    <string name="notif_sound_videos">Followed Creators New Videos</string>
+    <string name="notif_sound_live">Followed Creators Live Broadcasts</string>
+    <string name="notif_sound_followers">New Followers &amp; Friend Requests</string>
+    <string name="notif_sound_interactions">Likes, Comments &amp; Interactions</string>
+    <string name="notif_sound_gifts">Live Gifts &amp; Broadcast Interactions</string>
+    <string name="notif_sound_vyora_chat_tick">Vyora Chat Private Tick Sound (Independent)</string>
+    <string name="notif_sound_system_channels_btn">Phone Notification &amp; Volume Settings</string>
+    <string name="notif_sound_open_channel_cd">Open system settings for this notification type</string>
+
+    <!-- Isolated Vyora Chat Red-Rose Private Inbox, Age, Reports & Ranks 1-20 -->
+    <string name="vyora_chat_age_hint">Age (Years)</string>
+    <string name="vyora_chat_age_label">Age: %1$d yrs</string>
+    <string name="vyora_chat_messages_nav">Messages</string>
+    <string name="vyora_chat_member_options_title">Member Options</string>
+    <string name="vyora_chat_view_profile_btn">View Profile</string>
+    <string name="vyora_chat_send_private_btn">Send Private Message 🌹</string>
+    <string name="vyora_chat_private_inbox_title">🌹 Vyora Chat Private Messages</string>
+    <string name="vyora_chat_private_inbox_subtitle">Completely isolated from VYORA Platform messages</string>
+    <string name="vyora_chat_private_inbox_empty">No private messages in Vyora Chat yet. Tap any user inside the room to send a private rose message 🌹</string>
+    <string name="vyora_chat_reply_chat_btn">Chat &amp; Reply</string>
+    <string name="vyora_chat_clear_chat_btn">Clear Chat</string>
+    <string name="vyora_chat_clear_chat_confirm_title">Clear Chat Content?</string>
+    <string name="vyora_chat_clear_chat_confirm_body">Previous messages in this chat will be cleared for you without affecting the other member.</string>
+    <string name="vyora_chat_report_flag_cd">Report User / Chat</string>
+    <string name="vyora_chat_report_title">Report Member</string>
+    <string name="vyora_chat_report_subtitle">Select the violation reason for %1$s</string>
+    <string name="vyora_chat_report_details_hint">Additional details (optional)</string>
+    <string name="vyora_chat_report_reason_abuse">Verbal Abuse or Insults</string>
+    <string name="vyora_chat_report_reason_inappropriate">Inappropriate Content</string>
+    <string name="vyora_chat_report_reason_harassment">Harassment or Annoyance</string>
+    <string name="vyora_chat_report_reason_impersonation">Impersonation or Fraud</string>
+    <string name="vyora_chat_report_reason_other">Other Violation</string>
+    <string name="vyora_chat_report_submit_btn">Submit Report</string>
+    <string name="vyora_chat_rank_unlock_pseudonym_hint">Changing pseudonym unlocks at Rank %1$d</string>
+    <string name="vyora_chat_rank_unlock_avatar_hint">Changing chat photo unlocks at Rank %1$d</string>
+    <string name="vyora_chat_rank_label">Rank %1$d</string>
+    <string name="vyora_chat_open_platform_profile_btn">Open Platform Page</string>
+    <string name="vyora_chat_popup_empty">Start your private red-rose conversation 🌹</string>
+    <string name="admin_set_rank_btn">Rank %1$d</string>
+    <string name="admin_rank_dialog_title">Assign User Rank (1 – 20)</string>
+    <string name="admin_rank_permissions_section">Vyora Chat Ranks Control (1 – 20)</string>
+    <string name="admin_rank_reports_section">Vyora Chat Reports (%1$d)</string>
+    <string name="admin_save_ranks_btn">Save Rank Permissions (1 – 20)</string>
+    <string name="admin_perm_change_pseudonym">Allow changing pseudonym</string>
+    <string name="admin_perm_change_avatar">Allow changing chat photo</string>
+    <string name="admin_perm_send_private">Allow Vyora Chat private messages</string>
+    <string name="admin_perm_vip_rooms">Allow VIP chat rooms</string>
+    <string name="notif_push_vyora_chat_title">🌹 Vyora Chat Private from %1$s</string>
+    <string name="notif_push_interaction_title">💖 Interaction from %1$s</string>
+    <string name="notif_push_gift_title">🎁 Live Celebration from %1$s</string>
+    <string name="notif_push_gift_body">Sent a live gift or interaction. Tap to open live room.</string>
+    <string name="notif_push_message_body">Tap to read and reply to your message.</string>
+    <string name="notif_push_generic_body">Tap to view this alert inside VYORA.</string>
+    <string name="vyora_chat_cleared_toast">Chat content cleared for your view ✓</string>
+    <string name="vyora_chat_room_created_toast">Room "%1$s" published to all Vyora Chat users ✓</string>
+    <string name="admin_rank_updated_toast">User updated to Rank %1$d ✓</string>
+    <string name="admin_ranks_config_saved_toast">Rank permissions (1–20) saved ✓</string>
+    <string name="report_submitted">Report submitted to moderation ✓</string>
 </resources>

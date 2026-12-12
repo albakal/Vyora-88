@@ -184,6 +184,12 @@ service cloud.firestore {
       let p = /databases/$(database)/documents/conversations/$(convId);
       return exists(p) && request.auth.uid in get(p).data.participantIds;
     }
+    function isVyoraPrivateParticipant(chatId) {
+      let p = /databases/$(database)/documents/vyora_private_chats/$(chatId);
+      return exists(p)
+        ? (request.auth.uid in get(p).data.participantIds)
+        : (existsAfter(p) && request.auth.uid in getAfter(p).data.participantIds);
+    }
     function isValidPeerHostOrCoHost(streamId, inc) {
       let p = /databases/$(database)/documents/live_streams/$(streamId);
       let s = get(p).data;
@@ -595,80 +601,79 @@ service cloud.firestore {
     match /profiles/{userId} {
       allow get: if isSignedIn() && isValidId(userId);
       allow list: if isSignedIn() && (existing().isBanned == false || isAdmin());
-      allow create, update: if isSignedIn() && isValidId(userId) &&
-                               isValidUserProfile(incoming()) && (
-                                 (
-                                   resource == null &&
-                                   isOwner(userId) &&
-                                   incoming().userId == request.auth.uid &&
-                                   incoming().isBanned == false &&
-                                   (!('isVerified' in incoming()) || incoming().isVerified == false) &&
-                                   (!('accountStatus' in incoming()) || incoming().accountStatus == 'active') &&
-                                   (!('deactivatedAtMs' in incoming()) || incoming().deactivatedAtMs == 0) &&
-                                   (!('deletionScheduledAtMs' in incoming()) || incoming().deletionScheduledAtMs == 0) &&
-                                   (!('agencyId' in incoming()) || incoming().agencyId == '') &&
-                                   (!('agencyName' in incoming()) || incoming().agencyName == '') &&
-                                   (!('agencyRole' in incoming()) || incoming().agencyRole == '') &&
-                                   incoming().followersCount == 0 &&
-                                   incoming().followingCount == 0 &&
-                                   incoming().likesCount == 0 &&
-                                   incoming().keys().hasAll(['userId', 'username', 'isPrivate', 'isBanned', 'followersCount', 'followingCount', 'likesCount', 'createdAt']) &&
-                                   incoming().keys().hasOnly(['userId', 'username', 'displayName', 'bio', 'avatarUrl', 'isPrivate', 'isBanned', 'isVerified', 'accountStatus', 'statusReason', 'deactivatedAtMs', 'deletionScheduledAtMs', 'followersCount', 'followingCount', 'likesCount', 'interests', 'language', 'themeMode', 'agencyId', 'agencyName', 'agencyRole', 'createdAt', 'updatedAt']) &&
-                                   isValidTimestamp(incoming().createdAt)
-                                 ) ||
-                                 (
-                                   resource == null &&
-                                   hasAnyAdminPerm(['users', 'settings']) &&
-                                   userId.matches('^seed_user_[a-zA-Z0-9_]+$') &&
-                                   incoming().userId == userId &&
-                                   incoming().isBanned == false &&
-                                   incoming().followersCount is int && incoming().followersCount >= 0 &&
-                                   incoming().followingCount is int && incoming().followingCount >= 0 &&
-                                   incoming().likesCount is int && incoming().likesCount >= 0 &&
-                                   incoming().get('seedTag', '') == 'vyora_demo_seed' &&
-                                   incoming().keys().hasAll(['userId', 'username', 'isPrivate', 'isBanned', 'followersCount', 'followingCount', 'likesCount', 'seedTag', 'createdAt']) &&
-                                   incoming().keys().hasOnly(['userId', 'username', 'displayName', 'bio', 'avatarUrl', 'isPrivate', 'isBanned', 'isVerified', 'accountStatus', 'statusReason', 'deactivatedAtMs', 'deletionScheduledAtMs', 'followersCount', 'followingCount', 'likesCount', 'interests', 'language', 'themeMode', 'agencyId', 'agencyName', 'agencyRole', 'seedTag', 'createdAt', 'updatedAt']) &&
-                                   isValidTimestamp(incoming().createdAt)
-                                 ) ||
-                                 (
-                                   resource != null &&
-                                   incoming().userId == existing().userId &&
-                                   incoming().createdAt == existing().createdAt && (
-                                     hasAdminPermission('users') ||
-                                     (
-                                       hasAdminPermission('settings') &&
-                                       userId.matches('^seed_user_[a-zA-Z0-9_]+$') &&
-                                       existing().get('seedTag', '') == 'vyora_demo_seed'
-                                     ) ||
-                                     (
-                                       hasAgencyAdminPermission() &&
-                                       incoming().diff(existing()).affectedKeys().hasOnly(['agencyId', 'agencyName', 'agencyRole', 'updatedAt'])
-                                     ) ||
-                                     (
-                                       isOwner(userId) &&
-                                       incoming().isBanned == existing().isBanned &&
-                                       (!('isVerified' in incoming()) || incoming().isVerified == (('isVerified' in existing()) ? existing().isVerified : false)) &&
-                                       incoming().diff(existing()).affectedKeys().hasOnly(['username', 'displayName', 'bio', 'avatarUrl', 'isPrivate', 'interests', 'language', 'themeMode', 'followingCount', 'accountStatus', 'statusReason', 'deactivatedAtMs', 'deletionScheduledAtMs', 'updatedAt'])
-                                     ) ||
-                                     (
-                                       isOwner(userId) &&
-                                       (('isVerified' in existing()) ? existing().isVerified == false : true) &&
-                                       incoming().isVerified == true &&
-                                       incoming().isBanned == existing().isBanned &&
-                                       incoming().diff(existing()).affectedKeys().hasOnly(['isVerified', 'updatedAt']) &&
-                                       isWalletDebitedBy(userId, getVerificationFeePoints())
-                                     ) ||
-                                     (
-                                       incoming().diff(existing()).affectedKeys().hasOnly(['followersCount', 'updatedAt']) &&
-                                       (incoming().followersCount == existing().followersCount + 1 || incoming().followersCount == existing().followersCount - 1)
-                                     ) ||
-                                     (
-                                       incoming().diff(existing()).affectedKeys().hasOnly(['likesCount', 'updatedAt']) &&
-                                       (incoming().likesCount == existing().likesCount + 1 || incoming().likesCount == existing().likesCount - 1)
-                                     )
-                                   )
-                                 )
-                               );
+      allow create: if isSignedIn() && isValidId(userId) && isValidUserProfile(incoming()) && (
+                        (
+                          isOwner(userId) &&
+                          incoming().userId == request.auth.uid &&
+                          incoming().isBanned == false &&
+                          (!('isVerified' in incoming()) || incoming().isVerified == false) &&
+                          (!('accountStatus' in incoming()) || incoming().accountStatus == 'active') &&
+                          (!('deactivatedAtMs' in incoming()) || incoming().deactivatedAtMs == 0) &&
+                          (!('deletionScheduledAtMs' in incoming()) || incoming().deletionScheduledAtMs == 0) &&
+                          (!('agencyId' in incoming()) || incoming().agencyId == '') &&
+                          (!('agencyName' in incoming()) || incoming().agencyName == '') &&
+                          (!('agencyRole' in incoming()) || incoming().agencyRole == '') &&
+                          incoming().followersCount == 0 &&
+                          incoming().followingCount == 0 &&
+                          incoming().likesCount == 0 &&
+                          (!('vyoraRank' in incoming()) || incoming().vyoraRank == 1) &&
+                          incoming().keys().hasAll(['userId', 'username', 'isPrivate', 'isBanned', 'followersCount', 'followingCount', 'likesCount', 'createdAt']) &&
+                          incoming().keys().hasOnly(['userId', 'username', 'displayName', 'bio', 'avatarUrl', 'isPrivate', 'isBanned', 'isVerified', 'accountStatus', 'statusReason', 'deactivatedAtMs', 'deletionScheduledAtMs', 'followersCount', 'followingCount', 'likesCount', 'interests', 'language', 'themeMode', 'agencyId', 'agencyName', 'agencyRole', 'vyoraRank', 'createdAt', 'updatedAt']) &&
+                          isValidTimestamp(incoming().createdAt)
+                        ) ||
+                        (
+                          hasAnyAdminPerm(['users', 'settings']) &&
+                          userId.matches('^seed_user_[a-zA-Z0-9_]+$') &&
+                          incoming().userId == userId &&
+                          incoming().isBanned == false &&
+                          incoming().followersCount is int && incoming().followersCount >= 0 &&
+                          incoming().followingCount is int && incoming().followingCount >= 0 &&
+                          incoming().likesCount is int && incoming().likesCount >= 0 &&
+                          (!('vyoraRank' in incoming()) || (incoming().vyoraRank is int && incoming().vyoraRank >= 1 && incoming().vyoraRank <= 20)) &&
+                          incoming().get('seedTag', '') == 'vyora_demo_seed' &&
+                          incoming().keys().hasAll(['userId', 'username', 'isPrivate', 'isBanned', 'followersCount', 'followingCount', 'likesCount', 'seedTag', 'createdAt']) &&
+                          incoming().keys().hasOnly(['userId', 'username', 'displayName', 'bio', 'avatarUrl', 'isPrivate', 'isBanned', 'isVerified', 'accountStatus', 'statusReason', 'deactivatedAtMs', 'deletionScheduledAtMs', 'followersCount', 'followingCount', 'likesCount', 'interests', 'language', 'themeMode', 'agencyId', 'agencyName', 'agencyRole', 'vyoraRank', 'seedTag', 'createdAt', 'updatedAt']) &&
+                          isValidTimestamp(incoming().createdAt)
+                        )
+                      );
+      allow update: if isSignedIn() && isValidId(userId) && isValidUserProfile(incoming()) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       (!('vyoraRank' in incoming()) || (incoming().vyoraRank is int && incoming().vyoraRank >= 1 && incoming().vyoraRank <= 20)) && (
+                         hasAdminPermission('users') ||
+                         (
+                           hasAdminPermission('settings') &&
+                           userId.matches('^seed_user_[a-zA-Z0-9_]+$') &&
+                           existing().get('seedTag', '') == 'vyora_demo_seed'
+                         ) ||
+                         (
+                           hasAgencyAdminPermission() &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['agencyId', 'agencyName', 'agencyRole', 'updatedAt'])
+                         ) ||
+                         (
+                           isOwner(userId) &&
+                           incoming().isBanned == existing().isBanned &&
+                           (!('isVerified' in incoming()) || incoming().isVerified == (('isVerified' in existing()) ? existing().isVerified : false)) &&
+                           (!('vyoraRank' in incoming()) || incoming().vyoraRank == (('vyoraRank' in existing()) ? existing().vyoraRank : 1)) &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['username', 'displayName', 'bio', 'avatarUrl', 'isPrivate', 'interests', 'language', 'themeMode', 'followingCount', 'accountStatus', 'statusReason', 'deactivatedAtMs', 'deletionScheduledAtMs', 'updatedAt'])
+                         ) ||
+                         (
+                           isOwner(userId) &&
+                           (('isVerified' in existing()) ? existing().isVerified == false : true) &&
+                           incoming().isVerified == true &&
+                           incoming().isBanned == existing().isBanned &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['isVerified', 'updatedAt']) &&
+                           isWalletDebitedBy(userId, getVerificationFeePoints())
+                         ) ||
+                         (
+                           incoming().diff(existing()).affectedKeys().hasOnly(['followersCount', 'updatedAt']) &&
+                           (incoming().followersCount == existing().followersCount + 1 || incoming().followersCount == existing().followersCount - 1)
+                         ) ||
+                         (
+                           incoming().diff(existing()).affectedKeys().hasOnly(['likesCount', 'updatedAt']) &&
+                           (incoming().likesCount == existing().likesCount + 1 || incoming().likesCount == existing().likesCount - 1)
+                         )
+                       );
       allow delete: if isSignedIn() && isValidId(userId) && (
                        isOwner(userId) ||
                        hasAdminPermission('users') ||
@@ -701,6 +706,20 @@ service cloud.firestore {
                                  )
                                );
       allow delete: if isSignedIn() && isValidId(userId) && (isOwner(userId) || isAdmin());
+    }
+    match /users/{userId}/fcm_tokens/{tokenId} {
+      allow get, list: if isSignedIn() && isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow create, update: if isSignedIn() && isValidId(userId) && isValidId(tokenId) && isOwner(userId) &&
+                               incoming() is map &&
+                               incoming().userId == request.auth.uid &&
+                               incoming().token is string &&
+                               incoming().token.size() >= 10 &&
+                               incoming().token.size() <= 1024 &&
+                               incoming().platform in ['android', 'ios', 'web'] &&
+                               incoming().keys().hasAll(['userId', 'token', 'platform', 'updatedAt']) &&
+                               incoming().keys().hasOnly(['userId', 'token', 'platform', 'updatedAt']) &&
+                               isValidTimestamp(incoming().updatedAt);
+      allow delete: if isSignedIn() && isValidId(userId) && isValidId(tokenId) && (isOwner(userId) || isAdmin());
     }
     match /users/{userId}/following/{targetId} {
       allow get, list: if isSignedIn() && (
@@ -1492,7 +1511,16 @@ service cloud.firestore {
           isValidAdminSettings(incoming())
         ) ||
         (settingId == 'earn_program' && hasAdminPermission('earn') && isValidEarnConfig(incoming())) ||
-        (!(settingId in ['global', 'earn_program']) && isSuperAdmin())
+        (
+          settingId == 'vyora_ranks' &&
+          hasAnyAdminPerm(['users', 'settings']) &&
+          incoming() is map &&
+          incoming().ranks is map &&
+          incoming().keys().hasAll(['ranks', 'updatedBy', 'updatedAt']) &&
+          incoming().keys().hasOnly(['ranks', 'updatedBy', 'updatedAt']) &&
+          isValidTimestamp(incoming().updatedAt)
+        ) ||
+        (!(settingId in ['global', 'earn_program', 'vyora_ranks']) && isSuperAdmin())
       );
     }
     match /admins/{userId} {
@@ -2511,27 +2539,47 @@ service cloud.firestore {
       allow create, update: if hasChannelAdminPermission() && isValidId(pkgId) && isValidChannelPackage(incoming());
       allow delete: if hasChannelAdminPermission() && isValidId(pkgId);
     }
-    match /vyora_chat_rooms/{roomId}/messages/{messageId} {
+    match /vyora_chat_rooms/{roomId} {
       allow get, list: if isSignedIn();
-      allow create: if isSignedIn() && isValidId(roomId) && isValidId(messageId) &&
-                       incoming() is map &&
-                       incoming().roomId == roomId &&
-                       incoming().senderId == request.auth.uid &&
-                       incoming().senderName is string &&
-                       incoming().senderName.size() >= 1 &&
-                       incoming().senderName.size() <= 80 &&
-                       incoming().get('senderAvatarUrl', '') is string &&
-                       incoming().get('senderAvatarUrl', '').size() <= 2000 &&
-                       incoming().type == 'text' &&
-                       incoming().text is string &&
-                       incoming().text.size() >= 1 &&
-                       incoming().text.size() <= 2000 &&
-                       incoming().keys().hasAll(['roomId', 'senderId', 'senderName', 'type', 'text', 'createdAt']) &&
-                       incoming().keys().hasOnly(['roomId', 'senderId', 'senderName', 'senderAvatarUrl', 'type', 'text', 'createdAt']) &&
-                       isValidTimestamp(incoming().createdAt);
-      allow update: if false;
-      allow delete: if isSignedIn() && isValidId(roomId) && isValidId(messageId) &&
-                       (existing().senderId == request.auth.uid || isAdmin());
+      allow create, update: if isAdmin() && isValidId(roomId) &&
+                               incoming() is map &&
+                               incoming().name is string &&
+                               incoming().name.size() >= 1 &&
+                               incoming().name.size() <= 80 &&
+                               incoming().get('thumbnailUrl', '') is string &&
+                               incoming().get('thumbnailUrl', '').size() <= 2000 &&
+                               incoming().type in ['public', 'country'] &&
+                               incoming().createdBy == request.auth.uid &&
+                               incoming().get('minRank', 1) is int &&
+                               incoming().get('minRank', 1) >= 1 &&
+                               incoming().get('minRank', 1) <= 20 &&
+                               incoming().get('isActive', true) is bool &&
+                               incoming().keys().hasAll(['name', 'type', 'createdBy', 'isActive', 'createdAt']) &&
+                               incoming().keys().hasOnly(['name', 'thumbnailUrl', 'type', 'createdBy', 'minRank', 'isActive', 'createdAt']) &&
+                               isValidTimestamp(incoming().createdAt);
+      allow delete: if isAdmin() && isValidId(roomId);
+      match /messages/{messageId} {
+        allow get, list: if isSignedIn();
+        allow create: if isSignedIn() && isValidId(roomId) && isValidId(messageId) &&
+                         incoming() is map &&
+                         incoming().roomId == roomId &&
+                         incoming().senderId == request.auth.uid &&
+                         incoming().senderName is string &&
+                         incoming().senderName.size() >= 1 &&
+                         incoming().senderName.size() <= 80 &&
+                         incoming().get('senderAvatarUrl', '') is string &&
+                         incoming().get('senderAvatarUrl', '').size() <= 2000 &&
+                         incoming().type == 'text' &&
+                         incoming().text is string &&
+                         incoming().text.size() >= 1 &&
+                         incoming().text.size() <= 2000 &&
+                         incoming().keys().hasAll(['roomId', 'senderId', 'senderName', 'type', 'text', 'createdAt']) &&
+                         incoming().keys().hasOnly(['roomId', 'senderId', 'senderName', 'senderAvatarUrl', 'type', 'text', 'createdAt']) &&
+                         isValidTimestamp(incoming().createdAt);
+        allow update: if false;
+        allow delete: if isSignedIn() && isValidId(roomId) && isValidId(messageId) &&
+                         (existing().senderId == request.auth.uid || isAdmin());
+      }
     }
     match /vyora_chat_presence/{userId} {
       allow get, list: if isSignedIn();
@@ -2555,6 +2603,163 @@ service cloud.firestore {
                                incoming().keys().hasOnly(['userId', 'displayName', 'username', 'avatarUrl', 'isVerified', 'inChat', 'currentRoomId', 'lastActiveMs', 'updatedAt']) &&
                                isValidTimestamp(incoming().updatedAt);
       allow delete: if isSignedIn() && isValidId(userId) && (isOwner(userId) || isAdmin());
+    }
+    match /vyora_chat_profiles/{userId} {
+      allow get, list: if isSignedIn();
+      allow create: if isSignedIn() && isValidId(userId) && isOwner(userId) &&
+                       incoming() is map &&
+                       incoming().userId == request.auth.uid &&
+                       incoming().name is string &&
+                       incoming().name.size() >= 1 &&
+                       incoming().name.size() <= 80 &&
+                       incoming().get('pseudonym', '') is string &&
+                       incoming().get('pseudonym', '').size() <= 60 &&
+                       incoming().get('birthdate', '') is string &&
+                       incoming().get('birthdate', '').size() <= 32 &&
+                       incoming().get('age', 0) is int &&
+                       incoming().get('age', 0) >= 0 &&
+                       incoming().get('age', 0) <= 120 &&
+                       incoming().get('avatarUri', '') is string &&
+                       incoming().get('avatarUri', '').size() <= 2000 &&
+                       incoming().get('selectedRoomId', 'room_global') is string &&
+                       incoming().get('selectedRoomId', 'room_global').size() <= 128 &&
+                       (!('rank' in incoming()) || incoming().rank == 1) &&
+                       incoming().keys().hasAll(['userId', 'name', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'name', 'pseudonym', 'birthdate', 'age', 'avatarUri', 'selectedRoomId', 'rank', 'updatedAt']) &&
+                       isValidTimestamp(incoming().updatedAt);
+      allow update: if isSignedIn() && isValidId(userId) &&
+                       incoming() is map &&
+                       incoming().userId == existing().userId && (
+                         (
+                           isOwner(userId) &&
+                           (!('rank' in incoming()) || incoming().rank == existing().get('rank', 1)) &&
+                           incoming().name is string &&
+                           incoming().name.size() >= 1 &&
+                           incoming().name.size() <= 80 &&
+                           incoming().get('pseudonym', '') is string &&
+                           incoming().get('pseudonym', '').size() <= 60 &&
+                           incoming().get('birthdate', '') is string &&
+                           incoming().get('birthdate', '').size() <= 32 &&
+                           incoming().get('age', 0) is int &&
+                           incoming().get('age', 0) >= 0 &&
+                           incoming().get('age', 0) <= 120 &&
+                           incoming().get('avatarUri', '') is string &&
+                           incoming().get('avatarUri', '').size() <= 2000 &&
+                           incoming().get('selectedRoomId', 'room_global') is string &&
+                           incoming().get('selectedRoomId', 'room_global').size() <= 128 &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['userId', 'name', 'pseudonym', 'birthdate', 'age', 'avatarUri', 'selectedRoomId', 'updatedAt']) &&
+                           isValidTimestamp(incoming().updatedAt)
+                         ) ||
+                         (
+                           hasAdminPermission('users') &&
+                           incoming().rank is int &&
+                           incoming().rank >= 1 &&
+                           incoming().rank <= 20 &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['rank', 'updatedAt']) &&
+                           isValidTimestamp(incoming().updatedAt)
+                         )
+                       );
+      allow delete: if isSignedIn() && isValidId(userId) && (isOwner(userId) || hasAdminPermission('users'));
+    }
+    match /vyora_private_chats/{chatId} {
+      allow get: if isSignedIn() && isValidId(chatId) && (
+        (resource != null && (request.auth.uid in existing().participantIds || isAdmin())) ||
+        (resource == null && (chatId.matches('^' + request.auth.uid + '_[a-zA-Z0-9_\\-]+$') || chatId.matches('^[a-zA-Z0-9_\\-]+_' + request.auth.uid + '$')))
+      );
+      allow list: if isSignedIn() && (request.auth.uid in existing().participantIds || isVerifiedAdminEmail());
+      allow create, update: if isSignedIn() && isValidId(chatId) &&
+                               incoming() is map && (
+                                 (
+                                   resource == null &&
+                                   incoming().participantIds is list &&
+                                   incoming().participantIds.size() == 2 &&
+                                   request.auth.uid in incoming().participantIds &&
+                                   (incoming().get('lastSenderId', '') == '' || incoming().get('lastSenderId', '') == request.auth.uid) &&
+                                   incoming().keys().hasAll(['participantIds', 'createdAt']) &&
+                                   incoming().keys().hasOnly([
+                                     'participantIds', 'participantNames', 'participantAvatars',
+                                     'lastMessage', 'lastMessageId', 'lastMessageType', 'lastSenderId',
+                                     'lastMessageAtMs', 'unreadCounts', 'clearedAtMsBy',
+                                     'lastMessageAt', 'createdAt', 'updatedAt'
+                                   ]) &&
+                                   isValidTimestamp(incoming().createdAt)
+                                 ) ||
+                                 (
+                                   resource != null &&
+                                   request.auth.uid in existing().participantIds &&
+                                   incoming().participantIds == existing().participantIds &&
+                                   incoming().createdAt == existing().createdAt &&
+                                   (
+                                     incoming().get('lastSenderId', '') == '' ||
+                                     incoming().get('lastSenderId', '') == request.auth.uid ||
+                                     incoming().get('lastSenderId', '') == existing().get('lastSenderId', '')
+                                   ) &&
+                                   incoming().diff(existing()).affectedKeys().hasOnly([
+                                     'participantNames', 'participantAvatars',
+                                     'lastMessage', 'lastMessageId', 'lastMessageType', 'lastSenderId',
+                                     'lastMessageAtMs', 'unreadCounts', 'clearedAtMsBy',
+                                     'lastMessageAt', 'updatedAt'
+                                   ])
+                                 )
+                               );
+      allow delete: if isSignedIn() && isValidId(chatId) && isAdmin();
+      match /messages/{messageId} {
+        allow get, list: if isSignedIn() && (request.auth.uid in existing().participantIds || isVerifiedAdminEmail());
+        allow create, update: if isSignedIn() && isValidId(chatId) && isValidId(messageId) &&
+                                 incoming() is map && (
+                                   (
+                                     resource == null &&
+                                     incoming().chatId == chatId &&
+                                     incoming().senderId == request.auth.uid &&
+                                     incoming().participantIds is list &&
+                                     incoming().participantIds.size() == 2 &&
+                                     request.auth.uid in incoming().participantIds &&
+                                     incoming().type in ['text', 'image', 'video', 'audio'] &&
+                                     incoming().keys().hasAll(['chatId', 'senderId', 'participantIds', 'type', 'readBy', 'createdAtMs', 'createdAt']) &&
+                                     incoming().keys().hasOnly(['chatId', 'senderId', 'senderName', 'senderAvatarUrl', 'participantIds', 'type', 'text', 'mediaUrl', 'audioDurationMs', 'createdAtMs', 'readBy', 'createdAt']) &&
+                                     isValidTimestamp(incoming().createdAt) &&
+                                     isVyoraPrivateParticipant(chatId)
+                                   ) ||
+                                   (
+                                     resource != null &&
+                                     request.auth.uid in existing().participantIds &&
+                                     incoming().senderId == existing().senderId &&
+                                     incoming().participantIds == existing().participantIds &&
+                                     incoming().createdAt == existing().createdAt &&
+                                     incoming().diff(existing()).affectedKeys().hasOnly(['readBy'])
+                                   )
+                                 );
+        allow delete: if isSignedIn() && isValidId(chatId) && isValidId(messageId) && isAdmin();
+      }
+    }
+    match /vyora_chat_reports/{reportId} {
+      allow get: if isSignedIn() && isValidId(reportId) && (existing().reporterId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (existing().reporterId == request.auth.uid || isAdmin());
+      allow create: if isSignedIn() && isValidId(reportId) &&
+                       incoming() is map &&
+                       incoming().reporterId == request.auth.uid &&
+                       incoming().reportedUserId is string &&
+                       incoming().reportedUserId != '' &&
+                       incoming().reportedUserId != request.auth.uid &&
+                       incoming().reason is string &&
+                       incoming().reason.size() >= 1 &&
+                       incoming().reason.size() <= 200 &&
+                       incoming().status == 'pending' &&
+                       incoming().get('reviewedBy', '') == '' &&
+                       incoming().keys().hasAll(['reporterId', 'reportedUserId', 'reason', 'status', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['reporterId', 'reporterUsername', 'reportedUserId', 'reportedUsername', 'chatId', 'reason', 'details', 'status', 'reviewedBy', 'createdAt', 'updatedAt']) &&
+                       isValidTimestamp(incoming().createdAt) &&
+                       isValidTimestamp(incoming().updatedAt);
+      allow update: if hasAnyAdminPerm(['reports', 'users']) && isValidId(reportId) &&
+                       incoming() is map &&
+                       existing().status == 'pending' &&
+                       incoming().status in ['resolved', 'dismissed'] &&
+                       incoming().reporterId == existing().reporterId &&
+                       incoming().reportedUserId == existing().reportedUserId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['status', 'reviewedBy', 'updatedAt']) &&
+                       isValidTimestamp(incoming().updatedAt);
+      allow delete: if isAdmin() && isValidId(reportId);
     }
   }
 }

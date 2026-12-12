@@ -115,6 +115,7 @@ dependencies {
   implementation(libs.firebase.appcheck.debug)
   implementation(libs.firebase.auth)
   implementation(libs.firebase.firestore)
+  implementation(libs.firebase.messaging)
   // implementation(libs.firebase.storage)
   implementation(libs.kotlinx.coroutines.play.services)
 

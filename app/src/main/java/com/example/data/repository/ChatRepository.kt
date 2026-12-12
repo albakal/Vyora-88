@@ -6,7 +6,14 @@ import com.example.data.model.ChatMessage
 import com.example.data.model.Conversation
 import com.example.data.model.UserProfile
 import com.example.data.model.VyoraChatPresence
+import com.example.data.model.VyoraChatReport
+import com.example.data.model.VyoraChatRoomDoc
+import com.example.data.model.VyoraChatUserProfile
+import com.example.data.model.VyoraPrivateChat
+import com.example.data.model.VyoraPrivateMessage
 import com.example.data.model.VyoraPublicRoomMessage
+import com.example.data.model.VyoraRankConfig
+import com.example.data.model.VyoraRankDefaults
 import com.example.data.remote.FirestoreErrorHandler
 import com.example.data.remote.OperationType
 import com.google.firebase.Timestamp
@@ -344,4 +351,523 @@ class ChatRepository(
 
     suspend fun deleteConversation(conversationId: String): Result<Unit> =
         deleteConversationAndCollectMediaUrls(conversationId).map { }
+
+    // --- Cloud-Synced Vyora Chat Rooms ---
+
+    fun observeVyoraChatRooms(): Flow<List<VyoraChatRoomDoc>> =
+        db.collection("vyora_chat_rooms")
+            .snapshots()
+            .map { snap ->
+                snap.documents.mapNotNull { doc ->
+                    doc.toObject(VyoraChatRoomDoc::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                }.sortedBy { it.createdAt ?: Timestamp(0, 0) }
+            }
+            .catch { err ->
+                if (err is CancellationException) throw err
+                FirestoreErrorHandler.handleFirestoreError(err as Exception, OperationType.LIST, "vyora_chat_rooms", auth)
+                emit(emptyList())
+            }
+
+    suspend fun createVyoraRoom(
+        roomId: String,
+        name: String,
+        thumbnailUrl: String,
+        type: String,
+        minRank: Int = 1
+    ): Result<Unit> = runCatching {
+        val uid = requireUid()
+        val cleanId = roomId.trim().take(128)
+        val cleanName = name.trim().take(80)
+        require(cleanId.isNotEmpty() && cleanName.isNotEmpty()) { "Invalid room metadata" }
+        val safeThumb = thumbnailUrl.trim().take(2000).let {
+            if (it.startsWith("https://")) it else ""
+        }
+        val cleanType = if (type == "country") "country" else "public"
+        db.collection("vyora_chat_rooms").document(cleanId)
+            .set(
+                mapOf(
+                    "name" to cleanName,
+                    "thumbnailUrl" to safeThumb,
+                    "type" to cleanType,
+                    "createdBy" to uid,
+                    "minRank" to minRank.coerceIn(1, 20),
+                    "isActive" to true,
+                    "createdAt" to FieldValue.serverTimestamp()
+                )
+            )
+            .await()
+        Unit
+    }.onFailure { err ->
+        if (err is CancellationException) throw err
+        FirestoreErrorHandler.handleFirestoreError(err as Exception, OperationType.WRITE, "vyora_chat_rooms", auth)
+    }
+
+    suspend fun deleteVyoraRoom(roomId: String): Result<Unit> = runCatching {
+        requireUid()
+        val cleanId = roomId.trim().take(128)
+        db.collection("vyora_chat_rooms").document(cleanId).delete().await()
+        Unit
+    }.onFailure { err ->
+        if (err is CancellationException) throw err
+        FirestoreErrorHandler.handleFirestoreError(err as Exception, OperationType.DELETE, "vyora_chat_rooms/$roomId", auth)
+    }
+
+    suspend fun hideBuiltInVyoraRoom(roomId: String, name: String, type: String): Result<Unit> = runCatching {
+        val uid = requireUid()
+        val cleanId = roomId.trim().take(128)
+        db.collection("vyora_chat_rooms").document(cleanId)
+            .set(
+                mapOf(
+                    "name" to name.trim().ifBlank { cleanId }.take(80),
+                    "thumbnailUrl" to "",
+                    "type" to if (type == "country") "country" else "public",
+                    "createdBy" to uid,
+                    "minRank" to 1,
+                    "isActive" to false,
+                    "createdAt" to FieldValue.serverTimestamp()
+                )
+            )
+            .await()
+        Unit
+    }.onFailure { err ->
+        if (err is CancellationException) throw err
+        FirestoreErrorHandler.handleFirestoreError(err as Exception, OperationType.WRITE, "vyora_chat_rooms/$roomId", auth)
+    }
+
+    // --- Vyora Ranks 1-20 & Chat User Profiles ---
+
+    fun observeVyoraRankConfigs(): Flow<List<VyoraRankConfig>> =
+        db.collection("admin_settings").document("vyora_ranks")
+            .snapshots()
+            .map { snap ->
+                VyoraRankDefaults.parseFromFirestoreMap(snap.data)
+            }
+            .catch { err ->
+                if (err is CancellationException) throw err
+                emit(VyoraRankDefaults.defaultConfigs())
+            }
+
+    suspend fun adminSaveVyoraRankConfigs(configs: List<VyoraRankConfig>): Result<Unit> = runCatching {
+        val uid = requireUid()
+        val payload = VyoraRankDefaults.toFirestorePayload(configs, updatedBy = uid)
+        db.collection("admin_settings").document("vyora_ranks")
+            .set(payload)
+            .await()
+        Unit
+    }.onFailure { err ->
+        if (err is CancellationException) throw err
+        FirestoreErrorHandler.handleFirestoreError(err as Exception, OperationType.WRITE, "admin_settings/vyora_ranks", auth)
+    }
+
+    suspend fun adminUpdateUserRank(targetUserId: String, rank: Int): Result<Unit> = runCatching {
+        requireUid()
+        val cleanTarget = targetUserId.trim()
+        require(cleanTarget.isNotEmpty()) { "Invalid target userId" }
+        val safeRank = VyoraRankDefaults.normalizeRank(rank)
+        val batch = db.batch()
+        val profileRef = db.collection("profiles").document(cleanTarget)
+        batch.update(
+            profileRef,
+            mapOf(
+                "vyoraRank" to safeRank,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+        )
+        val chatProfileRef = db.collection("vyora_chat_profiles").document(cleanTarget)
+        val chatSnap = runCatching { chatProfileRef.get().await() }.getOrNull()
+        if (chatSnap != null && chatSnap.exists()) {
+            batch.update(
+                chatProfileRef,
+                mapOf(
+                    "rank" to safeRank,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            )
+        }
+        batch.commit().await()
+        Unit
+    }.onFailure { err ->
+        if (err is CancellationException) throw err
+        FirestoreErrorHandler.handleFirestoreError(err as Exception, OperationType.UPDATE, "profiles/$targetUserId", auth)
+    }
+
+    fun observeVyoraChatProfiles(): Flow<List<VyoraChatUserProfile>> =
+        db.collection("vyora_chat_profiles")
+            .snapshots()
+            .map { snap ->
+                snap.documents.mapNotNull { doc ->
+                    doc.toObject(VyoraChatUserProfile::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                }
+            }
+            .catch { err ->
+                if (err is CancellationException) throw err
+                FirestoreErrorHandler.handleFirestoreError(err as Exception, OperationType.LIST, "vyora_chat_profiles", auth)
+                emit(emptyList())
+            }
+
+    suspend fun upsertVyoraChatUserProfile(
+        name: String,
+        pseudonym: String,
+        birthdate: String,
+        age: Int,
+        avatarUri: String,
+        selectedRoomId: String
+    ): Result<Unit> = runCatching {
+        val uid = requireUid()
+        val safeAvatar = avatarUri.trim().take(2000).let {
+            if (it.startsWith("https://")) it else ""
+        }
+        db.collection("vyora_chat_profiles").document(uid)
+            .set(
+                mapOf(
+                    "userId" to uid,
+                    "name" to name.trim().ifBlank { "عضو فيورا" }.take(80),
+                    "pseudonym" to pseudonym.trim().take(60),
+                    "birthdate" to birthdate.trim().take(32),
+                    "age" to age.coerceIn(0, 120),
+                    "avatarUri" to safeAvatar,
+                    "selectedRoomId" to selectedRoomId.trim().ifBlank { "room_global" }.take(128),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                ),
+                com.google.firebase.firestore.SetOptions.merge()
+            )
+            .await()
+        Unit
+    }.onFailure { err ->
+        if (err is CancellationException) throw err
+        FirestoreErrorHandler.handleFirestoreError(err as Exception, OperationType.WRITE, "vyora_chat_profiles/$auth", auth)
+    }
+
+    // --- Strictly Isolated Vyora Chat 1-on-1 Private Messaging (Separate from Platform Messages) ---
+
+    fun observeVyoraPrivateChats(userId: String): Flow<List<VyoraPrivateChat>> {
+        if (userId.isBlank()) return kotlinx.coroutines.flow.flowOf(emptyList())
+        return db.collection("vyora_private_chats")
+            .whereArrayContains("participantIds", userId)
+            .snapshots()
+            .map { snap ->
+                snap.documents.mapNotNull { doc ->
+                    doc.toObject(VyoraPrivateChat::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                }.sortedByDescending { it.lastMessageAtMs }
+            }
+            .catch { err ->
+                if (err is CancellationException) throw err
+                FirestoreErrorHandler.handleFirestoreError(err as Exception, OperationType.LIST, "vyora_private_chats", auth)
+                emit(emptyList())
+            }
+    }
+
+    fun observeVyoraPrivateMessages(chatId: String, currentUserId: String): Flow<List<VyoraPrivateMessage>> {
+        if (chatId.isBlank() || currentUserId.isBlank()) return kotlinx.coroutines.flow.flowOf(emptyList())
+        return db.collection("vyora_private_chats").document(chatId).collection("messages")
+            .whereArrayContains("participantIds", currentUserId)
+            .snapshots()
+            .map { snap ->
+                snap.documents.mapNotNull { doc ->
+                    doc.toObject(VyoraPrivateMessage::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                }.sortedBy { it.createdAtMs }
+            }
+            .catch { err ->
+                if (err is CancellationException) throw err
+                FirestoreErrorHandler.handleFirestoreError(err as Exception, OperationType.LIST, "vyora_private_chats/$chatId/messages", auth)
+                emit(emptyList())
+            }
+    }
+
+    suspend fun openVyoraPrivateChatWith(
+        peerId: String,
+        selfName: String,
+        selfAvatarUrl: String,
+        peerName: String,
+        peerAvatarUrl: String
+    ): Result<String> = runCatching {
+        val uid = requireUid()
+        val cleanPeerId = peerId.trim()
+        require(cleanPeerId.isNotEmpty() && cleanPeerId != uid) { "Invalid private chat peer" }
+        val sorted = listOf(uid, cleanPeerId).sorted()
+        val chatId = "${sorted[0]}_${sorted[1]}"
+        val ref = db.collection("vyora_private_chats").document(chatId)
+        val snap = runCatching { ref.get().await() }.getOrNull()
+        val safeSelfAvatar = selfAvatarUrl.trim().take(2000).let { if (it.startsWith("https://")) it else "" }
+        val safePeerAvatar = peerAvatarUrl.trim().take(2000).let { if (it.startsWith("https://")) it else "" }
+        if (snap == null || !snap.exists()) {
+            ref.set(
+                mapOf(
+                    "participantIds" to sorted,
+                    "participantNames" to mapOf(
+                        uid to selfName.trim().ifBlank { "عضو فيورا" }.take(80),
+                        cleanPeerId to peerName.trim().ifBlank { "عضو فيورا" }.take(80)
+                    ),
+                    "participantAvatars" to mapOf(
+                        uid to safeSelfAvatar,
+                        cleanPeerId to safePeerAvatar
+                    ),
+                    "lastMessage" to "",
+                    "lastMessageId" to "",
+                    "lastMessageType" to "text",
+                    "lastSenderId" to "",
+                    "lastMessageAtMs" to 0L,
+                    "unreadCounts" to mapOf(uid to 0L, cleanPeerId to 0L),
+                    "clearedAtMsBy" to mapOf(uid to 0L, cleanPeerId to 0L),
+                    "lastMessageAt" to FieldValue.serverTimestamp(),
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+        } else {
+            val prevNames = (snap.get("participantNames") as? Map<*, *>)?.entries
+                ?.mapNotNull { (k, v) -> (k as? String)?.let { ks -> (v as? String)?.let { vs -> ks to vs } } }
+                ?.toMap().orEmpty().toMutableMap()
+            val prevAvatars = (snap.get("participantAvatars") as? Map<*, *>)?.entries
+                ?.mapNotNull { (k, v) -> (k as? String)?.let { ks -> (v as? String)?.let { vs -> ks to vs } } }
+                ?.toMap().orEmpty().toMutableMap()
+            if (selfName.isNotBlank()) prevNames[uid] = selfName.trim().take(80)
+            if (peerName.isNotBlank()) prevNames[cleanPeerId] = peerName.trim().take(80)
+            if (safeSelfAvatar.isNotBlank()) prevAvatars[uid] = safeSelfAvatar
+            if (safePeerAvatar.isNotBlank()) prevAvatars[cleanPeerId] = safePeerAvatar
+            ref.update(
+                mapOf(
+                    "participantNames" to prevNames,
+                    "participantAvatars" to prevAvatars,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+        }
+        chatId
+    }.onFailure { err ->
+        if (err is CancellationException) throw err
+        FirestoreErrorHandler.handleFirestoreError(err as Exception, OperationType.WRITE, "vyora_private_chats", auth)
+    }
+
+    suspend fun sendVyoraPrivateMessage(
+        chatId: String,
+        participantIds: List<String>,
+        senderName: String,
+        senderAvatarUrl: String,
+        type: String,
+        text: String = "",
+        mediaUrl: String = "",
+        audioDurationMs: Long = 0L
+    ): Result<Unit> = runCatching {
+        val uid = requireUid()
+        val resolvedParticipants = participantIds.distinct().take(2)
+        require(resolvedParticipants.size == 2 && uid in resolvedParticipants) { "Invalid private chat participants" }
+        val peerId = resolvedParticipants.first { it != uid }
+        val cleanType = if (type in listOf("text", "image", "video", "audio")) type else "text"
+        val cleanText = text.trim().take(2000)
+        val cleanMedia = mediaUrl.trim().take(2000).let { if (it.startsWith("https://")) it else "" }
+        val safeSenderName = senderName.trim().ifBlank { "عضو فيورا" }.take(80)
+        val safeSenderAvatar = senderAvatarUrl.trim().take(2000).let { if (it.startsWith("https://")) it else "" }
+        val preview = when (cleanType) {
+            "image" -> "📷 صورة"
+            "video" -> "🎬 فيديو"
+            "audio" -> "🎙️ رسالة صوتية"
+            else -> cleanText
+        }.take(200)
+
+        val nowMs = System.currentTimeMillis()
+        val msgId = UUID.randomUUID().toString().replace("-", "")
+        val chatRef = db.collection("vyora_private_chats").document(chatId)
+        val msgRef = chatRef.collection("messages").document(msgId)
+
+        db.runTransaction { tx ->
+            val chatSnap = tx.get(chatRef)
+            val prevNames = (chatSnap.get("participantNames") as? Map<*, *>)?.entries
+                ?.mapNotNull { (k, v) -> (k as? String)?.let { ks -> (v as? String)?.let { vs -> ks to vs } } }
+                ?.toMap().orEmpty().toMutableMap()
+            val prevAvatars = (chatSnap.get("participantAvatars") as? Map<*, *>)?.entries
+                ?.mapNotNull { (k, v) -> (k as? String)?.let { ks -> (v as? String)?.let { vs -> ks to vs } } }
+                ?.toMap().orEmpty().toMutableMap()
+            val prevUnread = (chatSnap.get("unreadCounts") as? Map<*, *>)?.entries
+                ?.mapNotNull { (k, v) -> (k as? String)?.let { ks -> (v as? Number)?.toLong()?.let { vs -> ks to vs } } }
+                ?.toMap().orEmpty().toMutableMap()
+
+            prevNames[uid] = safeSenderName
+            if (safeSenderAvatar.isNotBlank()) prevAvatars[uid] = safeSenderAvatar
+            prevUnread[peerId] = ((prevUnread[peerId] ?: 0L).coerceAtLeast(0L) + 1L)
+            prevUnread[uid] = 0L
+
+            tx.set(
+                msgRef,
+                mapOf(
+                    "chatId" to chatId,
+                    "senderId" to uid,
+                    "senderName" to safeSenderName,
+                    "senderAvatarUrl" to safeSenderAvatar,
+                    "participantIds" to resolvedParticipants,
+                    "type" to cleanType,
+                    "text" to cleanText,
+                    "mediaUrl" to cleanMedia,
+                    "audioDurationMs" to audioDurationMs.coerceIn(0L, 600000L),
+                    "createdAtMs" to nowMs,
+                    "readBy" to listOf(uid),
+                    "createdAt" to FieldValue.serverTimestamp()
+                )
+            )
+            if (chatSnap.exists()) {
+                tx.update(
+                    chatRef,
+                    mapOf(
+                        "participantNames" to prevNames,
+                        "participantAvatars" to prevAvatars,
+                        "lastMessage" to preview,
+                        "lastMessageId" to msgId,
+                        "lastMessageType" to cleanType,
+                        "lastSenderId" to uid,
+                        "lastMessageAtMs" to nowMs,
+                        "unreadCounts" to prevUnread,
+                        "lastMessageAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            } else {
+                tx.set(
+                    chatRef,
+                    mapOf(
+                        "participantIds" to resolvedParticipants,
+                        "participantNames" to prevNames,
+                        "participantAvatars" to prevAvatars,
+                        "lastMessage" to preview,
+                        "lastMessageId" to msgId,
+                        "lastMessageType" to cleanType,
+                        "lastSenderId" to uid,
+                        "lastMessageAtMs" to nowMs,
+                        "unreadCounts" to prevUnread,
+                        "clearedAtMsBy" to mapOf(uid to 0L, peerId to 0L),
+                        "lastMessageAt" to FieldValue.serverTimestamp(),
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            }
+        }.await()
+        Unit
+    }.onFailure { err ->
+        if (err is CancellationException) throw err
+        FirestoreErrorHandler.handleFirestoreError(err as Exception, OperationType.WRITE, "vyora_private_chats/$chatId/messages", auth)
+    }
+
+    suspend fun markVyoraPrivateChatRead(chatId: String): Result<Unit> = runCatching {
+        val uid = requireUid()
+        if (chatId.isBlank()) return@runCatching
+        val chatRef = db.collection("vyora_private_chats").document(chatId)
+        db.runTransaction { tx ->
+            val snap = tx.get(chatRef)
+            if (!snap.exists()) return@runTransaction
+            val prevUnread = (snap.get("unreadCounts") as? Map<*, *>)?.entries
+                ?.mapNotNull { (k, v) -> (k as? String)?.let { ks -> (v as? Number)?.toLong()?.let { vs -> ks to vs } } }
+                ?.toMap().orEmpty().toMutableMap()
+            if ((prevUnread[uid] ?: 0L) != 0L) {
+                prevUnread[uid] = 0L
+                tx.update(
+                    chatRef,
+                    mapOf(
+                        "unreadCounts" to prevUnread,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            }
+        }.await()
+        Unit
+    }
+
+    suspend fun clearVyoraPrivateChatForMe(chatId: String): Result<Unit> = runCatching {
+        val uid = requireUid()
+        val nowMs = System.currentTimeMillis()
+        val chatRef = db.collection("vyora_private_chats").document(chatId)
+        db.runTransaction { tx ->
+            val snap = tx.get(chatRef)
+            require(snap.exists()) { "Chat not found" }
+            val cleared = (snap.get("clearedAtMsBy") as? Map<*, *>)?.entries
+                ?.mapNotNull { (k, v) -> (k as? String)?.let { ks -> (v as? Number)?.toLong()?.let { vs -> ks to vs } } }
+                ?.toMap().orEmpty().toMutableMap()
+            val unread = (snap.get("unreadCounts") as? Map<*, *>)?.entries
+                ?.mapNotNull { (k, v) -> (k as? String)?.let { ks -> (v as? Number)?.toLong()?.let { vs -> ks to vs } } }
+                ?.toMap().orEmpty().toMutableMap()
+            cleared[uid] = nowMs
+            unread[uid] = 0L
+            tx.update(
+                chatRef,
+                mapOf(
+                    "clearedAtMsBy" to cleared,
+                    "unreadCounts" to unread,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            )
+        }.await()
+        Unit
+    }.onFailure { err ->
+        if (err is CancellationException) throw err
+        FirestoreErrorHandler.handleFirestoreError(err as Exception, OperationType.UPDATE, "vyora_private_chats/$chatId", auth)
+    }
+
+    // --- Vyora Chat Moderation Reports ---
+
+    suspend fun submitVyoraChatReport(
+        reporterUsername: String,
+        reportedUserId: String,
+        reportedUsername: String,
+        reason: String,
+        details: String = "",
+        chatId: String = ""
+    ): Result<Unit> = runCatching {
+        val uid = requireUid()
+        val cleanReported = reportedUserId.trim()
+        require(cleanReported.isNotEmpty() && cleanReported != uid) { "Invalid report target" }
+        val reportId = UUID.randomUUID().toString().replace("-", "")
+        db.collection("vyora_chat_reports").document(reportId)
+            .set(
+                mapOf(
+                    "reporterId" to uid,
+                    "reporterUsername" to reporterUsername.trim().take(80),
+                    "reportedUserId" to cleanReported.take(128),
+                    "reportedUsername" to reportedUsername.trim().take(80),
+                    "chatId" to chatId.trim().take(128),
+                    "reason" to reason.trim().ifBlank { "سلوك غير لائق" }.take(200),
+                    "details" to details.trim().take(500),
+                    "status" to "pending",
+                    "reviewedBy" to "",
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            )
+            .await()
+        Unit
+    }.onFailure { err ->
+        if (err is CancellationException) throw err
+        FirestoreErrorHandler.handleFirestoreError(err as Exception, OperationType.WRITE, "vyora_chat_reports", auth)
+    }
+
+    fun observeVyoraChatReports(): Flow<List<VyoraChatReport>> =
+        db.collection("vyora_chat_reports")
+            .snapshots()
+            .map { snap ->
+                snap.documents.mapNotNull { doc ->
+                    doc.toObject(VyoraChatReport::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                }.sortedByDescending { it.createdAt ?: Timestamp(0, 0) }
+            }
+            .catch { err ->
+                if (err is CancellationException) throw err
+                FirestoreErrorHandler.handleFirestoreError(err as Exception, OperationType.LIST, "vyora_chat_reports", auth)
+                emit(emptyList())
+            }
+
+    suspend fun adminResolveVyoraChatReport(reportId: String, newStatus: String): Result<Unit> = runCatching {
+        val uid = requireUid()
+        val cleanStatus = if (newStatus == "dismissed") "dismissed" else "resolved"
+        db.collection("vyora_chat_reports").document(reportId)
+            .update(
+                mapOf(
+                    "status" to cleanStatus,
+                    "reviewedBy" to uid,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            )
+            .await()
+        Unit
+    }.onFailure { err ->
+        if (err is CancellationException) throw err
+        FirestoreErrorHandler.handleFirestoreError(err as Exception, OperationType.UPDATE, "vyora_chat_reports/$reportId", auth)
+    }
 }
+

@@ -332,7 +332,24 @@ class LiveRepository(
                     "audioRequestIds" to updatedAudioReqs
                 )
             )
-        }.await()
+            hostId
+        }.await().let { targetHostId ->
+            if (targetHostId.isNotBlank()) {
+                val msg = if (audioOnly) {
+                    "طلب مداخلة صوتية في البث المباشر 🎙️"
+                } else {
+                    "طلب الانضمام كمتحدث في البث المباشر 🎥"
+                }
+                NotificationRepository.sendNotification(
+                    db = db,
+                    recipientId = targetHostId,
+                    actor = actor,
+                    type = "live_interaction",
+                    targetId = streamId,
+                    message = msg
+                )
+            }
+        }
         Unit
     }.onFailure { err ->
         if (err is CancellationException) throw err
@@ -1010,6 +1027,15 @@ class LiveRepository(
                 )
             }
         }.await()
+
+        NotificationRepository.sendNotification(
+            db = db,
+            recipientId = stream.hostId,
+            actor = sender,
+            type = "live_gift",
+            targetId = stream.id,
+            message = "أرسل هدية ${gift.emoji} ${gift.nameAr} (+${split.hostPointsEarned} نقطة)"
+        )
 
         LiveGift(
             id = giftRecordId,

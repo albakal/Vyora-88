@@ -4215,4 +4215,272 @@ test("Friend requests & mutual friends list enforce zero-trust validation and mu
   await assertSucceeds(removeBatch.commit());
 });
 
+test("FCM tokens subcollection enforces strict owner isolation", async () => {
+  const alice = dbFor(testEnv.authenticatedContext(ALICE_UID, { email: "alice@example.com", email_verified: true }));
+  const bob = dbFor(testEnv.authenticatedContext(BOB_UID, { email: "bob@example.com", email_verified: true }));
+
+  const aliceTokenRef = alice.collection("users").doc(ALICE_UID).collection("fcm_tokens").doc("tok_hash_1");
+  await assertSucceeds(
+    aliceTokenRef.set({
+      userId: ALICE_UID,
+      token: "fcm_valid_token_string_1234567890",
+      platform: "android",
+      updatedAt: pastTimestamp(),
+    })
+  );
+  await assertSucceeds(aliceTokenRef.get());
+
+  // Bob cannot read or overwrite or delete Alice's FCM token
+  await assertFails(bob.collection("users").doc(ALICE_UID).collection("fcm_tokens").doc("tok_hash_1").get());
+  await assertFails(
+    bob.collection("users").doc(ALICE_UID).collection("fcm_tokens").doc("tok_hash_2").set({
+      userId: BOB_UID,
+      token: "fcm_spoofed_token_1234567890",
+      platform: "android",
+      updatedAt: pastTimestamp(),
+    })
+  );
+  await assertFails(bob.collection("users").doc(ALICE_UID).collection("fcm_tokens").doc("tok_hash_1").delete());
+
+  // Owner can unregister token
+  await assertSucceeds(aliceTokenRef.delete());
+});
+
+test("Vyora Chat cloud rooms, rank 1-20 anti-self-promotion, and vyora_ranks admin config", async () => {
+  const alice = dbFor(testEnv.authenticatedContext(ALICE_UID, { email: "alice@example.com", email_verified: true }));
+  const superAdmin = dbFor(testEnv.authenticatedContext("admin_1", { email: ADMIN_EMAIL, email_verified: true }));
+
+  // Alice creates her profile & Vyora Chat profile (rank defaults to 1)
+  await assertSucceeds(
+    alice.collection("profiles").doc(ALICE_UID).set({
+      userId: ALICE_UID,
+      username: "alice",
+      displayName: "Alice",
+      bio: "",
+      avatarUrl: "",
+      isPrivate: false,
+      isBanned: false,
+      isVerified: false,
+      followersCount: 0,
+      followingCount: 0,
+      likesCount: 0,
+      createdAt: pastTimestamp(),
+      updatedAt: pastTimestamp(),
+    })
+  );
+
+  // Alice cannot self-promote vyoraRank on /profiles
+  await assertFails(
+    alice.collection("profiles").doc(ALICE_UID).update({
+      vyoraRank: 15,
+      updatedAt: pastTimestamp(),
+    })
+  );
+
+  // Alice registers in Vyora Chat with age
+  await assertSucceeds(
+    alice.collection("vyora_chat_profiles").doc(ALICE_UID).set({
+      userId: ALICE_UID,
+      name: "Alice",
+      pseudonym: "RoseAlice",
+      birthdate: "1998-05-10",
+      age: 28,
+      avatarUri: "",
+      selectedRoomId: "room_global",
+      updatedAt: pastTimestamp(),
+    })
+  );
+
+  // Alice cannot self-promote rank on vyora_chat_profiles
+  await assertFails(
+    alice.collection("vyora_chat_profiles").doc(ALICE_UID).update({
+      rank: 20,
+      updatedAt: pastTimestamp(),
+    })
+  );
+
+  // Admin sets Alice to Rank 14; Rank 25 fails bounds check
+  await assertFails(
+    superAdmin.collection("profiles").doc(ALICE_UID).update({
+      vyoraRank: 25,
+      updatedAt: pastTimestamp(),
+    })
+  );
+  await assertSucceeds(
+    superAdmin.collection("profiles").doc(ALICE_UID).update({
+      vyoraRank: 14,
+      updatedAt: pastTimestamp(),
+    })
+  );
+  await assertSucceeds(
+    superAdmin.collection("vyora_chat_profiles").doc(ALICE_UID).update({
+      rank: 14,
+      updatedAt: pastTimestamp(),
+    })
+  );
+
+  // Admin manages vyora_ranks config & creates cloud rooms; Alice can read but cannot write
+  await assertFails(
+    alice.collection("admin_settings").doc("vyora_ranks").set({
+      ranks: { "1": { rank: 1, titleAr: "عضو" } },
+      updatedBy: ALICE_UID,
+      updatedAt: pastTimestamp(),
+    })
+  );
+  await assertSucceeds(
+    superAdmin.collection("admin_settings").doc("vyora_ranks").set({
+      ranks: {
+        "1": { rank: 1, titleAr: "زائر جديد", canChangePseudonym: false, canChangeAvatar: false },
+        "8": { rank: 8, titleAr: "نجم صاعد", canChangePseudonym: true, canChangeAvatar: false },
+        "10": { rank: 10, titleAr: "نجم متألق", canChangePseudonym: true, canChangeAvatar: true },
+      },
+      updatedBy: "admin_1",
+      updatedAt: pastTimestamp(),
+    })
+  );
+
+  await assertFails(
+    alice.collection("vyora_chat_rooms").doc("room_vip_test").set({
+      name: "غرفة غير مصرح بها",
+      thumbnailUrl: "",
+      type: "public",
+      createdBy: ALICE_UID,
+      minRank: 1,
+      isActive: true,
+      createdAt: pastTimestamp(),
+    })
+  );
+  await assertSucceeds(
+    superAdmin.collection("vyora_chat_rooms").doc("room_riyadh").set({
+      name: "غرفة الرياض 🌹",
+      thumbnailUrl: "",
+      type: "country",
+      createdBy: "admin_1",
+      minRank: 1,
+      isActive: true,
+      createdAt: pastTimestamp(),
+    })
+  );
+  await assertSucceeds(alice.collection("vyora_chat_rooms").doc("room_riyadh").get());
+  await assertFails(alice.collection("vyora_chat_rooms").doc("room_riyadh").delete());
+  await assertSucceeds(superAdmin.collection("vyora_chat_rooms").doc("room_riyadh").delete());
+});
+
+test("Isolated vyora_private_chats and vyora_chat_reports enforce strict participant/admin rules", async () => {
+  const alice = dbFor(testEnv.authenticatedContext(ALICE_UID, { email: "alice@example.com", email_verified: true }));
+  const bob = dbFor(testEnv.authenticatedContext(BOB_UID, { email: "bob@example.com", email_verified: true }));
+  const charlie = dbFor(testEnv.authenticatedContext("charlie_789", { email: "charlie@example.com", email_verified: true }));
+  const superAdmin = dbFor(testEnv.authenticatedContext("admin_1", { email: ADMIN_EMAIL, email_verified: true }));
+
+  const chatId = `${ALICE_UID}_${BOB_UID}`;
+  const chatRefAlice = alice.collection("vyora_private_chats").doc(chatId);
+
+  // Deterministic pre-create get succeeds for participant, fails for outsider
+  await assertSucceeds(chatRefAlice.get());
+  await assertFails(charlie.collection("vyora_private_chats").doc(chatId).get());
+
+  // Alice creates isolated private chat + first message atomically
+  const nowMs = Date.now();
+  const txBatch = alice.batch();
+  txBatch.set(chatRefAlice, {
+    participantIds: [ALICE_UID, BOB_UID],
+    participantNames: { [ALICE_UID]: "Alice", [BOB_UID]: "Bob" },
+    participantAvatars: { [ALICE_UID]: "", [BOB_UID]: "" },
+    lastMessage: "🌹 أهلاً",
+    lastMessageId: "msg_1",
+    lastMessageType: "text",
+    lastSenderId: ALICE_UID,
+    lastMessageAtMs: nowMs,
+    unreadCounts: { [ALICE_UID]: 0, [BOB_UID]: 1 },
+    clearedAtMsBy: { [ALICE_UID]: 0, [BOB_UID]: 0 },
+    lastMessageAt: pastTimestamp(),
+    createdAt: pastTimestamp(),
+    updatedAt: pastTimestamp(),
+  });
+  txBatch.set(chatRefAlice.collection("messages").doc("msg_1"), {
+    chatId,
+    senderId: ALICE_UID,
+    senderName: "Alice",
+    senderAvatarUrl: "",
+    participantIds: [ALICE_UID, BOB_UID],
+    type: "text",
+    text: "🌹 أهلاً",
+    mediaUrl: "",
+    audioDurationMs: 0,
+    createdAtMs: nowMs,
+    readBy: [ALICE_UID],
+    createdAt: pastTimestamp(),
+  });
+  await assertSucceeds(txBatch.commit());
+
+  // Bob can read and mark read / clear chat for himself
+  await assertSucceeds(bob.collection("vyora_private_chats").doc(chatId).collection("messages").doc("msg_1").get());
+  await assertSucceeds(
+    bob.collection("vyora_private_chats").doc(chatId).update({
+      unreadCounts: { [ALICE_UID]: 0, [BOB_UID]: 0 },
+      clearedAtMsBy: { [ALICE_UID]: 0, [BOB_UID]: nowMs + 10 },
+      updatedAt: pastTimestamp(),
+    })
+  );
+
+  // Non-participant Charlie cannot read, send, update, or delete
+  await assertFails(charlie.collection("vyora_private_chats").doc(chatId).get());
+  await assertFails(
+    charlie.collection("vyora_private_chats").doc(chatId).collection("messages").doc("msg_hack").set({
+      chatId,
+      senderId: "charlie_789",
+      participantIds: [ALICE_UID, "charlie_789"],
+      type: "text",
+      text: "hacked",
+      createdAtMs: nowMs,
+      readBy: ["charlie_789"],
+      createdAt: pastTimestamp(),
+    })
+  );
+  await assertFails(alice.collection("vyora_private_chats").doc(chatId).collection("messages").doc("msg_1").delete());
+
+  // Moderation reports: self-report fails, valid report succeeds, non-admin cannot resolve, admin resolves
+  await assertFails(
+    alice.collection("vyora_chat_reports").doc("rep_self").set({
+      reporterId: ALICE_UID,
+      reportedUserId: ALICE_UID,
+      reason: "test",
+      status: "pending",
+      createdAt: pastTimestamp(),
+      updatedAt: pastTimestamp(),
+    })
+  );
+  await assertSucceeds(
+    alice.collection("vyora_chat_reports").doc("rep_bob_1").set({
+      reporterId: ALICE_UID,
+      reporterUsername: "alice",
+      reportedUserId: BOB_UID,
+      reportedUsername: "bob",
+      chatId,
+      reason: "إزعاج ومضايقة",
+      details: "Spam messages",
+      status: "pending",
+      reviewedBy: "",
+      createdAt: pastTimestamp(),
+      updatedAt: pastTimestamp(),
+    })
+  );
+  await assertFails(bob.collection("vyora_chat_reports").doc("rep_bob_1").get());
+  await assertFails(
+    charlie.collection("vyora_chat_reports").doc("rep_bob_1").update({
+      status: "resolved",
+      reviewedBy: "charlie_789",
+      updatedAt: pastTimestamp(),
+    })
+  );
+  await assertSucceeds(
+    superAdmin.collection("vyora_chat_reports").doc("rep_bob_1").update({
+      status: "resolved",
+      reviewedBy: "admin_1",
+      updatedAt: pastTimestamp(),
+    })
+  );
+});
+
+
 

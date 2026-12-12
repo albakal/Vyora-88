@@ -29,9 +29,11 @@ data class VyoraChatProfile(
     val name: String = "",
     val pseudonym: String = "",
     val birthdate: String = "",
+    val age: Int = 0,
     val avatarUri: String = "",
     val isRegistered: Boolean = false,
-    val selectedRoomId: String = "room_global"
+    val selectedRoomId: String = "room_global",
+    val vyoraRank: Int = 1
 )
 
 object VyoraChatPrefs {
@@ -40,8 +42,10 @@ object VyoraChatPrefs {
     private const val KEY_NAME = "name"
     private const val KEY_PSEUDONYM = "pseudonym"
     private const val KEY_BIRTHDATE = "birthdate"
+    private const val KEY_AGE = "age"
     private const val KEY_AVATAR = "avatar_uri"
     private const val KEY_SELECTED_ROOM = "selected_room"
+    private const val KEY_RANK = "vyora_rank"
 
     fun isRegistered(context: Context): Boolean {
         return context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -54,9 +58,11 @@ object VyoraChatPrefs {
             name = sp.getString(KEY_NAME, "").orEmpty(),
             pseudonym = sp.getString(KEY_PSEUDONYM, "").orEmpty(),
             birthdate = sp.getString(KEY_BIRTHDATE, "").orEmpty(),
+            age = sp.getInt(KEY_AGE, 0).coerceIn(0, 120),
             avatarUri = sp.getString(KEY_AVATAR, "").orEmpty(),
             isRegistered = sp.getBoolean(KEY_REGISTERED, false),
-            selectedRoomId = sp.getString(KEY_SELECTED_ROOM, "room_global").orEmpty().ifBlank { "room_global" }
+            selectedRoomId = sp.getString(KEY_SELECTED_ROOM, "room_global").orEmpty().ifBlank { "room_global" },
+            vyoraRank = sp.getInt(KEY_RANK, 1).coerceIn(1, 20)
         )
     }
 
@@ -67,8 +73,10 @@ object VyoraChatPrefs {
             .putString(KEY_NAME, profile.name)
             .putString(KEY_PSEUDONYM, profile.pseudonym)
             .putString(KEY_BIRTHDATE, profile.birthdate)
+            .putInt(KEY_AGE, profile.age.coerceIn(0, 120))
             .putString(KEY_AVATAR, profile.avatarUri)
             .putString(KEY_SELECTED_ROOM, profile.selectedRoomId)
+            .putInt(KEY_RANK, profile.vyoraRank.coerceIn(1, 20))
             .apply()
     }
 }

@@ -176,7 +176,7 @@ object VyoraRoutes {
     const val CHANNEL_OWNER_DASHBOARD = "channel_owner_dashboard/{channelId}"
     const val BUY_CHANNEL = "buy_channel"
     const val CHAT = "chat/{convId}/{peerId}"
-    const val VYORA_CHAT = "vyora_chat?roomId={roomId}"
+    const val VYORA_CHAT = "vyora_chat?roomId={roomId}&privatePeerId={privatePeerId}"
     const val USER_PROFILE = "user_profile/{userId}"
     const val SOUND = "sound?id={soundId}&title={soundTitle}&videoId={sourceVideoId}"
 
@@ -185,7 +185,8 @@ object VyoraRoutes {
     fun channelDetail(channelId: String) = "channel_detail/${Uri.encode(channelId)}"
     fun channelOwnerDashboard(channelId: String) = "channel_owner_dashboard/${Uri.encode(channelId)}"
     fun chat(convId: String, peerId: String) = "chat/${Uri.encode(convId)}/${Uri.encode(peerId)}"
-    fun vyoraChat(roomId: String = "room_global") = "vyora_chat?roomId=${Uri.encode(roomId)}"
+    fun vyoraChat(roomId: String = "room_global", privatePeerId: String = "") =
+        "vyora_chat?roomId=${Uri.encode(roomId)}&privatePeerId=${Uri.encode(privatePeerId)}"
     fun userProfile(userId: String) = "user_profile/${Uri.encode(userId)}"
     fun sound(soundId: String, soundTitle: String, sourceVideoId: String = "") =
         "sound?id=${Uri.encode(soundId)}&title=${Uri.encode(soundTitle)}&videoId=${Uri.encode(sourceVideoId)}"
@@ -550,36 +551,28 @@ private fun VyoraAuthenticatedApp(
 
     LaunchedEffect(pendingNotificationNav) {
         val nav = pendingNotificationNav ?: return@LaunchedEffect
-        when (nav.type) {
-            "live" -> {
-                if (nav.targetId.isNotBlank()) {
-                    navController.navigate(VyoraRoutes.liveRoom(nav.targetId, isHost = false))
-                } else {
-                    navController.navigate(VyoraRoutes.LIVE_LOBBY)
-                }
-            }
-            "message" -> {
-                if (nav.targetId.isNotBlank() && nav.actorId.isNotBlank()) {
-                    navController.navigate(VyoraRoutes.chat(nav.targetId, nav.actorId))
-                } else {
-                    navController.navigate(VyoraRoutes.MESSAGES)
-                }
-            }
-            "video", "follow", "follow_request", "like", "comment", "share" -> {
-                if (nav.actorId.isNotBlank()) {
-                    navController.navigate(VyoraRoutes.userProfile(nav.actorId))
-                } else {
+        val dest = com.example.media.NotificationChannelRouter.resolveDeepLinkDestination(
+            rawType = nav.type,
+            targetId = nav.targetId,
+            actorId = nav.actorId
+        )
+        when (dest.routeKey) {
+            "live_room" -> navController.navigate(VyoraRoutes.liveRoom(dest.targetId, isHost = false))
+            "live_lobby" -> navController.navigate(VyoraRoutes.LIVE_LOBBY)
+            "chat" -> navController.navigate(VyoraRoutes.chat(dest.targetId, dest.actorId))
+            "messages" -> navController.navigate(VyoraRoutes.MESSAGES)
+            "vyora_chat" -> navController.navigate(VyoraRoutes.vyoraChat(privatePeerId = dest.actorId))
+            "watch_video" -> {
+                viewModel.setPendingSharedWatchTarget(SharedVideoDeepLink(videoId = dest.targetId))
+                if (currentRoute != VyoraRoutes.HOME) {
                     navController.navigate(VyoraRoutes.HOME)
                 }
             }
+            "user_profile" -> navController.navigate(VyoraRoutes.userProfile(dest.actorId))
+            "friends" -> navController.navigate(VyoraRoutes.FRIENDS)
             "support" -> navController.navigate(VyoraRoutes.SUPPORT)
-            "vyora_tv_channel" -> {
-                if (nav.targetId.isNotBlank()) {
-                    navController.navigate(VyoraRoutes.channelDetail(nav.targetId))
-                } else {
-                    navController.navigate(VyoraRoutes.CHANNELS)
-                }
-            }
+            "channel_detail" -> navController.navigate(VyoraRoutes.channelDetail(dest.targetId))
+            "channels" -> navController.navigate(VyoraRoutes.CHANNELS)
             else -> navController.navigate(VyoraRoutes.NOTIFICATIONS)
         }
         onConsumeNotificationNav()
@@ -1111,17 +1104,23 @@ private fun VyoraAuthenticatedApp(
                         navArgument("roomId") {
                             type = NavType.StringType
                             defaultValue = "room_global"
+                        },
+                        navArgument("privatePeerId") {
+                            type = NavType.StringType
+                            defaultValue = ""
                         }
                     )
                 ) { entry ->
                     val roomId = Uri.decode(entry.arguments?.getString("roomId").orEmpty())
                         .ifBlank { "room_global" }
+                    val privatePeerId = Uri.decode(entry.arguments?.getString("privatePeerId").orEmpty())
                     VyoraChatHubScreen(
                         viewModel = viewModel,
                         initialRoomId = roomId,
+                        initialPrivatePeerId = privatePeerId,
                         onBack = { navController.popBackStack() },
-                        onOpenPrivateChat = { cid, pid ->
-                            navController.navigate(VyoraRoutes.chat(cid, pid))
+                        onOpenUserProfile = { uid ->
+                            navController.navigate(VyoraRoutes.userProfile(uid))
                         }
                     )
                 }

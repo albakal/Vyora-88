@@ -3,6 +3,7 @@ package com.example.data.model
 import com.google.firebase.Timestamp
 import com.google.firebase.firestore.DocumentId
 import com.google.firebase.firestore.Exclude
+import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.IgnoreExtraProperties
 import com.google.firebase.firestore.PropertyName
 import com.google.firebase.firestore.ServerTimestamp
@@ -31,6 +32,7 @@ data class UserProfile(
     val agencyId: String = "",
     val agencyName: String = "",
     val agencyRole: String = "",
+    val vyoraRank: Int = 1,
     val seedTag: String = "",
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
@@ -1598,3 +1600,229 @@ data class VyoraChatPresence(
         const val PRESENCE_TIMEOUT_MS: Long = 90_000L
     }
 }
+
+@IgnoreExtraProperties
+data class VyoraChatRoomDoc(
+    @DocumentId val id: String = "",
+    val name: String = "",
+    val thumbnailUrl: String = "",
+    val type: String = "public",
+    val createdBy: String = "",
+    val minRank: Int = 1,
+    @get:PropertyName("isActive") val isActive: Boolean = true,
+    @ServerTimestamp val createdAt: Timestamp? = null
+)
+
+@IgnoreExtraProperties
+data class VyoraChatUserProfile(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val name: String = "",
+    val pseudonym: String = "",
+    val birthdate: String = "",
+    val age: Int = 0,
+    val avatarUri: String = "",
+    val selectedRoomId: String = "room_global",
+    val rank: Int = 1,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+) {
+    @Exclude
+    fun resolvedUserId(): String = userId.ifBlank { id }.trim()
+}
+
+@IgnoreExtraProperties
+data class VyoraPrivateChat(
+    @DocumentId val id: String = "",
+    val participantIds: List<String> = emptyList(),
+    val participantNames: Map<String, String> = emptyMap(),
+    val participantAvatars: Map<String, String> = emptyMap(),
+    val lastMessage: String = "",
+    val lastMessageId: String = "",
+    val lastMessageType: String = "text",
+    val lastSenderId: String = "",
+    val lastMessageAtMs: Long = 0L,
+    val unreadCounts: Map<String, Long> = emptyMap(),
+    val clearedAtMsBy: Map<String, Long> = emptyMap(),
+    @ServerTimestamp val lastMessageAt: Timestamp? = null,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+) {
+    @Exclude
+    fun peerIdFor(currentUid: String): String =
+        participantIds.firstOrNull { it != currentUid }.orEmpty()
+
+    @Exclude
+    fun peerNameFor(currentUid: String): String =
+        participantNames[peerIdFor(currentUid)].orEmpty()
+
+    @Exclude
+    fun peerAvatarFor(currentUid: String): String =
+        participantAvatars[peerIdFor(currentUid)].orEmpty()
+
+    @Exclude
+    fun unreadCountFor(currentUid: String): Int =
+        (unreadCounts[currentUid] ?: 0L).coerceAtLeast(0L).toInt()
+
+    @Exclude
+    fun clearedAtMsFor(currentUid: String): Long =
+        (clearedAtMsBy[currentUid] ?: 0L).coerceAtLeast(0L)
+}
+
+@IgnoreExtraProperties
+data class VyoraPrivateMessage(
+    @DocumentId val id: String = "",
+    val chatId: String = "",
+    val senderId: String = "",
+    val senderName: String = "",
+    val senderAvatarUrl: String = "",
+    val participantIds: List<String> = emptyList(),
+    val type: String = "text", // "text", "image", "video", "audio"
+    val text: String = "",
+    val mediaUrl: String = "",
+    val audioDurationMs: Long = 0L,
+    val createdAtMs: Long = 0L,
+    val readBy: List<String> = emptyList(),
+    @ServerTimestamp val createdAt: Timestamp? = null
+)
+
+@IgnoreExtraProperties
+data class VyoraChatReport(
+    @DocumentId val id: String = "",
+    val reporterId: String = "",
+    val reporterUsername: String = "",
+    val reportedUserId: String = "",
+    val reportedUsername: String = "",
+    val chatId: String = "",
+    val reason: String = "",
+    val details: String = "",
+    val status: String = "pending", // "pending", "resolved", "dismissed"
+    val reviewedBy: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+data class VyoraRankConfig(
+    val rank: Int = 1,
+    val titleAr: String = "مبتدئ",
+    val titleEn: String = "Member",
+    val canChangePseudonym: Boolean = false,
+    val canChangeAvatar: Boolean = false,
+    val canSendPrivateChat: Boolean = true,
+    val canEnterVipRooms: Boolean = false
+)
+
+object VyoraRankDefaults {
+    const val MIN_RANK = 1
+    const val MAX_RANK = 20
+    const val DEFAULT_PSEUDONYM_UNLOCK_RANK = 8
+    const val DEFAULT_AVATAR_UNLOCK_RANK = 10
+
+    private val rankTitlesAr = listOf(
+        "زائر جديد", "عضو مبتدئ", "عضو نشيط", "متفاعل", "صديق الغرفة",
+        "مشارك مميز", "ضيف شرف", "نجم صاعد", "صوت الغرفة", "نجم متألق",
+        "سفير فيورا", "وصيف التاج", "نبيل الدردشة", "قائد الغرفة", "حارس الورد",
+        "سلطان القلوب", "إمبراطور فيورا", "تاج الماس", "أسطورة ذهبية", "أسطورة فيورا العليا"
+    )
+
+    private val rankTitlesEn = listOf(
+        "Newcomer", "Starter", "Active Member", "Engaged", "Room Friend",
+        "Rising Star", "Honor Guest", "Bright Star", "Room Voice", "Radiant Star",
+        "Ambassador", "Crown Prince", "Chat Noble", "Room Leader", "Rose Guardian",
+        "Heart Sovereign", "Vyora Emperor", "Diamond Crown", "Golden Legend", "Supreme Legend"
+    )
+
+    fun defaultConfigs(): List<VyoraRankConfig> = (MIN_RANK..MAX_RANK).map { rank ->
+        VyoraRankConfig(
+            rank = rank,
+            titleAr = rankTitlesAr[rank - 1],
+            titleEn = rankTitlesEn[rank - 1],
+            canChangePseudonym = rank >= DEFAULT_PSEUDONYM_UNLOCK_RANK,
+            canChangeAvatar = rank >= DEFAULT_AVATAR_UNLOCK_RANK,
+            canSendPrivateChat = true,
+            canEnterVipRooms = rank >= 12
+        )
+    }
+
+    fun normalizeRank(rank: Int): Int = rank.coerceIn(MIN_RANK, MAX_RANK)
+
+    fun resolvePermissions(rank: Int, configs: List<VyoraRankConfig> = defaultConfigs()): VyoraRankConfig {
+        val safeRank = normalizeRank(rank)
+        return configs.firstOrNull { it.rank == safeRank }
+            ?: defaultConfigs()[safeRank - 1]
+    }
+
+    fun parseFromFirestoreMap(rawMap: Map<*, *>?): List<VyoraRankConfig> {
+        val base = defaultConfigs().associateBy { it.rank }.toMutableMap()
+        val rawRanks = rawMap?.get("ranks") as? Map<*, *> ?: return defaultConfigs()
+        for (entry in rawRanks.entries) {
+            val rankNum = entry.key?.toString()?.toIntOrNull()?.coerceIn(MIN_RANK, MAX_RANK) ?: continue
+            val m = entry.value as? Map<*, *> ?: continue
+            val fallback = base[rankNum] ?: continue
+            base[rankNum] = VyoraRankConfig(
+                rank = rankNum,
+                titleAr = (m["titleAr"] as? String)?.takeIf { it.isNotBlank() }?.take(40) ?: fallback.titleAr,
+                titleEn = (m["titleEn"] as? String)?.takeIf { it.isNotBlank() }?.take(40) ?: fallback.titleEn,
+                canChangePseudonym = (m["canChangePseudonym"] as? Boolean) ?: fallback.canChangePseudonym,
+                canChangeAvatar = (m["canChangeAvatar"] as? Boolean) ?: fallback.canChangeAvatar,
+                canSendPrivateChat = (m["canSendPrivateChat"] as? Boolean) ?: fallback.canSendPrivateChat,
+                canEnterVipRooms = (m["canEnterVipRooms"] as? Boolean) ?: fallback.canEnterVipRooms
+            )
+        }
+        return (MIN_RANK..MAX_RANK).mapNotNull { base[it] }
+    }
+
+    fun toFirestorePayload(configs: List<VyoraRankConfig>, updatedBy: String): Map<String, Any> {
+        val ranksMap = (MIN_RANK..MAX_RANK).associate { rank ->
+            val cfg = resolvePermissions(rank, configs)
+            rank.toString() to mapOf(
+                "rank" to cfg.rank,
+                "titleAr" to cfg.titleAr.trim().take(40),
+                "titleEn" to cfg.titleEn.trim().take(40),
+                "canChangePseudonym" to cfg.canChangePseudonym,
+                "canChangeAvatar" to cfg.canChangeAvatar,
+                "canSendPrivateChat" to cfg.canSendPrivateChat,
+                "canEnterVipRooms" to cfg.canEnterVipRooms
+            )
+        }
+        return mapOf(
+            "ranks" to ranksMap,
+            "updatedBy" to updatedBy.take(128),
+            "updatedAt" to FieldValue.serverTimestamp()
+        )
+    }
+
+    fun firstUnlockRankForPseudonym(configs: List<VyoraRankConfig>): Int =
+        configs.sortedBy { it.rank }.firstOrNull { it.canChangePseudonym }?.rank ?: DEFAULT_PSEUDONYM_UNLOCK_RANK
+
+    fun firstUnlockRankForAvatar(configs: List<VyoraRankConfig>): Int =
+        configs.sortedBy { it.rank }.firstOrNull { it.canChangeAvatar }?.rank ?: DEFAULT_AVATAR_UNLOCK_RANK
+
+    fun computeVyoraPrivateUnreadCount(
+        chats: List<VyoraPrivateChat>,
+        currentUserId: String,
+        blockedIds: Set<String>
+    ): Int {
+        if (currentUserId.isBlank()) return 0
+        return chats
+            .filter { chat ->
+                val peer = chat.peerIdFor(currentUserId)
+                peer.isNotBlank() && peer !in blockedIds
+            }
+            .sumOf { it.unreadCountFor(currentUserId) }
+    }
+
+    fun isMessageVisibleAfterClear(
+        messageCreatedAtMs: Long,
+        clearedAtMs: Long
+    ): Boolean {
+        if (clearedAtMs <= 0L) return true
+        return messageCreatedAtMs > clearedAtMs
+    }
+
+    fun formatRankBadgeText(rank: Int, isArabic: Boolean, configs: List<VyoraRankConfig>): String {
+        val cfg = resolvePermissions(rank, configs)
+        val title = if (isArabic) cfg.titleAr else cfg.titleEn
+        return if (isArabic) "الرتبة ${cfg.rank} • $title" else "Rank ${cfg.rank} • $title"
+    }
+}
+

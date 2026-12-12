@@ -7,6 +7,7 @@ import android.content.Intent
 import android.os.Build
 import android.os.Process
 import android.util.Log
+import com.example.media.LocalNotificationHelper
 import com.google.firebase.FirebaseApp
 import com.google.firebase.FirebaseOptions
 import java.util.concurrent.atomic.AtomicBoolean
@@ -25,6 +26,7 @@ class VyoraApplication : Application() {
         super.onCreate()
         if (!isCrashProcess(this)) {
             ensureFirebaseInitialized(this)
+            runCatching { LocalNotificationHelper.ensureChannel(this) }
             runDataMigrationOnUpdate(this)
         }
     }

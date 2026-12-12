@@ -114,6 +114,7 @@ import com.example.data.model.ModeratorSpecialty
 import com.example.data.model.TrendingSong
 import com.example.data.model.UserProfile
 import com.example.data.model.VideoComment
+import com.example.data.model.VyoraRankDefaults
 import com.example.earn.EarnLogic
 import com.example.media.ApkExportHelper
 import com.example.media.CloudSongCategory
@@ -181,10 +182,12 @@ fun AdminDashboardScreen(
     val currentDeviceDownloadUrl by viewModel.currentDeviceDownloadUrl.collectAsStateWithLifecycle()
     val isDemoSeedBusy by viewModel.isDemoSeedBusy.collectAsStateWithLifecycle()
     val lastDemoSeedSummary by viewModel.lastDemoSeedSummary.collectAsStateWithLifecycle()
+    val vyoraRankConfigs by viewModel.vyoraRankConfigs.collectAsStateWithLifecycle()
 
     var selectedTab by remember { mutableIntStateOf(0) }
     var userSearch by remember { mutableStateOf("") }
     var grantTargetUser by remember { mutableStateOf<UserProfile?>(null) }
+    var rankTargetUser by remember { mutableStateOf<UserProfile?>(null) }
 
     Scaffold(
         topBar = {
@@ -732,6 +735,18 @@ fun AdminDashboardScreen(
                                             }
                                             Text("@${user.username} • ${user.followersCount} followers", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                         }
+                                        Surface(
+                                            shape = RoundedCornerShape(8.dp),
+                                            color = AmberGold.copy(alpha = 0.16f)
+                                        ) {
+                                            Text(
+                                                text = "V${VyoraRankDefaults.normalizeRank(user.vyoraRank)}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = AmberGold,
+                                                fontWeight = FontWeight.Bold,
+                                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp)
+                                            )
+                                        }
                                         if (user.isVerified) {
                                             Surface(
                                                 shape = RoundedCornerShape(8.dp),
@@ -806,6 +821,18 @@ fun AdminDashboardScreen(
                                                 )
                                             }
                                         }
+                                    }
+                                    OutlinedButton(
+                                        onClick = { rankTargetUser = user },
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("admin_set_rank_${user.userId}")
+                                    ) {
+                                        Icon(Icons.Filled.Stars, contentDescription = null, modifier = Modifier.size(16.dp), tint = AmberGold)
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text(
+                                            text = vString(R.string.admin_set_rank_btn, VyoraRankDefaults.normalizeRank(user.vyoraRank))
+                                        )
                                     }
                                 }
                             }
@@ -3790,6 +3817,14 @@ fun AdminDashboardScreen(
                                 }
                             }
                         }
+
+                        item {
+                            AdminVyoraRanksAndReportsSection(
+                                viewModel = viewModel,
+                                isArabic = Locale.getDefault().language.startsWith("ar", ignoreCase = true),
+                                onOpenUserProfile = onOpenUserProfile
+                            )
+                        }
                     }
                 }
 
@@ -3866,6 +3901,19 @@ fun AdminDashboardScreen(
                     Text(vString(R.string.dismiss))
                 }
             }
+        )
+    }
+
+    rankTargetUser?.let { target ->
+        AdminAssignUserRankDialog(
+            user = target,
+            rankConfigs = vyoraRankConfigs,
+            isArabic = Locale.getDefault().language.startsWith("ar", ignoreCase = true),
+            onAssign = { chosenRank ->
+                viewModel.adminSetUserVyoraRank(target.userId, chosenRank)
+                rankTargetUser = null
+            },
+            onDismiss = { rankTargetUser = null }
         )
     }
 }

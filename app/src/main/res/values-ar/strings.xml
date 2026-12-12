@@ -1528,4 +1528,67 @@
     <string name="friend_removed_toast">تمت الإزالة من قائمة الأصدقاء</string>
     <string name="cannot_message_blocked_user">لا يمكن مراسلة مستخدم محظور</string>
     <string name="incoming_friend_requests_title">طلبات الصداقة</string>
+
+    <!-- إعدادات أصوات الإشعارات -->
+    <string name="notif_sound_settings_title">إعدادات أصوات الإشعارات</string>
+    <string name="notif_sound_settings_subtitle">تحكم في تشغيل وإيقاف صوت كل نوع من الإشعارات بشكل مستقل، أو افتح إعدادات الصوت والنظام بالهاتف.</string>
+    <string name="notif_sound_messages">الرسائل الخاصة (المنصة)</string>
+    <string name="notif_sound_videos">فيديوهات الأشخاص الذين أتابعهم</string>
+    <string name="notif_sound_live">البث المباشر لمن أتابعهم</string>
+    <string name="notif_sound_followers">المتابعون الجدد وطلبات الصداقة</string>
+    <string name="notif_sound_interactions">الإعجابات والتعليقات والتفاعلات</string>
+    <string name="notif_sound_gifts">هدايا وتفاعلات البث المباشر</string>
+    <string name="notif_sound_vyora_chat_tick">تكة رسائل شات فيورا الخاصة (مستقلة)</string>
+    <string name="notif_sound_system_channels_btn">إعدادات الإشعارات والصوت في الهاتف</string>
+    <string name="notif_sound_open_channel_cd">فتح إعدادات النظام لهذا النوع</string>
+
+    <!-- نظام شات فيورا المستقل، الرسائل الحمراء بالورود، العمر، البلاغات والرتب 1-20 -->
+    <string name="vyora_chat_age_hint">العمر (بالسنوات)</string>
+    <string name="vyora_chat_age_label">العمر: %1$d سنة</string>
+    <string name="vyora_chat_messages_nav">الرسائل</string>
+    <string name="vyora_chat_member_options_title">خيارات العضو</string>
+    <string name="vyora_chat_view_profile_btn">عرض الملف الشخصي</string>
+    <string name="vyora_chat_send_private_btn">إرسال رسالة خاصة 🌹</string>
+    <string name="vyora_chat_private_inbox_title">🌹 رسائل شات فيورا الخاصة</string>
+    <string name="vyora_chat_private_inbox_subtitle">نظام مستقل تماماً عن رسائل منصة فيورا</string>
+    <string name="vyora_chat_private_inbox_empty">لا توجد رسائل خاصة في شات فيورا بعد. اضغط على اسم أو صورة أي مستخدم في الغرفة لمراسلته 🌹</string>
+    <string name="vyora_chat_reply_chat_btn">محادثة والرد</string>
+    <string name="vyora_chat_clear_chat_btn">مسح محتوى الشات</string>
+    <string name="vyora_chat_clear_chat_confirm_title">مسح محتوى الشات؟</string>
+    <string name="vyora_chat_clear_chat_confirm_body">سيتم مسح جميع الرسائل السابقة من هذا الشات لديك فقط ولن تُحذف لدى الطرف الآخر.</string>
+    <string name="vyora_chat_report_flag_cd">الإبلاغ عن المستخدم أو المحادثة</string>
+    <string name="vyora_chat_report_title">الإبلاغ عن عضو</string>
+    <string name="vyora_chat_report_subtitle">اختر سبب الإبلاغ عن %1$s</string>
+    <string name="vyora_chat_report_details_hint">تفاصيل إضافية (اختياري)</string>
+    <string name="vyora_chat_report_reason_abuse">إساءة لفظية أو سباب</string>
+    <string name="vyora_chat_report_reason_inappropriate">محتوى غير لائق</string>
+    <string name="vyora_chat_report_reason_harassment">إزعاج ومضايقة</string>
+    <string name="vyora_chat_report_reason_impersonation">انتحال شخصية أو احتيال</string>
+    <string name="vyora_chat_report_reason_other">مخالفة أخرى</string>
+    <string name="vyora_chat_report_submit_btn">إرسال البلاغ</string>
+    <string name="vyora_chat_rank_unlock_pseudonym_hint">تغيير الاسم المستعار يتاح بدءاً من الرتبة %1$d</string>
+    <string name="vyora_chat_rank_unlock_avatar_hint">تغيير الصورة الشخصية يتاح بدءاً من الرتبة %1$d</string>
+    <string name="vyora_chat_rank_label">الرتبة %1$d</string>
+    <string name="vyora_chat_open_platform_profile_btn">عرض صفحة المنصة</string>
+    <string name="vyora_chat_popup_empty">ابدأ محادثتك الخاصة بالورود الحمراء 🌹</string>
+    <string name="admin_set_rank_btn">رتبة %1$d</string>
+    <string name="admin_rank_dialog_title">تحديد رتبة المستخدم (1 – 20)</string>
+    <string name="admin_rank_permissions_section">إدارة رتب شات فيورا (1 – 20)</string>
+    <string name="admin_rank_reports_section">بلاغات شات فيورا (%1$d)</string>
+    <string name="admin_save_ranks_btn">حفظ صلاحيات الرتب (1 – 20)</string>
+    <string name="admin_perm_change_pseudonym">السماح بتغيير الاسم المستعار</string>
+    <string name="admin_perm_change_avatar">السماح بتغيير الصورة الشخصية</string>
+    <string name="admin_perm_send_private">السماح بالرسائل الخاصة في الشات</string>
+    <string name="admin_perm_vip_rooms">السماح بدخول الغرف المميزة</string>
+    <string name="notif_push_vyora_chat_title">🌹 رسالة خاصة في شات فيورا من %1$s</string>
+    <string name="notif_push_interaction_title">💖 تفاعل جديد من %1$s</string>
+    <string name="notif_push_gift_title">🎁 هدية وتفاعل في البث من %1$s</string>
+    <string name="notif_push_gift_body">أرسل هدية أو تفاعلاً في البث المباشر. اضغط للدخول.</string>
+    <string name="notif_push_message_body">اضغط لقراءة الرسالة والرد عليها.</string>
+    <string name="notif_push_generic_body">اضغط لفتح التنبيه داخل فيورا.</string>
+    <string name="vyora_chat_cleared_toast">تم مسح محتوى الشات لديك ✓</string>
+    <string name="vyora_chat_room_created_toast">تم إنشاء ونشر الغرفة «%1$s» لجميع المستخدمين ✓</string>
+    <string name="admin_rank_updated_toast">تم تحديث رتبة المستخدم إلى الرتبة %1$d ✓</string>
+    <string name="admin_ranks_config_saved_toast">تم حفظ صلاحيات الرتب (1 – 20) ✓</string>
+    <string name="report_submitted">تم إرسال البلاغ للمراجعة بنجاح ✓</string>
 </resources>

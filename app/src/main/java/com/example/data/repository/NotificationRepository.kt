@@ -72,8 +72,51 @@ class NotificationRepository(
         FirestoreErrorHandler.handleFirestoreError(err as Exception, OperationType.UPDATE, "notifications", auth)
     }
 
+    suspend fun registerFcmToken(userId: String, token: String): Result<Unit> = runCatching {
+        val cleanUid = userId.trim()
+        val cleanToken = token.trim()
+        require(cleanUid.isNotEmpty() && cleanToken.isNotEmpty()) { "Invalid FCM token registration parameters" }
+        val docId = tokenDocId(cleanToken)
+        db.collection("users").document(cleanUid)
+            .collection("fcm_tokens").document(docId)
+            .set(
+                mapOf(
+                    "userId" to cleanUid,
+                    "token" to cleanToken.take(1024),
+                    "platform" to "android",
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            )
+            .await()
+        Unit
+    }.onFailure { err ->
+        if (err is CancellationException) throw err
+        FirestoreErrorHandler.handleFirestoreError(err as Exception, OperationType.WRITE, "users/$userId/fcm_tokens", auth)
+    }
+
+    suspend fun unregisterFcmToken(userId: String, token: String): Result<Unit> = runCatching {
+        val cleanUid = userId.trim()
+        val cleanToken = token.trim()
+        if (cleanUid.isEmpty() || cleanToken.isEmpty()) return@runCatching
+        val docId = tokenDocId(cleanToken)
+        db.collection("users").document(cleanUid)
+            .collection("fcm_tokens").document(docId)
+            .delete()
+            .await()
+        Unit
+    }.onFailure { err ->
+        if (err is CancellationException) throw err
+        FirestoreErrorHandler.handleFirestoreError(err as Exception, OperationType.DELETE, "users/$userId/fcm_tokens", auth)
+    }
+
     companion object {
         private const val MAX_EPOCH_MS = 9_999_999_999_999L
+
+        fun tokenDocId(token: String): String {
+            val digest = java.security.MessageDigest.getInstance("SHA-256")
+                .digest(token.trim().toByteArray(Charsets.UTF_8))
+            return digest.joinToString("") { "%02x".format(it) }.take(32)
+        }
 
         /**
          * Reverse-timestamp ASCII document ID ensures lexicographical queries with .limit(50)
@@ -83,6 +126,37 @@ class NotificationRepository(
             val revTs = (MAX_EPOCH_MS - nowMs).coerceAtLeast(0L)
             val suffix = UUID.randomUUID().toString().replace("-", "").take(12)
             return "${revTs.toString().padStart(13, '0')}_$suffix"
+        }
+
+        suspend fun sendNotification(
+            db: FirebaseFirestore,
+            recipientId: String,
+            actor: UserProfile,
+            type: String,
+            targetId: String,
+            message: String
+        ) {
+            val cleanRecipient = recipientId.trim()
+            val actorUid = actor.resolvedUserId()
+            if (cleanRecipient.isEmpty() || actorUid.isEmpty() || cleanRecipient == actorUid) return
+            runCatching {
+                val notifId = newNotificationId()
+                db.collection("notifications").document(notifId)
+                    .set(
+                        mapOf(
+                            "recipientId" to cleanRecipient,
+                            "actorId" to actorUid,
+                            "actorUsername" to actor.username.ifBlank { actor.displayName.ifBlank { "user_${actorUid.take(6)}" } }.take(50),
+                            "actorAvatarUrl" to actor.avatarUrl.take(2000),
+                            "type" to type.take(40),
+                            "targetId" to targetId.take(128),
+                            "message" to message.take(400),
+                            "isRead" to false,
+                            "createdAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                    .await()
+            }
         }
 
         suspend fun fanOutToFollowers(
