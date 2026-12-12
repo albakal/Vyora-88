@@ -89,6 +89,10 @@ fun LiveMultiSpeakerGrid(
     hasLocalPermissions: Boolean,
     hasLocalVideo: Boolean = true,
     remoteVideoSpeakerIds: Set<String>,
+    renderedVideoSpeakerIds: Set<String> = emptySet(),
+    isRemoteConnected: Boolean = false,
+    isConnectionStalledOrFailed: Boolean = false,
+    onRetryConnection: (() -> Unit)? = null,
     verifiedUserIds: Set<String>,
     webRtcManager: WebRtcLiveManager,
     onRemoveCoHost: (String) -> Unit,
@@ -103,7 +107,7 @@ fun LiveMultiSpeakerGrid(
     // Keep each speaker's SurfaceViewRenderer alive across 1 -> 2 -> 3 -> 4 grid transitions
     // so moving a tile between Row slots never disposes/recreates the EGL surface.
     val speakerSurfaceSlots = activeSpeakers.associateWith { speakerId ->
-        remember(speakerId, isLocalSpeakerActive, hasLocalPermissions) {
+        remember(speakerId, isLocalSpeakerActive, hasLocalPermissions, webRtcManager) {
             movableContentOf {
                 val isSelfSlot = speakerId == currentUserId && isLocalSpeakerActive
                 if (isSelfSlot) {
@@ -182,7 +186,12 @@ fun LiveMultiSpeakerGrid(
                             val isAudioOnlyTile = !isHostTile && (stream?.isAudioOnlySpeaker(speakerId) == true)
                             val speakerName = stream?.speakerUsername(speakerId) ?: if (isSelf) "You" else "Host"
                             val speakerAvatar = stream?.speakerAvatar(speakerId).orEmpty()
-                            val hasVideo = if (isAudioOnlyTile) false else if (isSelf) (hasLocalPermissions && hasLocalVideo) else (speakerId in remoteVideoSpeakerIds)
+                            val hasVideo = if (isAudioOnlyTile) false else if (isSelf) {
+                                hasLocalPermissions && hasLocalVideo
+                            } else {
+                                speakerId in renderedVideoSpeakerIds ||
+                                    (speakerId in remoteVideoSpeakerIds && isRemoteConnected)
+                            }
 
                             Box(
                                 modifier = Modifier
@@ -271,6 +280,18 @@ fun LiveMultiSpeakerGrid(
                                             color = Color.White.copy(alpha = 0.85f),
                                             style = MaterialTheme.typography.labelSmall
                                         )
+                                        if (!isSelf && isConnectionStalledOrFailed && onRetryConnection != null) {
+                                            OutlinedButton(
+                                                onClick = onRetryConnection,
+                                                modifier = Modifier.testTag("live_tile_retry_btn")
+                                            ) {
+                                                Text(
+                                                    text = vString(R.string.live_reconnect_stream_btn),
+                                                    color = tokens.secondary,
+                                                    style = MaterialTheme.typography.labelSmall
+                                                )
+                                            }
+                                        }
                                     }
                                 }
 

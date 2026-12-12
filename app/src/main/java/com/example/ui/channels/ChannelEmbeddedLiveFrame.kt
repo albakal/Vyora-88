@@ -75,12 +75,16 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.data.model.LiveGift
 import com.example.data.model.LiveStream
 import com.example.data.model.VyoraChannel
 import com.example.data.repository.LivePeerSignaling
+import com.example.live.LiveSignalingCoordinator
 import com.example.live.WebRtcConnectionState
 import com.example.live.WebRtcLiveManager
 import com.example.ui.VyoraAppViewModel
@@ -154,27 +158,48 @@ fun ChannelEmbeddedLivePlayerCard(
         }
     }
 
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var isLifecycleActive by remember(lifecycleOwner) {
+        mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
+    }
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> isLifecycleActive = true
+                Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> isLifecycleActive = false
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    val resolvedHostId = stream?.hostId?.ifBlank { channel.ownerUserId } ?: ""
+    val isBroadcasterSelf = resolvedHostId.isNotBlank() && resolvedHostId == myUid
+    val activeLifecycleRef by rememberUpdatedState(isLifecycleActive)
+    val broadcasterSelfRef by rememberUpdatedState(isBroadcasterSelf)
+
     val webRtcManager = remember(streamId) {
         WebRtcLiveManager(
             context = context,
             isPrimaryHost = false,
-            onLocalOfferReady = { peerDocId, sdp ->
-                scope.launch { viewModel.publishLiveHostOffer(streamId, peerDocId, sdp) }
+            onLocalOfferReady = { peerDocId, nonce, sdp ->
+                scope.launch { viewModel.publishLiveHostOffer(streamId, peerDocId, sdp, nonce) }
             },
-            onLocalAnswerReady = { peerDocId, sdp ->
-                scope.launch { viewModel.publishLiveViewerAnswer(streamId, peerDocId, sdp) }
+            onLocalAnswerReady = { peerDocId, nonce, sdp ->
+                scope.launch { viewModel.publishLiveViewerAnswer(streamId, peerDocId, sdp, nonce) }
             },
-            onLocalIceCandidate = { peerDocId, fromBroadcaster, cand ->
+            onLocalIceCandidate = { peerDocId, fromBroadcaster, _, cand ->
                 scope.launch { viewModel.appendLiveIceCandidate(streamId, peerDocId, fromBroadcaster, cand) }
             },
             onPeerConnectionFailed = { failedPeerId, isOutbound ->
                 scope.launch {
-                    if (!isOutbound && !isDisposed.get()) {
+                    if (!isOutbound && !isDisposed.get() && activeLifecycleRef && !broadcasterSelfRef) {
                         viewModel.removeLivePeerSlot(streamId, failedPeerId)
-                        delay(600L)
+                        delay(500L)
                         val spkId = failedPeerId.substringBefore("__")
-                        if (spkId.isNotBlank() && spkId != myUid) {
-                            viewModel.ensureLiveSpeakerReceiverSlot(streamId, spkId)
+                        if (spkId.isNotBlank() && spkId != myUid && !isDisposed.get() && activeLifecycleRef && !broadcasterSelfRef) {
+                            viewModel.ensureLiveSpeakerReceiverSlot(streamId, spkId, forceReset = true)
                         }
                     }
                 }
@@ -185,11 +210,12 @@ fun ChannelEmbeddedLivePlayerCard(
     val connState by webRtcManager.connectionState.collectAsStateWithLifecycle()
     val hasLocalVideo by webRtcManager.hasLocalVideo.collectAsStateWithLifecycle()
     val remoteVideoSpeakerIds by webRtcManager.remoteVideoSpeakerIds.collectAsStateWithLifecycle()
+    val renderedVideoSpeakerIds by webRtcManager.renderedVideoSpeakerIds.collectAsStateWithLifecycle()
     val remoteAudioSpeakerIds by webRtcManager.remoteAudioSpeakerIds.collectAsStateWithLifecycle()
 
-    val isLocalCoHost = !isOwnerOrAdmin && stream != null && myUid in stream!!.coHostIds
+    val isLocalCoHost = !isBroadcasterSelf && !isOwnerOrAdmin && stream != null && myUid in stream!!.coHostIds
     val isLocalAudioOnly = isLocalCoHost && (stream?.isAudioOnlySpeaker(myUid) == true)
-    val hasRequestedJoin = !isLocalCoHost && stream != null && myUid in (stream?.speakerRequestIds ?: emptyList())
+    val hasRequestedJoin = !isBroadcasterSelf && !isLocalCoHost && stream != null && myUid in (stream?.speakerRequestIds ?: emptyList())
     var localMicMuted by remember(streamId) { mutableStateOf(false) }
 
     var hasAudioPerm by remember {
@@ -220,109 +246,158 @@ fun ChannelEmbeddedLivePlayerCard(
         hasFullPerms = cam && mic
     }
 
-    KeepScreenOnEffect(enabled = !isFullscreen)
+    KeepScreenOnEffect(enabled = !isFullscreen && isLifecycleActive)
+
+    var countedViewerPresence by remember(streamId) { mutableStateOf(false) }
+    LaunchedEffect(streamId, stream, isBroadcasterSelf) {
+        if (stream != null && !isBroadcasterSelf && !countedViewerPresence) {
+            countedViewerPresence = true
+            viewModel.joinOrLeaveLiveViewer(streamId, 1L)
+        }
+    }
 
     DisposableEffect(streamId) {
-        viewModel.joinOrLeaveLiveViewer(streamId, 1L)
         onDispose {
             isDisposed.set(true)
-            viewModel.joinOrLeaveLiveViewer(streamId, -1L)
-            viewModel.removeAllInboundLivePeersForMe(streamId)
-            viewModel.removeAllOutboundLivePeersForMe(streamId)
+            if (countedViewerPresence && !broadcasterSelfRef) {
+                viewModel.joinOrLeaveLiveViewer(streamId, -1L)
+                viewModel.removeAllInboundLivePeersForMe(streamId)
+                viewModel.removeAllOutboundLivePeersForMe(streamId)
+            }
             webRtcManager.release()
         }
     }
 
-    LaunchedEffect(streamId, isLocalCoHost, isLocalAudioOnly, hasRequiredPerms) {
-        if (isLocalCoHost && hasRequiredPerms) {
+    LaunchedEffect(streamId, isLifecycleActive, isBroadcasterSelf, isLocalCoHost, isLocalAudioOnly, hasRequiredPerms) {
+        if (isLifecycleActive && !isBroadcasterSelf && isLocalCoHost && hasRequiredPerms) {
             if (isLocalAudioOnly) {
                 webRtcManager.startLocalAudioOnlyMedia()
             } else {
                 webRtcManager.startLocalMedia()
             }
-        } else if (!isLocalCoHost) {
+        } else {
             webRtcManager.stopLocalMediaForDemotion()
-            viewModel.removeAllOutboundLivePeersForMe(streamId)
+            if (!isBroadcasterSelf) {
+                viewModel.removeAllOutboundLivePeersForMe(streamId)
+            }
         }
     }
 
-    LaunchedEffect(streamId, isLocalCoHost, hasRequiredPerms, myUid) {
-        if (isLocalCoHost && hasRequiredPerms) {
+    LaunchedEffect(streamId, isLifecycleActive, isBroadcasterSelf, isLocalCoHost, hasRequiredPerms, myUid) {
+        if (isLifecycleActive && !isBroadcasterSelf && isLocalCoHost && hasRequiredPerms) {
             viewModel.observeOutboundLivePeers(streamId, myUid).collect { outboundPeers ->
-                outboundPeers.forEach { peer ->
-                    val peerDocId = peer.id.ifBlank { LivePeerSignaling.peerDocId(myUid, peer.viewerId) }
-                    if (peer.viewerId.isNotBlank() && peer.viewerId != myUid) {
-                        if (peer.status == "waiting" && peer.offerSdp.isBlank()) {
-                            webRtcManager.createOfferForReceiver(peerDocId)
-                        }
-                        if (peer.answerSdp.isNotBlank()) {
-                            webRtcManager.applyReceiverAnswer(peerDocId, peer.answerSdp)
-                        }
-                        val viewerIce = peer.parsedViewerCandidates()
-                        if (viewerIce.isNotEmpty()) {
-                            webRtcManager.applyRemoteIceCandidates(peerDocId, viewerIce)
-                        }
-                    }
+                val diff = LiveSignalingCoordinator.reconcileOutboundPeers(
+                    myUid = myUid,
+                    activeOutboundPeerIds = webRtcManager.snapshotOutboundPeerIds(),
+                    snapshotPeers = outboundPeers
+                )
+                diff.departedPeerIds.forEach { departedPeerId ->
+                    webRtcManager.removePeer(departedPeerId)
+                }
+                diff.peersNeedingOffer.forEach { peer ->
+                    webRtcManager.createOfferForReceiver(peer.id, peer.sessionNonce)
+                }
+                diff.peersWithAnswer.forEach { peer ->
+                    webRtcManager.applyReceiverAnswer(peer.id, peer.answerSdp, peer.sessionNonce)
+                }
+                diff.peersWithViewerIce.forEach { peer ->
+                    webRtcManager.applyRemoteIceCandidates(peer.id, peer.parsedViewerCandidates(), peer.sessionNonce)
                 }
             }
         }
     }
 
-    val activeSpeakerIds = remember(stream, channel.ownerUserId) {
+    // Wait for actual LiveStream doc so we know the real hostId (owner or producer) before creating peer slots.
+    val activeSpeakerIds = remember(stream) {
         stream?.activeSpeakerIds(LiveStream.MAX_LIVE_SPEAKERS)
-            ?.ifEmpty {
-                listOfNotNull(stream?.hostId?.ifBlank { channel.ownerUserId.ifBlank { null } })
-            }
-            ?: listOfNotNull(channel.ownerUserId.ifBlank { null })
+            ?.ifEmpty { listOfNotNull(stream?.hostId?.ifBlank { null }) }
+            ?: emptyList()
     }
 
-    LaunchedEffect(streamId, activeSpeakerIds, myUid) {
+    val initializedEmbeddedSpeakers = remember(streamId, isLifecycleActive) { HashSet<String>() }
+    LaunchedEffect(streamId, isLifecycleActive, isBroadcasterSelf, activeSpeakerIds, myUid) {
+        if (!isLifecycleActive || isBroadcasterSelf) {
+            activeSpeakerIds.forEach { spkId -> webRtcManager.removeSpeakerInboundConnections(spkId) }
+            return@LaunchedEffect
+        }
         activeSpeakerIds
             .filter { it.isNotBlank() && it != myUid }
             .forEach { spkId ->
-                viewModel.ensureLiveSpeakerReceiverSlot(streamId, spkId)
+                val firstForSession = initializedEmbeddedSpeakers.add(spkId)
+                viewModel.ensureLiveSpeakerReceiverSlot(
+                    streamId = streamId,
+                    broadcasterId = spkId,
+                    forceReset = firstForSession
+                )
             }
     }
 
     val latestSpeakers by rememberUpdatedState(activeSpeakerIds)
-    LaunchedEffect(streamId, myUid, stream?.hostId, channel.ownerUserId) {
+    LaunchedEffect(streamId, isLifecycleActive, isBroadcasterSelf, myUid, stream?.hostId, channel.ownerUserId) {
+        if (!isLifecycleActive || isBroadcasterSelf || stream == null) return@LaunchedEffect
         val defaultHost = stream?.hostId?.ifBlank { channel.ownerUserId } ?: channel.ownerUserId
         viewModel.observeInboundLivePeers(streamId, myUid).collect { inboundPeers ->
-            val currentSpeakers = latestSpeakers
-            inboundPeers.forEach { peer ->
-                val spkId = peer.resolvedBroadcasterId(defaultHost)
-                val peerDocId = peer.id.ifBlank { LivePeerSignaling.peerDocId(spkId, myUid) }
-                if (spkId.isNotBlank() && spkId != myUid) {
-                    if (currentSpeakers.isNotEmpty() && spkId !in currentSpeakers) {
-                        webRtcManager.removePeer(peerDocId)
-                        viewModel.removeLivePeerSlot(streamId, peerDocId)
-                    } else {
-                        if (peer.offerSdp.isNotBlank() && peer.answerSdp.isBlank()) {
-                            webRtcManager.applySpeakerOfferAndCreateAnswer(peerDocId, spkId, peer.offerSdp)
-                        }
-                        val hostIce = peer.parsedHostCandidates()
-                        if (hostIce.isNotEmpty()) {
-                            webRtcManager.applyRemoteIceCandidates(peerDocId, hostIce)
-                        }
-                    }
-                }
+            val diff = LiveSignalingCoordinator.reconcileInboundPeers(
+                myUid = myUid,
+                defaultHostId = defaultHost,
+                currentSpeakers = latestSpeakers,
+                activeRemoteVideoSpeakerIds = webRtcManager.remoteVideoSpeakerIds.value,
+                snapshotPeers = inboundPeers
+            )
+            diff.obsoletePeerIds.forEach { obsoleteId ->
+                webRtcManager.removePeer(obsoleteId)
+                viewModel.removeLivePeerSlot(streamId, obsoleteId)
             }
-            if (currentSpeakers.isNotEmpty()) {
-                webRtcManager.remoteVideoSpeakerIds.value
-                    .filter { it !in currentSpeakers }
-                    .forEach { departedId ->
-                        webRtcManager.removeSpeakerInboundConnections(departedId)
-                    }
+            diff.peersNeedingAnswer.forEach { peer ->
+                webRtcManager.applySpeakerOfferAndCreateAnswer(
+                    peerDocId = peer.id,
+                    speakerId = peer.broadcasterId,
+                    offerSdp = peer.offerSdp,
+                    sessionNonce = peer.sessionNonce
+                )
+            }
+            diff.peersWithHostIce.forEach { peer ->
+                webRtcManager.applyRemoteIceCandidates(
+                    peerDocId = peer.id,
+                    candidates = peer.parsedHostCandidates(),
+                    sessionNonce = peer.sessionNonce
+                )
+            }
+            diff.staleSpeakersToClean.forEach { departedId ->
+                webRtcManager.removeSpeakerInboundConnections(departedId)
             }
         }
     }
 
-    val hasAnyRemoteMedia = remoteVideoSpeakerIds.isNotEmpty() || remoteAudioSpeakerIds.isNotEmpty()
+    val hasAnyRemoteMedia = renderedVideoSpeakerIds.isNotEmpty() ||
+        remoteAudioSpeakerIds.isNotEmpty() ||
+        (remoteVideoSpeakerIds.isNotEmpty() && connState == WebRtcConnectionState.CONNECTED)
     var isConnectingLong by remember(streamId, connState, hasAnyRemoteMedia) { mutableStateOf(false) }
-    LaunchedEffect(connState, hasAnyRemoteMedia) {
+    LaunchedEffect(streamId, isLifecycleActive, isBroadcasterSelf, activeSpeakerIds, connState, hasAnyRemoteMedia) {
+        if (!isLifecycleActive || isBroadcasterSelf || activeSpeakerIds.none { it.isNotBlank() && it != myUid }) {
+            isConnectingLong = false
+            return@LaunchedEffect
+        }
         if (!hasAnyRemoteMedia && connState != WebRtcConnectionState.CONNECTED) {
-            delay(4500L)
-            isConnectingLong = !hasAnyRemoteMedia
+            var retries = 0
+            while (retries < 3 && !isDisposed.get() && activeLifecycleRef && !broadcasterSelfRef) {
+                delay(9_000L)
+                if (isDisposed.get() || !activeLifecycleRef || broadcasterSelfRef) break
+                val connectedNow = webRtcManager.connectionState.value == WebRtcConnectionState.CONNECTED ||
+                    webRtcManager.renderedVideoSpeakerIds.value.isNotEmpty() ||
+                    webRtcManager.remoteAudioSpeakerIds.value.isNotEmpty()
+                if (connectedNow) break
+                isConnectingLong = true
+                retries++
+                val remoteSpeakers = activeSpeakerIds.filter { it.isNotBlank() && it != myUid }
+                remoteSpeakers.forEach { spkId -> webRtcManager.removeSpeakerInboundConnections(spkId) }
+                remoteSpeakers.forEach { spkId ->
+                    viewModel.ensureLiveSpeakerReceiverSlot(streamId, spkId, forceReset = true)
+                }
+            }
+            isConnectingLong = webRtcManager.connectionState.value != WebRtcConnectionState.CONNECTED &&
+                webRtcManager.renderedVideoSpeakerIds.value.isEmpty() &&
+                webRtcManager.remoteAudioSpeakerIds.value.isEmpty()
         } else {
             isConnectingLong = false
         }
@@ -330,17 +405,23 @@ fun ChannelEmbeddedLivePlayerCard(
 
     val reconnectEmbeddedLive: () -> Unit = {
         scope.launch {
-            viewModel.removeAllInboundLivePeersForMe(streamId)
-            delay(350L)
-            activeSpeakerIds
-                .filter { it.isNotBlank() && it != myUid }
-                .forEach { spkId ->
-                    viewModel.ensureLiveSpeakerReceiverSlot(streamId, spkId)
+            if (!isBroadcasterSelf) {
+                isConnectingLong = false
+                val remoteSpeakers = activeSpeakerIds.filter { it.isNotBlank() && it != myUid }
+                remoteSpeakers.forEach { spkId -> webRtcManager.removeSpeakerInboundConnections(spkId) }
+                viewModel.removeAllInboundLivePeersForMe(streamId)
+                delay(300L)
+                remoteSpeakers.forEach { spkId ->
+                    if (!isDisposed.get() && activeLifecycleRef) {
+                        viewModel.ensureLiveSpeakerReceiverSlot(streamId, spkId, forceReset = true)
+                    }
                 }
+            }
         }
     }
 
     val isOwnerViewingOwnChannel = channel.ownerUserId == myUid
+    val canActAsRoomHost = if (stream != null) isBroadcasterSelf else isOwnerViewingOwnChannel
 
     Card(
         shape = MaterialTheme.shapes.large,
@@ -436,67 +517,123 @@ fun ChannelEmbeddedLivePlayerCard(
                     .background(Color.Black),
                 contentAlignment = Alignment.Center
             ) {
-                if (!isFullscreen) {
-                    LiveMultiSpeakerGrid(
-                        stream = stream,
-                        fallbackHostId = channel.ownerUserId,
-                        currentUserId = myUid,
-                        isPrimaryHost = false,
-                        isLocalSpeakerActive = isLocalCoHost,
-                        hasLocalPermissions = hasRequiredPerms,
-                        hasLocalVideo = hasLocalVideo && !isLocalAudioOnly,
-                        remoteVideoSpeakerIds = remoteVideoSpeakerIds,
-                        verifiedUserIds = verifiedUserIds,
-                        webRtcManager = webRtcManager,
-                        onRemoveCoHost = { uid -> viewModel.removeLiveCoHost(streamId, uid) },
-                        onRequestPermissions = {
-                            if (isLocalAudioOnly) {
-                                coHostPermLauncher.launch(arrayOf(Manifest.permission.RECORD_AUDIO))
-                            } else {
-                                coHostPermLauncher.launch(arrayOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO))
-                            }
-                        },
-                        modifier = Modifier.fillMaxSize()
-                    )
-                }
-
-                if (connState == WebRtcConnectionState.FAILED || isConnectingLong) {
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = Color.Black.copy(alpha = 0.78f),
-                        border = BorderStroke(1.dp, AmberGold.copy(alpha = 0.5f)),
-                        modifier = Modifier.padding(16.dp)
+                if (isBroadcasterSelf) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(20.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center
                     ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        Icon(
+                            imageVector = Icons.Filled.Videocam,
+                            contentDescription = null,
+                            tint = EmeraldLive,
+                            modifier = Modifier.size(34.dp)
+                        )
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Text(
+                            text = vString(R.string.vyora_tv_host_broadcasting_active),
+                            color = Color.White,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            textAlign = TextAlign.Center
+                        )
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Button(
+                            onClick = { onOpenInteractiveRoom(streamId, true) },
+                            colors = ButtonDefaults.buttonColors(containerColor = EmeraldLive, contentColor = Color.Black),
+                            modifier = Modifier.testTag("channel_embedded_host_return_room_btn")
                         ) {
-                            Icon(
-                                imageVector = Icons.Filled.Warning,
-                                contentDescription = null,
-                                tint = AmberGold,
-                                modifier = Modifier.size(18.dp)
-                            )
                             Text(
-                                text = vString(R.string.vyora_tv_stream_interrupted_notice),
-                                color = Color.White,
-                                style = MaterialTheme.typography.labelMedium,
-                                textAlign = TextAlign.Center
+                                text = vString(R.string.vyora_tv_embedded_live_room_btn),
+                                fontWeight = FontWeight.Bold
                             )
                         }
                     }
-                } else if (!hasAnyRemoteMedia) {
-                    Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = Color.Black.copy(alpha = 0.6f)
-                    ) {
-                        Text(
-                            text = vString(R.string.vyora_tv_embedded_live_connecting),
-                            color = Color.White,
-                            style = MaterialTheme.typography.labelMedium,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+                } else {
+                    if (!isFullscreen) {
+                        LiveMultiSpeakerGrid(
+                            stream = stream,
+                            fallbackHostId = resolvedHostId.ifBlank { channel.ownerUserId },
+                            currentUserId = myUid,
+                            isPrimaryHost = false,
+                            isLocalSpeakerActive = isLocalCoHost,
+                            hasLocalPermissions = hasRequiredPerms,
+                            hasLocalVideo = hasLocalVideo && !isLocalAudioOnly,
+                            remoteVideoSpeakerIds = remoteVideoSpeakerIds,
+                            renderedVideoSpeakerIds = renderedVideoSpeakerIds,
+                            isRemoteConnected = connState == WebRtcConnectionState.CONNECTED,
+                            isConnectionStalledOrFailed = connState == WebRtcConnectionState.FAILED || isConnectingLong,
+                            onRetryConnection = reconnectEmbeddedLive,
+                            verifiedUserIds = verifiedUserIds,
+                            webRtcManager = webRtcManager,
+                            onRemoveCoHost = { uid -> viewModel.removeLiveCoHost(streamId, uid) },
+                            onRequestPermissions = {
+                                if (isLocalAudioOnly) {
+                                    coHostPermLauncher.launch(arrayOf(Manifest.permission.RECORD_AUDIO))
+                                } else {
+                                    coHostPermLauncher.launch(arrayOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO))
+                                }
+                            },
+                            modifier = Modifier.fillMaxSize()
                         )
+                    }
+
+                    if (connState == WebRtcConnectionState.FAILED || isConnectingLong) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = Color.Black.copy(alpha = 0.82f),
+                            border = BorderStroke(1.dp, AmberGold.copy(alpha = 0.55f)),
+                            modifier = Modifier.padding(16.dp)
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Warning,
+                                        contentDescription = null,
+                                        tint = AmberGold,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Text(
+                                        text = vString(R.string.vyora_tv_stream_interrupted_notice),
+                                        color = Color.White,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        textAlign = TextAlign.Center
+                                    )
+                                }
+                                OutlinedButton(
+                                    onClick = reconnectEmbeddedLive,
+                                    modifier = Modifier.testTag("channel_embedded_inline_retry_btn")
+                                ) {
+                                    Text(
+                                        text = vString(R.string.live_reconnect_stream_btn),
+                                        color = AmberGold,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
+                        }
+                    } else if (!hasAnyRemoteMedia) {
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = Color.Black.copy(alpha = 0.6f)
+                        ) {
+                            Text(
+                                text = vString(R.string.vyora_tv_embedded_live_connecting),
+                                color = Color.White,
+                                style = MaterialTheme.typography.labelMedium,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+                            )
+                        }
                     }
                 }
 
@@ -653,7 +790,7 @@ fun ChannelEmbeddedLivePlayerCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Button(
-                    onClick = { onOpenInteractiveRoom(streamId, isOwnerViewingOwnChannel) },
+                    onClick = { onOpenInteractiveRoom(streamId, canActAsRoomHost) },
                     colors = ButtonDefaults.buttonColors(
                         containerColor = EmeraldLive,
                         contentColor = MaterialTheme.colorScheme.onPrimary
@@ -673,7 +810,7 @@ fun ChannelEmbeddedLivePlayerCard(
                     )
                 }
 
-                if (!isOwnerViewingOwnChannel) {
+                if (!canActAsRoomHost) {
                     Button(
                         onClick = onOpenGiftSheet,
                         colors = ButtonDefaults.buttonColors(
@@ -754,17 +891,27 @@ fun ChannelEmbeddedLivePlayerCard(
             ) {
                 LiveMultiSpeakerGrid(
                     stream = stream,
-                    fallbackHostId = channel.ownerUserId,
+                    fallbackHostId = resolvedHostId.ifBlank { channel.ownerUserId },
                     currentUserId = myUid,
                     isPrimaryHost = false,
                     isLocalSpeakerActive = isLocalCoHost,
                     hasLocalPermissions = hasRequiredPerms,
                     hasLocalVideo = hasLocalVideo && !isLocalAudioOnly,
                     remoteVideoSpeakerIds = remoteVideoSpeakerIds,
+                    renderedVideoSpeakerIds = renderedVideoSpeakerIds,
+                    isRemoteConnected = connState == WebRtcConnectionState.CONNECTED,
+                    isConnectionStalledOrFailed = connState == WebRtcConnectionState.FAILED || isConnectingLong,
+                    onRetryConnection = reconnectEmbeddedLive,
                     verifiedUserIds = verifiedUserIds,
                     webRtcManager = webRtcManager,
-                    onRemoveCoHost = {},
-                    onRequestPermissions = {},
+                    onRemoveCoHost = { uid -> viewModel.removeLiveCoHost(streamId, uid) },
+                    onRequestPermissions = {
+                        if (isLocalAudioOnly) {
+                            coHostPermLauncher.launch(arrayOf(Manifest.permission.RECORD_AUDIO))
+                        } else {
+                            coHostPermLauncher.launch(arrayOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO))
+                        }
+                    },
                     modifier = Modifier.fillMaxSize()
                 )
                 overlayContent()

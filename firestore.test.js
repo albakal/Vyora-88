@@ -4482,5 +4482,186 @@ test("Isolated vyora_private_chats and vyora_chat_reports enforce strict partici
   );
 });
 
+test("Multi-viewer composite WebRTC peer slots allow pre-create checks, concurrent viewers, sessionNonce resets, and isolate third parties", async () => {
+  const alice = dbFor(testEnv.authenticatedContext(ALICE_UID));
+  const bob = dbFor(testEnv.authenticatedContext(BOB_UID));
+  const charlie = dbFor(testEnv.authenticatedContext("charlie_789"));
+  const eve = dbFor(testEnv.authenticatedContext("eve_999"));
+
+  await assertSucceeds(
+    alice.collection("live_streams").doc("stream_multi_1").set({
+      hostId: ALICE_UID,
+      hostUsername: "alice",
+      hostAvatarUrl: "",
+      channelName: "vyora_alice_multi",
+      title: "Multi Viewer Live",
+      isActive: true,
+      viewerCount: 1,
+      likesCount: 0,
+      coHostIds: [],
+      startedAt: pastTimestamp(),
+    })
+  );
+
+  const bobDocId = `${ALICE_UID}__${BOB_UID}`;
+  const charlieDocId = `${ALICE_UID}__charlie_789`;
+  const bobPeerRef = bob.collection("live_streams").doc("stream_multi_1").collection("peers").doc(bobDocId);
+  const charliePeerRef = charlie.collection("live_streams").doc("stream_multi_1").collection("peers").doc(charlieDocId);
+
+  // Pre-create get() returns null cleanly instead of permission denied
+  await assertSucceeds(bobPeerRef.get());
+  await assertFails(eve.collection("live_streams").doc("stream_multi_1").collection("peers").doc(bobDocId).get());
+
+  // Concurrent viewers create independent signaling docs with sessionNonce
+  await assertSucceeds(
+    bobPeerRef.set({
+      broadcasterId: ALICE_UID,
+      viewerId: BOB_UID,
+      viewerUsername: "bob",
+      sessionNonce: "nonce_bob_1",
+      status: "waiting",
+      offerSdp: "",
+      answerSdp: "",
+      hostCandidates: [],
+      viewerCandidates: [],
+      updatedAt: pastTimestamp(),
+    })
+  );
+  await assertSucceeds(
+    charliePeerRef.set({
+      broadcasterId: ALICE_UID,
+      viewerId: "charlie_789",
+      viewerUsername: "charlie",
+      sessionNonce: "nonce_charlie_1",
+      status: "waiting",
+      offerSdp: "",
+      answerSdp: "",
+      hostCandidates: [],
+      viewerCandidates: [],
+      updatedAt: pastTimestamp(),
+    })
+  );
+
+  // Host offers to both concurrently, viewers answer & exchange TURN/STUN candidates
+  await assertSucceeds(
+    alice.collection("live_streams").doc("stream_multi_1").collection("peers").doc(bobDocId).update({
+      offerSdp: "v=0\no=- 1 2 IN IP4 127.0.0.1",
+      status: "offered",
+      hostCandidates: ["0||0||candidate:1 1 udp 16777295 35.1.1.1 50000 typ relay raddr 10.0.0.1 rport 50000"],
+      updatedAt: pastTimestamp(),
+    })
+  );
+  await assertSucceeds(
+    alice.collection("live_streams").doc("stream_multi_1").collection("peers").doc(charlieDocId).update({
+      offerSdp: "v=0\no=- 2 2 IN IP4 127.0.0.1",
+      status: "offered",
+      hostCandidates: ["0||0||candidate:2 1 udp 16777295 35.1.1.1 50002 typ relay raddr 10.0.0.1 rport 50002"],
+      updatedAt: pastTimestamp(),
+    })
+  );
+  await assertSucceeds(
+    bobPeerRef.update({
+      answerSdp: "v=0\no=- 11 2 IN IP4 127.0.0.1",
+      status: "connected",
+      viewerCandidates: ["0||0||candidate:3 1 udp 16777295 52.2.2.2 60000 typ relay"],
+      updatedAt: pastTimestamp(),
+    })
+  );
+
+  // Reconnect/reset with a fresh sessionNonce by Bob succeeds
+  await assertSucceeds(
+    bobPeerRef.set({
+      broadcasterId: ALICE_UID,
+      viewerId: BOB_UID,
+      viewerUsername: "bob",
+      sessionNonce: "nonce_bob_2",
+      status: "waiting",
+      offerSdp: "",
+      answerSdp: "",
+      hostCandidates: [],
+      viewerCandidates: [],
+      updatedAt: pastTimestamp(),
+    })
+  );
+
+  // Eve cannot overwrite or delete Bob's signaling doc
+  await assertFails(eve.collection("live_streams").doc("stream_multi_1").collection("peers").doc(bobDocId).delete());
+});
+
+test("VYORA TV producer with canStartLive=true can toggle instant live override fields cleanly", async () => {
+  const alice = dbFor(testEnv.authenticatedContext(ALICE_UID));
+  const bob = dbFor(testEnv.authenticatedContext(BOB_UID));
+  const nowMs = Date.now();
+
+  await assertSucceeds(
+    alice.collection("vyora_channels").doc("ch_override_test").set({
+      id: "ch_override_test",
+      ownerUserId: ALICE_UID,
+      ownerUsername: "alice",
+      name: "Vyora Override TV",
+      description: "Live + Cinema",
+      category: "entertainment",
+      isLive: false,
+      activeLiveStreamId: "",
+      viewerCount: 0,
+      status: "active",
+      channelExpiresAtMs: nowMs + 90 * 86400000,
+      producerUids: [BOB_UID],
+      broadcastMode: "auto_schedule",
+      createdAt: pastTimestamp(),
+      updatedAt: pastTimestamp(),
+    })
+  );
+  await assertSucceeds(
+    alice.collection("vyora_channels").doc("ch_override_test").collection("producers").doc(BOB_UID).set({
+      userId: BOB_UID,
+      channelId: "ch_override_test",
+      roleTitle: "Live Broadcaster",
+      canAddPrograms: false,
+      canEditSchedule: false,
+      canStartLive: true,
+      addedByUid: ALICE_UID,
+      createdAt: pastTimestamp(),
+      updatedAt: pastTimestamp(),
+    })
+  );
+
+  // Producer Bob switches channel to live_override and starts broadcast
+  await assertSucceeds(
+    bob.collection("live_streams").doc("stream_tv_override").set({
+      hostId: BOB_UID,
+      hostUsername: "bob",
+      channelName: "vyora_tv_override",
+      title: "Breaking Live",
+      isActive: true,
+      viewerCount: 1,
+      likesCount: 0,
+      channelId: "ch_override_test",
+      isChannelLive: true,
+      startedAt: pastTimestamp(),
+    })
+  );
+  await assertSucceeds(
+    bob.collection("vyora_channels").doc("ch_override_test").update({
+      broadcastMode: "live_override",
+      isLive: true,
+      isPlayingScheduledMovie: false,
+      currentMovieId: "",
+      activeLiveStreamId: "stream_tv_override",
+      viewerCount: 1,
+      updatedAt: pastTimestamp(),
+    })
+  );
+
+  // Producer Bob cannot hijack ownerUserId or status
+  await assertFails(
+    bob.collection("vyora_channels").doc("ch_override_test").update({
+      ownerUserId: BOB_UID,
+      updatedAt: pastTimestamp(),
+    })
+  );
+});
+
+
 
 

@@ -42,15 +42,22 @@ class LiveBroadcastRecorder(private val outputFile: File) {
 
     fun onVideoFrame(frame: VideoFrame) {
         if (stopped.get()) return
+        val retained = runCatching {
+            frame.retain()
+            true
+        }.getOrDefault(false)
+        if (!retained) return
+
         val rotatedW = (frame.rotatedWidth and 0xFFFE).coerceAtLeast(16)
         val rotatedH = (frame.rotatedHeight and 0xFFFE).coerceAtLeast(16)
-        val i420 = runCatching { frame.buffer.toI420() }.getOrNull() ?: return
         val tsNs = frame.timestampNs
         val rot = frame.rotation
 
         executor.execute {
+            var i420: VideoFrame.I420Buffer? = null
             try {
                 if (stopped.get()) return@execute
+                i420 = runCatching { frame.buffer.toI420() }.getOrNull() ?: return@execute
                 if (videoEncoder == null) {
                     initVideoEncoder(rotatedW, rotatedH)
                 }
@@ -82,7 +89,8 @@ class LiveBroadcastRecorder(private val outputFile: File) {
             } catch (e: Exception) {
                 Log.w(TAG, "Live video encode frame skipped: ${e.message}")
             } finally {
-                i420.release()
+                runCatching { i420?.release() }
+                runCatching { frame.release() }
             }
         }
     }

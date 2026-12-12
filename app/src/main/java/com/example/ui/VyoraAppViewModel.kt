@@ -2703,17 +2703,43 @@ class VyoraAppViewModel(
     fun observeInboundLivePeers(streamId: String, receiverId: String): Flow<List<LivePeerSignaling>> =
         liveRepo.observeInboundPeers(streamId, receiverId)
 
-    suspend fun ensureLiveSpeakerReceiverSlot(streamId: String, broadcasterId: String) {
+    suspend fun ensureLiveSpeakerReceiverSlot(
+        streamId: String,
+        broadcasterId: String,
+        forceReset: Boolean = false
+    ) {
         val uname = resolveCurrentProfile()?.username ?: "viewer_${currentUserId.take(6)}"
-        liveRepo.ensureSpeakerReceiverSlot(streamId, broadcasterId, uname)
+        val first = liveRepo.ensureSpeakerReceiverSlot(streamId, broadcasterId, uname, forceReset = forceReset)
+        if (first.isFailure) {
+            kotlinx.coroutines.delay(300L)
+            liveRepo.ensureSpeakerReceiverSlot(streamId, broadcasterId, uname, forceReset = forceReset)
+        }
     }
 
-    suspend fun publishLiveHostOffer(streamId: String, peerDocId: String, offerSdp: String) {
-        liveRepo.publishHostOffer(streamId, peerDocId, offerSdp)
+    suspend fun publishLiveHostOffer(
+        streamId: String,
+        peerDocId: String,
+        offerSdp: String,
+        sessionNonce: String = ""
+    ) {
+        val first = liveRepo.publishHostOffer(streamId, peerDocId, offerSdp, sessionNonce)
+        if (first.isFailure) {
+            kotlinx.coroutines.delay(250L)
+            liveRepo.publishHostOffer(streamId, peerDocId, offerSdp, sessionNonce)
+        }
     }
 
-    suspend fun publishLiveViewerAnswer(streamId: String, peerDocId: String, answerSdp: String) {
-        liveRepo.publishViewerAnswer(streamId, peerDocId, answerSdp)
+    suspend fun publishLiveViewerAnswer(
+        streamId: String,
+        peerDocId: String,
+        answerSdp: String,
+        sessionNonce: String = ""
+    ) {
+        val first = liveRepo.publishViewerAnswer(streamId, peerDocId, answerSdp, sessionNonce)
+        if (first.isFailure) {
+            kotlinx.coroutines.delay(250L)
+            liveRepo.publishViewerAnswer(streamId, peerDocId, answerSdp, sessionNonce)
+        }
     }
 
     suspend fun appendLiveIceCandidate(
@@ -2722,7 +2748,11 @@ class VyoraAppViewModel(
         fromHost: Boolean,
         candidate: IceCandidatePayload
     ) {
-        liveRepo.appendIceCandidate(streamId, peerDocId, fromHost, candidate)
+        val first = liveRepo.appendIceCandidate(streamId, peerDocId, fromHost, candidate)
+        if (first.isFailure) {
+            kotlinx.coroutines.delay(200L)
+            liveRepo.appendIceCandidate(streamId, peerDocId, fromHost, candidate)
+        }
     }
 
     fun removeLivePeerSlot(streamId: String, peerDocId: String) {

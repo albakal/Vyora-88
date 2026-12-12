@@ -168,7 +168,10 @@ service cloud.firestore {
              newData.get('isSuspendedByAdmin', false) == false &&
              (
                (
-                 newData.diff(oldData).affectedKeys().hasOnly(['isLive', 'activeLiveStreamId', 'viewerCount', 'updatedAt']) &&
+                 newData.diff(oldData).affectedKeys().hasOnly([
+                   'isLive', 'activeLiveStreamId', 'viewerCount',
+                   'broadcastMode', 'isPlayingScheduledMovie', 'currentMovieId', 'updatedAt'
+                 ]) &&
                  pr.get('canStartLive', false) == true
                ) ||
                (
@@ -1294,11 +1297,17 @@ service cloud.firestore {
                          );
       }
       match /peers/{peerId} {
-        allow get, list: if isSignedIn() &&
-                           (isOwner(peerId) ||
-                            existing().viewerId == request.auth.uid ||
-                            existing().broadcasterId == request.auth.uid ||
-                            get(/databases/$(database)/documents/live_streams/$(streamId)).data.hostId == request.auth.uid);
+        allow get: if isSignedIn() && isValidId(streamId) && isValidId(peerId) &&
+                      (resource == null ||
+                       isOwner(peerId) ||
+                       existing().viewerId == request.auth.uid ||
+                       existing().broadcasterId == request.auth.uid ||
+                       get(/databases/$(database)/documents/live_streams/$(streamId)).data.hostId == request.auth.uid);
+        allow list: if isSignedIn() && isValidId(streamId) &&
+                       (isOwner(peerId) ||
+                        existing().viewerId == request.auth.uid ||
+                        existing().broadcasterId == request.auth.uid ||
+                        get(/databases/$(database)/documents/live_streams/$(streamId)).data.hostId == request.auth.uid);
         allow create: if isSignedIn() && isValidId(streamId) && isValidId(peerId) &&
                          incoming().viewerId == request.auth.uid &&
                          incoming().status == 'waiting' &&

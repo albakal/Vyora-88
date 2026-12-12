@@ -36,6 +36,7 @@ data class LivePeerSignaling(
     val viewerId: String = "",
     val viewerUsername: String = "",
     val status: String = "waiting",
+    val sessionNonce: String = "",
     val offerSdp: String = "",
     val answerSdp: String = "",
     val hostCandidates: List<String> = emptyList(),
@@ -169,23 +170,34 @@ class LiveRepository(
     suspend fun ensureSpeakerReceiverSlot(
         streamId: String,
         broadcasterId: String,
-        username: String
+        username: String,
+        forceReset: Boolean = false
     ): Result<Unit> = runCatching {
         val uid = requireUid()
-        if (uid == broadcasterId) return@runCatching
+        if (uid == broadcasterId || broadcasterId.isBlank() || streamId.isBlank()) return@runCatching
         val peerDocId = LivePeerSignaling.peerDocId(broadcasterId, uid)
         val docRef = db.collection("live_streams").document(streamId)
             .collection("peers").document(peerDocId)
         val existing = runCatching { docRef.get().await() }.getOrNull()
         if (existing != null && existing.exists()) {
-            return@runCatching
+            val shouldReset = com.example.live.LiveSignalingCoordinator.shouldResetExistingSlot(
+                existingBroadcasterId = existing.getString("broadcasterId").orEmpty(),
+                existingStatus = existing.getString("status").orEmpty(),
+                existingOfferSdp = existing.getString("offerSdp").orEmpty(),
+                existingAnswerSdp = existing.getString("answerSdp").orEmpty(),
+                expectedBroadcasterId = broadcasterId,
+                forceReset = forceReset
+            )
+            if (!shouldReset) return@runCatching
         }
+        val newNonce = UUID.randomUUID().toString().replace("-", "").take(12)
         docRef.set(
             mapOf(
                 "broadcasterId" to broadcasterId,
                 "viewerId" to uid,
                 "viewerUsername" to username.ifBlank { "viewer" }.take(50),
                 "status" to "waiting",
+                "sessionNonce" to newNonce,
                 "offerSdp" to "",
                 "answerSdp" to "",
                 "hostCandidates" to emptyList<String>(),
@@ -196,33 +208,59 @@ class LiveRepository(
         Unit
     }
 
-    suspend fun publishHostOffer(streamId: String, peerDocId: String, offerSdp: String): Result<Unit> = runCatching {
+    suspend fun publishHostOffer(
+        streamId: String,
+        peerDocId: String,
+        offerSdp: String,
+        sessionNonce: String = ""
+    ): Result<Unit> = runCatching {
         requireUid()
-        db.collection("live_streams").document(streamId)
+        val docRef = db.collection("live_streams").document(streamId)
             .collection("peers").document(peerDocId)
-            .update(
+        db.runTransaction { tx ->
+            val snap = tx.get(docRef)
+            if (!snap.exists()) return@runTransaction
+            val currentNonce = snap.getString("sessionNonce").orEmpty()
+            if (sessionNonce.isNotBlank() && currentNonce.isNotBlank() && currentNonce != sessionNonce) {
+                return@runTransaction
+            }
+            tx.update(
+                docRef,
                 mapOf(
                     "offerSdp" to offerSdp.take(25000),
                     "status" to "offered",
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
             )
-            .await()
+        }.await()
         Unit
     }
 
-    suspend fun publishViewerAnswer(streamId: String, peerDocId: String, answerSdp: String): Result<Unit> = runCatching {
+    suspend fun publishViewerAnswer(
+        streamId: String,
+        peerDocId: String,
+        answerSdp: String,
+        sessionNonce: String = ""
+    ): Result<Unit> = runCatching {
         requireUid()
-        db.collection("live_streams").document(streamId)
+        val docRef = db.collection("live_streams").document(streamId)
             .collection("peers").document(peerDocId)
-            .update(
+        db.runTransaction { tx ->
+            val snap = tx.get(docRef)
+            if (!snap.exists()) return@runTransaction
+            val currentNonce = snap.getString("sessionNonce").orEmpty()
+            if (sessionNonce.isNotBlank() && currentNonce.isNotBlank() && currentNonce != sessionNonce) {
+                return@runTransaction
+            }
+            tx.update(
+                docRef,
                 mapOf(
                     "answerSdp" to answerSdp.take(25000),
                     "status" to "connected",
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
             )
-            .await()
+        }.await()
         Unit
     }
 

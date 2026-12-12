@@ -114,6 +114,8 @@
     <string name="live_connected">بث مباشر متصل بالصوت والصورة</string>
     <string name="live_waiting_host">في انتظار تدفق فيديو المذيع…</string>
     <string name="live_host_broadcasting">البث المباشر يعمل بالكاميرا والصوت</string>
+    <string name="live_reconnect_stream_btn">إعادة الاتصال بالبث</string>
+    <string name="vyora_tv_host_broadcasting_active">أنت تبث مباشرًا الآن على هذه القناة</string>
     <string name="retry">إعادة المحاولة</string>
     <string name="no_live_streams">لا توجد جلسات بث مباشر حالياً.</string>
 
