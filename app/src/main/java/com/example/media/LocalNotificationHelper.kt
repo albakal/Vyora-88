@@ -306,7 +306,7 @@ object LocalNotificationHelper {
 
         val appName = context.getString(R.string.app_name)
         val builder = NotificationCompat.Builder(context, channelId)
-            .setSmallIcon(R.mipmap.ic_launcher)
+            .setSmallIcon(R.drawable.ic_notification)
             .setSubText(appName)
             .setContentTitle(title.ifBlank { appName })
             .setContentText(body)
