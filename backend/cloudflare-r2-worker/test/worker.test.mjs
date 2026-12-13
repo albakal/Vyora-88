@@ -1,7 +1,17 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { createWorkerHandler } from "../src/index.mjs";
 import { createWorkerHandler as createSingleFileWorkerHandler } from "../worker-single-file.mjs";
+import {
+  buildWorkerUploadPayload,
+  parseCliArgs,
+  parseWranglerToml,
+  readWorkerModules,
+  runDirectDeploy,
+} from "../deploy-direct.mjs";
 
 function createMemoryKv() {
   const map = new Map();
@@ -2032,6 +2042,142 @@ test("serves public /, /channels, /tv, case-insensitive /Channel, /.well-known/a
     assert.equal(protectedAdminRes.status, 401, `${label}: /v1/admin/apk-url must still require auth`);
   }
 });
+
+test("Wrangler-free deploy-direct.mjs parses real wrangler.toml, bundles all 7 ES modules, preserves dashboard secrets & custom vars, and verifies deployed endpoints", async () => {
+  const workerDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+  const realToml = fs.readFileSync(path.join(workerDir, "wrangler.toml"), "utf8");
+  const parsed = parseWranglerToml(realToml);
+
+  assert.equal(parsed.name, "vyora-b2-signer");
+  assert.equal(parsed.compatibilityDate, "2025-02-01");
+  assert.equal(parsed.vars.FIREBASE_PROJECT_ID, "tikto-514706-13d4b");
+  assert.equal(parsed.vars.B2_BUCKET, "vyora-media");
+  assert.equal(parsed.kvNamespaces.length, 0);
+
+  const modules = readWorkerModules(workerDir);
+  assert.equal(modules.length, 7);
+  assert.equal(modules[0].filename, "index.mjs");
+
+  // Preserve custom dashboard plain_text vars while avoiding duplicate keep_bindings plain_text errors
+  const payload = buildWorkerUploadPayload({
+    modules,
+    tomlConfig: parsed,
+    existingSettings: {
+      compatibility_date: "2025-02-01",
+      bindings: [
+        { type: "plain_text", name: "B2_BUCKET", text: "custom-prod-bucket" },
+        { type: "plain_text", name: "DASHBOARD_EXTRA_VAR", text: "keep-me" },
+        { type: "secret_text", name: "B2_APPLICATION_KEY" },
+        { type: "kv_namespace", name: "USAGE_KV", namespace_id: "kv_live_123" },
+      ],
+    },
+  });
+
+  assert.equal(payload.metadata.main_module, "index.mjs");
+  assert.equal(payload.plainTextMap.B2_BUCKET, "custom-prod-bucket");
+  assert.equal(payload.plainTextMap.DASHBOARD_EXTRA_VAR, "keep-me");
+  assert.equal(payload.plainTextMap.FIREBASE_PROJECT_ID, "tikto-514706-13d4b");
+  assert.ok(payload.metadata.keep_bindings.includes("secret_text"));
+  assert.ok(payload.metadata.keep_bindings.includes("kv_namespace"));
+  assert.equal(payload.metadata.keep_bindings.includes("plain_text"), false);
+  assert.equal(payload.form.get("index.mjs")?.type, "application/javascript+module");
+  assert.equal(payload.form.get("metadata")?.type, "application/json");
+
+  const cliOpts = parseCliArgs(["--ensure-kv", "--name=custom-worker", "--force-toml"]);
+  assert.equal(cliOpts.ensureKv, true);
+  assert.equal(cliOpts.workerName, "custom-worker");
+  assert.equal(cliOpts.forceTomlVars, true);
+
+  // Full end-to-end mocked Cloudflare REST API deployment flow (no Wrangler needed)
+  const cfCalls = [];
+  const fakeFetcher = async (url, init = {}) => {
+    const u = String(url);
+    const method = init.method || "GET";
+    cfCalls.push({ url: u, method, body: init.body });
+
+    if (u.endsWith("/accounts?per_page=20")) {
+      return new Response(
+        JSON.stringify({ success: true, result: [{ id: "acc_abc_123", name: "omranyehya210" }] }),
+        { status: 200 }
+      );
+    }
+    if (u.endsWith("/accounts/acc_abc_123/workers/scripts")) {
+      return new Response(
+        JSON.stringify({ success: true, result: [{ id: "vyora-a210" }] }),
+        { status: 200 }
+      );
+    }
+    if (u.endsWith("/accounts/acc_abc_123/workers/scripts/vyora-a210/settings")) {
+      return new Response(
+        JSON.stringify({
+          success: true,
+          result: {
+            bindings: [{ type: "secret_text", name: "B2_KEY_ID" }],
+          },
+        }),
+        { status: 200 }
+      );
+    }
+    if (u.endsWith("/accounts/acc_abc_123/storage/kv/namespaces?per_page=100")) {
+      return new Response(JSON.stringify({ success: true, result: [] }), { status: 200 });
+    }
+    if (u.endsWith("/accounts/acc_abc_123/storage/kv/namespaces") && method === "POST") {
+      return new Response(
+        JSON.stringify({ success: true, result: { id: "kv_created_999", title: "vyora-usage-kv" } }),
+        { status: 201 }
+      );
+    }
+    if (u.endsWith("/accounts/acc_abc_123/workers/scripts/vyora-a210") && method === "PUT") {
+      assert.ok(init.body instanceof FormData);
+      const uploadedMeta = JSON.parse(await init.body.get("metadata").text());
+      assert.equal(uploadedMeta.main_module, "index.mjs");
+      assert.ok(
+        uploadedMeta.bindings.some(
+          (b) => b.type === "kv_namespace" && b.name === "USAGE_KV" && b.namespace_id === "kv_created_999"
+        )
+      );
+      assert.ok(uploadedMeta.keep_bindings.includes("secret_text"));
+      return new Response(JSON.stringify({ success: true, result: { id: "vyora-a210" } }), {
+        status: 200,
+      });
+    }
+    if (u.endsWith("/accounts/acc_abc_123/workers/scripts/vyora-a210/subdomain") && method === "POST") {
+      return new Response(JSON.stringify({ success: true, result: { enabled: true } }), { status: 200 });
+    }
+    if (u.endsWith("/accounts/acc_abc_123/workers/subdomain")) {
+      return new Response(JSON.stringify({ success: true, result: { subdomain: "omranyehya210" } }), {
+        status: 200,
+      });
+    }
+    if (u === "https://vyora-a210.omranyehya210.workers.dev/health") {
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    }
+    if (u === "https://vyora-a210.omranyehya210.workers.dev/.well-known/assetlinks.json") {
+      return new Response("[]", { status: 200 });
+    }
+    if (u === "https://vyora-a210.omranyehya210.workers.dev/channels") {
+      return new Response("<html>VYORA TV</html>", { status: 200 });
+    }
+    return new Response("not found", { status: 404 });
+  };
+
+  const logs = [];
+  const deployResult = await runDirectDeploy({
+    env: { CLOUDFLARE_API_TOKEN: "cf_test_token_123" },
+    argv: ["--ensure-kv"],
+    workerDir,
+    fetcher: fakeFetcher,
+    log: (msg) => logs.push(msg),
+  });
+
+  assert.equal(deployResult.ok, true);
+  assert.equal(deployResult.accountId, "acc_abc_123");
+  assert.equal(deployResult.scriptName, "vyora-a210");
+  assert.equal(deployResult.liveUrl, "https://vyora-a210.omranyehya210.workers.dev");
+  assert.equal(deployResult.verified, true);
+  assert.equal(deployResult.moduleCount, 7);
+});
+
 
 
 

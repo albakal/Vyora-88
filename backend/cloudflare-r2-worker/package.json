@@ -5,7 +5,10 @@
   "type": "module",
   "scripts": {
     "dev": "wrangler dev",
-    "deploy": "wrangler deploy",
+    "deploy": "node deploy-direct.mjs",
+    "deploy:direct": "node deploy-direct.mjs",
+    "deploy:termux": "node deploy-direct.mjs",
+    "deploy:wrangler": "wrangler deploy",
     "test": "node --test test/worker.test.mjs"
   }
 }

@@ -1,0 +1,56 @@
+name: Deploy VYORA Cloudflare Worker
+
+on:
+  workflow_dispatch:
+    inputs:
+      worker_name:
+        description: "Optional Worker script name (leave blank to auto-detect existing Worker)"
+        required: false
+        default: ""
+      ensure_kv:
+        description: "Auto-create USAGE_KV namespace if missing"
+        type: boolean
+        required: false
+        default: false
+      force_toml_vars:
+        description: "Overwrite Cloudflare Dashboard plain-text vars with wrangler.toml"
+        type: boolean
+        required: false
+        default: false
+
+jobs:
+  deploy-worker:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend/cloudflare-r2-worker
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Run Worker & Deployer Unit Tests
+        run: node --test test/worker.test.mjs
+
+      - name: Deploy Worker via Cloudflare REST API (No Wrangler)
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_WORKER_NAME: ${{ inputs.worker_name }}
+        run: |
+          if [ -z "${CLOUDFLARE_API_TOKEN:-}" ]; then
+            echo "::error::Missing CLOUDFLARE_API_TOKEN secret. Add it under GitHub Repository -> Settings -> Secrets and variables -> Actions."
+            exit 1
+          fi
+          ARGS=""
+          if [ "${{ inputs.ensure_kv }}" = "true" ]; then
+            ARGS="$ARGS --ensure-kv"
+          fi
+          if [ "${{ inputs.force_toml_vars }}" = "true" ]; then
+            ARGS="$ARGS --force-toml"
+          fi
+          node deploy-direct.mjs $ARGS

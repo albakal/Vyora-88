@@ -40,33 +40,31 @@
    - `keyID` → `B2_KEY_ID`
    - `applicationKey` → `B2_APPLICATION_KEY`
 
-### الخطوة 3: ضبط `wrangler.toml` ونشر الـ Worker مجاناً
-افتح `backend/cloudflare-r2-worker/wrangler.toml` وتأكد من:
-- `B2_BUCKET` = اسم الـ Bucket الذي أنشأته.
-- `B2_REGION` = المنطقة (مثل `us-west-004` أو `eu-central-003`).
-- `B2_S3_ENDPOINT` = رابط Endpoint الكامل (مثل `s3.us-west-004.backblazeb2.com`).
+### الخطوة 3: نشر الـ Worker مباشرةً من Termux على الأندرويد (بدون Wrangler نهائياً)
+> **لماذا بدون Wrangler؟** أداة `wrangler` تعتمد على `workerd` (ثنائيات Linux/glibc غير مدعومة على Termux/Android)، ولذلك تفشل أو تكرر التثبيت على الهاتف. تم إضافة أداة رفع مباشرة **`deploy-direct.mjs`** تعمل بـ **Node.js فقط** عبر Cloudflare REST API الرسمي وتحافظ تلقائياً على جميع الأسرار (`Secrets`) و `USAGE_KV` الموجودة في لوحة Cloudflare.
 
-ثم نفّذ:
+#### الطريقة الأولى (الأسرع — مباشرة من Termux على جهازك):
+1. أنشئ **API Token** مرة واحدة من لوحة Cloudflare:
+   - افتح [Cloudflare API Tokens](https://dash.cloudflare.com/profile/api-tokens) ← **Create Token** ← اختر قالب **Edit Cloudflare Workers** (أو امنحه صلاحية **Workers Scripts: Edit** + **Workers KV Storage: Edit** + **Account Settings: Read**) ثم انسخ التوكن.
+2. داخل تطبيق **Termux** نفّذ:
 ```bash
+pkg update -y && pkg install -y nodejs git
 cd backend/cloudflare-r2-worker
 
-# 1. تسجيل الدخول لحساب Cloudflare المجاني (بدون بطاقة)
-npx wrangler login
+# الرفع المباشر (يكتشف الحساب والـ Worker الحالي تلقائياً ويحافظ على الأسرار و KV)
+CLOUDFLARE_API_TOKEN="ضع_التوكن_هنا" node deploy-direct.mjs
 
-# 2. إنشاء KV لمراقبة الاستهلاك والحدود
-npx wrangler kv namespace create USAGE_KV
-# انسخ الـ id الناتج وفعّل أسطر [[kv_namespaces]] داخل wrangler.toml
-
-# 3. حفظ مفاتيح Backblaze B2 والتخزين الاحتياطي في الأسرار المشفرة فقط
-npx wrangler secret put B2_KEY_ID
-npx wrangler secret put B2_APPLICATION_KEY
-npx wrangler secret put VYORA_BACKUP_API_KEY
-# اختياري: رابط Discord / Slack / Webhook للتنبيه عند 70% و 85% و 95%
-npx wrangler secret put ALERT_WEBHOOK_URL
-
-# 4. نشر الـ Worker
-npx wrangler deploy
+# اختياري: إنشاء وربط USAGE_KV تلقائياً إذا لم يكن مربوطاً بعد
+CLOUDFLARE_API_TOKEN="ضع_التوكن_هنا" node deploy-direct.mjs --ensure-kv
 ```
+*(يمكنك أيضاً تشغيل `node deploy-direct.mjs` بدون متغيرات وسيطلب منك التوكن بشكل تفاعلي، ثم يتحقق تلقائياً من `/health` و `/.well-known/assetlinks.json` و `/channels` فور انتهاء الرفع.)*
+
+#### الطريقة الثانية (بضغطة زر من GitHub Actions بدون استخدام Termux):
+1. في مستودع GitHub الخاص بك افتح: **Settings ← Secrets and variables ← Actions ← New repository secret** وأضف `CLOUDFLARE_API_TOKEN`.
+2. افتح تبويب **Actions ← Deploy VYORA Cloudflare Worker ← Run workflow** ليتم اختبار الـ Worker ورفعه تلقائياً.
+
+#### الطريقة الثالثة (نسخ ولصق مباشر من لوحة Cloudflare على المتصفح):
+إذا كنت تفضل عدم استخدام Termux أو GitHub، انسخ محتوى الملف الموحّد `backend/cloudflare-r2-worker/worker-single-file.mjs` بالكامل والصقه في **Cloudflare Dashboard ← Workers & Pages ← الـ Worker الخاص بك ← Edit code ← Deploy**.
 
 ### الخطوة 4: ربط الـ Worker بالتطبيق دون إعادة بناء الـ APK
 1. افتح تطبيق VYORA (`app-release.apk`) بحساب الأدمن.
