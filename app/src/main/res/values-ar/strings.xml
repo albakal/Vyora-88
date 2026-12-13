@@ -1593,4 +1593,37 @@
     <string name="admin_rank_updated_toast">تم تحديث رتبة المستخدم إلى الرتبة %1$d ✓</string>
     <string name="admin_ranks_config_saved_toast">تم حفظ صلاحيات الرتب (1 – 20) ✓</string>
     <string name="report_submitted">تم إرسال البلاغ للمراجعة بنجاح ✓</string>
+
+    <!-- الروابط الذكية لقنوات VYORA TV -->
+    <string name="channel_smart_link_title">الرابط الذكي المباشر للقناة</string>
+    <string name="channel_smart_link_badge">رابط مباشر</string>
+    <string name="channel_smart_link_hint">تم ربط القناة بهذا الرابط الذكي تلقائياً فور إنشائها — يمكنك نسخه أو مشاركته مباشرة للفتح الفوري داخل القناة.</string>
+    <string name="channel_smart_link_copy_btn">نسخ الرابط</string>
+    <string name="channel_smart_link_share_btn">مشاركة مباشرة</string>
+    <string name="channel_smart_link_copied_toast">تم نسخ الرابط الذكي للقناة ✓</string>
+    <string name="channel_smart_link_share_cd">مشاركة الرابط الذكي للقناة</string>
+
+    <!-- تفاعلات شات فيورا: الرد، السحب للرد، الإشارة @، الإعجاب، وقوائم التفاعل -->
+    <string name="vyora_chat_reply_action">رد</string>
+    <string name="vyora_chat_replying_to">الرد على %1$s</string>
+    <string name="vyora_chat_cancel_reply_cd">إلغاء الرد</string>
+    <string name="vyora_chat_swipe_reply_hint">اسحب للرد مثل واتساب</string>
+    <string name="vyora_chat_mention_btn_cd">إشارة إلى عضو أو المبرمج (@)</string>
+    <string name="vyora_chat_mention_picker_title">إشارة باستخدام @</string>
+    <string name="vyora_chat_mention_developer_badge">المبرمج</string>
+    <string name="vyora_chat_like_cd">إعجاب بالرسالة</string>
+    <string name="vyora_chat_unlike_cd">إلغاء الإعجاب</string>
+    <string name="vyora_chat_likes_count">%1$d إعجاب</string>
+    <string name="vyora_chat_replies_count">%1$d رد</string>
+    <string name="vyora_chat_interactions_title">قوائم التفاعل</string>
+    <string name="vyora_chat_interactions_btn_cd">عرض قوائم الردود والإشارات والإعجابات</string>
+    <string name="vyora_chat_interactions_tab_replies">الردود (%1$d)</string>
+    <string name="vyora_chat_interactions_tab_mentions">الإشارات (%1$d)</string>
+    <string name="vyora_chat_interactions_tab_likes">الإعجابات (%1$d)</string>
+    <string name="vyora_chat_interactions_empty_replies">لا توجد ردود مسجلة بعد • اسحب أي رسالة للرد عليها فوراً</string>
+    <string name="vyora_chat_interactions_empty_mentions">لا توجد إشارات (@) بعد • اكتب @ للإشارة إلى أي عضو أو المبرمج</string>
+    <string name="vyora_chat_interactions_empty_likes">لا توجد إعجابات بعد • اضغط على القلب للإعجاب بأي رسالة</string>
+    <string name="vyora_chat_interactions_jump">الانتقال للرسالة</string>
+    <string name="vyora_chat_interactions_liked_by">المعجبون: %1$s</string>
+    <string name="vyora_chat_interactions_mentioned_you">أشار إليك</string>
 </resources>

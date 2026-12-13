@@ -1927,6 +1927,27 @@ test("/watch and /invite handle GET and HEAD requests and preserve long video UR
   assert.equal(inviteHead.status, 200);
 });
 
+test("/channel smart link handles GET and HEAD requests with channel deep link and clipboard fallback token", async () => {
+  const worker = createWorkerHandler();
+  const env = { FIREBASE_PROJECT_ID: "tikto-514706-13d4b" };
+  const channelUrl =
+    "https://vyora-b2.workers.dev/channel/vyora-sports-123456?cid=ch_123456&n=" +
+    encodeURIComponent("VYORA Sports Live") +
+    "&c=sports&dl=" +
+    encodeURIComponent("https://cdn.example.com/releases/VYORA-latest.apk");
+
+  const getRes = await worker.fetch(new Request(channelUrl, { method: "GET" }), env, { waitUntil() {} });
+  assert.equal(getRes.status, 200);
+  const html = await getRes.text();
+  assert.ok(html.includes("VYORA Sports Live"));
+  assert.ok(html.includes("vyora://channel?cid=ch_123456&amp;slug=vyora-sports-123456"));
+  assert.ok(html.includes("vyora-channel:ch_123456"));
+  assert.ok(html.includes("https://cdn.example.com/releases/VYORA-latest.apk"));
+
+  const headRes = await worker.fetch(new Request(channelUrl, { method: "HEAD" }), env, { waitUntil() {} });
+  assert.equal(headRes.status, 200);
+});
+
 
 
 

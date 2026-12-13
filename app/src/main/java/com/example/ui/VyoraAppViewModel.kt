@@ -471,6 +471,18 @@ class VyoraAppViewModel(
         _pendingSharedWatchTarget.value = null
     }
 
+    private val _pendingSharedChannelTarget = MutableStateFlow<com.example.util.SharedChannelDeepLink?>(null)
+    val pendingSharedChannelTarget: StateFlow<com.example.util.SharedChannelDeepLink?> =
+        _pendingSharedChannelTarget.asStateFlow()
+
+    fun setPendingSharedChannelTarget(target: com.example.util.SharedChannelDeepLink) {
+        _pendingSharedChannelTarget.value = target
+    }
+
+    fun consumePendingSharedChannelTarget() {
+        _pendingSharedChannelTarget.value = null
+    }
+
     private val shareProbeClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
             .connectTimeout(2500, TimeUnit.MILLISECONDS)
@@ -1954,7 +1966,13 @@ class VyoraAppViewModel(
         roomId: String,
         senderName: String,
         senderAvatarUrl: String,
-        text: String
+        text: String,
+        replyToMessageId: String = "",
+        replyToSenderName: String = "",
+        replyToText: String = "",
+        replyToType: String = "text",
+        mentionedUserIds: List<String> = emptyList(),
+        mentionedNames: List<String> = emptyList()
     ) {
         val actor = resolveCurrentProfile()
         val resolvedName = senderName.trim()
@@ -1966,13 +1984,28 @@ class VyoraAppViewModel(
         }
         val filtered = filterProfanity(text.trim())
         if (filtered.isBlank()) return
+        val filteredReplyText = filterProfanity(replyToText.trim())
         viewModelScope.launch {
             chatRepo.sendPublicRoomMessage(
                 roomId = roomId,
                 senderName = resolvedName,
                 senderAvatarUrl = resolvedAvatar,
-                text = filtered
+                text = filtered,
+                replyToMessageId = replyToMessageId,
+                replyToSenderName = replyToSenderName,
+                replyToText = filteredReplyText,
+                replyToType = replyToType,
+                mentionedUserIds = mentionedUserIds,
+                mentionedNames = mentionedNames
             ).onFailure { err ->
+                _toastMessage.value = err.localizedMessage
+            }
+        }
+    }
+
+    fun togglePublicRoomMessageLike(roomId: String, messageId: String) {
+        viewModelScope.launch {
+            chatRepo.togglePublicRoomMessageLike(roomId, messageId).onFailure { err ->
                 _toastMessage.value = err.localizedMessage
             }
         }
@@ -2098,7 +2131,13 @@ class VyoraAppViewModel(
         type: String,
         text: String = "",
         mediaUri: Uri? = null,
-        audioDurationMs: Long = 0L
+        audioDurationMs: Long = 0L,
+        replyToMessageId: String = "",
+        replyToSenderName: String = "",
+        replyToText: String = "",
+        replyToType: String = "text",
+        mentionedUserIds: List<String> = emptyList(),
+        mentionedNames: List<String> = emptyList()
     ) {
         viewModelScope.launch {
             var mediaUrl = ""
@@ -2137,7 +2176,13 @@ class VyoraAppViewModel(
                     type = type,
                     text = if (type == "text") filterProfanity(text) else text,
                     mediaUrl = mediaUrl,
-                    audioDurationMs = audioDurationMs
+                    audioDurationMs = audioDurationMs,
+                    replyToMessageId = replyToMessageId,
+                    replyToSenderName = replyToSenderName,
+                    replyToText = filterProfanity(replyToText),
+                    replyToType = replyToType,
+                    mentionedUserIds = mentionedUserIds,
+                    mentionedNames = mentionedNames
                 ).onFailure { err ->
                     if (mediaUrl.isNotBlank()) {
                         smartStorageRepo?.purgeMediaUrlsImmediately(
@@ -2150,6 +2195,14 @@ class VyoraAppViewModel(
                 }
             } finally {
                 runCatching { tempVideoFile?.delete() }
+            }
+        }
+    }
+
+    fun toggleVyoraPrivateMessageLike(chatId: String, messageId: String) {
+        viewModelScope.launch {
+            chatRepo.toggleVyoraPrivateMessageLike(chatId, messageId).onFailure { err ->
+                _toastMessage.value = err.localizedMessage
             }
         }
     }
@@ -7064,6 +7117,72 @@ class VyoraAppViewModel(
         return channels.value.firstOrNull { !it.isQuranRadio && it.activeLiveStreamId == streamId }
     }
 
+    private fun resolveChannelSmartOrigin(): String {
+        val resourceWorker = runCatching {
+            appContext?.getString(R.string.r2_signer_base_url)?.trim().orEmpty()
+        }.getOrDefault("")
+        return com.example.util.ChannelShareLinkBuilder.resolveChannelOrigin(
+            settings = adminSettings.value,
+            storagePools = storagePools.value,
+            fallbackWorkerUrl = resourceWorker
+        )
+    }
+
+    fun resolveChannelSmartUrl(channel: VyoraChannel): String {
+        val resourceWorker = runCatching {
+            appContext?.getString(R.string.r2_signer_base_url)?.trim().orEmpty()
+        }.getOrDefault("")
+        return com.example.util.ChannelShareLinkBuilder.resolveDirectChannelLink(
+            channel = channel,
+            settings = adminSettings.value,
+            storagePools = storagePools.value,
+            fallbackWorkerUrl = resourceWorker
+        )
+    }
+
+    fun buildShareChannelMessage(channel: VyoraChannel, isArabic: Boolean): String {
+        val resourceWorker = runCatching {
+            appContext?.getString(R.string.r2_signer_base_url)?.trim().orEmpty()
+        }.getOrDefault("")
+        return com.example.util.ChannelShareLinkBuilder.buildShareMessage(
+            channel = channel,
+            settings = adminSettings.value,
+            storagePools = storagePools.value,
+            fallbackWorkerUrl = resourceWorker,
+            isArabic = isArabic
+        )
+    }
+
+    fun ensureChannelSmartLinkPersisted(channel: VyoraChannel) {
+        val repo = channelRepo ?: return
+        if (channel.id.isBlank() || channel.isQuranRadio) return
+        val expectedSlug = channel.resolvedSmartSlug()
+        val expectedUrl = resolveChannelSmartUrl(channel)
+        val storedUrl = channel.smartLinkUrl.trim()
+        val storedSlug = channel.smartSlug.trim()
+        val needsPersist = storedSlug.isBlank() || storedUrl.isBlank() || storedUrl != expectedUrl
+        if (!needsPersist) return
+        viewModelScope.launch {
+            repo.updateChannelSmartLink(
+                channelId = channel.id,
+                smartSlug = expectedSlug,
+                smartLinkUrl = expectedUrl
+            )
+        }
+    }
+
+    fun resolveDeepLinkedChannelId(target: com.example.util.SharedChannelDeepLink): String {
+        val cleanId = target.channelId.trim()
+        if (cleanId.isNotBlank()) return cleanId
+        val cleanSlug = target.slug.trim().lowercase()
+        if (cleanSlug.isBlank()) return ""
+        if (cleanSlug == "quran-radio") return QuranRadioDefaults.QURAN_RADIO_CHANNEL_ID
+        if (cleanSlug == "vyora-news") return VyoraNewsDefaults.VYORA_NEWS_CHANNEL_ID
+        return channels.value.firstOrNull { ch ->
+            ch.resolvedSmartSlug().equals(cleanSlug, ignoreCase = true)
+        }?.id.orEmpty()
+    }
+
     fun adminEnsureVyoraNewsChannel() {
         val tv = channelRepo?.tv ?: return
         viewModelScope.launch {
@@ -7105,6 +7224,8 @@ class VyoraAppViewModel(
         }
         viewModelScope.launch {
             _isChannelBusy.value = true
+            val origin = resolveChannelSmartOrigin()
+            val dlUrl = settings.resolvedApkDownloadUrl()
             repo.purchaseAndCreateChannel(
                 owner = owner,
                 name = draft.channelName,
@@ -7114,7 +7235,9 @@ class VyoraAppViewModel(
                 packageId = draft.packageId,
                 pricePoints = draft.pricePoints,
                 pointValueUsd = settings.pointValueUsd,
-                subscriptionMonths = draft.durationMonths
+                subscriptionMonths = draft.durationMonths,
+                smartLinkBaseUrl = origin,
+                fallbackDownloadUrl = dlUrl
             ).onSuccess { created ->
                 _pendingChannelPurchase.value = null
                 refreshAccountingSync()
@@ -7329,7 +7452,9 @@ class VyoraAppViewModel(
                 channelRepo?.adminSaveQuranRadioChannel(
                     enabled = quranRadioEnabled,
                     title = quranRadioTitle,
-                    streamUrl = quranRadioStreamUrl
+                    streamUrl = quranRadioStreamUrl,
+                    smartLinkBaseUrl = resolveChannelSmartOrigin(),
+                    fallbackDownloadUrl = adminSettings.value.resolvedApkDownloadUrl()
                 )
                 _toastMessage.value = "تم حفظ إعدادات VYORA TV وإذاعة القرآن الكريم ✓"
             }.onFailure { err ->
@@ -7379,7 +7504,9 @@ class VyoraAppViewModel(
                 externalStreamEnabled = externalStreamEnabled,
                 externalStreamType = externalStreamType,
                 externalStreamLabel = externalStreamLabel,
-                streamUrl = streamUrl
+                streamUrl = streamUrl,
+                smartLinkBaseUrl = resolveChannelSmartOrigin(),
+                fallbackDownloadUrl = adminSettings.value.resolvedApkDownloadUrl()
             ).onSuccess {
                 _toastMessage.value = "تم حفظ بيانات القناة ✓"
                 onDone()

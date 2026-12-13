@@ -1,6 +1,7 @@
 package com.example.ui.channels
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import androidx.activity.compose.BackHandler
@@ -28,20 +29,24 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.Campaign
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.LiveTv
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Payments
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Button
@@ -64,6 +69,7 @@ import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -74,9 +80,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
@@ -202,6 +210,12 @@ fun ChannelOwnerDashboardScreen(
     val safeTabIndex = selectedTabIndex.coerceIn(0, (visibleTabs.size - 1).coerceAtLeast(0))
     val currentTab = visibleTabs.getOrElse(safeTabIndex) { OwnerDashboardTab.OVERVIEW }
 
+    LaunchedEffect(ch?.id, ch?.smartSlug, ch?.smartLinkUrl) {
+        if (ch != null && hasDashboardAccess) {
+            viewModel.ensureChannelSmartLinkPersisted(ch)
+        }
+    }
+
     BackHandler(onBack = onBack)
 
     Scaffold(
@@ -230,6 +244,27 @@ fun ChannelOwnerDashboardScreen(
                         modifier = Modifier.testTag("owner_dashboard_back_btn")
                     ) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = vString(R.string.back))
+                    }
+                },
+                actions = {
+                    if (ch != null && hasDashboardAccess) {
+                        IconButton(
+                            onClick = {
+                                val msg = viewModel.buildShareChannelMessage(ch, isArabic)
+                                val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                                    type = "text/plain"
+                                    putExtra(Intent.EXTRA_TEXT, msg)
+                                }
+                                context.startActivity(Intent.createChooser(sendIntent, null))
+                            },
+                            modifier = Modifier.testTag("owner_top_share_channel_btn")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Share,
+                                contentDescription = vString(R.string.channel_smart_link_share_cd),
+                                tint = tokens.secondary
+                            )
+                        }
                     }
                 }
             )
@@ -401,7 +436,13 @@ private fun OwnerOverviewBrandingTab(
     isUploading: Boolean,
     viewModel: VyoraAppViewModel
 ) {
+    val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
     val tokens = VyoraTheme.tokens
+    val smartLinkUrl = remember(channel, settings) {
+        viewModel.resolveChannelSmartUrl(channel)
+    }
+    val smartLinkCopiedToast = vString(R.string.channel_smart_link_copied_toast)
     var name by remember(channel.id, channel.name) { mutableStateOf(channel.name) }
     var desc by remember(channel.id, channel.description) { mutableStateOf(channel.description) }
     var category by remember(channel.id, channel.category) { mutableStateOf(channel.category) }
@@ -433,6 +474,129 @@ private fun OwnerOverviewBrandingTab(
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
+        item {
+            Card(
+                shape = MaterialTheme.shapes.large,
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.dp, tokens.secondary.copy(alpha = 0.45f)),
+                modifier = Modifier.testTag("owner_channel_smart_link_card")
+            ) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Link,
+                                contentDescription = null,
+                                tint = tokens.secondary
+                            )
+                            Text(
+                                text = vString(R.string.channel_smart_link_title),
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = EmeraldLive.copy(alpha = 0.16f)
+                        ) {
+                            Text(
+                                text = vString(R.string.channel_smart_link_badge),
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = EmeraldLive,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
+
+                    Text(
+                        text = vString(R.string.channel_smart_link_hint),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = tokens.primary.copy(alpha = 0.12f),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        SelectionContainer {
+                            Text(
+                                text = smartLinkUrl,
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = tokens.secondary,
+                                maxLines = 3,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier
+                                    .padding(12.dp)
+                                    .testTag("owner_channel_smart_link_text")
+                            )
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        OutlinedButton(
+                            enabled = smartLinkUrl.isNotBlank(),
+                            onClick = {
+                                if (smartLinkUrl.isNotBlank()) {
+                                    clipboard.setText(AnnotatedString(smartLinkUrl))
+                                    viewModel.showToast(smartLinkCopiedToast)
+                                }
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("owner_channel_copy_link_btn")
+                        ) {
+                            Icon(Icons.Filled.ContentCopy, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = vString(R.string.channel_smart_link_copy_btn),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Button(
+                            enabled = smartLinkUrl.isNotBlank(),
+                            onClick = {
+                                val shareMsg = viewModel.buildShareChannelMessage(channel, isArabic)
+                                val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                                    type = "text/plain"
+                                    putExtra(Intent.EXTRA_TEXT, shareMsg)
+                                }
+                                context.startActivity(Intent.createChooser(sendIntent, null))
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = tokens.primary, contentColor = tokens.onPrimary),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("owner_channel_share_link_btn")
+                        ) {
+                            Icon(Icons.Filled.Share, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = vString(R.string.channel_smart_link_share_btn),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
         item {
             Card(shape = MaterialTheme.shapes.large, colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {

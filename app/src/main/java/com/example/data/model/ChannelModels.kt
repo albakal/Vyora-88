@@ -448,9 +448,14 @@ data class VyoraChannel(
     val producerUids: List<String> = emptyList(),
     val subscriptionMonths: Long = 12L,
     val channelExpiresAtMs: Long = 0L,
+    val smartSlug: String = "",
+    val smartLinkUrl: String = "",
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
+    fun resolvedSmartSlug(): String =
+        com.example.util.ChannelShareLinkBuilder.sanitizeSlug(smartSlug, name, id)
+
     fun canBePurchased(): Boolean = !isQuranRadio && !isFree
 
     fun isActiveProducer(uid: String): Boolean = uid.isNotBlank() && uid in producerUids

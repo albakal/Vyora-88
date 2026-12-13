@@ -1,6 +1,7 @@
 package com.example.ui.channels
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -42,6 +43,7 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.Warning
@@ -595,6 +597,28 @@ fun ChannelDetailScreen(
                             imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                             contentDescription = vString(R.string.back)
                         )
+                    }
+                },
+                actions = {
+                    val activeCh = channel
+                    if (activeCh != null) {
+                        IconButton(
+                            onClick = {
+                                val msg = viewModel.buildShareChannelMessage(activeCh, isArabic)
+                                val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                                    type = "text/plain"
+                                    putExtra(Intent.EXTRA_TEXT, msg)
+                                }
+                                context.startActivity(Intent.createChooser(sendIntent, null))
+                            },
+                            modifier = Modifier.testTag("channel_detail_share_btn")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Share,
+                                contentDescription = vString(R.string.channel_smart_link_share_cd),
+                                tint = tokens.secondary
+                            )
+                        }
                     }
                 }
             )

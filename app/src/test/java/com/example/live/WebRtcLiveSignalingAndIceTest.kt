@@ -202,4 +202,27 @@ class WebRtcLiveSignalingAndIceTest {
         assertEquals(1, diff.peersWithHostIce.size)
         assertEquals("sn_host", diff.peersNeedingAnswer.first().sessionNonce)
     }
+
+    @Test
+    fun preferVp8Codec_prioritizesVp8PayloadTypeInVideoMLine() {
+        val sampleSdp = """
+            v=0
+            o=- 12345 2 IN IP4 127.0.0.1
+            s=-
+            t=0 0
+            m=video 9 UDP/TLS/RTP/SAVPF 96 97 98 100
+            c=IN IP4 0.0.0.0
+            a=rtpmap:96 H264/90000
+            a=rtpmap:97 H264/90000
+            a=rtpmap:98 VP8/90000
+            a=rtpmap:100 rtx/90000
+        """.trimIndent().replace("\n", "\r\n")
+
+        val modified = WebRtcLiveManager.preferVp8Codec(sampleSdp)
+        assertTrue(modified.contains("m=video 9 UDP/TLS/RTP/SAVPF 98 96 97 100"))
+
+        // Blank or non-video SDP returns input safely
+        assertEquals("", WebRtcLiveManager.preferVp8Codec(""))
+        assertEquals("v=0\r\nm=audio 9 UDP 111", WebRtcLiveManager.preferVp8Codec("v=0\r\nm=audio 9 UDP 111"))
+    }
 }

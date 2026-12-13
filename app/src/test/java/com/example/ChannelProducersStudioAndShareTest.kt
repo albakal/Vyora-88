@@ -347,4 +347,60 @@ class ChannelProducersStudioAndShareTest {
         val lastSample = (lastHi shl 8) or lastLo
         assertTrue("Expected outro tail to fade smoothly near zero", kotlin.math.abs(lastSample) < 500)
     }
+
+    @Test
+    fun channelShareLinkBuilder_autoGenerationAndDeepLinks() {
+        val enSlug = com.example.util.ChannelShareLinkBuilder.generateChannelSlug("Vyora Sports HD", "ch_abc123456")
+        assertEquals("vyora-sports-hd-123456", enSlug)
+
+        val arSlug = com.example.util.ChannelShareLinkBuilder.generateChannelSlug("قناة النجوم", "ch_9876543210")
+        assertEquals("tv-543210", arSlug)
+        assertEquals("quran-radio", com.example.util.ChannelShareLinkBuilder.generateChannelSlug("Quran", com.example.data.model.QuranRadioDefaults.QURAN_RADIO_CHANNEL_ID))
+
+        val ch = VyoraChannel(
+            id = "ch_abc123456",
+            name = "Vyora Sports HD",
+            description = "Live Sports 24/7",
+            category = "sports",
+            smartSlug = enSlug
+        )
+
+        val workerSettings = AdminSettings(r2SignerBaseUrl = "https://vyora-b2.workers.dev/v1/signer")
+        val directUrl = com.example.util.ChannelShareLinkBuilder.resolveDirectChannelLink(
+            channel = ch,
+            settings = workerSettings
+        )
+        assertTrue(directUrl.startsWith("https://vyora-b2.workers.dev/channel/vyora-sports-hd-123456?"))
+        assertTrue(directUrl.contains("cid=ch_abc123456"))
+
+        val parsedFromWeb = com.example.util.ChannelShareLinkBuilder.extractChannelTargetFromUri(directUrl)
+        assertNotNull(parsedFromWeb)
+        assertEquals("ch_abc123456", parsedFromWeb?.channelId)
+        assertEquals("vyora-sports-hd-123456", parsedFromWeb?.slug)
+
+        val customUri = com.example.util.ChannelShareLinkBuilder.buildCustomSchemeChannelUri("ch_abc123456", enSlug)
+        assertEquals("vyora://channel?cid=ch_abc123456&slug=vyora-sports-hd-123456", customUri)
+        val parsedCustom = com.example.util.ChannelShareLinkBuilder.extractChannelTargetFromUri(customUri)
+        assertEquals("ch_abc123456", parsedCustom?.channelId)
+
+        val noWorkerFallback = com.example.util.ChannelShareLinkBuilder.resolveDirectChannelLink(
+            channel = ch,
+            settings = AdminSettings()
+        )
+        assertTrue(noWorkerFallback.startsWith(AdminSettings.DEFAULT_APK_DOWNLOAD_URL))
+        assertTrue(noWorkerFallback.contains("vyora_ch=ch_abc123456"))
+        val parsedFallback = com.example.util.ChannelShareLinkBuilder.extractChannelTargetFromUri(noWorkerFallback)
+        assertEquals("ch_abc123456", parsedFallback?.channelId)
+
+        val clipParsed = com.example.util.ChannelShareLinkBuilder.extractChannelIdFromClipboardText("vyora-channel:ch_abc123456")
+        assertEquals("ch_abc123456", clipParsed?.channelId)
+
+        val shareMsg = com.example.util.ChannelShareLinkBuilder.buildShareMessage(
+            channel = ch,
+            settings = workerSettings,
+            isArabic = true
+        )
+        assertTrue(shareMsg.contains("Vyora Sports HD"))
+        assertTrue(shareMsg.contains(directUrl))
+    }
 }

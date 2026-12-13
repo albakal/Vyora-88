@@ -34,11 +34,16 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Reply
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.AlternateEmail
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteSweep
+import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.Flag
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Mic
@@ -56,13 +61,16 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -90,6 +98,8 @@ import com.example.ui.components.StandaloneVideoPlayer
 import com.example.ui.VyoraAppViewModel
 import com.example.ui.components.VyoraAvatar
 import com.example.ui.theme.vString
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -110,18 +120,51 @@ fun VyoraRedRosePrivateChatDialog(
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val isArabic = Locale.getDefault().language.startsWith("ar", ignoreCase = true)
     val currentUserId = viewModel.currentUserId
+    val isAdmin by viewModel.isAdmin.collectAsStateWithLifecycle()
     val blockedIds by viewModel.blockedIds.collectAsStateWithLifecycle()
     val privateChats by viewModel.vyoraPrivateChats.collectAsStateWithLifecycle()
+    val activeUsers by viewModel.activeUsers.collectAsStateWithLifecycle()
+    val chatPresences by viewModel.vyoraChatPresences.collectAsStateWithLifecycle()
+    val chatProfilesMap by viewModel.vyoraChatProfilesMap.collectAsStateWithLifecycle()
     val allMessages by viewModel.observeVyoraPrivateMessages(chatId)
         .collectAsStateWithLifecycle(initialValue = emptyList())
 
+    val activeUsersMap = remember(activeUsers) {
+        activeUsers.associateBy { it.resolvedUserId() }
+    }
     val currentChat = remember(privateChats, chatId) {
         privateChats.firstOrNull { it.id == chatId }
     }
     val clearedAtMs = currentChat?.clearedAtMsFor(currentUserId) ?: 0L
-    val visibleMessages = remember(allMessages, clearedAtMs) {
-        allMessages.filter { VyoraRankDefaults.isMessageVisibleAfterClear(it.createdAtMs, clearedAtMs) }
+    val localLikedOverrides = remember { mutableStateMapOf<String, Boolean>() }
+
+    LaunchedEffect(allMessages, currentUserId) {
+        val byId = allMessages.associateBy { it.id }
+        localLikedOverrides.keys.toList().forEach { id ->
+            val msg = byId[id]
+            if (msg == null) {
+                localLikedOverrides.remove(id)
+            } else if (localLikedOverrides[id] == (currentUserId in msg.likedBy)) {
+                localLikedOverrides.remove(id)
+            }
+        }
+    }
+
+    val visibleMessages = remember(allMessages, clearedAtMs, localLikedOverrides.toMap(), currentUserId) {
+        allMessages
+            .filter { VyoraRankDefaults.isMessageVisibleAfterClear(it.createdAtMs, clearedAtMs) }
+            .map { msg ->
+                val override = localLikedOverrides[msg.id]
+                if (override == null || currentUserId.isBlank()) msg
+                else {
+                    val nextLikes = if (override) (msg.likedBy + currentUserId).distinct()
+                    else msg.likedBy.filterNot { it == currentUserId }
+                    msg.copy(likedBy = nextLikes)
+                }
+            }
     }
     val participantIds = remember(currentUserId, peerId) {
         listOf(currentUserId, peerId).sorted()
@@ -129,12 +172,77 @@ fun VyoraRedRosePrivateChatDialog(
     val isBlocked = peerId in blockedIds
 
     var messageText by remember { mutableStateOf("") }
+    var activeReplyDraft by remember { mutableStateOf<VyoraReplyDraft?>(null) }
+    val pendingMentions = remember { mutableStateMapOf<String, String>() }
+    var highlightedMessageId by remember { mutableStateOf<String?>(null) }
+    var showInteractionsSheet by remember { mutableStateOf(false) }
+    var interactionsInitialTab by remember { mutableStateOf(VyoraInteractionTab.REPLIES) }
     var showClearConfirm by remember { mutableStateOf(false) }
     var isRecordingAudio by remember { mutableStateOf(false) }
     var mediaRecorder by remember { mutableStateOf<MediaRecorder?>(null) }
     var audioFile by remember { mutableStateOf<File?>(null) }
     var audioStartMs by remember { mutableLongStateOf(0L) }
     val listState = rememberLazyListState()
+
+    val privateInteractionSummary = remember(visibleMessages) {
+        VyoraChatInteractionHelper.buildPrivateInteractionSummary(visibleMessages)
+    }
+    val privateMentionCandidates = remember(
+        peerId,
+        peerName,
+        peerAvatarUrl,
+        currentUserId,
+        selfDisplayName,
+        selfAvatarUrl,
+        chatPresences,
+        chatProfilesMap,
+        activeUsersMap,
+        isAdmin,
+        isArabic
+    ) {
+        VyoraChatInteractionHelper.buildPrivateMentionCandidates(
+            peerId = peerId,
+            peerName = peerName,
+            peerAvatarUrl = peerAvatarUrl,
+            selfId = currentUserId,
+            selfName = selfDisplayName,
+            selfAvatarUrl = selfAvatarUrl,
+            presences = chatPresences,
+            chatProfilesMap = chatProfilesMap,
+            activeUsersMap = activeUsersMap,
+            isCurrentUserDeveloper = isAdmin,
+            isArabic = isArabic
+        )
+    }
+    val activeMentionMatch = remember(messageText) {
+        VyoraChatInteractionHelper.findActiveMentionQuery(messageText)
+    }
+    val filteredMentionCandidates = remember(privateMentionCandidates, activeMentionMatch) {
+        val match = activeMentionMatch ?: return@remember emptyList()
+        VyoraChatInteractionHelper.filterMentionCandidates(privateMentionCandidates, match.query)
+    }
+
+    val togglePrivateLike: (String) -> Unit = { msgId ->
+        if (msgId.isNotBlank() && currentUserId.isNotBlank()) {
+            val target = visibleMessages.firstOrNull { it.id == msgId }
+            if (target != null) {
+                localLikedOverrides[msgId] = currentUserId !in target.likedBy
+            }
+            viewModel.toggleVyoraPrivateMessageLike(chatId, msgId)
+        }
+    }
+
+    val jumpToPrivateMessage: (String) -> Unit = { targetId ->
+        val idx = visibleMessages.indexOfFirst { it.id == targetId }
+        if (idx >= 0) {
+            scope.launch {
+                listState.animateScrollToItem(idx)
+                highlightedMessageId = targetId
+                delay(1800L)
+                if (highlightedMessageId == targetId) highlightedMessageId = null
+            }
+        }
+    }
 
     val startVoiceRecording: () -> Unit = {
         val outFile = File(context.cacheDir, "vyora_voice_${System.currentTimeMillis()}.m4a")
@@ -172,27 +280,39 @@ fun VyoraRedRosePrivateChatDialog(
 
     val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri != null) {
+            val reply = activeReplyDraft
             viewModel.sendVyoraPrivateMessage(
                 chatId = chatId,
                 participantIds = participantIds,
                 senderName = selfDisplayName,
                 senderAvatarUrl = selfAvatarUrl,
                 type = "image",
-                mediaUri = uri
+                mediaUri = uri,
+                replyToMessageId = reply?.messageId.orEmpty(),
+                replyToSenderName = reply?.senderName.orEmpty(),
+                replyToText = reply?.previewText.orEmpty(),
+                replyToType = reply?.messageType ?: "text"
             )
+            activeReplyDraft = null
         }
     }
 
     val videoPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri != null) {
+            val reply = activeReplyDraft
             viewModel.sendVyoraPrivateMessage(
                 chatId = chatId,
                 participantIds = participantIds,
                 senderName = selfDisplayName,
                 senderAvatarUrl = selfAvatarUrl,
                 type = "video",
-                mediaUri = uri
+                mediaUri = uri,
+                replyToMessageId = reply?.messageId.orEmpty(),
+                replyToSenderName = reply?.senderName.orEmpty(),
+                replyToText = reply?.previewText.orEmpty(),
+                replyToType = reply?.messageType ?: "text"
             )
+            activeReplyDraft = null
         }
     }
 
@@ -339,6 +459,51 @@ fun VyoraRedRosePrivateChatDialog(
                         }
                     }
 
+                    // Slim Interactions Summary Strip (Replies / Mentions / Likes tabs 1-tap away)
+                    Surface(
+                        color = Color(0xFFFFE9EE),
+                        border = BorderStroke(0.5.dp, RedRoseCardBorder),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                interactionsInitialTab = VyoraInteractionTab.REPLIES
+                                showInteractionsSheet = true
+                            }
+                            .testTag("vyora_popup_interactions_btn")
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.AutoAwesome,
+                                    contentDescription = vString(R.string.vyora_chat_interactions_btn_cd),
+                                    tint = RedRosePrimary,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                                Text(
+                                    text = vString(R.string.vyora_chat_interactions_title),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = RedRosePrimary
+                                )
+                            }
+                            Text(
+                                text = "↩️ ${privateInteractionSummary.replies.size}  •  @ ${privateInteractionSummary.mentions.size}  •  ❤️ ${privateInteractionSummary.likes.size}",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = RedRoseInk
+                            )
+                        }
+                    }
+
                     // Messages Area with subtle Red-Rose motif
                     Box(
                         modifier = Modifier
@@ -387,11 +552,35 @@ fun VyoraRedRosePrivateChatDialog(
                                 verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 items(visibleMessages, key = { it.id }) { msg ->
-                                    VyoraPrivateRoseBubble(
-                                        message = msg,
-                                        isMine = msg.senderId == currentUserId,
-                                        cleanText = viewModel.filterProfanity(msg.text)
-                                    )
+                                    SwipeToReplyContainer(
+                                        enabled = msg.id.isNotBlank(),
+                                        onSwipeReply = {
+                                            activeReplyDraft = VyoraChatInteractionHelper.toReplyDraft(msg, peerName, isArabic)
+                                        },
+                                        accentColor = RedRosePrimary,
+                                        modifier = Modifier.testTag("vyora_private_swipe_${msg.id}")
+                                    ) {
+                                        VyoraPrivateRoseBubble(
+                                            message = msg,
+                                            isMine = msg.senderId == currentUserId,
+                                            cleanText = viewModel.filterProfanity(msg.text),
+                                            isLikedByMe = currentUserId in msg.likedBy,
+                                            isHighlighted = highlightedMessageId == msg.id,
+                                            onReplyTap = {
+                                                activeReplyDraft = VyoraChatInteractionHelper.toReplyDraft(msg, peerName, isArabic)
+                                            },
+                                            onLikeTap = { togglePrivateLike(msg.id) },
+                                            onLikesCountTap = {
+                                                interactionsInitialTab = VyoraInteractionTab.LIKES
+                                                showInteractionsSheet = true
+                                            },
+                                            onReplyQuoteTap = {
+                                                if (msg.replyToMessageId.isNotBlank()) {
+                                                    jumpToPrivateMessage(msg.replyToMessageId)
+                                                }
+                                            }
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -423,6 +612,7 @@ fun VyoraRedRosePrivateChatDialog(
                                         val file = audioFile
                                         if (file != null && file.exists()) {
                                             val dur = (System.currentTimeMillis() - audioStartMs).coerceAtLeast(1000L)
+                                            val reply = activeReplyDraft
                                             viewModel.sendVyoraPrivateMessage(
                                                 chatId = chatId,
                                                 participantIds = participantIds,
@@ -430,8 +620,13 @@ fun VyoraRedRosePrivateChatDialog(
                                                 senderAvatarUrl = selfAvatarUrl,
                                                 type = "audio",
                                                 mediaUri = Uri.fromFile(file),
-                                                audioDurationMs = dur
+                                                audioDurationMs = dur,
+                                                replyToMessageId = reply?.messageId.orEmpty(),
+                                                replyToSenderName = reply?.senderName.orEmpty(),
+                                                replyToText = reply?.previewText.orEmpty(),
+                                                replyToType = reply?.messageType ?: "text"
                                             )
+                                            activeReplyDraft = null
                                         }
                                     },
                                     modifier = Modifier.size(48.dp)
@@ -440,6 +635,39 @@ fun VyoraRedRosePrivateChatDialog(
                                 }
                             }
                         }
+                    }
+
+                    // @ Mention Picker inside Private Chat (Developer / Peer / Members)
+                    VyoraMentionPickerPanel(
+                        visible = activeMentionMatch != null && filteredMentionCandidates.isNotEmpty(),
+                        candidates = filteredMentionCandidates,
+                        accentColor = RedRosePrimary,
+                        cardBg = Color.White,
+                        borderColor = RedRoseCardBorder,
+                        inkColor = RedRoseInk,
+                        mutedColor = RedRoseMuted,
+                        onSelect = { candidate ->
+                            val match = activeMentionMatch ?: return@VyoraMentionPickerPanel
+                            messageText = VyoraChatInteractionHelper.applyMentionCandidate(
+                                text = messageText,
+                                match = match,
+                                candidate = candidate
+                            )
+                            pendingMentions[candidate.userId] = candidate.displayName
+                        }
+                    )
+
+                    // Quoted Reply Preview Banner above Private Chat Input
+                    activeReplyDraft?.let { draft ->
+                        VyoraActiveReplyBanner(
+                            draft = draft,
+                            accentColor = RedRosePrimary,
+                            backgroundColor = Color(0xFFFFF5F7),
+                            inkColor = RedRoseInk,
+                            mutedColor = RedRoseMuted,
+                            onCancel = { activeReplyDraft = null },
+                            cancelTag = "vyora_private_reply_cancel"
+                        )
                     }
 
                     // Input Bar (Text, Image, Video, Voice)
@@ -470,7 +698,7 @@ fun VyoraRedRosePrivateChatDialog(
                                         imagePicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
                                     },
                                     modifier = Modifier
-                                        .size(48.dp)
+                                        .minimumInteractiveComponentSize()
                                         .testTag("vyora_popup_image_btn")
                                 ) {
                                     Icon(Icons.Filled.Image, contentDescription = "Photo", tint = RedRosePrimary)
@@ -480,10 +708,28 @@ fun VyoraRedRosePrivateChatDialog(
                                         videoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly))
                                     },
                                     modifier = Modifier
-                                        .size(48.dp)
+                                        .minimumInteractiveComponentSize()
                                         .testTag("vyora_popup_video_btn")
                                 ) {
                                     Icon(Icons.Filled.Videocam, contentDescription = "Video", tint = RedRoseAccent)
+                                }
+                                IconButton(
+                                    onClick = {
+                                        messageText = when {
+                                            messageText.isEmpty() -> "@"
+                                            messageText.last().isWhitespace() -> "$messageText@"
+                                            else -> "$messageText @"
+                                        }
+                                    },
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .testTag("vyora_popup_mention_btn")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.AlternateEmail,
+                                        contentDescription = vString(R.string.vyora_chat_mention_btn_cd),
+                                        tint = RedRosePrimary
+                                    )
                                 }
                                 OutlinedTextField(
                                     value = messageText,
@@ -527,15 +773,29 @@ fun VyoraRedRosePrivateChatDialog(
                                         onClick = {
                                             val trimmed = messageText.trim()
                                             if (trimmed.isNotBlank()) {
+                                                val resolvedMentions = VyoraChatInteractionHelper.resolveSentMentions(
+                                                    text = trimmed,
+                                                    pendingMentions = pendingMentions,
+                                                    candidates = privateMentionCandidates
+                                                )
+                                                val reply = activeReplyDraft
                                                 viewModel.sendVyoraPrivateMessage(
                                                     chatId = chatId,
                                                     participantIds = participantIds,
                                                     senderName = selfDisplayName,
                                                     senderAvatarUrl = selfAvatarUrl,
                                                     type = "text",
-                                                    text = trimmed
+                                                    text = trimmed,
+                                                    replyToMessageId = reply?.messageId.orEmpty(),
+                                                    replyToSenderName = reply?.senderName.orEmpty(),
+                                                    replyToText = reply?.previewText.orEmpty(),
+                                                    replyToType = reply?.messageType ?: "text",
+                                                    mentionedUserIds = resolvedMentions.userIds,
+                                                    mentionedNames = resolvedMentions.names
                                                 )
                                                 messageText = ""
+                                                activeReplyDraft = null
+                                                pendingMentions.clear()
                                             }
                                         },
                                         modifier = Modifier
@@ -557,6 +817,29 @@ fun VyoraRedRosePrivateChatDialog(
                 }
             }
         }
+    }
+
+    if (showInteractionsSheet) {
+        VyoraChatInteractionsSheet(
+            summary = privateInteractionSummary,
+            initialTab = interactionsInitialTab,
+            currentUserId = currentUserId,
+            chatProfilesMap = chatProfilesMap,
+            activeUsersMap = activeUsersMap,
+            isPrivateTheme = true,
+            onJumpToMessage = jumpToPrivateMessage,
+            onToggleLike = togglePrivateLike,
+            onReplyToItem = { item ->
+                activeReplyDraft = VyoraReplyDraft(
+                    messageId = item.messageId,
+                    senderId = item.senderId,
+                    senderName = item.senderName.ifBlank { peerName },
+                    previewText = VyoraChatInteractionHelper.previewTextForMessage(item.messageType, item.text, isArabic),
+                    messageType = item.messageType
+                )
+            },
+            onDismiss = { showInteractionsSheet = false }
+        )
     }
 
     if (showClearConfirm) {
@@ -590,7 +873,13 @@ fun VyoraRedRosePrivateChatDialog(
 private fun VyoraPrivateRoseBubble(
     message: VyoraPrivateMessage,
     isMine: Boolean,
-    cleanText: String
+    cleanText: String,
+    isLikedByMe: Boolean,
+    isHighlighted: Boolean,
+    onReplyTap: () -> Unit,
+    onLikeTap: () -> Unit,
+    onLikesCountTap: () -> Unit,
+    onReplyQuoteTap: () -> Unit
 ) {
     val context = LocalContext.current
     var isPlayingVoice by remember { mutableStateOf(false) }
@@ -616,11 +905,34 @@ private fun VyoraPrivateRoseBubble(
     ) {
         Surface(
             shape = RoundedCornerShape(16.dp),
-            color = if (isMine) RedRosePrimary else Color.White,
-            border = if (isMine) null else BorderStroke(1.dp, RedRoseCardBorder),
-            modifier = Modifier.widthIn(max = 260.dp)
+            color = when {
+                isHighlighted && isMine -> Color(0xFF9C1028)
+                isHighlighted -> Color(0xFFFFD8E0)
+                isMine -> RedRosePrimary
+                else -> Color.White
+            },
+            border = when {
+                isHighlighted -> BorderStroke(2.dp, Color(0xFFFFB300))
+                isMine -> null
+                else -> BorderStroke(1.dp, RedRoseCardBorder)
+            },
+            modifier = Modifier
+                .widthIn(max = 270.dp)
+                .testTag("vyora_private_msg_bubble_${message.id}")
         ) {
             Column(modifier = Modifier.padding(10.dp)) {
+                if (message.replyToMessageId.isNotBlank() || message.replyToText.isNotBlank()) {
+                    VyoraReplyQuoteBox(
+                        senderName = message.replyToSenderName,
+                        previewText = message.replyToText,
+                        accentColor = if (isMine) Color(0xFFFFD54F) else RedRosePrimary,
+                        backgroundColor = if (isMine) Color.Black.copy(alpha = 0.18f) else RedRoseSoftBg,
+                        titleColor = if (isMine) Color(0xFFFFE082) else RedRosePrimary,
+                        bodyColor = if (isMine) Color.White.copy(alpha = 0.88f) else RedRoseMuted,
+                        onClick = onReplyQuoteTap
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                }
                 when (message.type) {
                     "image" -> if (message.mediaUrl.isNotBlank()) {
                         AsyncImage(
@@ -702,20 +1014,98 @@ private fun VyoraPrivateRoseBubble(
                             fontWeight = FontWeight.Medium
                         )
                     }
-                    else -> Text(
-                        text = cleanText,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = if (isMine) Color.White else RedRoseInk
-                    )
+                    else -> {
+                        val styledText = remember(cleanText, message.mentionedNames, isMine) {
+                            VyoraChatInteractionHelper.buildMentionAnnotatedString(
+                                text = cleanText,
+                                mentionedNames = message.mentionedNames,
+                                mentionColor = if (isMine) Color(0xFFFFEB3B) else RedRosePrimary,
+                                developerColor = if (isMine) Color(0xFFFFD54F) else Color(0xFFB26A00)
+                            )
+                        }
+                        Text(
+                            text = styledText,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = if (isMine) Color.White else RedRoseInk
+                        )
+                    }
                 }
-                if (timeStr.isNotBlank()) {
-                    Spacer(modifier = Modifier.height(3.dp))
-                    Text(
-                        text = timeStr,
-                        fontSize = 10.sp,
-                        color = if (isMine) Color.White.copy(alpha = 0.78f) else RedRoseMuted,
-                        modifier = Modifier.align(Alignment.End)
-                    )
+                Spacer(modifier = Modifier.height(4.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(
+                                    if (isLikedByMe) {
+                                        if (isMine) Color.White.copy(alpha = 0.22f) else RedRosePrimary.copy(alpha = 0.12f)
+                                    } else Color.Transparent
+                                )
+                                .clickable(enabled = message.id.isNotBlank(), onClick = onLikeTap)
+                                .padding(horizontal = 6.dp, vertical = 3.dp)
+                                .testTag("vyora_private_msg_like_${message.id}")
+                        ) {
+                            Icon(
+                                imageVector = if (isLikedByMe) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
+                                contentDescription = if (isLikedByMe) {
+                                    vString(R.string.vyora_chat_unlike_cd)
+                                } else {
+                                    vString(R.string.vyora_chat_like_cd)
+                                },
+                                tint = when {
+                                    isMine && isLikedByMe -> Color(0xFFFFD54F)
+                                    isMine -> Color.White.copy(alpha = 0.85f)
+                                    isLikedByMe -> RedRosePrimary
+                                    else -> RedRoseMuted
+                                },
+                                modifier = Modifier.size(14.dp)
+                            )
+                            if (message.likedBy.isNotEmpty()) {
+                                Spacer(modifier = Modifier.width(3.dp))
+                                Text(
+                                    text = message.likedBy.size.toString(),
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (isMine) Color.White else RedRosePrimary,
+                                    modifier = Modifier.clickable(onClick = onLikesCountTap)
+                                )
+                            }
+                        }
+
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable(enabled = message.id.isNotBlank(), onClick = onReplyTap)
+                                .padding(horizontal = 5.dp, vertical = 3.dp)
+                                .testTag("vyora_private_msg_reply_${message.id}")
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.Reply,
+                                contentDescription = vString(R.string.vyora_chat_reply_action),
+                                tint = if (isMine) Color.White.copy(alpha = 0.85f) else RedRoseMuted,
+                                modifier = Modifier.size(14.dp)
+                            )
+                        }
+                    }
+
+                    if (timeStr.isNotBlank()) {
+                        Text(
+                            text = timeStr,
+                            fontSize = 10.sp,
+                            color = if (isMine) Color.White.copy(alpha = 0.78f) else RedRoseMuted
+                        )
+                    }
                 }
             }
         }

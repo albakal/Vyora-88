@@ -94,7 +94,13 @@ class ChatRepository(
         roomId: String,
         senderName: String,
         senderAvatarUrl: String,
-        text: String
+        text: String,
+        replyToMessageId: String = "",
+        replyToSenderName: String = "",
+        replyToText: String = "",
+        replyToType: String = "text",
+        mentionedUserIds: List<String> = emptyList(),
+        mentionedNames: List<String> = emptyList()
     ): Result<Unit> = runCatching {
         val uid = requireUid()
         val cleanRoomId = roomId.trim().ifBlank { "room_global" }.take(128)
@@ -104,6 +110,13 @@ class ChatRepository(
         val safeAvatar = senderAvatarUrl.trim().take(2000).let {
             if (it.startsWith("https://")) it else ""
         }
+        val cleanReplyId = replyToMessageId.trim().take(128)
+        val cleanReplySender = replyToSenderName.trim().take(80)
+        val cleanReplyText = replyToText.trim().take(300)
+        val cleanReplyType = replyToType.trim().takeIf { it in listOf("", "text", "image", "video", "audio") } ?: "text"
+        val cleanMentionIds = mentionedUserIds.map { it.trim().take(128) }.filter { it.isNotBlank() }.distinct().take(30)
+        val cleanMentionNames = mentionedNames.map { it.trim().take(80) }.filter { it.isNotBlank() }.distinct().take(30)
+
         val msgId = UUID.randomUUID().toString().replace("-", "")
         db.collection("vyora_chat_rooms").document(cleanRoomId)
             .collection("messages").document(msgId)
@@ -115,6 +128,13 @@ class ChatRepository(
                     "senderAvatarUrl" to safeAvatar,
                     "type" to "text",
                     "text" to cleanText,
+                    "replyToMessageId" to cleanReplyId,
+                    "replyToSenderName" to cleanReplySender,
+                    "replyToText" to cleanReplyText,
+                    "replyToType" to cleanReplyType,
+                    "mentionedUserIds" to cleanMentionIds,
+                    "mentionedNames" to cleanMentionNames,
+                    "likedBy" to emptyList<String>(),
                     "createdAt" to FieldValue.serverTimestamp()
                 )
             )
@@ -123,6 +143,34 @@ class ChatRepository(
     }.onFailure { err ->
         if (err is CancellationException) throw err
         FirestoreErrorHandler.handleFirestoreError(err as Exception, OperationType.WRITE, "vyora_chat_rooms/$roomId/messages", auth)
+    }
+
+    suspend fun togglePublicRoomMessageLike(
+        roomId: String,
+        messageId: String
+    ): Result<Boolean> = runCatching {
+        val uid = requireUid()
+        val cleanRoomId = roomId.trim().ifBlank { "room_global" }.take(128)
+        val cleanMsgId = messageId.trim().take(128)
+        require(cleanMsgId.isNotEmpty()) { "Invalid message id." }
+        val msgRef = db.collection("vyora_chat_rooms").document(cleanRoomId)
+            .collection("messages").document(cleanMsgId)
+        val nowLiked = db.runTransaction { tx ->
+            val snap = tx.get(msgRef)
+            require(snap.exists()) { "Message not found." }
+            val existing = (snap.get("likedBy") as? List<*>)
+                ?.mapNotNull { (it as? String)?.trim()?.takeIf { s -> s.isNotBlank() } }
+                ?.distinct()
+                .orEmpty()
+            val willLike = uid !in existing
+            val updated = if (willLike) existing + uid else existing.filterNot { it == uid }
+            tx.update(msgRef, "likedBy", updated)
+            willLike
+        }.await()
+        nowLiked
+    }.onFailure { err ->
+        if (err is CancellationException) throw err
+        FirestoreErrorHandler.handleFirestoreError(err as Exception, OperationType.UPDATE, "vyora_chat_rooms/$roomId/messages/$messageId", auth)
     }
 
     fun observeVyoraChatPresences(): Flow<List<VyoraChatPresence>> =
@@ -649,7 +697,13 @@ class ChatRepository(
         type: String,
         text: String = "",
         mediaUrl: String = "",
-        audioDurationMs: Long = 0L
+        audioDurationMs: Long = 0L,
+        replyToMessageId: String = "",
+        replyToSenderName: String = "",
+        replyToText: String = "",
+        replyToType: String = "text",
+        mentionedUserIds: List<String> = emptyList(),
+        mentionedNames: List<String> = emptyList()
     ): Result<Unit> = runCatching {
         val uid = requireUid()
         val resolvedParticipants = participantIds.distinct().take(2)
@@ -660,6 +714,12 @@ class ChatRepository(
         val cleanMedia = mediaUrl.trim().take(2000).let { if (it.startsWith("https://")) it else "" }
         val safeSenderName = senderName.trim().ifBlank { "عضو فيورا" }.take(80)
         val safeSenderAvatar = senderAvatarUrl.trim().take(2000).let { if (it.startsWith("https://")) it else "" }
+        val cleanReplyId = replyToMessageId.trim().take(128)
+        val cleanReplySender = replyToSenderName.trim().take(80)
+        val cleanReplyText = replyToText.trim().take(300)
+        val cleanReplyType = replyToType.trim().takeIf { it in listOf("", "text", "image", "video", "audio") } ?: "text"
+        val cleanMentionIds = mentionedUserIds.map { it.trim().take(128) }.filter { it.isNotBlank() }.distinct().take(30)
+        val cleanMentionNames = mentionedNames.map { it.trim().take(80) }.filter { it.isNotBlank() }.distinct().take(30)
         val preview = when (cleanType) {
             "image" -> "📷 صورة"
             "video" -> "🎬 فيديو"
@@ -701,6 +761,13 @@ class ChatRepository(
                     "text" to cleanText,
                     "mediaUrl" to cleanMedia,
                     "audioDurationMs" to audioDurationMs.coerceIn(0L, 600000L),
+                    "replyToMessageId" to cleanReplyId,
+                    "replyToSenderName" to cleanReplySender,
+                    "replyToText" to cleanReplyText,
+                    "replyToType" to cleanReplyType,
+                    "mentionedUserIds" to cleanMentionIds,
+                    "mentionedNames" to cleanMentionNames,
+                    "likedBy" to emptyList<String>(),
                     "createdAtMs" to nowMs,
                     "readBy" to listOf(uid),
                     "createdAt" to FieldValue.serverTimestamp()
@@ -747,6 +814,34 @@ class ChatRepository(
     }.onFailure { err ->
         if (err is CancellationException) throw err
         FirestoreErrorHandler.handleFirestoreError(err as Exception, OperationType.WRITE, "vyora_private_chats/$chatId/messages", auth)
+    }
+
+    suspend fun toggleVyoraPrivateMessageLike(
+        chatId: String,
+        messageId: String
+    ): Result<Boolean> = runCatching {
+        val uid = requireUid()
+        val cleanChatId = chatId.trim().take(128)
+        val cleanMsgId = messageId.trim().take(128)
+        require(cleanChatId.isNotEmpty() && cleanMsgId.isNotEmpty()) { "Invalid private message id." }
+        val msgRef = db.collection("vyora_private_chats").document(cleanChatId)
+            .collection("messages").document(cleanMsgId)
+        val nowLiked = db.runTransaction { tx ->
+            val snap = tx.get(msgRef)
+            require(snap.exists()) { "Private message not found." }
+            val existing = (snap.get("likedBy") as? List<*>)
+                ?.mapNotNull { (it as? String)?.trim()?.takeIf { s -> s.isNotBlank() } }
+                ?.distinct()
+                .orEmpty()
+            val willLike = uid !in existing
+            val updated = if (willLike) existing + uid else existing.filterNot { it == uid }
+            tx.update(msgRef, "likedBy", updated)
+            willLike
+        }.await()
+        nowLiked
+    }.onFailure { err ->
+        if (err is CancellationException) throw err
+        FirestoreErrorHandler.handleFirestoreError(err as Exception, OperationType.UPDATE, "vyora_private_chats/$chatId/messages/$messageId", auth)
     }
 
     suspend fun markVyoraPrivateChatRead(chatId: String): Result<Unit> = runCatching {

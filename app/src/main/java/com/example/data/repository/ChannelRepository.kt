@@ -13,6 +13,7 @@ import com.example.data.model.UserProfile
 import com.example.data.model.VyoraChannel
 import com.example.data.remote.FirestoreErrorHandler
 import com.example.data.remote.OperationType
+import com.example.util.ChannelShareLinkBuilder
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
@@ -196,7 +197,9 @@ class ChannelRepository(
         packageId: String,
         pricePoints: Long,
         pointValueUsd: Double,
-        subscriptionMonths: Int = 12
+        subscriptionMonths: Int = 12,
+        smartLinkBaseUrl: String = "",
+        fallbackDownloadUrl: String = ""
     ): Result<VyoraChannel> = runCatching {
         val uid = requireUid()
         val cleanName = name.trim().take(100)
@@ -211,6 +214,15 @@ class ChannelRepository(
             .let { if (it == ChannelCategory.QURAN_RADIO) ChannelCategory.BROADCASTER else it }
             .key
         val channelId = "ch_" + UUID.randomUUID().toString().replace("-", "").take(20)
+        val resolvedSmartSlug = ChannelShareLinkBuilder.generateChannelSlug(cleanName, channelId)
+        val resolvedSmartLinkUrl = ChannelShareLinkBuilder.buildChannelWebUrl(
+            channelId = channelId,
+            channelName = cleanName,
+            category = cleanCategory,
+            smartSlug = resolvedSmartSlug,
+            baseUrl = smartLinkBaseUrl,
+            fallbackDownloadUrl = fallbackDownloadUrl
+        ).take(1000)
         val walletRef = db.collection("wallets").document(uid)
         val txRef = walletRef.collection("transactions").document(UUID.randomUUID().toString().replace("-", ""))
         val channelRef = db.collection("vyora_channels").document(channelId)
@@ -308,6 +320,8 @@ class ChannelRepository(
                     "producerUids" to emptyList<String>(),
                     "giftsCount" to 0L,
                     "giftsPointsTotal" to 0L,
+                    "smartSlug" to resolvedSmartSlug,
+                    "smartLinkUrl" to resolvedSmartLinkUrl,
                     "createdAt" to FieldValue.serverTimestamp(),
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
@@ -332,11 +346,38 @@ class ChannelRepository(
             packageId = packageId,
             pricePointsPaid = resolvedPrice,
             subscriptionMonths = durationSpec.months.toLong(),
-            channelExpiresAtMs = channelExpiresAtMs
+            channelExpiresAtMs = channelExpiresAtMs,
+            smartSlug = resolvedSmartSlug,
+            smartLinkUrl = resolvedSmartLinkUrl
         )
     }.onFailure { err ->
         if (err is CancellationException) throw err
         FirestoreErrorHandler.handleFirestoreError(err as Exception, OperationType.CREATE, "vyora_channels", auth)
+    }
+
+    suspend fun updateChannelSmartLink(
+        channelId: String,
+        smartSlug: String,
+        smartLinkUrl: String
+    ): Result<Unit> = runCatching {
+        requireUid()
+        if (channelId.isBlank() || channelId == QuranRadioDefaults.QURAN_RADIO_CHANNEL_ID) return@runCatching
+        val cleanSlug = ChannelShareLinkBuilder.sanitizeSlug(smartSlug, "", channelId).take(64)
+        val cleanUrl = smartLinkUrl.trim().take(1000)
+        if (cleanUrl.isBlank()) return@runCatching
+        db.collection("vyora_channels").document(channelId)
+            .update(
+                mapOf(
+                    "smartSlug" to cleanSlug,
+                    "smartLinkUrl" to cleanUrl,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            )
+            .await()
+        Unit
+    }.onFailure { err ->
+        if (err is CancellationException) throw err
+        FirestoreErrorHandler.handleFirestoreError(err as Exception, OperationType.UPDATE, "vyora_channels/$channelId", auth)
     }
 
     suspend fun updateChannelScheduleAndHours(
@@ -718,7 +759,9 @@ class ChannelRepository(
         externalStreamEnabled: Boolean = false,
         externalStreamType: String = ExternalStreamContentType.NONE.key,
         externalStreamLabel: String = "",
-        streamUrl: String = ""
+        streamUrl: String = "",
+        smartLinkBaseUrl: String = "",
+        fallbackDownloadUrl: String = ""
     ): Result<String> = runCatching {
         requireUid()
         val cleanName = name.trim().take(100)
@@ -734,6 +777,9 @@ class ChannelRepository(
                 "يرجى إدخال رابط بث مباشر صحيح يبدأ بـ https://"
             }
         }
+        val cleanCategory = ChannelCategory.fromKey(category)
+            .let { if (it == ChannelCategory.QURAN_RADIO) ChannelCategory.BROADCASTER else it }
+            .key
         val cleanExtType = ExternalStreamContentType.fromKey(externalStreamType).let {
             if (externalStreamEnabled && it == ExternalStreamContentType.NONE) ExternalStreamContentType.LIVE_TV else it
         }.key
@@ -741,12 +787,24 @@ class ChannelRepository(
         val existingSnap = runCatching { ref.get().await() }.getOrNull()
         val existingActiveStreamId = existingSnap?.getString("activeLiveStreamId").orEmpty()
         val existingEncrypted = existingSnap?.getBoolean("isEncrypted") == true
+        val existingSlug = existingSnap?.getString("smartSlug")?.trim().orEmpty()
+        val resolvedSmartSlug = if (existingSlug.isNotBlank()) {
+            ChannelShareLinkBuilder.sanitizeSlug(existingSlug, cleanName, resolvedId)
+        } else {
+            ChannelShareLinkBuilder.generateChannelSlug(cleanName, resolvedId)
+        }
+        val resolvedSmartLinkUrl = ChannelShareLinkBuilder.buildChannelWebUrl(
+            channelId = resolvedId,
+            channelName = cleanName,
+            category = cleanCategory,
+            smartSlug = resolvedSmartSlug,
+            baseUrl = smartLinkBaseUrl,
+            fallbackDownloadUrl = fallbackDownloadUrl
+        ).take(1000)
         val payload = hashMapOf<String, Any>(
             "name" to cleanName,
             "description" to description.trim().take(1000),
-            "category" to ChannelCategory.fromKey(category)
-                .let { if (it == ChannelCategory.QURAN_RADIO) ChannelCategory.BROADCASTER else it }
-                .key,
+            "category" to cleanCategory,
             "ownerUserId" to ownerUserId.trim().take(128),
             "ownerUsername" to ownerUsername.trim().take(60),
             "ownerDisplayName" to ownerDisplayName.trim().take(80),
@@ -763,6 +821,8 @@ class ChannelRepository(
             "isActive" to isActive,
             "isVisible" to isVisible,
             "pricePointsPaid" to pricePointsPaid.coerceAtLeast(0L),
+            "smartSlug" to resolvedSmartSlug,
+            "smartLinkUrl" to resolvedSmartLinkUrl,
             "updatedAt" to FieldValue.serverTimestamp()
         )
         if (existingSnap == null || !existingSnap.exists()) {
@@ -921,14 +981,26 @@ class ChannelRepository(
     suspend fun adminSaveQuranRadioChannel(
         enabled: Boolean,
         title: String,
-        streamUrl: String
+        streamUrl: String,
+        smartLinkBaseUrl: String = "",
+        fallbackDownloadUrl: String = ""
     ): Result<Unit> = runCatching {
         requireUid()
         val cleanTitle = title.trim().ifBlank { QuranRadioDefaults.DEFAULT_TITLE_AR }.take(100)
         val cleanUrl = streamUrl.trim()
             .takeIf { it.startsWith("https://") }
             ?: QuranRadioDefaults.DEFAULT_STREAM_URL
-        val ref = db.collection("vyora_channels").document(QuranRadioDefaults.QURAN_RADIO_CHANNEL_ID)
+        val quranId = QuranRadioDefaults.QURAN_RADIO_CHANNEL_ID
+        val quranSlug = ChannelShareLinkBuilder.generateChannelSlug(cleanTitle, quranId)
+        val quranSmartUrl = ChannelShareLinkBuilder.buildChannelWebUrl(
+            channelId = quranId,
+            channelName = cleanTitle,
+            category = ChannelCategory.QURAN_RADIO.key,
+            smartSlug = quranSlug,
+            baseUrl = smartLinkBaseUrl,
+            fallbackDownloadUrl = fallbackDownloadUrl
+        ).take(1000)
+        val ref = db.collection("vyora_channels").document(quranId)
         val existingSnap = runCatching { ref.get().await() }.getOrNull()
         val payload = hashMapOf<String, Any>(
             "name" to cleanTitle,
@@ -948,6 +1020,8 @@ class ChannelRepository(
             "isActive" to enabled,
             "isVisible" to enabled,
             "pricePointsPaid" to 0L,
+            "smartSlug" to quranSlug,
+            "smartLinkUrl" to quranSmartUrl,
             "updatedAt" to FieldValue.serverTimestamp()
         )
         if (existingSnap == null || !existingSnap.exists()) {

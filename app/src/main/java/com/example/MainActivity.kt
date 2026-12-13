@@ -146,7 +146,9 @@ import com.example.ui.theme.VyoraThemeIconKind
 import com.example.ui.theme.vString
 import com.example.ui.wallet.NotificationsScreen
 import com.example.ui.wallet.WalletScreen
+import com.example.util.ChannelShareLinkBuilder
 import com.example.util.InAppUpdateController
+import com.example.util.SharedChannelDeepLink
 import com.example.util.SharedVideoDeepLink
 import com.example.util.VideoShareLinkBuilder
 import com.google.firebase.FirebaseApp
@@ -203,6 +205,7 @@ class MainActivity : ComponentActivity() {
     private val pendingNotificationNav = MutableStateFlow<PendingNotificationNav?>(null)
     private val pendingWalletOrderReturn = MutableStateFlow<String?>(null)
     private val pendingWatchDeepLink = MutableStateFlow<SharedVideoDeepLink?>(null)
+    private val pendingChannelDeepLink = MutableStateFlow<SharedChannelDeepLink?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -214,6 +217,7 @@ class MainActivity : ComponentActivity() {
         runCatching { captureNotificationIntent(intent) }
         runCatching { captureWalletReturnIntent(intent) }
         runCatching { captureWatchIntent(intent) }
+        runCatching { captureChannelIntent(intent) }
 
         setContent {
             val context = LocalContext.current
@@ -239,6 +243,7 @@ class MainActivity : ComponentActivity() {
             val incomingNotifNav by pendingNotificationNav.collectAsStateWithLifecycle()
             val incomingWalletOrder by pendingWalletOrderReturn.collectAsStateWithLifecycle()
             val incomingWatchLink by pendingWatchDeepLink.collectAsStateWithLifecycle()
+            val incomingChannelLink by pendingChannelDeepLink.collectAsStateWithLifecycle()
 
             LaunchedEffect(incomingReferral) {
                 val code = incomingReferral
@@ -248,14 +253,22 @@ class MainActivity : ComponentActivity() {
             }
 
             LaunchedEffect(prefs.clipboardInviteChecked, prefs.pendingReferralCode) {
-                if (!prefs.clipboardInviteChecked && prefs.pendingReferralCode.isBlank()) {
-                    val clipCode = runCatching {
+                if (!prefs.clipboardInviteChecked) {
+                    val clipText = runCatching {
                         val cm = context.getSystemService(CLIPBOARD_SERVICE) as? android.content.ClipboardManager
-                        val raw = cm?.primaryClip?.getItemAt(0)?.text?.toString().orEmpty()
-                        EarnLogic.extractReferralCodeFromClipboardText(raw)
+                        cm?.primaryClip?.getItemAt(0)?.text?.toString().orEmpty()
                     }.getOrDefault("")
-                    if (clipCode.isNotBlank()) {
-                        prefsRepo.setPendingReferralCode(clipCode)
+                    if (prefs.pendingReferralCode.isBlank()) {
+                        val clipCode = EarnLogic.extractReferralCodeFromClipboardText(clipText)
+                        if (clipCode.isNotBlank()) {
+                            prefsRepo.setPendingReferralCode(clipCode)
+                        }
+                    }
+                    if (pendingChannelDeepLink.value == null) {
+                        val clipChannel = ChannelShareLinkBuilder.extractChannelIdFromClipboardText(clipText)
+                        if (clipChannel != null) {
+                            pendingChannelDeepLink.value = clipChannel
+                        }
                     }
                     prefsRepo.setClipboardInviteChecked()
                 }
@@ -386,6 +399,14 @@ class MainActivity : ComponentActivity() {
                             }
                         }
 
+                        LaunchedEffect(incomingChannelLink) {
+                            val target = incomingChannelLink
+                            if (target != null) {
+                                pendingChannelDeepLink.value = null
+                                vm.setPendingSharedChannelTarget(target)
+                            }
+                        }
+
                         VyoraAuthenticatedApp(
                             viewModel = vm,
                             prefs = prefs,
@@ -428,6 +449,7 @@ class MainActivity : ComponentActivity() {
         captureNotificationIntent(intent)
         captureWalletReturnIntent(intent)
         captureWatchIntent(intent)
+        captureChannelIntent(intent)
     }
 
     private fun captureInviteReferralIntent(intent: Intent?) {
@@ -458,6 +480,13 @@ class MainActivity : ComponentActivity() {
         val parsed = VideoShareLinkBuilder.extractWatchTargetFromUri(intent?.data?.toString())
         if (parsed != null) {
             pendingWatchDeepLink.value = parsed
+        }
+    }
+
+    private fun captureChannelIntent(intent: Intent?) {
+        val parsed = ChannelShareLinkBuilder.extractChannelTargetFromUri(intent?.data?.toString())
+        if (parsed != null) {
+            pendingChannelDeepLink.value = parsed
         }
     }
 }
@@ -492,6 +521,8 @@ private fun VyoraAuthenticatedApp(
     val isPublishingStory by viewModel.isPublishingStory.collectAsStateWithLifecycle()
     val hasDismissedUpdatePrompt by viewModel.hasDismissedUpdatePromptThisLaunch.collectAsStateWithLifecycle()
     val pendingSharedWatchTarget by viewModel.pendingSharedWatchTarget.collectAsStateWithLifecycle()
+    val pendingSharedChannelTarget by viewModel.pendingSharedChannelTarget.collectAsStateWithLifecycle()
+    val loadedChannels by viewModel.channels.collectAsStateWithLifecycle()
     val isAdmin by viewModel.isAdmin.collectAsStateWithLifecycle()
     val adminSettingsLoaded by viewModel.adminSettingsLoaded.collectAsStateWithLifecycle()
     val isAnyInterstitialShowing = (activeInterstitialAd != null) || isAdMobInterstitialActive
@@ -511,6 +542,17 @@ private fun VyoraAuthenticatedApp(
                 }
                 launchSingleTop = true
                 restoreState = true
+            }
+        }
+    }
+
+    LaunchedEffect(pendingSharedChannelTarget, loadedChannels) {
+        val target = pendingSharedChannelTarget ?: return@LaunchedEffect
+        val resolvedChannelId = viewModel.resolveDeepLinkedChannelId(target)
+        if (resolvedChannelId.isNotBlank()) {
+            viewModel.consumePendingSharedChannelTarget()
+            navController.navigate(VyoraRoutes.channelDetail(resolvedChannelId)) {
+                launchSingleTop = true
             }
         }
     }

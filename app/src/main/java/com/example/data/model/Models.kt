@@ -1573,6 +1573,13 @@ data class VyoraPublicRoomMessage(
     val senderAvatarUrl: String = "",
     val type: String = "text",
     val text: String = "",
+    val replyToMessageId: String = "",
+    val replyToSenderName: String = "",
+    val replyToText: String = "",
+    val replyToType: String = "text",
+    val mentionedUserIds: List<String> = emptyList(),
+    val mentionedNames: List<String> = emptyList(),
+    val likedBy: List<String> = emptyList(),
     @ServerTimestamp val createdAt: Timestamp? = null
 )
 
@@ -1681,6 +1688,13 @@ data class VyoraPrivateMessage(
     val text: String = "",
     val mediaUrl: String = "",
     val audioDurationMs: Long = 0L,
+    val replyToMessageId: String = "",
+    val replyToSenderName: String = "",
+    val replyToText: String = "",
+    val replyToType: String = "text",
+    val mentionedUserIds: List<String> = emptyList(),
+    val mentionedNames: List<String> = emptyList(),
+    val likedBy: List<String> = emptyList(),
     val createdAtMs: Long = 0L,
     val readBy: List<String> = emptyList(),
     @ServerTimestamp val createdAt: Timestamp? = null

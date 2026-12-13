@@ -116,8 +116,14 @@ fun LiveMultiSpeakerGrid(
                             factory = { ctx ->
                                 SurfaceViewRenderer(ctx).apply {
                                     setScalingType(RendererCommon.ScalingType.SCALE_ASPECT_FILL)
+                                    setEnableHardwareScaler(true)
+                                    setZOrderMediaOverlay(true)
                                     webRtcManager.attachLocalRenderer(this)
                                 }
+                            },
+                            update = { renderer ->
+                                renderer.setZOrderMediaOverlay(true)
+                                webRtcManager.attachLocalRenderer(renderer)
                             },
                             onRelease = { renderer ->
                                 webRtcManager.detachLocalRenderer(renderer)
@@ -148,8 +154,14 @@ fun LiveMultiSpeakerGrid(
                         factory = { ctx ->
                             SurfaceViewRenderer(ctx).apply {
                                 setScalingType(RendererCommon.ScalingType.SCALE_ASPECT_FILL)
+                                setEnableHardwareScaler(true)
+                                setZOrderMediaOverlay(true)
                                 webRtcManager.attachRemoteRenderer(speakerId, this)
                             }
+                        },
+                        update = { renderer ->
+                            renderer.setZOrderMediaOverlay(true)
+                            webRtcManager.attachRemoteRenderer(speakerId, renderer)
                         },
                         onRelease = { renderer ->
                             webRtcManager.detachRemoteRenderer(speakerId, renderer)
@@ -190,7 +202,8 @@ fun LiveMultiSpeakerGrid(
                                 hasLocalPermissions && hasLocalVideo
                             } else {
                                 speakerId in renderedVideoSpeakerIds ||
-                                    (speakerId in remoteVideoSpeakerIds && isRemoteConnected)
+                                    speakerId in remoteVideoSpeakerIds ||
+                                    (remoteVideoSpeakerIds.isNotEmpty() && isRemoteConnected)
                             }
 
                             Box(
@@ -198,7 +211,9 @@ fun LiveMultiSpeakerGrid(
                                     .weight(1f)
                                     .fillMaxHeight()
                                     .clip(if (isSplit) RoundedCornerShape(10.dp) else RoundedCornerShape(0.dp))
-                                    .background(tokens.surface)
+                                    .then(
+                                        if (isAudioOnlyTile || !hasVideo) Modifier.background(tokens.surface) else Modifier
+                                    )
                                     .then(
                                         if (isSplit) {
                                             Modifier.border(

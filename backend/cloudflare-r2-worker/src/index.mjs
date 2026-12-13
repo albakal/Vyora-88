@@ -679,6 +679,100 @@ export function createWorkerHandler(deps = {}) {
         });
       }
 
+      if ((request.method === "GET" || request.method === "HEAD") && (url.pathname === "/channel" || url.pathname.startsWith("/channel/"))) {
+        const pathTail = url.pathname.length > 9 ? decodeURIComponent(url.pathname.slice(9).split("/")[0]) : "";
+        const rawSlug = String(url.searchParams.get("slug") || pathTail || "")
+          .trim()
+          .replace(/[^a-zA-Z0-9_-]/g, "")
+          .slice(0, 64);
+        const rawCid = String(
+          url.searchParams.get("cid") ||
+            url.searchParams.get("channelId") ||
+            url.searchParams.get("id") ||
+            url.searchParams.get("vyora_ch") ||
+            ""
+        )
+          .trim()
+          .slice(0, 128);
+        const rawName = String(url.searchParams.get("n") || url.searchParams.get("name") || "")
+          .trim()
+          .slice(0, 100) || "قناة VYORA TV";
+        const rawCategory = String(url.searchParams.get("c") || url.searchParams.get("category") || "")
+          .trim()
+          .slice(0, 48);
+
+        const paramDownloadUrl = normalizeHttpsUrl(url.searchParams.get("dl") || "", 500);
+        const downloadUrl = paramDownloadUrl || await resolveApkDownloadUrl(env);
+        const deepParams = new URLSearchParams();
+        if (rawCid) deepParams.set("cid", rawCid);
+        if (rawSlug) deepParams.set("slug", rawSlug);
+        const deepLink = deepParams.toString() ? `vyora://channel?${deepParams.toString()}` : "vyora://channel";
+        const clipboardToken = rawCid ? `vyora-channel:${rawCid}` : "";
+
+        const safeName = escapeHtml(rawName);
+        const safeCategory = escapeHtml(rawCategory || "VYORA TV");
+        const safeSlug = escapeHtml(rawSlug || rawCid || "vyora-tv");
+        const safeDownloadUrl = escapeHtml(downloadUrl);
+        const safeDeepLink = escapeHtml(deepLink);
+
+        const html = `<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>${safeName} — VYORA TV</title>
+  <meta property="og:type" content="website" />
+  <meta property="og:title" content="${safeName} — VYORA TV" />
+  <meta property="og:description" content="شاهد قناة ${safeName} مباشرة داخل تطبيق VYORA TV" />
+  <style>
+    body{margin:0;font-family:system-ui,-apple-system,sans-serif;background:linear-gradient(160deg,#090912,#1c1038);color:#fff;min-height:100vh;display:flex;align-items:center;justify-content:center;padding:20px}
+    .card{max-width:440px;width:100%;background:rgba(20,22,38,.94);border:1px solid rgba(34,211,238,.38);border-radius:22px;padding:26px;text-align:center;box-shadow:0 22px 64px rgba(0,0,0,.55)}
+    .logo{font-size:30px;font-weight:900;letter-spacing:3px;background:linear-gradient(90deg,#7c3aed,#22d3ee,#ec4899);-webkit-background-clip:text;-webkit-text-fill-color:transparent;margin-bottom:8px}
+    .badge{display:inline-block;padding:5px 14px;border-radius:999px;background:rgba(34,211,238,.15);color:#22d3ee;font-size:13px;font-weight:700;margin:8px 0}
+    h1{font-size:21px;line-height:1.4;margin:8px 0 6px;color:#f8fafc}
+    .slug{font-size:12px;color:#94a3b8;margin-bottom:14px;direction:ltr}
+    .btn{display:block;width:100%;box-sizing:border-box;padding:15px 18px;border-radius:14px;text-decoration:none;font-weight:800;font-size:15px;margin-top:12px;cursor:pointer;border:0}
+    .primary{background:linear-gradient(90deg,#7c3aed,#ec4899);color:#fff}
+    .secondary{background:rgba(255,255,255,.08);color:#22d3ee;border:1px solid rgba(34,211,238,.4)}
+    .hint{font-size:13px;color:#b8c0d9;line-height:1.6;margin-top:14px}
+  </style>
+</head>
+<body>
+  <main class="card">
+    <div class="logo">VYORA TV</div>
+    <div class="badge">${safeCategory}</div>
+    <h1>${safeName}</h1>
+    <div class="slug">/channel/${safeSlug}</div>
+    <a class="btn primary" id="openChannelBtn" href="${safeDeepLink}">فتح القناة داخل تطبيق VYORA</a>
+    <a class="btn secondary" id="dlChannelApkBtn" href="${safeDownloadUrl}">تنزيل تطبيق VYORA الآن (APK)</a>
+    <p class="hint">إذا كان تطبيق VYORA مثبتاً لديك ستُفتح القناة مباشرة، أو قم بتنزيل التطبيق للانضمام والمشاهدة المباشرة.</p>
+  </main>
+  <script>
+    (function(){
+      var token = ${JSON.stringify(clipboardToken)};
+      var dlBtn = document.getElementById("dlChannelApkBtn");
+      function copyChannelToken(){
+        if (token && navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(token).catch(function(){});
+        }
+      }
+      if (dlBtn) {
+        dlBtn.addEventListener("click", copyChannelToken);
+      }
+    })();
+  </script>
+</body>
+</html>`;
+        return new Response(request.method === "HEAD" ? null : html, {
+          status: 200,
+          headers: {
+            "Content-Type": "text/html; charset=utf-8",
+            "Cache-Control": "no-store",
+            "X-Content-Type-Options": "nosniff",
+          },
+        });
+      }
+
       // Edge-cached CDN proxy for Private Backblaze B2 (or S3/R2) with full HTTP 206 Range support
       if ((request.method === "GET" || request.method === "HEAD") && url.pathname.startsWith("/cdn/")) {
         const objectKey = decodeURIComponent(url.pathname.slice(5));

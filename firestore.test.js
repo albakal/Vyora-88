@@ -2272,17 +2272,22 @@ test("VYORA Channels enforce atomic wallet purchase, owner program updates, free
   });
   await assertSucceeds(buyBatch.commit());
 
-  // Alice (owner) can update her channel programs, working hours, and upcoming broadcast note
+  // Alice (owner) can update her channel programs, working hours, upcoming broadcast note, and smart link metadata
   await assertSucceeds(alice.collection("vyora_channels").doc("ch_alice_1").update({
     operatingHours: "يومياً 5م - 1ص",
     upcomingBroadcastNote: "حلقة خاصة اليوم",
     programs: [{ id: "p1", title: "سهرة مع الجمهور", scheduleDays: "يومياً", startTime: "08:00 م", endTime: "10:00 م", description: "دردشة" }],
+    smartSlug: "alice-tv-ch1",
+    smartLinkUrl: "https://vyora-edge.workers.dev/channel/alice-tv-ch1?cid=ch_alice_1",
     updatedAt: pastTimestamp(),
   }));
 
-  // Bob (non-owner) cannot edit Alice's programs, toggle visibility, or delete the channel
+  // Bob (non-owner) cannot edit Alice's programs, smart link, toggle visibility, or delete the channel
   await assertFails(bob.collection("vyora_channels").doc("ch_alice_1").update({
     name: "قناة مسروقة", updatedAt: pastTimestamp(),
+  }));
+  await assertFails(bob.collection("vyora_channels").doc("ch_alice_1").update({
+    smartLinkUrl: "https://evil.workers.dev/channel/hijack", updatedAt: pastTimestamp(),
   }));
   await assertFails(bob.collection("vyora_channels").doc("ch_alice_1").delete());
 
@@ -4661,6 +4666,187 @@ test("VYORA TV producer with canStartLive=true can toggle instant live override 
     })
   );
 });
+
+test("Vyora Chat public room & private chat messages support replies, @mentions, and safe like/unlike toggles", async () => {
+  const alice = dbFor(testEnv.authenticatedContext(ALICE_UID));
+  const bob = dbFor(testEnv.authenticatedContext(BOB_UID));
+  const charlie = dbFor(testEnv.authenticatedContext("charlie_789"));
+
+  // 1. Public room original message + reply + mention (including @المبرمج)
+  const roomMessages = alice.collection("vyora_chat_rooms").doc("room_global").collection("messages");
+  await assertSucceeds(
+    roomMessages.doc("pub_1").set({
+      roomId: "room_global",
+      senderId: ALICE_UID,
+      senderName: "زهور الورد",
+      senderAvatarUrl: "",
+      type: "text",
+      text: "أهلاً بالجميع في غرفة الورد!",
+      replyToMessageId: "",
+      replyToSenderName: "",
+      replyToText: "",
+      replyToType: "text",
+      mentionedUserIds: [],
+      mentionedNames: [],
+      likedBy: [],
+      createdAt: pastTimestamp(),
+    })
+  );
+
+  // Reject creating a message with pre-stuffed likedBy
+  await assertFails(
+    bob.collection("vyora_chat_rooms").doc("room_global").collection("messages").doc("pub_fake_like").set({
+      roomId: "room_global",
+      senderId: BOB_UID,
+      senderName: "Bob",
+      senderAvatarUrl: "",
+      type: "text",
+      text: "Fake likes",
+      likedBy: [ALICE_UID],
+      createdAt: pastTimestamp(),
+    })
+  );
+
+  // Bob swipes/replies to pub_1 and mentions Alice & المبرمج
+  await assertSucceeds(
+    bob.collection("vyora_chat_rooms").doc("room_global").collection("messages").doc("pub_reply_1").set({
+      roomId: "room_global",
+      senderId: BOB_UID,
+      senderName: "باسم",
+      senderAvatarUrl: "",
+      type: "text",
+      text: "أهلاً @زهور الورد و @المبرمج!",
+      replyToMessageId: "pub_1",
+      replyToSenderName: "زهور الورد",
+      replyToText: "أهلاً بالجميع في غرفة الورد!",
+      replyToType: "text",
+      mentionedUserIds: [ALICE_UID, "__vyora_developer__"],
+      mentionedNames: ["زهور الورد", "المبرمج"],
+      likedBy: [],
+      createdAt: pastTimestamp(),
+    })
+  );
+
+  // Bob likes pub_1, then Alice also likes pub_1, then Bob unlikes and re-likes pub_1
+  await assertSucceeds(
+    bob.collection("vyora_chat_rooms").doc("room_global").collection("messages").doc("pub_1").update({
+      likedBy: [BOB_UID],
+    })
+  );
+  await assertSucceeds(
+    alice.collection("vyora_chat_rooms").doc("room_global").collection("messages").doc("pub_1").update({
+      likedBy: [BOB_UID, ALICE_UID],
+    })
+  );
+  // Bob cannot remove Alice's like or spoof Charlie's like
+  await assertFails(
+    bob.collection("vyora_chat_rooms").doc("room_global").collection("messages").doc("pub_1").update({
+      likedBy: [BOB_UID],
+    })
+  );
+  await assertFails(
+    bob.collection("vyora_chat_rooms").doc("room_global").collection("messages").doc("pub_1").update({
+      likedBy: [BOB_UID, ALICE_UID, "charlie_789"],
+    })
+  );
+  // Bob cannot alter text alongside a like update
+  await assertFails(
+    bob.collection("vyora_chat_rooms").doc("room_global").collection("messages").doc("pub_1").update({
+      likedBy: [ALICE_UID],
+      text: "Tampered text",
+    })
+  );
+  // Bob unlikes pub_1 cleanly (preserving Alice's like) and re-likes it
+  await assertSucceeds(
+    bob.collection("vyora_chat_rooms").doc("room_global").collection("messages").doc("pub_1").update({
+      likedBy: [ALICE_UID],
+    })
+  );
+  await assertSucceeds(
+    bob.collection("vyora_chat_rooms").doc("room_global").collection("messages").doc("pub_1").update({
+      likedBy: [ALICE_UID, BOB_UID],
+    })
+  );
+
+  // 2. Isolated vyora_private_chats replies, @mentions, and likes/unlikes
+  const chatId = `${ALICE_UID}_${BOB_UID}`;
+  const chatRef = alice.collection("vyora_private_chats").doc(chatId);
+  const nowMs = Date.now();
+  const batch = alice.batch();
+  batch.set(chatRef, {
+    participantIds: [ALICE_UID, BOB_UID],
+    participantNames: { [ALICE_UID]: "Alice", [BOB_UID]: "Bob" },
+    participantAvatars: { [ALICE_UID]: "", [BOB_UID]: "" },
+    lastMessage: "مرحبا",
+    lastMessageId: "priv_1",
+    lastMessageType: "text",
+    lastSenderId: ALICE_UID,
+    lastMessageAtMs: nowMs,
+    unreadCounts: { [ALICE_UID]: 0, [BOB_UID]: 1 },
+    clearedAtMsBy: { [ALICE_UID]: 0, [BOB_UID]: 0 },
+    lastMessageAt: pastTimestamp(),
+    createdAt: pastTimestamp(),
+    updatedAt: pastTimestamp(),
+  });
+  batch.set(chatRef.collection("messages").doc("priv_1"), {
+    chatId,
+    senderId: ALICE_UID,
+    senderName: "Alice",
+    senderAvatarUrl: "",
+    participantIds: [ALICE_UID, BOB_UID],
+    type: "text",
+    text: "مرحبا بك في الشات الخاص",
+    mediaUrl: "",
+    audioDurationMs: 0,
+    replyToMessageId: "",
+    replyToSenderName: "",
+    replyToText: "",
+    replyToType: "text",
+    mentionedUserIds: [],
+    mentionedNames: [],
+    likedBy: [],
+    createdAtMs: nowMs,
+    readBy: [ALICE_UID],
+    createdAt: pastTimestamp(),
+  });
+  await assertSucceeds(batch.commit());
+
+  // Bob sends reply with @mention to priv_1
+  await assertSucceeds(
+    bob.collection("vyora_private_chats").doc(chatId).collection("messages").doc("priv_reply_1").set({
+      chatId,
+      senderId: BOB_UID,
+      senderName: "Bob",
+      senderAvatarUrl: "",
+      participantIds: [ALICE_UID, BOB_UID],
+      type: "text",
+      text: "شكراً @Alice، ننتظر @المبرمج",
+      mediaUrl: "",
+      audioDurationMs: 0,
+      replyToMessageId: "priv_1",
+      replyToSenderName: "Alice",
+      replyToText: "مرحبا بك في الشات الخاص",
+      replyToType: "text",
+      mentionedUserIds: [ALICE_UID, "__vyora_developer__"],
+      mentionedNames: ["Alice", "المبرمج"],
+      likedBy: [],
+      createdAtMs: nowMs + 10,
+      readBy: [BOB_UID],
+      createdAt: pastTimestamp(),
+    })
+  );
+
+  // Bob likes priv_1, unlikes priv_1, re-likes priv_1
+  const bobPrivMsgRef = bob.collection("vyora_private_chats").doc(chatId).collection("messages").doc("priv_1");
+  await assertSucceeds(bobPrivMsgRef.update({ likedBy: [BOB_UID] }));
+  await assertSucceeds(bobPrivMsgRef.update({ likedBy: [] }));
+  await assertSucceeds(bobPrivMsgRef.update({ likedBy: [BOB_UID] }));
+
+  // Bob cannot add Alice's UID or modify message text; outsider Charlie cannot update likedBy
+  await assertFails(bobPrivMsgRef.update({ likedBy: [BOB_UID, ALICE_UID] }));
+  await assertFails(charlie.collection("vyora_private_chats").doc(chatId).collection("messages").doc("priv_1").update({ likedBy: ["charlie_789"] }));
+});
+
 
 
 

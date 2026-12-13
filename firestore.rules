@@ -13,6 +13,18 @@ service cloud.firestore {
     function isValidId(id) {
       return id is string && id.size() >= 1 && id.size() <= 128;
     }
+    function isValidUidToggleList(prevList, nextList) {
+      return prevList is list && nextList is list && (
+        (!(request.auth.uid in prevList) &&
+         (request.auth.uid in nextList) &&
+         nextList.size() == prevList.size() + 1 &&
+         nextList.hasAll(prevList)) ||
+        ((request.auth.uid in prevList) &&
+         !(request.auth.uid in nextList) &&
+         nextList.size() == prevList.size() - 1 &&
+         prevList.hasAll(nextList))
+      );
+    }
     function incoming() {
       return request.resource.data;
     }
@@ -2294,6 +2306,7 @@ service cloud.firestore {
                                  'adRevenueSharePercent', 'newsTickerEnabled', 'newsTickerSpeed',
                                  'pinnedNotificationText', 'pinnedNotificationAtMs',
                                  'producerUids',
+                                 'smartSlug', 'smartLinkUrl',
                                  'isLive', 'activeLiveStreamId', 'viewerCount', 'updatedAt'
                                ]) &&
                                (
@@ -2582,10 +2595,35 @@ service cloud.firestore {
                          incoming().text is string &&
                          incoming().text.size() >= 1 &&
                          incoming().text.size() <= 2000 &&
+                         incoming().get('replyToMessageId', '') is string &&
+                         incoming().get('replyToMessageId', '').size() <= 128 &&
+                         incoming().get('replyToSenderName', '') is string &&
+                         incoming().get('replyToSenderName', '').size() <= 80 &&
+                         incoming().get('replyToText', '') is string &&
+                         incoming().get('replyToText', '').size() <= 300 &&
+                         incoming().get('replyToType', 'text') in ['', 'text', 'image', 'video', 'audio'] &&
+                         (!('mentionedUserIds' in incoming()) || (incoming().mentionedUserIds is list && incoming().mentionedUserIds.size() <= 30)) &&
+                         (!('mentionedNames' in incoming()) || (incoming().mentionedNames is list && incoming().mentionedNames.size() <= 30)) &&
+                         (!('likedBy' in incoming()) || (incoming().likedBy is list && incoming().likedBy.size() == 0)) &&
                          incoming().keys().hasAll(['roomId', 'senderId', 'senderName', 'type', 'text', 'createdAt']) &&
-                         incoming().keys().hasOnly(['roomId', 'senderId', 'senderName', 'senderAvatarUrl', 'type', 'text', 'createdAt']) &&
+                         incoming().keys().hasOnly([
+                           'roomId', 'senderId', 'senderName', 'senderAvatarUrl', 'type', 'text',
+                           'replyToMessageId', 'replyToSenderName', 'replyToText', 'replyToType',
+                           'mentionedUserIds', 'mentionedNames', 'likedBy', 'createdAt'
+                         ]) &&
                          isValidTimestamp(incoming().createdAt);
-        allow update: if false;
+        allow update: if isSignedIn() && isValidId(roomId) && isValidId(messageId) &&
+                         incoming() is map &&
+                         incoming().roomId == existing().roomId &&
+                         incoming().senderId == existing().senderId &&
+                         incoming().senderName == existing().senderName &&
+                         incoming().type == existing().type &&
+                         incoming().text == existing().text &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['likedBy']) &&
+                         incoming().likedBy is list &&
+                         incoming().likedBy.size() <= 5000 &&
+                         isValidUidToggleList(existing().get('likedBy', []), incoming().likedBy);
         allow delete: if isSignedIn() && isValidId(roomId) && isValidId(messageId) &&
                          (existing().senderId == request.auth.uid || isAdmin());
       }
@@ -2724,8 +2762,24 @@ service cloud.firestore {
                                      incoming().participantIds.size() == 2 &&
                                      request.auth.uid in incoming().participantIds &&
                                      incoming().type in ['text', 'image', 'video', 'audio'] &&
+                                     incoming().get('replyToMessageId', '') is string &&
+                                     incoming().get('replyToMessageId', '').size() <= 128 &&
+                                     incoming().get('replyToSenderName', '') is string &&
+                                     incoming().get('replyToSenderName', '').size() <= 80 &&
+                                     incoming().get('replyToText', '') is string &&
+                                     incoming().get('replyToText', '').size() <= 300 &&
+                                     incoming().get('replyToType', 'text') in ['', 'text', 'image', 'video', 'audio'] &&
+                                     (!('mentionedUserIds' in incoming()) || (incoming().mentionedUserIds is list && incoming().mentionedUserIds.size() <= 30)) &&
+                                     (!('mentionedNames' in incoming()) || (incoming().mentionedNames is list && incoming().mentionedNames.size() <= 30)) &&
+                                     (!('likedBy' in incoming()) || (incoming().likedBy is list && incoming().likedBy.size() == 0)) &&
                                      incoming().keys().hasAll(['chatId', 'senderId', 'participantIds', 'type', 'readBy', 'createdAtMs', 'createdAt']) &&
-                                     incoming().keys().hasOnly(['chatId', 'senderId', 'senderName', 'senderAvatarUrl', 'participantIds', 'type', 'text', 'mediaUrl', 'audioDurationMs', 'createdAtMs', 'readBy', 'createdAt']) &&
+                                     incoming().keys().hasOnly([
+                                       'chatId', 'senderId', 'senderName', 'senderAvatarUrl', 'participantIds',
+                                       'type', 'text', 'mediaUrl', 'audioDurationMs',
+                                       'replyToMessageId', 'replyToSenderName', 'replyToText', 'replyToType',
+                                       'mentionedUserIds', 'mentionedNames', 'likedBy',
+                                       'createdAtMs', 'readBy', 'createdAt'
+                                     ]) &&
                                      isValidTimestamp(incoming().createdAt) &&
                                      isVyoraPrivateParticipant(chatId)
                                    ) ||
@@ -2735,7 +2789,15 @@ service cloud.firestore {
                                      incoming().senderId == existing().senderId &&
                                      incoming().participantIds == existing().participantIds &&
                                      incoming().createdAt == existing().createdAt &&
-                                     incoming().diff(existing()).affectedKeys().hasOnly(['readBy'])
+                                     (
+                                       incoming().diff(existing()).affectedKeys().hasOnly(['readBy']) ||
+                                       (
+                                         incoming().diff(existing()).affectedKeys().hasOnly(['likedBy']) &&
+                                         incoming().likedBy is list &&
+                                         incoming().likedBy.size() <= 10 &&
+                                         isValidUidToggleList(existing().get('likedBy', []), incoming().likedBy)
+                                       )
+                                     )
                                    )
                                  );
         allow delete: if isSignedIn() && isValidId(chatId) && isValidId(messageId) && isAdmin();

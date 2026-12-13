@@ -550,12 +550,18 @@ class WebRtcLiveManager(
                     Log.w(TAG, "Local renderer init failed/already initialized", it)
                 }
         }
-        runCatching {
-            renderer.setMirror(currentFrontCamera)
-            renderer.setEnableHardwareScaler(true)
-            localVideoTrack?.let { track ->
-                track.removeSink(renderer)
-                track.addSink(renderer)
+        mainHandler.post {
+            if (!isReleased) {
+                runCatching {
+                    renderer.setMirror(currentFrontCamera)
+                    renderer.setEnableHardwareScaler(true)
+                    renderer.setZOrderMediaOverlay(true)
+                    localVideoTrack?.let { track ->
+                        track.setEnabled(true)
+                        track.removeSink(renderer)
+                        track.addSink(renderer)
+                    }
+                }
             }
         }
     }
@@ -566,11 +572,9 @@ class WebRtcLiveManager(
             if (localRenderer === renderer) {
                 localRenderer = null
             }
-            initializedRenderers.remove(renderer)
         }
         runCatching { track?.removeSink(renderer) }
         runCatching { renderer.clearImage() }
-        runCatching { renderer.release() }
     }
 
     fun attachRemoteRenderer(speakerId: String, renderer: SurfaceViewRenderer) {
@@ -598,12 +602,18 @@ class WebRtcLiveManager(
                     Log.w(TAG, "Remote renderer init failed for $speakerId", it)
                 }
         }
-        runCatching {
-            renderer.setMirror(false)
-            renderer.setEnableHardwareScaler(true)
-            track?.let { t ->
-                t.removeSink(renderer)
-                t.addSink(renderer)
+        mainHandler.post {
+            if (!isReleased) {
+                runCatching {
+                    renderer.setMirror(false)
+                    renderer.setEnableHardwareScaler(true)
+                    renderer.setZOrderMediaOverlay(true)
+                    track?.let { t ->
+                        t.setEnabled(true)
+                        t.removeSink(renderer)
+                        t.addSink(renderer)
+                    }
+                }
             }
         }
     }
@@ -613,12 +623,10 @@ class WebRtcLiveManager(
             if (remoteRenderers[speakerId] === renderer) {
                 remoteRenderers.remove(speakerId)
             }
-            initializedRenderers.remove(renderer)
             remoteVideoTrackMap[speakerId]
         }
         runCatching { track?.removeSink(renderer) }
         runCatching { renderer.clearImage() }
-        runCatching { renderer.release() }
     }
 
     fun setMicMuted(muted: Boolean) {
@@ -688,6 +696,9 @@ class WebRtcLiveManager(
         if (!audioOnlySnapshot) {
             localVideoTrack?.let { pc.addTrack(it, listOf("vyora_live_stream")) }
         }
+        pc.transceivers.forEach { transceiver ->
+            transceiver.direction = RtpTransceiver.RtpTransceiverDirection.SEND_ONLY
+        }
 
         val constraints = MediaConstraints().apply {
             mandatory.add(MediaConstraints.KeyValuePair("OfferToReceiveAudio", "false"))
@@ -695,21 +706,23 @@ class WebRtcLiveManager(
         }
         pc.createOffer(object : SimpleSdpObserver("broadcasterCreateOffer") {
             override fun onCreateSuccess(desc: SessionDescription?) {
-                val sdp = desc ?: return
+                val rawSdp = desc?.description ?: return
+                val preferredSdp = preferVp8Codec(rawSdp)
                 val stillCurrent = synchronized(stateLock) {
                     !isReleased && peerConnections[peerDocId] === pc && peerSessionNonces[peerDocId] == sessionNonce
                 }
                 if (!stillCurrent) return
+                val modifiedDesc = SessionDescription(SessionDescription.Type.OFFER, preferredSdp)
                 pc.setLocalDescription(object : SimpleSdpObserver("broadcasterSetLocalOffer") {
                     override fun onSetSuccess() {
                         val valid = synchronized(stateLock) {
                             !isReleased && peerConnections[peerDocId] === pc && peerSessionNonces[peerDocId] == sessionNonce
                         }
                         if (valid) {
-                            onLocalOfferReady(peerDocId, sessionNonce, sdp.description)
+                            onLocalOfferReady(peerDocId, sessionNonce, preferredSdp)
                         }
                     }
-                }, sdp)
+                }, modifiedDesc)
             }
         }, constraints)
     }
@@ -717,7 +730,8 @@ class WebRtcLiveManager(
     /** Broadcaster side: applies incoming receiver SDP Answer. */
     fun applyReceiverAnswer(peerDocId: String, answerSdp: String, sessionNonce: String = "") {
         if (!isBroadcasterActive || isReleased || answerSdp.isBlank()) return
-        val signature = "${sessionNonce}:${answerSdp.hashCode()}"
+        val preferredAnswer = preferVp8Codec(answerSdp)
+        val signature = "${sessionNonce}:${preferredAnswer.hashCode()}"
         val pc = synchronized(stateLock) {
             val activeNonce = peerSessionNonces[peerDocId]
             if (activeNonce != null && sessionNonce.isNotBlank() && activeNonce != sessionNonce) {
@@ -727,7 +741,7 @@ class WebRtcLiveManager(
             remoteAnswerSignatures[peerDocId] = signature
             peerConnections[peerDocId]
         } ?: return
-        val desc = SessionDescription(SessionDescription.Type.ANSWER, answerSdp)
+        val desc = SessionDescription(SessionDescription.Type.ANSWER, preferredAnswer)
         pc.setRemoteDescription(object : SimpleSdpObserver("broadcasterSetRemoteAnswer") {
             override fun onSetSuccess() {
                 flushPendingIceCandidates(peerDocId, pc, sessionNonce)
@@ -753,7 +767,8 @@ class WebRtcLiveManager(
         sessionNonce: String = ""
     ) {
         if (isReleased || offerSdp.isBlank() || peerDocId.isBlank() || speakerId.isBlank()) return
-        val signature = "${sessionNonce}:${offerSdp.hashCode()}"
+        val preferredOffer = preferVp8Codec(offerSdp)
+        val signature = "${sessionNonce}:${preferredOffer.hashCode()}"
         val (alreadyApplied, needReplaceExisting) = synchronized(stateLock) {
             val sameSig = remoteOfferSignatures[peerDocId] == signature
             val existingPc = peerConnections[peerDocId]
@@ -783,7 +798,7 @@ class WebRtcLiveManager(
         if (!isBroadcasterActive) {
             _connectionState.value = WebRtcConnectionState.CONNECTING
         }
-        val remoteDesc = SessionDescription(SessionDescription.Type.OFFER, offerSdp)
+        val remoteDesc = SessionDescription(SessionDescription.Type.OFFER, preferredOffer)
         pc.setRemoteDescription(object : SimpleSdpObserver("receiverSetRemoteOffer") {
             override fun onSetSuccess() {
                 val stillCurrent = synchronized(stateLock) {
@@ -791,27 +806,34 @@ class WebRtcLiveManager(
                 }
                 if (!stillCurrent) return
                 flushPendingIceCandidates(peerDocId, pc, sessionNonce)
+
+                pc.transceivers.forEach { transceiver ->
+                    transceiver.direction = RtpTransceiver.RtpTransceiverDirection.RECV_ONLY
+                }
+
                 val constraints = MediaConstraints().apply {
                     mandatory.add(MediaConstraints.KeyValuePair("OfferToReceiveAudio", "true"))
                     mandatory.add(MediaConstraints.KeyValuePair("OfferToReceiveVideo", "true"))
                 }
                 pc.createAnswer(object : SimpleSdpObserver("receiverCreateAnswer") {
                     override fun onCreateSuccess(desc: SessionDescription?) {
-                        val answer = desc ?: return
+                        val rawAnswer = desc?.description ?: return
+                        val preferredAnswer = preferVp8Codec(rawAnswer)
                         val valid = synchronized(stateLock) {
                             !isReleased && peerConnections[peerDocId] === pc && peerSessionNonces[peerDocId] == sessionNonce
                         }
                         if (!valid) return
+                        val modifiedAnswerDesc = SessionDescription(SessionDescription.Type.ANSWER, preferredAnswer)
                         pc.setLocalDescription(object : SimpleSdpObserver("receiverSetLocalAnswer") {
                             override fun onSetSuccess() {
                                 val currentAfterSet = synchronized(stateLock) {
                                     !isReleased && peerConnections[peerDocId] === pc && peerSessionNonces[peerDocId] == sessionNonce
                                 }
                                 if (currentAfterSet) {
-                                    onLocalAnswerReady(peerDocId, sessionNonce, answer.description)
+                                    onLocalAnswerReady(peerDocId, sessionNonce, preferredAnswer)
                                 }
                             }
-                        }, answer)
+                        }, modifiedAnswerDesc)
                     }
                 }, constraints)
             }
@@ -882,10 +904,10 @@ class WebRtcLiveManager(
         }
         if (activeCount == 0) return
         val (maxBitrateBps, maxFramerate, scaleDown) = when {
-            activeCount <= 2 -> Triple(850_000, 24, 1.0)
-            activeCount <= 4 -> Triple(550_000, 20, 1.25)
-            activeCount <= 8 -> Triple(380_000, 15, 1.5)
-            else -> Triple(280_000, 12, 2.0)
+            activeCount <= 2 -> Triple(1_200_000, 30, 1.0)
+            activeCount <= 4 -> Triple(750_000, 24, 1.0)
+            activeCount <= 8 -> Triple(450_000, 20, 1.25)
+            else -> Triple(320_000, 15, 1.5)
         }
         connectionsSnapshot.forEach { pc ->
             runCatching {
@@ -894,6 +916,7 @@ class WebRtcLiveManager(
                     .forEach { sender ->
                         val params = sender.parameters
                         params.encodings.forEach { enc ->
+                            enc.active = true
                             enc.maxBitrateBps = maxBitrateBps
                             enc.maxFramerate = maxFramerate
                             enc.scaleResolutionDownBy = scaleDown
@@ -1124,10 +1147,6 @@ class WebRtcLiveManager(
     private fun bindRemoteVideoTrack(speakerId: String, track: VideoTrack) {
         track.setEnabled(true)
         val renderer = synchronized(mediaLock) {
-            val prev = remoteVideoTrackMap[speakerId]
-            if (prev === track) {
-                return
-            }
             remoteVideoTrackMap[speakerId] = track
             _remoteVideoSpeakerIds.value = remoteVideoTrackMap.keys.toSet()
             _hasRemoteVideo.value = true
@@ -1237,20 +1256,25 @@ class WebRtcLiveManager(
             runCatching { pc.close() }
             runCatching { pc.dispose() }
         }
-        val (locRend, remList) = synchronized(mediaLock) {
+        val (locRend, remList, initRenderers) = synchronized(mediaLock) {
             val lr = localRenderer
             localRenderer = null
             val rl = remoteRenderers.map { (spk, r) -> Triple(spk, remoteVideoTrackMap[spk], r) }
+            val initList = initializedRenderers.toList()
             remoteRenderers.clear()
             remoteVideoTrackMap.clear()
             remoteAudioSpeakerMap.clear()
             remoteAudioTracks.clear()
             initializedRenderers.clear()
-            lr to rl
+            Triple(lr, rl, initList)
         }
         runCatching { locRend?.let { localVideoTrack?.removeSink(it) } }
         remList.forEach { (_, track, renderer) ->
             runCatching { track?.removeSink(renderer) }
+        }
+        initRenderers.forEach { r ->
+            runCatching { r.clearImage() }
+            runCatching { r.release() }
         }
         runCatching { videoCapturer?.stopCapture() }
         runCatching { videoCapturer?.dispose() }
@@ -1280,6 +1304,30 @@ class WebRtcLiveManager(
         private const val TAG = "WebRtcLiveManager"
         @Volatile
         private var factoryInitialized = false
+
+        fun preferVp8Codec(sdp: String): String {
+            if (sdp.isBlank()) return sdp
+            val lines = sdp.split("\r\n").toMutableList()
+            val mVideoIndex = lines.indexOfFirst { it.startsWith("m=video ") }
+            if (mVideoIndex == -1) return sdp
+
+            val vp8Line = lines.firstOrNull { line ->
+                line.startsWith("a=rtpmap:") && line.contains("VP8/90000", ignoreCase = true)
+            } ?: return sdp
+
+            val pt = vp8Line.substringAfter("a=rtpmap:").substringBefore(" ").trim()
+            if (pt.isBlank()) return sdp
+
+            val mVideoLine = lines[mVideoIndex]
+            val tokens = mVideoLine.split(" ").filter { it.isNotBlank() }
+            if (tokens.size <= 3) return sdp
+
+            val header = tokens.subList(0, 3)
+            val otherPts = tokens.subList(3, tokens.size).filter { it != pt }
+            val newTokens = header + listOf(pt) + otherPts
+            lines[mVideoIndex] = newTokens.joinToString(" ")
+            return lines.joinToString("\r\n")
+        }
 
         @Synchronized
         private fun ensureFactoryInitialized(context: Context) {

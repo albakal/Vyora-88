@@ -556,6 +556,13 @@ class ChannelTvRepository(
                 "pricePointsPaid" to 0L,
                 "giftsCount" to 0L,
                 "giftsPointsTotal" to 0L,
+                "smartSlug" to "vyora-news",
+                "smartLinkUrl" to com.example.util.ChannelShareLinkBuilder.buildChannelWebUrl(
+                    channelId = com.example.data.model.VyoraNewsDefaults.VYORA_NEWS_CHANNEL_ID,
+                    channelName = com.example.data.model.VyoraNewsDefaults.DEFAULT_TITLE,
+                    category = ChannelCategory.NEWS_SPORT.key,
+                    smartSlug = "vyora-news"
+                ),
                 "createdAt" to FieldValue.serverTimestamp(),
                 "updatedAt" to FieldValue.serverTimestamp()
             )
