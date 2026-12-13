@@ -2176,7 +2176,66 @@ test("Wrangler-free deploy-direct.mjs parses real wrangler.toml, bundles all 7 E
   assert.equal(deployResult.liveUrl, "https://vyora-a210.omranyehya210.workers.dev");
   assert.equal(deployResult.verified, true);
   assert.equal(deployResult.moduleCount, 7);
+
+  // Verify /memberships fallback & actionable permission error when /accounts is empty and workers/scripts returns 10000
+  await assert.rejects(
+    () =>
+      runDirectDeploy({
+        env: { CLOUDFLARE_API_TOKEN: "cf_limited_token" },
+        argv: [],
+        workerDir,
+        log: () => {},
+        fetcher: async (url) => {
+          const u = String(url);
+          if (u.endsWith("/accounts?per_page=20")) {
+            return new Response(JSON.stringify({ success: true, result: [] }), { status: 200 });
+          }
+          if (u.endsWith("/memberships?per_page=20")) {
+            return new Response(
+              JSON.stringify({
+                success: true,
+                result: [{ account: { id: "496f8b0887b7f6c6cdb84f88b6aadb42", name: "User Account" } }],
+              }),
+              { status: 200 }
+            );
+          }
+          return new Response(
+            JSON.stringify({ success: false, errors: [{ code: 10000, message: "Authentication error" }] }),
+            { status: 403 }
+          );
+        },
+      }),
+    /lacks Workers Scripts permission.*496f8b0887b7f6c6cdb84f88b6aadb42/
+  );
 });
+
+test("expanded direct links (/c, /ch, /stream, /v1/channel, /v1/watch, /v1/invite) bypass Firebase Bearer auth on both editions", async () => {
+  const workers = [
+    ["modular", createWorkerHandler()],
+    ["single-file", createSingleFileWorkerHandler()],
+  ];
+  const env = { FIREBASE_PROJECT_ID: "tikto-514706-13d4b" };
+
+  for (const [label, worker] of workers) {
+    for (const path of [
+      "/c/vyora-news?cid=ch_1",
+      "/ch/sports-hd",
+      "/stream/live-tv",
+      "/v1/channel/vyora-news?cid=ch_1",
+      "/v1/channels",
+      "/v1/watch?vid=v1",
+      "/v1/invite?ref=VY12AB",
+    ]) {
+      const res = await worker.fetch(new Request(`https://omranyehya210.workers.dev${path}`), env, {
+        waitUntil() {},
+      });
+      assert.equal(res.status, 200, `${label}: ${path} must open directly`);
+      const html = await res.text();
+      assert.equal(html.includes("Missing Bearer Firebase ID token"), false, `${label}: ${path} must not require auth`);
+    }
+  }
+});
+
 
 
 

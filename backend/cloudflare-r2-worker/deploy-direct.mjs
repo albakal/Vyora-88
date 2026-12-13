@@ -389,11 +389,23 @@ export async function runDirectDeploy({
 
     let accountId = opts.accountId || env.CLOUDFLARE_ACCOUNT_ID || env.CF_ACCOUNT_ID || "";
     if (!accountId) {
-      const accounts = await cfApiRequest({
+      let accounts = await cfApiRequest({
         token,
         apiPath: "/accounts?per_page=20",
         fetcher,
-      });
+        allowNotFound: true,
+      }).catch(() => []);
+      if (!Array.isArray(accounts) || accounts.length === 0) {
+        const memberships = await cfApiRequest({
+          token,
+          apiPath: "/memberships?per_page=20",
+          fetcher,
+          allowNotFound: true,
+        }).catch(() => []);
+        if (Array.isArray(memberships)) {
+          accounts = memberships.map((m) => m?.account).filter((a) => a && a.id);
+        }
+      }
       if (Array.isArray(accounts) && accounts.length === 1) {
         accountId = accounts[0].id;
         log(`Auto-detected Cloudflare account: ${accounts[0].name} (${accountId})`);
@@ -413,13 +425,24 @@ export async function runDirectDeploy({
 
     let scriptName = opts.workerName || env.CLOUDFLARE_WORKER_NAME || "";
     if (!scriptName) {
-      const scripts =
-        (await cfApiRequest({
-          token,
-          apiPath: `/accounts/${accountId}/workers/scripts`,
-          fetcher,
-          allowNotFound: true,
-        })) || [];
+      let scripts;
+      try {
+        scripts =
+          (await cfApiRequest({
+            token,
+            apiPath: `/accounts/${accountId}/workers/scripts`,
+            fetcher,
+            allowNotFound: true,
+          })) || [];
+      } catch (err) {
+        const msg = String(err?.message || err);
+        if (msg.includes("[10000]") || msg.includes("[9109]") || msg.includes("401") || msg.includes("403")) {
+          throw new Error(
+            `Cloudflare token lacks Workers Scripts permission for account ${accountId}. Create a token using the "Edit Cloudflare Workers" template (Account -> Workers Scripts: Edit).`
+          );
+        }
+        throw err;
+      }
       const names = Array.isArray(scripts) ? scripts.map((s) => s.id).filter(Boolean) : [];
       if (names.includes(tomlConfig.name)) {
         scriptName = tomlConfig.name;

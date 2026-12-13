@@ -457,7 +457,21 @@ async function renderWatchPageResponse(request, url, env) {
 
 function extractChannelPathTail(pathname) {
   const lower = pathname.toLowerCase();
-  const prefixes = ["/channel/", "/channels/", "/tv/", "/live/"];
+  const prefixes = [
+    "/channel/",
+    "/channels/",
+    "/tv/",
+    "/live/",
+    "/c/",
+    "/ch/",
+    "/stream/",
+    "/v1/channel/",
+    "/v1/channels/",
+    "/v1/tv/",
+    "/v1/live/",
+    "/api/channel/",
+    "/api/channels/",
+  ];
   for (const prefix of prefixes) {
     if (lower.startsWith(prefix)) {
       const seg = pathname.slice(prefix.length).split("/")[0];
@@ -872,11 +886,27 @@ export function createWorkerHandler(deps = {}) {
         });
       }
 
-      if ((request.method === "GET" || request.method === "HEAD") && (lowerPath === "/invite" || lowerPath.startsWith("/invite/"))) {
+      if (
+        (request.method === "GET" || request.method === "HEAD") &&
+        (lowerPath === "/invite" ||
+          lowerPath.startsWith("/invite/") ||
+          lowerPath === "/v1/invite" ||
+          lowerPath.startsWith("/v1/invite/") ||
+          lowerPath === "/api/invite" ||
+          lowerPath.startsWith("/api/invite/"))
+      ) {
         return renderInvitePageResponse(request, url, env);
       }
 
-      if ((request.method === "GET" || request.method === "HEAD") && (lowerPath === "/watch" || lowerPath.startsWith("/watch/"))) {
+      if (
+        (request.method === "GET" || request.method === "HEAD") &&
+        (lowerPath === "/watch" ||
+          lowerPath.startsWith("/watch/") ||
+          lowerPath === "/v1/watch" ||
+          lowerPath.startsWith("/v1/watch/") ||
+          lowerPath === "/api/watch" ||
+          lowerPath.startsWith("/api/watch/"))
+      ) {
         return renderWatchPageResponse(request, url, env);
       }
 
@@ -889,7 +919,25 @@ export function createWorkerHandler(deps = {}) {
           lowerPath === "/tv" ||
           lowerPath.startsWith("/tv/") ||
           lowerPath === "/live" ||
-          lowerPath.startsWith("/live/"))
+          lowerPath.startsWith("/live/") ||
+          lowerPath === "/c" ||
+          lowerPath.startsWith("/c/") ||
+          lowerPath === "/ch" ||
+          lowerPath.startsWith("/ch/") ||
+          lowerPath === "/stream" ||
+          lowerPath.startsWith("/stream/") ||
+          lowerPath === "/v1/channel" ||
+          lowerPath.startsWith("/v1/channel/") ||
+          lowerPath === "/v1/channels" ||
+          lowerPath.startsWith("/v1/channels/") ||
+          lowerPath === "/v1/tv" ||
+          lowerPath.startsWith("/v1/tv/") ||
+          lowerPath === "/v1/live" ||
+          lowerPath.startsWith("/v1/live/") ||
+          lowerPath === "/api/channel" ||
+          lowerPath.startsWith("/api/channel/") ||
+          lowerPath === "/api/channels" ||
+          lowerPath.startsWith("/api/channels/"))
       ) {
         return renderChannelPageResponse(request, url, env, { status: 200 });
       }
