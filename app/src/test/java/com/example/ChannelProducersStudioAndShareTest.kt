@@ -402,5 +402,31 @@ class ChannelProducersStudioAndShareTest {
         )
         assertTrue(shareMsg.contains("Vyora Sports HD"))
         assertTrue(shareMsg.contains(directUrl))
+
+        val channelsDirWeb = com.example.util.ChannelShareLinkBuilder.extractChannelTargetFromUri(
+            "https://omranyehya210.workers.dev/channels"
+        )
+        assertNotNull(channelsDirWeb)
+        assertTrue(channelsDirWeb?.openChannelsDirectory == true)
+
+        val tvDirScheme = com.example.util.ChannelShareLinkBuilder.extractChannelTargetFromUri(
+            "vyora://channels"
+        )
+        assertNotNull(tvDirScheme)
+        assertTrue(tvDirScheme?.openChannelsDirectory == true)
+
+        val tvSlugLink = com.example.util.ChannelShareLinkBuilder.extractChannelTargetFromUri(
+            "https://omranyehya210.workers.dev/TV/vyora-news?cid=ch_news_official"
+        )
+        assertNotNull(tvSlugLink)
+        assertEquals("ch_news_official", tvSlugLink?.channelId)
+        assertEquals("vyora-news", tvSlugLink?.slug)
+        assertFalse(tvSlugLink?.openChannelsDirectory ?: true)
+
+        val rootQueryChannel = com.example.util.ChannelShareLinkBuilder.extractChannelTargetFromUri(
+            "https://omranyehya210.workers.dev/?cid=ch_root_77&slug=root-tv"
+        )
+        assertNotNull(rootQueryChannel)
+        assertEquals("ch_root_77", rootQueryChannel?.channelId)
     }
 }

@@ -13,7 +13,8 @@ import java.security.MessageDigest
 data class SharedChannelDeepLink(
     val channelId: String = "",
     val slug: String = "",
-    val name: String = ""
+    val name: String = "",
+    val openChannelsDirectory: Boolean = false
 )
 
 object ChannelShareLinkBuilder {
@@ -201,6 +202,7 @@ object ChannelShareLinkBuilder {
         val scheme = uri.scheme?.lowercase().orEmpty()
         val host = uri.host?.lowercase().orEmpty()
         val path = uri.rawPath.orEmpty()
+        val pathLower = path.lowercase()
         val queryMap = parseQuery(uri.rawQuery.orEmpty())
 
         val vyoraChParam = queryMap["vyora_ch"]?.trim().orEmpty().take(128)
@@ -217,22 +219,55 @@ object ChannelShareLinkBuilder {
             host.endsWith(".firebaseapp.com") ||
             host.endsWith(".run.app")
 
-        val isChannelPath = path == "/channel" || path.startsWith("/channel/")
+        val isChannelPath = pathLower == "/channel" ||
+            pathLower.startsWith("/channel/") ||
+            pathLower == "/channels" ||
+            pathLower.startsWith("/channels/") ||
+            pathLower == "/tv" ||
+            pathLower.startsWith("/tv/") ||
+            pathLower == "/live" ||
+            pathLower.startsWith("/live/")
+        val isRootPath = pathLower.isEmpty() || pathLower == "/"
         val hasChannelQueryKeys = queryMap.containsKey("cid") ||
             queryMap.containsKey("channelId") ||
             queryMap.containsKey("vyora_ch")
 
-        val isChannelUri = (scheme == "vyora" && host == "channel") ||
-            ((scheme == "https" || scheme == "http") && isChannelPath && (isKnownHost || hasChannelQueryKeys))
-        if (!isChannelUri) return null
+        val isCustomChannelScheme = scheme == "vyora" &&
+            (host == "channel" || host == "channels" || host == "tv")
+        val isWebChannelUri = (scheme == "https" || scheme == "http") &&
+            ((isChannelPath && (isKnownHost || hasChannelQueryKeys)) ||
+                (isRootPath && hasChannelQueryKeys))
 
-        val pathTail = path.removePrefix("/channel").trimStart('/').split('/').firstOrNull()
-            ?.let(::decode).orEmpty().trim().take(64)
+        if (!isCustomChannelScheme && !isWebChannelUri) return null
+
+        val pathTail = extractChannelPathTail(path)
         val cid = (queryMap["cid"] ?: queryMap["channelId"] ?: queryMap["id"]).orEmpty().trim().take(128)
         val slug = (queryMap["slug"] ?: pathTail).trim().take(64)
         val name = (queryMap["n"] ?: queryMap["name"]).orEmpty().trim().take(90)
-        if (cid.isBlank() && slug.isBlank()) return null
+        if (cid.isBlank() && slug.isBlank()) {
+            val isDirectoryHost = host == "channels" || host == "tv" || host == "channel"
+            val isDirectoryPath = pathLower == "/channels" || pathLower == "/tv" || pathLower == "/live" || pathLower == "/channel"
+            if (isCustomChannelScheme && isDirectoryHost) {
+                return SharedChannelDeepLink(openChannelsDirectory = true)
+            }
+            if ((scheme == "https" || scheme == "http") && isDirectoryPath && isKnownHost) {
+                return SharedChannelDeepLink(openChannelsDirectory = true)
+            }
+            return null
+        }
         return SharedChannelDeepLink(channelId = cid, slug = slug, name = name)
+    }
+
+    private fun extractChannelPathTail(rawPath: String): String {
+        val lower = rawPath.lowercase()
+        val prefixes = listOf("/channel/", "/channels/", "/tv/", "/live/")
+        for (prefix in prefixes) {
+            if (lower.startsWith(prefix)) {
+                val seg = rawPath.substring(prefix.length).split('/').firstOrNull().orEmpty()
+                return decode(seg).trim().take(64)
+            }
+        }
+        return ""
     }
 
     fun extractChannelIdFromClipboardText(rawText: String?): SharedChannelDeepLink? {
@@ -242,7 +277,7 @@ object ChannelShareLinkBuilder {
         if (prefixMatch != null) {
             return SharedChannelDeepLink(channelId = prefixMatch.groupValues[1].trim())
         }
-        val urlMatches = Regex("(vyora://channel[^\\s]+|https?://[^\\s]+)").findAll(trimmed)
+        val urlMatches = Regex("(vyora://(?:channel|channels|tv)[^\\s]+|https?://[^\\s]+)").findAll(trimmed)
         for (match in urlMatches) {
             val target = extractChannelTargetFromUri(match.value)
             if (target != null) return target

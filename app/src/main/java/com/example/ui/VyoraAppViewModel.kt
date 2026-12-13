@@ -7179,7 +7179,9 @@ class VyoraAppViewModel(
         if (cleanSlug == "quran-radio") return QuranRadioDefaults.QURAN_RADIO_CHANNEL_ID
         if (cleanSlug == "vyora-news") return VyoraNewsDefaults.VYORA_NEWS_CHANNEL_ID
         return channels.value.firstOrNull { ch ->
-            ch.resolvedSmartSlug().equals(cleanSlug, ignoreCase = true)
+            ch.resolvedSmartSlug().equals(cleanSlug, ignoreCase = true) ||
+                ch.smartSlug.trim().equals(cleanSlug, ignoreCase = true) ||
+                ch.id.trim().equals(cleanSlug, ignoreCase = true)
         }?.id.orEmpty()
     }
 

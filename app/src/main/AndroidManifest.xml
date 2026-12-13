@@ -97,7 +97,7 @@
                     android:host="wallet" />
             </intent-filter>
 
-            <intent-filter>
+            <intent-filter android:autoVerify="true">
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
@@ -107,7 +107,7 @@
                     android:pathPrefix="/invite" />
             </intent-filter>
 
-            <intent-filter>
+            <intent-filter android:autoVerify="true">
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
@@ -126,7 +126,7 @@
                     android:host="watch" />
             </intent-filter>
 
-            <intent-filter>
+            <intent-filter android:autoVerify="true">
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
@@ -136,7 +136,7 @@
                     android:pathPrefix="/watch" />
             </intent-filter>
 
-            <intent-filter>
+            <intent-filter android:autoVerify="true">
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
@@ -153,9 +153,15 @@
                 <data
                     android:scheme="vyora"
                     android:host="channel" />
+                <data
+                    android:scheme="vyora"
+                    android:host="channels" />
+                <data
+                    android:scheme="vyora"
+                    android:host="tv" />
             </intent-filter>
 
-            <intent-filter>
+            <intent-filter android:autoVerify="true">
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
@@ -163,9 +169,21 @@
                     android:scheme="https"
                     android:host="vyora.app"
                     android:pathPrefix="/channel" />
+                <data
+                    android:scheme="https"
+                    android:host="vyora.app"
+                    android:pathPrefix="/channels" />
+                <data
+                    android:scheme="https"
+                    android:host="vyora.app"
+                    android:pathPrefix="/tv" />
+                <data
+                    android:scheme="https"
+                    android:host="vyora.app"
+                    android:pathPrefix="/live" />
             </intent-filter>
 
-            <intent-filter>
+            <intent-filter android:autoVerify="true">
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
@@ -173,6 +191,18 @@
                     android:scheme="https"
                     android:host="*.workers.dev"
                     android:pathPrefix="/channel" />
+                <data
+                    android:scheme="https"
+                    android:host="*.workers.dev"
+                    android:pathPrefix="/channels" />
+                <data
+                    android:scheme="https"
+                    android:host="*.workers.dev"
+                    android:pathPrefix="/tv" />
+                <data
+                    android:scheme="https"
+                    android:host="*.workers.dev"
+                    android:pathPrefix="/live" />
             </intent-filter>
         </activity>
 

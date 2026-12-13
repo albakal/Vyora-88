@@ -56,6 +56,40 @@ const ADMIN_EMAILS = new Set([
   "mahmoudomran324@gmail.com",
   "omranyehya210@gmail.com",
 ]);
+const ANDROID_PACKAGE_NAME = "com.aistudio.vyora.m9x7kp";
+const DEFAULT_ANDROID_SHA256_FINGERPRINTS = [
+  "7D:E0:D7:92:D4:81:17:E1:43:65:F2:C5:37:5A:56:C3:F7:89:7B:CB:8C:CC:65:CC:5F:09:79:A8:B1:E7:1F:AC",
+  "F2:C2:F7:BF:A8:D2:7D:5D:A7:A9:D8:EF:5B:69:C7:44:E4:CC:6B:83:73:F0:45:94:56:B7:3B:BE:E5:6C:51:42",
+];
+
+function resolveAndroidSha256Fingerprints(env = {}) {
+  const seen = new Set(DEFAULT_ANDROID_SHA256_FINGERPRINTS);
+  const extraRaw = String(env?.ANDROID_SHA256_CERT_FINGERPRINTS || "").trim();
+  if (extraRaw) {
+    for (const part of extraRaw.split(",")) {
+      const normalized = part.trim().toUpperCase();
+      if (/^([0-9A-F]{2}:){31}[0-9A-F]{2}$/.test(normalized)) {
+        seen.add(normalized);
+      }
+    }
+  }
+  return Array.from(seen);
+}
+
+function buildFallbackUrlWithAttempted(url) {
+  const fallbackObj = new URL(url.toString());
+  fallbackObj.searchParams.set("attempted", "1");
+  return fallbackObj.toString();
+}
+
+function buildAndroidChromeIntentUrl({ hostPath, queryString = "", fallbackUrl = "" }) {
+  const cleanHostPath = String(hostPath || "channels").replace(/^\/+/, "");
+  const queryPart = queryString ? `?${queryString}` : "";
+  const fallbackPart = fallbackUrl
+    ? `;S.browser_fallback_url=${encodeURIComponent(fallbackUrl)}`
+    : "";
+  return `intent://${cleanHostPath}${queryPart}#Intent;scheme=vyora;package=${ANDROID_PACKAGE_NAME}${fallbackPart};end`;
+}
 
 function normalizeVersion(raw) {
   return String(raw || "").trim().replace(/[^0-9.]/g, "").slice(0, 32);
@@ -246,6 +280,316 @@ function jsonResponse(status, data, extraHeaders = {}) {
   });
 }
 
+async function renderInvitePageResponse(request, url, env) {
+  const lowerPath = url.pathname.toLowerCase();
+  const pathTail = lowerPath.startsWith("/invite/") ? url.pathname.slice(8).split("/")[0] : "";
+  const rawRef = String(
+    url.searchParams.get("vyora_ref") ||
+      url.searchParams.get("ref") ||
+      url.searchParams.get("code") ||
+      pathTail ||
+      ""
+  )
+    .trim()
+    .toUpperCase()
+    .replace(/[^A-Z0-9_-]/g, "")
+    .slice(0, 16);
+  const downloadUrl = await resolveApkDownloadUrl(env);
+  const deepLink = rawRef
+    ? `vyora://invite?ref=${encodeURIComponent(rawRef)}`
+    : "vyora://invite";
+  const clipboardToken = rawRef ? `vyora-invite:${rawRef}` : "";
+  const safeHtmlRef = escapeHtml(rawRef || "VYORA");
+  const safeDownloadUrl = escapeHtml(downloadUrl);
+  const safeDeepLink = escapeHtml(deepLink);
+  const html = `<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>دعوة للانضمام إلى VYORA</title>
+  <style>
+    body{margin:0;font-family:system-ui,-apple-system,sans-serif;background:linear-gradient(160deg,#090912,#1c1038);color:#fff;min-height:100vh;display:flex;align-items:center;justify-content:center;padding:20px}
+    .card{max-width:420px;width:100%;background:rgba(20,22,38,.92);border:1px solid rgba(34,211,238,.35);border-radius:22px;padding:28px;text-align:center;box-shadow:0 20px 60px rgba(0,0,0,.5)}
+    .logo{font-size:34px;font-weight:900;letter-spacing:4px;background:linear-gradient(90deg,#7c3aed,#22d3ee,#ec4899);-webkit-background-clip:text;-webkit-text-fill-color:transparent;margin-bottom:8px}
+    .ref{display:inline-block;padding:6px 14px;border-radius:10px;background:rgba(34,211,238,.14);color:#22d3ee;font-weight:700;margin:10px 0}
+    .btn{display:block;width:100%;box-sizing:border-box;padding:15px 18px;border-radius:14px;text-decoration:none;font-weight:700;font-size:16px;margin-top:12px;cursor:pointer;border:0}
+    .primary{background:linear-gradient(90deg,#7c3aed,#ec4899);color:#fff}
+    .secondary{background:rgba(255,255,255,.08);color:#22d3ee;border:1px solid rgba(34,211,238,.4)}
+    .hint{font-size:13px;color:#b8c0d9;line-height:1.6;margin-top:16px}
+  </style>
+</head>
+<body>
+  <div class="card">
+    <div class="logo">VYORA</div>
+    <h2>دعاك صديقك للانضمام إلى VYORA</h2>
+    <div class="ref">كود الدعوة: ${safeHtmlRef}</div>
+    <p class="hint">قم بتحميل تطبيق VYORA وتثبيته ثم سجّل الدخول بحساب جوجل ليتم ربط الدعوة تلقائياً في حساب صديقك.</p>
+    <a class="btn primary" id="dlBtn" href="${safeDownloadUrl}">تنزيل تطبيق VYORA الآن (APK)</a>
+    <a class="btn secondary" href="${safeDeepLink}">فتح تطبيق VYORA مباشرة</a>
+    <p class="hint">Download VYORA &amp; sign in with Google to auto-link your invite automatically.</p>
+  </div>
+  <script>
+    (function(){
+      var token = ${JSON.stringify(clipboardToken)};
+      var dlBtn = document.getElementById("dlBtn");
+      function copyInviteToken(){
+        if (token && navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(token).catch(function(){});
+        }
+      }
+      if (dlBtn) {
+        dlBtn.addEventListener("click", copyInviteToken);
+      }
+    })();
+  </script>
+</body>
+</html>`;
+  return new Response(request.method === "HEAD" ? null : html, {
+    status: 200,
+    headers: {
+      "Content-Type": "text/html; charset=utf-8",
+      "Cache-Control": "no-store",
+    },
+  });
+}
+
+async function renderWatchPageResponse(request, url, env) {
+  const lowerPath = url.pathname.toLowerCase();
+  const pathTail = lowerPath.startsWith("/watch/") ? url.pathname.slice(7).split("/")[0] : "";
+  const rawVid = String(url.searchParams.get("vid") || url.searchParams.get("id") || pathTail || "")
+    .trim()
+    .slice(0, 128);
+  const safeVideoUrl = normalizeHttpsUrl(url.searchParams.get("v") || url.searchParams.get("video") || "", 2000);
+  const safePosterUrl = normalizeHttpsUrl(url.searchParams.get("p") || url.searchParams.get("poster") || "", 2000);
+  const rawTitle = String(url.searchParams.get("t") || url.searchParams.get("title") || "")
+    .trim()
+    .slice(0, 140) || "شاهد هذا الفيديو على VYORA";
+  const rawAuthor = String(url.searchParams.get("u") || url.searchParams.get("author") || "")
+    .trim()
+    .slice(0, 64);
+
+  const paramDownloadUrl = normalizeHttpsUrl(url.searchParams.get("dl") || "", 500);
+  const downloadUrl = paramDownloadUrl || await resolveApkDownloadUrl(env);
+  const deepParams = new URLSearchParams();
+  if (rawVid) deepParams.set("vid", rawVid);
+  if (safeVideoUrl) deepParams.set("v", safeVideoUrl);
+  const deepLink = deepParams.toString() ? `vyora://watch?${deepParams.toString()}` : "vyora://watch";
+
+  const safeTitle = escapeHtml(rawTitle);
+  const safeAuthor = escapeHtml(rawAuthor ? `@${rawAuthor.replace(/^@+/, "")}` : "VYORA Creator");
+  const safeDownloadUrl = escapeHtml(downloadUrl);
+  const safeDeepLink = escapeHtml(deepLink);
+  const escapedVideoSrc = escapeHtml(safeVideoUrl);
+  const escapedPoster = escapeHtml(safePosterUrl);
+
+  const fallbackBoxMarkup = `<div id="vyoraFallback" class="empty-video"${safeVideoUrl ? ' style="display:none"' : ""}>يمكنك مشاهدة الفيديو مباشرة من داخل تطبيق VYORA أو تنزيل أحدث نسخة أدناه.</div>`;
+  const playerMarkup = safeVideoUrl
+    ? `<video id="vyoraPlayer" controls playsinline preload="metadata"${escapedPoster ? ` poster="${escapedPoster}"` : ""} src="${escapedVideoSrc}"></video>${fallbackBoxMarkup}`
+    : fallbackBoxMarkup;
+
+  const ogVideoTag = safeVideoUrl ? `\n  <meta property="og:video" content="${escapedVideoSrc}" />` : "";
+  const ogImageTag = safePosterUrl ? `\n  <meta property="og:image" content="${escapedPoster}" />` : "";
+
+  const html = `<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>${safeTitle} — VYORA</title>
+  <meta property="og:type" content="video.other" />
+  <meta property="og:title" content="${safeTitle}" />
+  <meta property="og:description" content="شاهد الفيديو من ${safeAuthor} وقم بتنزيل تطبيق VYORA" />${ogVideoTag}${ogImageTag}
+  <style>
+    body{margin:0;font-family:system-ui,-apple-system,sans-serif;background:linear-gradient(160deg,#090912,#1c1038);color:#fff;min-height:100vh;display:flex;align-items:center;justify-content:center;padding:18px}
+    .card{max-width:460px;width:100%;background:rgba(20,22,38,.94);border:1px solid rgba(34,211,238,.35);border-radius:22px;padding:22px;box-shadow:0 22px 64px rgba(0,0,0,.55)}
+    .brand{display:flex;align-items:center;justify-content:center;gap:10px;margin-bottom:12px}
+    .logo{font-size:28px;font-weight:900;letter-spacing:4px;background:linear-gradient(90deg,#7c3aed,#22d3ee,#ec4899);-webkit-background-clip:text;-webkit-text-fill-color:transparent}
+    .author{display:inline-block;padding:5px 12px;border-radius:999px;background:rgba(124,58,237,.2);color:#22d3ee;font-size:13px;font-weight:700;margin-bottom:10px}
+    h1{font-size:18px;line-height:1.5;margin:0 0 14px;color:#f8fafc}
+    video{width:100%;max-height:62vh;border-radius:16px;background:#000;display:block;outline:none}
+    .empty-video{padding:28px 16px;border-radius:16px;background:rgba(255,255,255,.05);color:#cbd5e1;text-align:center;font-size:14px;line-height:1.6}
+    .btn{display:block;width:100%;box-sizing:border-box;padding:15px 18px;border-radius:14px;text-decoration:none;text-align:center;font-weight:800;font-size:15px;margin-top:12px;cursor:pointer;border:0}
+    .primary{background:linear-gradient(90deg,#7c3aed,#ec4899);color:#fff}
+    .secondary{background:rgba(255,255,255,.08);color:#22d3ee;border:1px solid rgba(34,211,238,.4)}
+    .hint{font-size:12px;color:#b8c0d9;line-height:1.6;margin-top:14px;text-align:center}
+  </style>
+</head>
+<body>
+  <main class="card">
+    <div class="brand">
+      <svg width="30" height="30" viewBox="0 0 32 32" fill="none" aria-hidden="true">
+        <rect width="32" height="32" rx="9" fill="#7c3aed"/>
+        <path d="M12 9.5L23 16L12 22.5V9.5Z" fill="#22d3ee"/>
+      </svg>
+      <div class="logo">VYORA</div>
+    </div>
+    <div class="author">${safeAuthor}</div>
+    <h1>${safeTitle}</h1>
+    ${playerMarkup}
+    <a class="btn primary" id="dlApkBtn" href="${safeDownloadUrl}">تنزيل تطبيق VYORA الآن (APK)</a>
+    <a class="btn secondary" id="openAppBtn" href="${safeDeepLink}">فتح في تطبيق VYORA</a>
+    <p class="hint">Watch on the web or download VYORA to enjoy live streams, channels, and short videos.</p>
+  </main>
+  <script>
+    (function(){
+      var p = document.getElementById("vyoraPlayer");
+      var f = document.getElementById("vyoraFallback");
+      if (p && f) {
+        p.addEventListener("error", function(){
+          p.style.display = "none";
+          f.style.display = "block";
+        });
+      }
+    })();
+  </script>
+</body>
+</html>`;
+  return new Response(request.method === "HEAD" ? null : html, {
+    status: 200,
+    headers: {
+      "Content-Type": "text/html; charset=utf-8",
+      "Cache-Control": "no-store",
+      "X-Content-Type-Options": "nosniff",
+    },
+  });
+}
+
+function extractChannelPathTail(pathname) {
+  const lower = pathname.toLowerCase();
+  const prefixes = ["/channel/", "/channels/", "/tv/", "/live/"];
+  for (const prefix of prefixes) {
+    if (lower.startsWith(prefix)) {
+      const seg = pathname.slice(prefix.length).split("/")[0];
+      try {
+        return decodeURIComponent(seg);
+      } catch {
+        return seg;
+      }
+    }
+  }
+  return "";
+}
+
+async function renderChannelPageResponse(request, url, env, { status = 200, forceDirectory = false } = {}) {
+  const pathTail = forceDirectory ? "" : extractChannelPathTail(url.pathname);
+  const rawSlug = String(url.searchParams.get("slug") || url.searchParams.get("vyora_slug") || pathTail || "")
+    .trim()
+    .replace(/[^a-zA-Z0-9_-]/g, "")
+    .slice(0, 64);
+  const rawCid = String(
+    url.searchParams.get("cid") ||
+      url.searchParams.get("channelId") ||
+      url.searchParams.get("id") ||
+      url.searchParams.get("vyora_ch") ||
+      ""
+  )
+    .trim()
+    .slice(0, 128);
+  const hasChannelTarget = Boolean(rawCid || rawSlug) && !forceDirectory;
+  const rawName = String(url.searchParams.get("n") || url.searchParams.get("name") || "")
+    .trim()
+    .slice(0, 100) || (hasChannelTarget ? "قناة VYORA TV" : "قنوات VYORA TV المباشرة");
+  const rawCategory = String(url.searchParams.get("c") || url.searchParams.get("category") || "")
+    .trim()
+    .slice(0, 48);
+
+  const paramDownloadUrl = normalizeHttpsUrl(url.searchParams.get("dl") || "", 500);
+  const downloadUrl = paramDownloadUrl || await resolveApkDownloadUrl(env);
+  const deepParams = new URLSearchParams();
+  if (rawCid) deepParams.set("cid", rawCid);
+  if (rawSlug) deepParams.set("slug", rawSlug);
+  const queryString = deepParams.toString();
+  const hostPath = hasChannelTarget ? "channel" : "channels";
+  const deepLink = queryString ? `vyora://${hostPath}?${queryString}` : `vyora://${hostPath}`;
+  const fallbackUrl = buildFallbackUrlWithAttempted(url);
+  const intentUrl = buildAndroidChromeIntentUrl({
+    hostPath,
+    queryString,
+    fallbackUrl,
+  });
+  const clipboardToken = rawCid ? `vyora-channel:${rawCid}` : "";
+
+  const safeName = escapeHtml(rawName);
+  const safeCategory = escapeHtml(rawCategory || "VYORA TV");
+  const safePathLabel = escapeHtml(hasChannelTarget ? `/channel/${rawSlug || rawCid}` : "/channels");
+  const safeDownloadUrl = escapeHtml(downloadUrl);
+  const safeDeepLink = escapeHtml(deepLink);
+  const safeIntentUrl = escapeHtml(intentUrl);
+  const buttonLabel = hasChannelTarget ? "فتح القناة داخل تطبيق VYORA" : "فتح قنوات VYORA TV في التطبيق";
+
+  const html = `<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>${safeName} — VYORA TV</title>
+  <meta property="og:type" content="website" />
+  <meta property="og:title" content="${safeName} — VYORA TV" />
+  <meta property="og:description" content="شاهد ${safeName} مباشرة داخل تطبيق VYORA TV" />
+  <style>
+    body{margin:0;font-family:system-ui,-apple-system,sans-serif;background:linear-gradient(160deg,#090912,#1c1038);color:#fff;min-height:100vh;display:flex;align-items:center;justify-content:center;padding:20px}
+    .card{max-width:440px;width:100%;background:rgba(20,22,38,.94);border:1px solid rgba(34,211,238,.38);border-radius:22px;padding:26px;text-align:center;box-shadow:0 22px 64px rgba(0,0,0,.55)}
+    .logo{font-size:30px;font-weight:900;letter-spacing:3px;background:linear-gradient(90deg,#7c3aed,#22d3ee,#ec4899);-webkit-background-clip:text;-webkit-text-fill-color:transparent;margin-bottom:8px}
+    .badge{display:inline-block;padding:5px 14px;border-radius:999px;background:rgba(34,211,238,.15);color:#22d3ee;font-size:13px;font-weight:700;margin:8px 0}
+    h1{font-size:21px;line-height:1.4;margin:8px 0 6px;color:#f8fafc}
+    .slug{font-size:12px;color:#94a3b8;margin-bottom:14px;direction:ltr}
+    .btn{display:block;width:100%;box-sizing:border-box;padding:15px 18px;border-radius:14px;text-decoration:none;font-weight:800;font-size:15px;margin-top:12px;cursor:pointer;border:0}
+    .primary{background:linear-gradient(90deg,#7c3aed,#ec4899);color:#fff}
+    .secondary{background:rgba(255,255,255,.08);color:#22d3ee;border:1px solid rgba(34,211,238,.4)}
+    .direct{display:inline-block;margin-top:12px;font-size:13px;color:#93c5fd;text-decoration:underline}
+    .hint{font-size:13px;color:#b8c0d9;line-height:1.6;margin-top:14px}
+  </style>
+</head>
+<body>
+  <main class="card">
+    <div class="logo">VYORA TV</div>
+    <div class="badge">${safeCategory}</div>
+    <h1>${safeName}</h1>
+    <div class="slug">${safePathLabel}</div>
+    <a class="btn primary" id="openChannelBtn" href="${safeIntentUrl}">${buttonLabel}</a>
+    <a class="btn secondary" id="dlChannelApkBtn" href="${safeDownloadUrl}">تنزيل تطبيق VYORA الآن (APK)</a>
+    <a class="direct" id="openChannelDirectBtn" href="${safeDeepLink}">الفتح المباشر عبر رابط التطبيق</a>
+    <p class="hint">يتم توجيهك الآن تلقائياً إلى قنوات VYORA TV داخل التطبيق، أو قم بتنزيل التطبيق للانضمام والمشاهدة المباشرة.</p>
+  </main>
+  <script>
+    (function(){
+      var token = ${JSON.stringify(clipboardToken)};
+      var dlBtn = document.getElementById("dlChannelApkBtn");
+      var openBtn = document.getElementById("openChannelBtn");
+      function copyChannelToken(){
+        if (token && navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(token).catch(function(){});
+        }
+      }
+      if (dlBtn) {
+        dlBtn.addEventListener("click", copyChannelToken);
+      }
+      if (openBtn) {
+        openBtn.addEventListener("click", copyChannelToken);
+      }
+      var intentUrl = ${JSON.stringify(intentUrl)};
+      var alreadyAttempted = /[?&]attempted=1(?:&|$)/.test(window.location.search || "");
+      if (!alreadyAttempted && /Android/i.test(navigator.userAgent || "")) {
+        copyChannelToken();
+        setTimeout(function(){
+          window.location.replace(intentUrl);
+        }, 80);
+      }
+    })();
+  </script>
+</body>
+</html>`;
+  return new Response(request.method === "HEAD" ? null : html, {
+    status,
+    headers: {
+      "Content-Type": "text/html; charset=utf-8",
+      "Cache-Control": "no-store",
+      "X-Content-Type-Options": "nosniff",
+    },
+  });
+}
+
 function buildPublicCdnUrl(env, requestUrl, objectKey) {
   const configured = (env.CDN_BASE_URL || "").trim().replace(/\/+$/, "");
   if (configured) {
@@ -324,6 +668,7 @@ export function createWorkerHandler(deps = {}) {
     async fetch(request, env, ctx) {
       try {
       const url = new URL(request.url);
+      const lowerPath = url.pathname.toLowerCase();
       const clockNow = deps.nowMs ? new Date(deps.nowMs) : new Date();
       const s3 = resolveS3Config(env);
       const firebaseProjectId = (env.FIREBASE_PROJECT_ID || "tikto-514706-13d4b").trim();
@@ -340,7 +685,7 @@ export function createWorkerHandler(deps = {}) {
         });
       }
 
-      if (request.method === "GET" && url.pathname === "/health") {
+      if (request.method === "GET" && lowerPath === "/health") {
         const payCfg = await resolvePaymentConfig(env);
         const sa = await resolveServiceAccount(env);
         const waTarget = await resolveWhatsappTarget(env);
@@ -385,7 +730,7 @@ export function createWorkerHandler(deps = {}) {
         });
       }
 
-      if ((request.method === "GET" || request.method === "HEAD") && url.pathname === "/app-ads.txt") {
+      if ((request.method === "GET" || request.method === "HEAD") && lowerPath === "/app-ads.txt") {
         const adsTxt = String(env?.APP_ADS_TXT || DEFAULT_APP_ADS_TXT);
         return new Response(request.method === "HEAD" ? null : adsTxt, {
           status: 200,
@@ -397,7 +742,28 @@ export function createWorkerHandler(deps = {}) {
         });
       }
 
-      if (request.method === "GET" && url.pathname === "/v1/config/apk-url") {
+      if ((request.method === "GET" || request.method === "HEAD") && lowerPath === "/.well-known/assetlinks.json") {
+        const payload = JSON.stringify([
+          {
+            relation: ["delegate_permission/common.handle_all_urls"],
+            target: {
+              namespace: "android_app",
+              package_name: ANDROID_PACKAGE_NAME,
+              sha256_cert_fingerprints: resolveAndroidSha256Fingerprints(env),
+            },
+          },
+        ]);
+        return new Response(request.method === "HEAD" ? null : payload, {
+          status: 200,
+          headers: {
+            "Content-Type": "application/json; charset=utf-8",
+            "Cache-Control": "public, max-age=3600",
+            "Access-Control-Allow-Origin": "*",
+          },
+        });
+      }
+
+      if (request.method === "GET" && lowerPath === "/v1/config/apk-url") {
         return jsonResponse(200, {
           ok: true,
           apkDownloadUrl: await resolveApkDownloadUrl(env),
@@ -494,7 +860,7 @@ export function createWorkerHandler(deps = {}) {
         });
       }
 
-      if ((request.method === "GET" || request.method === "HEAD") && (url.pathname === "/download" || url.pathname === "/apk")) {
+      if ((request.method === "GET" || request.method === "HEAD") && (lowerPath === "/download" || lowerPath === "/apk")) {
         const downloadUrl = await resolveApkDownloadUrl(env);
         return new Response(null, {
           status: 302,
@@ -506,271 +872,39 @@ export function createWorkerHandler(deps = {}) {
         });
       }
 
-      if ((request.method === "GET" || request.method === "HEAD") && (url.pathname === "/invite" || url.pathname.startsWith("/invite/"))) {
-        const pathTail = url.pathname.length > 8 ? url.pathname.slice(8).split("/")[0] : "";
-        const rawRef = String(
-          url.searchParams.get("vyora_ref") ||
-            url.searchParams.get("ref") ||
-            url.searchParams.get("code") ||
-            pathTail ||
-            ""
-        )
-          .trim()
-          .toUpperCase()
-          .replace(/[^A-Z0-9_-]/g, "")
-          .slice(0, 16);
-        const downloadUrl = await resolveApkDownloadUrl(env);
-        const deepLink = rawRef
-          ? `vyora://invite?ref=${encodeURIComponent(rawRef)}`
-          : "vyora://invite";
-        const clipboardToken = rawRef ? `vyora-invite:${rawRef}` : "";
-        const safeHtmlRef = escapeHtml(rawRef || "VYORA");
-        const safeDownloadUrl = escapeHtml(downloadUrl);
-        const safeDeepLink = escapeHtml(deepLink);
-        const html = `<!doctype html>
-<html lang="ar" dir="rtl">
-<head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width,initial-scale=1" />
-  <title>دعوة للانضمام إلى VYORA</title>
-  <style>
-    body{margin:0;font-family:system-ui,-apple-system,sans-serif;background:linear-gradient(160deg,#090912,#1c1038);color:#fff;min-height:100vh;display:flex;align-items:center;justify-content:center;padding:20px}
-    .card{max-width:420px;width:100%;background:rgba(20,22,38,.92);border:1px solid rgba(34,211,238,.35);border-radius:22px;padding:28px;text-align:center;box-shadow:0 20px 60px rgba(0,0,0,.5)}
-    .logo{font-size:34px;font-weight:900;letter-spacing:4px;background:linear-gradient(90deg,#7c3aed,#22d3ee,#ec4899);-webkit-background-clip:text;-webkit-text-fill-color:transparent;margin-bottom:8px}
-    .ref{display:inline-block;padding:6px 14px;border-radius:10px;background:rgba(34,211,238,.14);color:#22d3ee;font-weight:700;margin:10px 0}
-    .btn{display:block;width:100%;box-sizing:border-box;padding:15px 18px;border-radius:14px;text-decoration:none;font-weight:700;font-size:16px;margin-top:12px;cursor:pointer;border:0}
-    .primary{background:linear-gradient(90deg,#7c3aed,#ec4899);color:#fff}
-    .secondary{background:rgba(255,255,255,.08);color:#22d3ee;border:1px solid rgba(34,211,238,.4)}
-    .hint{font-size:13px;color:#b8c0d9;line-height:1.6;margin-top:16px}
-  </style>
-</head>
-<body>
-  <div class="card">
-    <div class="logo">VYORA</div>
-    <h2>دعاك صديقك للانضمام إلى VYORA</h2>
-    <div class="ref">كود الدعوة: ${safeHtmlRef}</div>
-    <p class="hint">قم بتحميل تطبيق VYORA وتثبيته ثم سجّل الدخول بحساب جوجل ليتم ربط الدعوة تلقائياً في حساب صديقك.</p>
-    <a class="btn primary" id="dlBtn" href="${safeDownloadUrl}">تنزيل تطبيق VYORA الآن (APK)</a>
-    <a class="btn secondary" href="${safeDeepLink}">فتح تطبيق VYORA مباشرة</a>
-    <p class="hint">Download VYORA &amp; sign in with Google to auto-link your invite automatically.</p>
-  </div>
-  <script>
-    (function(){
-      var token = ${JSON.stringify(clipboardToken)};
-      var dlBtn = document.getElementById("dlBtn");
-      function copyInviteToken(){
-        if (token && navigator.clipboard && navigator.clipboard.writeText) {
-          navigator.clipboard.writeText(token).catch(function(){});
+      if ((request.method === "GET" || request.method === "HEAD") && (lowerPath === "/invite" || lowerPath.startsWith("/invite/"))) {
+        return renderInvitePageResponse(request, url, env);
+      }
+
+      if ((request.method === "GET" || request.method === "HEAD") && (lowerPath === "/watch" || lowerPath.startsWith("/watch/"))) {
+        return renderWatchPageResponse(request, url, env);
+      }
+
+      if (
+        (request.method === "GET" || request.method === "HEAD") &&
+        (lowerPath === "/channel" ||
+          lowerPath.startsWith("/channel/") ||
+          lowerPath === "/channels" ||
+          lowerPath.startsWith("/channels/") ||
+          lowerPath === "/tv" ||
+          lowerPath.startsWith("/tv/") ||
+          lowerPath === "/live" ||
+          lowerPath.startsWith("/live/"))
+      ) {
+        return renderChannelPageResponse(request, url, env, { status: 200 });
+      }
+
+      if ((request.method === "GET" || request.method === "HEAD") && (lowerPath === "" || lowerPath === "/")) {
+        if (url.searchParams.has("cid") || url.searchParams.has("channelId") || url.searchParams.has("vyora_ch")) {
+          return renderChannelPageResponse(request, url, env, { status: 200 });
         }
-      }
-      if (dlBtn) {
-        dlBtn.addEventListener("click", copyInviteToken);
-      }
-    })();
-  </script>
-</body>
-</html>`;
-        return new Response(request.method === "HEAD" ? null : html, {
-          status: 200,
-          headers: {
-            "Content-Type": "text/html; charset=utf-8",
-            "Cache-Control": "no-store",
-          },
-        });
-      }
-
-      if ((request.method === "GET" || request.method === "HEAD") && (url.pathname === "/watch" || url.pathname.startsWith("/watch/"))) {
-        const pathTail = url.pathname.length > 7 ? url.pathname.slice(7).split("/")[0] : "";
-        const rawVid = String(url.searchParams.get("vid") || url.searchParams.get("id") || pathTail || "")
-          .trim()
-          .slice(0, 128);
-        const safeVideoUrl = normalizeHttpsUrl(url.searchParams.get("v") || url.searchParams.get("video") || "", 2000);
-        const safePosterUrl = normalizeHttpsUrl(url.searchParams.get("p") || url.searchParams.get("poster") || "", 2000);
-        const rawTitle = String(url.searchParams.get("t") || url.searchParams.get("title") || "")
-          .trim()
-          .slice(0, 140) || "شاهد هذا الفيديو على VYORA";
-        const rawAuthor = String(url.searchParams.get("u") || url.searchParams.get("author") || "")
-          .trim()
-          .slice(0, 64);
-
-        const paramDownloadUrl = normalizeHttpsUrl(url.searchParams.get("dl") || "", 500);
-        const downloadUrl = paramDownloadUrl || await resolveApkDownloadUrl(env);
-        const deepParams = new URLSearchParams();
-        if (rawVid) deepParams.set("vid", rawVid);
-        if (safeVideoUrl) deepParams.set("v", safeVideoUrl);
-        const deepLink = deepParams.toString() ? `vyora://watch?${deepParams.toString()}` : "vyora://watch";
-
-        const safeTitle = escapeHtml(rawTitle);
-        const safeAuthor = escapeHtml(rawAuthor ? `@${rawAuthor.replace(/^@+/, "")}` : "VYORA Creator");
-        const safeDownloadUrl = escapeHtml(downloadUrl);
-        const safeDeepLink = escapeHtml(deepLink);
-        const escapedVideoSrc = escapeHtml(safeVideoUrl);
-        const escapedPoster = escapeHtml(safePosterUrl);
-
-        const fallbackBoxMarkup = `<div id="vyoraFallback" class="empty-video"${safeVideoUrl ? ' style="display:none"' : ""}>يمكنك مشاهدة الفيديو مباشرة من داخل تطبيق VYORA أو تنزيل أحدث نسخة أدناه.</div>`;
-        const playerMarkup = safeVideoUrl
-          ? `<video id="vyoraPlayer" controls playsinline preload="metadata"${escapedPoster ? ` poster="${escapedPoster}"` : ""} src="${escapedVideoSrc}"></video>${fallbackBoxMarkup}`
-          : fallbackBoxMarkup;
-
-        const ogVideoTag = safeVideoUrl ? `\n  <meta property="og:video" content="${escapedVideoSrc}" />` : "";
-        const ogImageTag = safePosterUrl ? `\n  <meta property="og:image" content="${escapedPoster}" />` : "";
-
-        const html = `<!doctype html>
-<html lang="ar" dir="rtl">
-<head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width,initial-scale=1" />
-  <title>${safeTitle} — VYORA</title>
-  <meta property="og:type" content="video.other" />
-  <meta property="og:title" content="${safeTitle}" />
-  <meta property="og:description" content="شاهد الفيديو من ${safeAuthor} وقم بتنزيل تطبيق VYORA" />${ogVideoTag}${ogImageTag}
-  <style>
-    body{margin:0;font-family:system-ui,-apple-system,sans-serif;background:linear-gradient(160deg,#090912,#1c1038);color:#fff;min-height:100vh;display:flex;align-items:center;justify-content:center;padding:18px}
-    .card{max-width:460px;width:100%;background:rgba(20,22,38,.94);border:1px solid rgba(34,211,238,.35);border-radius:22px;padding:22px;box-shadow:0 22px 64px rgba(0,0,0,.55)}
-    .brand{display:flex;align-items:center;justify-content:center;gap:10px;margin-bottom:12px}
-    .logo{font-size:28px;font-weight:900;letter-spacing:4px;background:linear-gradient(90deg,#7c3aed,#22d3ee,#ec4899);-webkit-background-clip:text;-webkit-text-fill-color:transparent}
-    .author{display:inline-block;padding:5px 12px;border-radius:999px;background:rgba(124,58,237,.2);color:#22d3ee;font-size:13px;font-weight:700;margin-bottom:10px}
-    h1{font-size:18px;line-height:1.5;margin:0 0 14px;color:#f8fafc}
-    video{width:100%;max-height:62vh;border-radius:16px;background:#000;display:block;outline:none}
-    .empty-video{padding:28px 16px;border-radius:16px;background:rgba(255,255,255,.05);color:#cbd5e1;text-align:center;font-size:14px;line-height:1.6}
-    .btn{display:block;width:100%;box-sizing:border-box;padding:15px 18px;border-radius:14px;text-decoration:none;text-align:center;font-weight:800;font-size:15px;margin-top:12px;cursor:pointer;border:0}
-    .primary{background:linear-gradient(90deg,#7c3aed,#ec4899);color:#fff}
-    .secondary{background:rgba(255,255,255,.08);color:#22d3ee;border:1px solid rgba(34,211,238,.4)}
-    .hint{font-size:12px;color:#b8c0d9;line-height:1.6;margin-top:14px;text-align:center}
-  </style>
-</head>
-<body>
-  <main class="card">
-    <div class="brand">
-      <svg width="30" height="30" viewBox="0 0 32 32" fill="none" aria-hidden="true">
-        <rect width="32" height="32" rx="9" fill="#7c3aed"/>
-        <path d="M12 9.5L23 16L12 22.5V9.5Z" fill="#22d3ee"/>
-      </svg>
-      <div class="logo">VYORA</div>
-    </div>
-    <div class="author">${safeAuthor}</div>
-    <h1>${safeTitle}</h1>
-    ${playerMarkup}
-    <a class="btn primary" id="dlApkBtn" href="${safeDownloadUrl}">تنزيل تطبيق VYORA الآن (APK)</a>
-    <a class="btn secondary" id="openAppBtn" href="${safeDeepLink}">فتح في تطبيق VYORA</a>
-    <p class="hint">Watch on the web or download VYORA to enjoy live streams, channels, and short videos.</p>
-  </main>
-  <script>
-    (function(){
-      var p = document.getElementById("vyoraPlayer");
-      var f = document.getElementById("vyoraFallback");
-      if (p && f) {
-        p.addEventListener("error", function(){
-          p.style.display = "none";
-          f.style.display = "block";
-        });
-      }
-    })();
-  </script>
-</body>
-</html>`;
-        return new Response(request.method === "HEAD" ? null : html, {
-          status: 200,
-          headers: {
-            "Content-Type": "text/html; charset=utf-8",
-            "Cache-Control": "no-store",
-            "X-Content-Type-Options": "nosniff",
-          },
-        });
-      }
-
-      if ((request.method === "GET" || request.method === "HEAD") && (url.pathname === "/channel" || url.pathname.startsWith("/channel/"))) {
-        const pathTail = url.pathname.length > 9 ? decodeURIComponent(url.pathname.slice(9).split("/")[0]) : "";
-        const rawSlug = String(url.searchParams.get("slug") || pathTail || "")
-          .trim()
-          .replace(/[^a-zA-Z0-9_-]/g, "")
-          .slice(0, 64);
-        const rawCid = String(
-          url.searchParams.get("cid") ||
-            url.searchParams.get("channelId") ||
-            url.searchParams.get("id") ||
-            url.searchParams.get("vyora_ch") ||
-            ""
-        )
-          .trim()
-          .slice(0, 128);
-        const rawName = String(url.searchParams.get("n") || url.searchParams.get("name") || "")
-          .trim()
-          .slice(0, 100) || "قناة VYORA TV";
-        const rawCategory = String(url.searchParams.get("c") || url.searchParams.get("category") || "")
-          .trim()
-          .slice(0, 48);
-
-        const paramDownloadUrl = normalizeHttpsUrl(url.searchParams.get("dl") || "", 500);
-        const downloadUrl = paramDownloadUrl || await resolveApkDownloadUrl(env);
-        const deepParams = new URLSearchParams();
-        if (rawCid) deepParams.set("cid", rawCid);
-        if (rawSlug) deepParams.set("slug", rawSlug);
-        const deepLink = deepParams.toString() ? `vyora://channel?${deepParams.toString()}` : "vyora://channel";
-        const clipboardToken = rawCid ? `vyora-channel:${rawCid}` : "";
-
-        const safeName = escapeHtml(rawName);
-        const safeCategory = escapeHtml(rawCategory || "VYORA TV");
-        const safeSlug = escapeHtml(rawSlug || rawCid || "vyora-tv");
-        const safeDownloadUrl = escapeHtml(downloadUrl);
-        const safeDeepLink = escapeHtml(deepLink);
-
-        const html = `<!doctype html>
-<html lang="ar" dir="rtl">
-<head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width,initial-scale=1" />
-  <title>${safeName} — VYORA TV</title>
-  <meta property="og:type" content="website" />
-  <meta property="og:title" content="${safeName} — VYORA TV" />
-  <meta property="og:description" content="شاهد قناة ${safeName} مباشرة داخل تطبيق VYORA TV" />
-  <style>
-    body{margin:0;font-family:system-ui,-apple-system,sans-serif;background:linear-gradient(160deg,#090912,#1c1038);color:#fff;min-height:100vh;display:flex;align-items:center;justify-content:center;padding:20px}
-    .card{max-width:440px;width:100%;background:rgba(20,22,38,.94);border:1px solid rgba(34,211,238,.38);border-radius:22px;padding:26px;text-align:center;box-shadow:0 22px 64px rgba(0,0,0,.55)}
-    .logo{font-size:30px;font-weight:900;letter-spacing:3px;background:linear-gradient(90deg,#7c3aed,#22d3ee,#ec4899);-webkit-background-clip:text;-webkit-text-fill-color:transparent;margin-bottom:8px}
-    .badge{display:inline-block;padding:5px 14px;border-radius:999px;background:rgba(34,211,238,.15);color:#22d3ee;font-size:13px;font-weight:700;margin:8px 0}
-    h1{font-size:21px;line-height:1.4;margin:8px 0 6px;color:#f8fafc}
-    .slug{font-size:12px;color:#94a3b8;margin-bottom:14px;direction:ltr}
-    .btn{display:block;width:100%;box-sizing:border-box;padding:15px 18px;border-radius:14px;text-decoration:none;font-weight:800;font-size:15px;margin-top:12px;cursor:pointer;border:0}
-    .primary{background:linear-gradient(90deg,#7c3aed,#ec4899);color:#fff}
-    .secondary{background:rgba(255,255,255,.08);color:#22d3ee;border:1px solid rgba(34,211,238,.4)}
-    .hint{font-size:13px;color:#b8c0d9;line-height:1.6;margin-top:14px}
-  </style>
-</head>
-<body>
-  <main class="card">
-    <div class="logo">VYORA TV</div>
-    <div class="badge">${safeCategory}</div>
-    <h1>${safeName}</h1>
-    <div class="slug">/channel/${safeSlug}</div>
-    <a class="btn primary" id="openChannelBtn" href="${safeDeepLink}">فتح القناة داخل تطبيق VYORA</a>
-    <a class="btn secondary" id="dlChannelApkBtn" href="${safeDownloadUrl}">تنزيل تطبيق VYORA الآن (APK)</a>
-    <p class="hint">إذا كان تطبيق VYORA مثبتاً لديك ستُفتح القناة مباشرة، أو قم بتنزيل التطبيق للانضمام والمشاهدة المباشرة.</p>
-  </main>
-  <script>
-    (function(){
-      var token = ${JSON.stringify(clipboardToken)};
-      var dlBtn = document.getElementById("dlChannelApkBtn");
-      function copyChannelToken(){
-        if (token && navigator.clipboard && navigator.clipboard.writeText) {
-          navigator.clipboard.writeText(token).catch(function(){});
+        if (url.searchParams.has("vyora_ref") || url.searchParams.has("ref") || url.searchParams.has("code")) {
+          return renderInvitePageResponse(request, url, env);
         }
-      }
-      if (dlBtn) {
-        dlBtn.addEventListener("click", copyChannelToken);
-      }
-    })();
-  </script>
-</body>
-</html>`;
-        return new Response(request.method === "HEAD" ? null : html, {
-          status: 200,
-          headers: {
-            "Content-Type": "text/html; charset=utf-8",
-            "Cache-Control": "no-store",
-            "X-Content-Type-Options": "nosniff",
-          },
-        });
+        if (url.searchParams.has("vid") || url.searchParams.has("v") || url.searchParams.has("video")) {
+          return renderWatchPageResponse(request, url, env);
+        }
+        return renderChannelPageResponse(request, url, env, { status: 200, forceDirectory: true });
       }
 
       // Edge-cached CDN proxy for Private Backblaze B2 (or S3/R2) with full HTTP 206 Range support
@@ -905,7 +1039,20 @@ export function createWorkerHandler(deps = {}) {
         });
       }
 
-      // All upload/usage routes require a valid Firebase Auth ID token
+      // Strictly scope Firebase Bearer authentication to protected API routes (/v1/* and /api/*)
+      const isProtectedApiRoute = lowerPath.startsWith("/v1/") || lowerPath.startsWith("/api/");
+      if (!isProtectedApiRoute) {
+        if (request.method === "GET" || request.method === "HEAD") {
+          const acceptHeader = (request.headers.get("Accept") || "").toLowerCase();
+          if (acceptHeader.includes("application/json") && !acceptHeader.includes("text/html")) {
+            return jsonResponse(404, { code: "NOT_FOUND", error: "Route not found" });
+          }
+          return renderChannelPageResponse(request, url, env, { status: 404, forceDirectory: true });
+        }
+        return jsonResponse(404, { code: "NOT_FOUND", error: "Route not found" });
+      }
+
+      // All protected /v1/* and /api/* routes require a valid Firebase Auth ID token
       let authUser;
       try {
         authUser = await verifyFirebaseIdToken(

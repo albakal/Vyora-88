@@ -548,10 +548,22 @@ private fun VyoraAuthenticatedApp(
 
     LaunchedEffect(pendingSharedChannelTarget, loadedChannels) {
         val target = pendingSharedChannelTarget ?: return@LaunchedEffect
+        if (target.openChannelsDirectory) {
+            viewModel.consumePendingSharedChannelTarget()
+            navController.navigate(VyoraRoutes.CHANNELS) {
+                launchSingleTop = true
+            }
+            return@LaunchedEffect
+        }
         val resolvedChannelId = viewModel.resolveDeepLinkedChannelId(target)
         if (resolvedChannelId.isNotBlank()) {
             viewModel.consumePendingSharedChannelTarget()
             navController.navigate(VyoraRoutes.channelDetail(resolvedChannelId)) {
+                launchSingleTop = true
+            }
+        } else if (loadedChannels.isNotEmpty()) {
+            viewModel.consumePendingSharedChannelTarget()
+            navController.navigate(VyoraRoutes.CHANNELS) {
                 launchSingleTop = true
             }
         }

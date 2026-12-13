@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createWorkerHandler } from "../src/index.mjs";
+import { createWorkerHandler as createSingleFileWorkerHandler } from "../worker-single-file.mjs";
 
 function createMemoryKv() {
   const map = new Map();
@@ -1946,6 +1947,90 @@ test("/channel smart link handles GET and HEAD requests with channel deep link a
 
   const headRes = await worker.fetch(new Request(channelUrl, { method: "HEAD" }), env, { waitUntil() {} });
   assert.equal(headRes.status, 200);
+});
+
+test("serves public /, /channels, /tv, case-insensitive /Channel, /.well-known/assetlinks.json without Firebase Bearer auth, while protecting /v1/* APIs (both modular & single-file Worker)", async () => {
+  const workers = [
+    ["modular", createWorkerHandler()],
+    ["single-file", createSingleFileWorkerHandler()],
+  ];
+  const env = { FIREBASE_PROJECT_ID: "tikto-514706-13d4b" };
+
+  for (const [label, worker] of workers) {
+    // 1. /.well-known/assetlinks.json must serve valid Android App Links JSON publicly
+    const assetLinksRes = await worker.fetch(
+      new Request("https://omranyehya210.workers.dev/.well-known/assetlinks.json"),
+      env,
+      { waitUntil() {} }
+    );
+    assert.equal(assetLinksRes.status, 200, `${label}: assetlinks.json status`);
+    const assetLinksJson = await assetLinksRes.json();
+    assert.equal(assetLinksJson[0].target.package_name, "com.aistudio.vyora.m9x7kp", `${label}: package_name`);
+    assert.ok(
+      assetLinksJson[0].target.sha256_cert_fingerprints.includes(
+        "7D:E0:D7:92:D4:81:17:E1:43:65:F2:C5:37:5A:56:C3:F7:89:7B:CB:8C:CC:65:CC:5F:09:79:A8:B1:E7:1F:AC"
+      ),
+      `${label}: release sha256`
+    );
+
+    // 2. Root landing page / without Authorization header renders VYORA TV Channels hub with intent:// & attempted=1 fallback
+    const rootRes = await worker.fetch(
+      new Request("https://omranyehya210.workers.dev/"),
+      env,
+      { waitUntil() {} }
+    );
+    assert.equal(rootRes.status, 200, `${label}: root / must not return 401`);
+    const rootHtml = await rootRes.text();
+    assert.match(rootHtml, /vyora:\/\/channels/);
+    assert.match(rootHtml, /intent:\/\/channels#Intent;scheme=vyora;package=com\.aistudio\.vyora\.m9x7kp;/);
+    assert.match(rootHtml, /attempted=1/);
+
+    // 3. /channels, /tv, and case-insensitive /Channel/... without Authorization return 200 HTML with Android Chrome intent:// auto-launch
+    for (const path of ["/channels", "/tv", "/Channel/vyora-news?cid=ch_news_1"]) {
+      const res = await worker.fetch(
+        new Request(`https://omranyehya210.workers.dev${path}`),
+        env,
+        { waitUntil() {} }
+      );
+      assert.equal(res.status, 200, `${label}: ${path} status`);
+      const html = await res.text();
+      assert.equal(html.includes("Missing Bearer Firebase ID token"), false, `${label}: ${path} leaked 401`);
+      assert.match(html, /intent:\/\//, `${label}: ${path} missing intent://`);
+    }
+
+    // 4. Unknown non-API browser path MUST NOT throw 401 Missing Bearer Firebase ID token
+    const unknownBrowserRes = await worker.fetch(
+      new Request("https://omranyehya210.workers.dev/some-unknown-slug", {
+        headers: { Accept: "text/html" },
+      }),
+      env,
+      { waitUntil() {} }
+    );
+    assert.equal(unknownBrowserRes.status, 404, `${label}: unknown browser route status`);
+    const unknownHtml = await unknownBrowserRes.text();
+    assert.equal(unknownHtml.includes("Missing Bearer Firebase ID token"), false);
+    assert.match(unknownHtml, /VYORA TV/);
+
+    // 5. Protected /v1/* endpoints MUST still require Bearer Firebase ID token (401)
+    const protectedRes = await worker.fetch(
+      new Request("https://omranyehya210.workers.dev/v1/uploads/sign", {
+        method: "POST",
+        body: "{}",
+      }),
+      env,
+      { waitUntil() {} }
+    );
+    assert.equal(protectedRes.status, 401, `${label}: /v1/uploads/sign must still require auth`);
+    const protectedAdminRes = await worker.fetch(
+      new Request("https://omranyehya210.workers.dev/v1/admin/apk-url", {
+        method: "POST",
+        body: "{}",
+      }),
+      env,
+      { waitUntil() {} }
+    );
+    assert.equal(protectedAdminRes.status, 401, `${label}: /v1/admin/apk-url must still require auth`);
+  }
 });
 
 
