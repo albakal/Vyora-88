@@ -24,16 +24,19 @@ object WebRtcIceConfig {
         "stun:stun1.l.google.com:19302",
         "stun:stun2.l.google.com:19302",
         "stun:stun3.l.google.com:19302",
+        "stun:stun.stunprotocol.org:3478",
         "stun:stun.relay.metered.ca:80"
     )
 
-    // Public OpenRelay TURN servers (UDP + TCP 80/443 + TLS 443) as zero-config fallback
+    // Public OpenRelay & Metered TURN servers (UDP + TCP 80/443 + TLS 443) as zero-config fallback
     private val fallbackPublicTurn = TurnServerSpec(
         urls = listOf(
             "turn:openrelay.metered.ca:80",
             "turn:openrelay.metered.ca:80?transport=tcp",
             "turn:openrelay.metered.ca:443",
-            "turns:openrelay.metered.ca:443?transport=tcp"
+            "turns:openrelay.metered.ca:443?transport=tcp",
+            "turn:relay.metered.ca:80",
+            "turn:relay.metered.ca:443?transport=tcp"
         ),
         username = "openrelayproject",
         credential = "openrelayproject"
