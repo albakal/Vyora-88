@@ -312,6 +312,8 @@ fun HomeFeedScreen(
                     val unblocked = state.data.filter { it.userId !in blockedIds && it.id !in hiddenVideoIds }
                     if (selectedTab == 1) {
                         unblocked.filter { it.userId in followingIds }
+                    } else if (selectedTab == 2) {
+                        unblocked.sortedByDescending { it.createdAt?.seconds ?: 0L }
                     } else {
                         FeedRecommendationEngine.rankForYouFeed(
                             videos = unblocked,
@@ -362,11 +364,18 @@ fun HomeFeedScreen(
                         modifier = Modifier.align(Alignment.Center)
                     )
                 } else {
-                    val pagerState = rememberPagerState(pageCount = { feedEntries.size })
+                    val virtualMultiplier = 1000
+                    val totalPages = if (feedEntries.isNotEmpty()) feedEntries.size * virtualMultiplier else 0
+                    val initialPage = if (feedEntries.isNotEmpty()) (virtualMultiplier / 2) * feedEntries.size else 0
+                    val pagerState = rememberPagerState(initialPage = initialPage, pageCount = { totalPages })
+
+                    val actualCurrentIndex = if (feedEntries.isNotEmpty()) pagerState.currentPage % feedEntries.size else 0
+                    val actualNextIndex1 = if (feedEntries.isNotEmpty()) (pagerState.currentPage + 1) % feedEntries.size else 0
+                    val actualNextIndex2 = if (feedEntries.isNotEmpty()) (pagerState.currentPage + 2) % feedEntries.size else 0
 
                     LaunchedEffect(pendingSharedWatchTarget, feedEntries, selectedTab) {
                         val target = pendingSharedWatchTarget ?: return@LaunchedEffect
-                        if (selectedTab != 0) {
+                        if (selectedTab != 0 && selectedTab != 2) {
                             selectedTab = 0
                             return@LaunchedEffect
                         }
@@ -380,7 +389,7 @@ fun HomeFeedScreen(
                             )
                         }
                         if (idx >= 0) {
-                            pagerState.scrollToPage(idx)
+                            pagerState.scrollToPage(initialPage - (pagerState.currentPage % feedEntries.size) + idx)
                             viewModel.consumePendingSharedWatchTarget()
                         } else if (feedEntries.isNotEmpty()) {
                             viewModel.consumePendingSharedWatchTarget()
@@ -388,7 +397,7 @@ fun HomeFeedScreen(
                     }
 
                     LaunchedEffect(pagerState.currentPage, feedEntries, isScreenActive, activeUserStories.isEmpty()) {
-                        val currentEntry = feedEntries.getOrNull(pagerState.currentPage)
+                        val currentEntry = feedEntries.getOrNull(actualCurrentIndex)
                         if (currentEntry is FeedEntry.Video && isScreenActive && activeUserStories.isEmpty()) {
                             val currentVideo = currentEntry.post
                             if (lastSwipedTrackedId.isNotEmpty() && lastSwipedTrackedId != currentVideo.id) {
@@ -398,20 +407,20 @@ fun HomeFeedScreen(
                             currentFocusedVideoId = currentVideo.id
                             playerPool.pauseAllExcept(currentVideo.id)
                             viewModel.recordView(currentVideo.id)
-                            val nextVideo = (feedEntries.getOrNull(pagerState.currentPage + 1) as? FeedEntry.Video)?.post
+                            val nextVideo = (feedEntries.getOrNull(actualNextIndex1) as? FeedEntry.Video)?.post
                             if (nextVideo != null) {
                                 playerPool.prewarmNextPlayer(nextVideo.id, nextVideo.videoUrl)
                             }
                             val upcomingUrls = listOfNotNull(
-                                (feedEntries.getOrNull(pagerState.currentPage + 1) as? FeedEntry.Video)?.post?.videoUrl,
-                                (feedEntries.getOrNull(pagerState.currentPage + 2) as? FeedEntry.Video)?.post?.videoUrl
+                                (feedEntries.getOrNull(actualNextIndex1) as? FeedEntry.Video)?.post?.videoUrl,
+                                (feedEntries.getOrNull(actualNextIndex2) as? FeedEntry.Video)?.post?.videoUrl
                             )
                             if (upcomingUrls.isNotEmpty()) {
                                 playerPool.prefetchUrls(upcomingUrls)
                             }
                             listOfNotNull(
-                                (feedEntries.getOrNull(pagerState.currentPage + 1) as? FeedEntry.Video)?.post?.thumbnailUrl,
-                                (feedEntries.getOrNull(pagerState.currentPage + 2) as? FeedEntry.Video)?.post?.thumbnailUrl
+                                (feedEntries.getOrNull(actualNextIndex1) as? FeedEntry.Video)?.post?.thumbnailUrl,
+                                (feedEntries.getOrNull(actualNextIndex2) as? FeedEntry.Video)?.post?.thumbnailUrl
                             ).filter { it.isNotBlank() }.forEach { thumbUrl ->
                                 imageLoader.enqueue(ImageRequest.Builder(context).data(thumbUrl).build())
                             }
@@ -425,9 +434,10 @@ fun HomeFeedScreen(
                     VerticalPager(
                         state = pagerState,
                         key = { pageIndex ->
-                            when (val item = feedEntries.getOrNull(pageIndex)) {
-                                is FeedEntry.Video -> "vid_${item.post.id}"
-                                is FeedEntry.Live -> "live_${item.stream.id}"
+                            val itemIndex = if (feedEntries.isNotEmpty()) pageIndex % feedEntries.size else 0
+                            when (val item = feedEntries.getOrNull(itemIndex)) {
+                                is FeedEntry.Video -> "vid_${item.post.id}_$pageIndex"
+                                is FeedEntry.Live -> "live_${item.stream.id}_$pageIndex"
                                 null -> pageIndex
                             }
                         },
@@ -436,7 +446,8 @@ fun HomeFeedScreen(
                             .testTag("video_vertical_pager"),
                         beyondViewportPageCount = 1
                     ) { pageIndex ->
-                        when (val entry = feedEntries.getOrNull(pageIndex)) {
+                        val itemIndex = if (feedEntries.isNotEmpty()) pageIndex % feedEntries.size else 0
+                        when (val entry = feedEntries.getOrNull(itemIndex)) {
                             is FeedEntry.Video -> {
                                 val video = entry.post
                                 val isPageFocused = isScreenActive && activeUserStories.isEmpty() && pagerState.currentPage == pageIndex
@@ -532,13 +543,19 @@ fun HomeFeedScreen(
 
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(16.dp)
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     FeedTopTab(
                         label = vString(R.string.tab_following),
                         selected = selectedTab == 1,
                         onClick = { selectedTab = 1 },
                         tag = "tab_following"
+                    )
+                    FeedTopTab(
+                        label = vString(R.string.tab_all_videos),
+                        selected = selectedTab == 2,
+                        onClick = { selectedTab = 2 },
+                        tag = "tab_all_videos"
                     )
                     FeedTopTab(
                         label = vString(R.string.tab_for_you),

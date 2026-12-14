@@ -31,6 +31,7 @@
     <!-- Feed & Discovery -->
     <string name="tab_following">Following</string>
     <string name="tab_for_you">For You</string>
+    <string name="tab_all_videos">الكل</string>
     <string name="tab_live">LIVE</string>
     <string name="search_hint">Search videos, creators, #hashtags…</string>
     <string name="discover_title">Discover &amp; Trends</string>
