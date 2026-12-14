@@ -4594,18 +4594,24 @@ test("Multi-viewer composite WebRTC peer slots allow pre-create checks, concurre
 });
 
 test("VYORA TV producer with canStartLive=true can toggle instant live override fields cleanly", async () => {
+  const superAdmin = dbFor(testEnv.authenticatedContext("admin_1", { email: ADMIN_EMAIL, email_verified: true }));
   const alice = dbFor(testEnv.authenticatedContext(ALICE_UID));
   const bob = dbFor(testEnv.authenticatedContext(BOB_UID));
   const nowMs = Date.now();
 
   await assertSucceeds(
-    alice.collection("vyora_channels").doc("ch_override_test").set({
+    superAdmin.collection("vyora_channels").doc("ch_override_test").set({
       id: "ch_override_test",
       ownerUserId: ALICE_UID,
       ownerUsername: "alice",
       name: "Vyora Override TV",
       description: "Live + Cinema",
       category: "entertainment",
+      isQuranRadio: false,
+      isFree: false,
+      isActive: true,
+      isVisible: true,
+      isSuspendedByAdmin: false,
       isLive: false,
       activeLiveStreamId: "",
       viewerCount: 0,
@@ -4846,6 +4852,311 @@ test("Vyora Chat public room & private chat messages support replies, @mentions,
   await assertFails(bobPrivMsgRef.update({ likedBy: [BOB_UID, ALICE_UID] }));
   await assertFails(charlie.collection("vyora_private_chats").doc(chatId).collection("messages").doc("priv_1").update({ likedBy: ["charlie_789"] }));
 });
+
+test("Vyora Chat public messages with createdAtMs, message editing in public/private chats, and vyora_chat_profiles save with country", async () => {
+  const alice = dbFor(testEnv.authenticatedContext(ALICE_UID));
+  const bob = dbFor(testEnv.authenticatedContext(BOB_UID));
+  const nowMs = Date.now();
+
+  // 1. Public message with createdAtMs succeeds (fixes disappearing messages)
+  const pubRef = alice.collection("vyora_chat_rooms").doc("room_global").collection("messages").doc("pub_edit_1");
+  await assertSucceeds(
+    pubRef.set({
+      roomId: "room_global",
+      senderId: ALICE_UID,
+      senderName: "زهور الورد",
+      senderAvatarUrl: "",
+      type: "text",
+      text: "مرحبا هذه رسالتي الأولى",
+      replyToMessageId: "",
+      replyToSenderName: "",
+      replyToText: "",
+      replyToType: "text",
+      mentionedUserIds: [],
+      mentionedNames: [],
+      likedBy: [],
+      createdAtMs: nowMs,
+      createdAt: pastTimestamp(),
+    })
+  );
+
+  // 2. Sender edits own public message cleanly; other user cannot edit it
+  await assertSucceeds(
+    pubRef.update({
+      text: "تم تعديل النص بنجاح",
+      isEdited: true,
+      editedAtMs: nowMs + 5000,
+      updatedAt: pastTimestamp(),
+    })
+  );
+  await assertFails(
+    bob.collection("vyora_chat_rooms").doc("room_global").collection("messages").doc("pub_edit_1").update({
+      text: "تعديل غير مصرح",
+      isEdited: true,
+      editedAtMs: nowMs + 6000,
+      updatedAt: pastTimestamp(),
+    })
+  );
+
+  // 3. Private message edit by sender succeeds; peer cannot edit sender's message
+  const chatId = `${ALICE_UID}_${BOB_UID}`;
+  const chatRef = alice.collection("vyora_private_chats").doc(chatId);
+  const batch = alice.batch();
+  batch.set(chatRef, {
+    participantIds: [ALICE_UID, BOB_UID],
+    participantNames: { [ALICE_UID]: "Alice", [BOB_UID]: "Bob" },
+    participantAvatars: { [ALICE_UID]: "", [BOB_UID]: "" },
+    lastMessage: "مرحبا",
+    lastMessageId: "priv_edit_1",
+    lastMessageType: "text",
+    lastSenderId: ALICE_UID,
+    lastMessageAtMs: nowMs,
+    unreadCounts: { [ALICE_UID]: 0, [BOB_UID]: 1 },
+    clearedAtMsBy: { [ALICE_UID]: 0, [BOB_UID]: 0 },
+    lastMessageAt: pastTimestamp(),
+    createdAt: pastTimestamp(),
+    updatedAt: pastTimestamp(),
+  });
+  batch.set(chatRef.collection("messages").doc("priv_edit_1"), {
+    chatId,
+    senderId: ALICE_UID,
+    senderName: "Alice",
+    senderAvatarUrl: "",
+    participantIds: [ALICE_UID, BOB_UID],
+    type: "text",
+    text: "رسالة خاصة قبل التعديل",
+    mediaUrl: "",
+    audioDurationMs: 0,
+    replyToMessageId: "",
+    replyToSenderName: "",
+    replyToText: "",
+    replyToType: "text",
+    mentionedUserIds: [],
+    mentionedNames: [],
+    likedBy: [],
+    createdAtMs: nowMs,
+    readBy: [ALICE_UID],
+    createdAt: pastTimestamp(),
+  });
+  await assertSucceeds(batch.commit());
+
+  await assertSucceeds(
+    chatRef.collection("messages").doc("priv_edit_1").update({
+      text: "رسالة خاصة بعد التعديل",
+      isEdited: true,
+      editedAtMs: nowMs + 8000,
+      updatedAt: pastTimestamp(),
+    })
+  );
+  await assertFails(
+    bob.collection("vyora_private_chats").doc(chatId).collection("messages").doc("priv_edit_1").update({
+      text: "تعديل غير مصرح",
+      isEdited: true,
+      editedAtMs: nowMs + 9000,
+      updatedAt: pastTimestamp(),
+    })
+  );
+
+  // 4. Vyora Chat profile create & update with country field succeeds; non-owner blocked & rank tamper blocked
+  const aliceProfileRef = alice.collection("vyora_chat_profiles").doc(ALICE_UID);
+  await assertSucceeds(
+    aliceProfileRef.set({
+      userId: ALICE_UID,
+      name: "أليس فيورا",
+      pseudonym: "rose_alice",
+      birthdate: "1998-05-12",
+      age: 27,
+      country: "مصر",
+      avatarUri: "",
+      selectedRoomId: "room_global",
+      updatedAt: pastTimestamp(),
+    })
+  );
+  await assertSucceeds(
+    aliceProfileRef.update({
+      name: "أليس المعدلة",
+      country: "السعودية",
+      age: 28,
+      updatedAt: pastTimestamp(),
+    })
+  );
+  await assertFails(
+    aliceProfileRef.update({
+      rank: 20,
+      updatedAt: pastTimestamp(),
+    })
+  );
+  await assertFails(
+    bob.collection("vyora_chat_profiles").doc(ALICE_UID).update({
+      name: "Bob Hijack",
+      updatedAt: pastTimestamp(),
+    })
+  );
+});
+
+test("Private chat isolation blocks participantIds injection, moderator snooping, and readBy forgery", async () => {
+  const superAdmin = dbFor(testEnv.authenticatedContext("admin_1", { email: ADMIN_EMAIL, email_verified: true }));
+  const alice = dbFor(testEnv.authenticatedContext(ALICE_UID, { email: "alice@example.com", email_verified: true }));
+  const bob = dbFor(testEnv.authenticatedContext(BOB_UID, { email: "bob@example.com", email_verified: true }));
+  const charlie = dbFor(testEnv.authenticatedContext("charlie_789", { email: "charlie@example.com", email_verified: true }));
+  const moderator = dbFor(testEnv.authenticatedContext("mod_chat_1", { email: "mod@example.com", email_verified: true }));
+  const nowMs = Date.now();
+
+  await assertSucceeds(
+    superAdmin.collection("admins").doc("mod_chat_1").set({
+      userId: "mod_chat_1",
+      email: "mod@example.com",
+      role: "moderator",
+      permissions: ["reports", "users"],
+      createdAt: pastTimestamp(),
+      updatedAt: pastTimestamp(),
+    })
+  );
+
+  // 1. Classic /conversations: Alice & Bob create valid conversation and message
+  const convId = `${ALICE_UID}_${BOB_UID}`;
+  await assertSucceeds(
+    alice.collection("conversations").doc(convId).set({
+      participantIds: [ALICE_UID, BOB_UID],
+      lastMessage: "مرحبا",
+      lastMessageType: "text",
+      lastSenderId: ALICE_UID,
+      lastMessageAt: pastTimestamp(),
+      createdAt: pastTimestamp(),
+      updatedAt: pastTimestamp(),
+    })
+  );
+  await assertSucceeds(
+    alice.collection("conversations").doc(convId).collection("messages").doc("m_ok_1").set({
+      senderId: ALICE_UID,
+      participantIds: [ALICE_UID, BOB_UID],
+      type: "text",
+      text: "رسالة سرية بين أليس وبوب",
+      mediaUrl: "",
+      audioDurationMs: 0,
+      readBy: [ALICE_UID],
+      createdAt: pastTimestamp(),
+    })
+  );
+
+  // Non-deterministic conversation ID is blocked
+  await assertFails(
+    alice.collection("conversations").doc("custom_conv_hack").set({
+      participantIds: [ALICE_UID, BOB_UID],
+      lastMessage: "hi",
+      lastMessageType: "text",
+      lastSenderId: ALICE_UID,
+      lastMessageAt: pastTimestamp(),
+      createdAt: pastTimestamp(),
+      updatedAt: pastTimestamp(),
+    })
+  );
+
+  // Participant injection: Bob CANNOT add Charlie to participantIds inside Alice/Bob's conversation
+  await assertFails(
+    bob.collection("conversations").doc(convId).collection("messages").doc("m_inject_1").set({
+      senderId: BOB_UID,
+      participantIds: [BOB_UID, "charlie_789"],
+      type: "text",
+      text: "Leaked to Charlie",
+      mediaUrl: "",
+      audioDurationMs: 0,
+      readBy: [BOB_UID],
+      createdAt: pastTimestamp(),
+    })
+  );
+
+  // Moderator cannot get or delete private conversations; Super Admin can get
+  await assertFails(moderator.collection("conversations").doc(convId).get());
+  await assertFails(moderator.collection("conversations").doc(convId).delete());
+  await assertFails(moderator.collection("conversations").doc(convId).collection("messages").doc("m_ok_1").get());
+  await assertSucceeds(superAdmin.collection("conversations").doc(convId).get());
+
+  // Legitimate readBy update succeeds; shrinking or missing own UID fails
+  await assertFails(
+    bob.collection("conversations").doc(convId).collection("messages").doc("m_ok_1").update({
+      readBy: [BOB_UID],
+    })
+  );
+  await assertSucceeds(
+    bob.collection("conversations").doc(convId).collection("messages").doc("m_ok_1").update({
+      readBy: [ALICE_UID, BOB_UID],
+    })
+  );
+
+  // 2. Isolated /vyora_private_chats: same strict isolation
+  const privChatId = `${ALICE_UID}_${BOB_UID}`;
+  const privRef = alice.collection("vyora_private_chats").doc(privChatId);
+  const privBatch = alice.batch();
+  privBatch.set(privRef, {
+    participantIds: [ALICE_UID, BOB_UID],
+    participantNames: { [ALICE_UID]: "Alice", [BOB_UID]: "Bob" },
+    participantAvatars: { [ALICE_UID]: "", [BOB_UID]: "" },
+    lastMessage: "خاص جداً",
+    lastMessageId: "pm_ok_1",
+    lastMessageType: "text",
+    lastSenderId: ALICE_UID,
+    lastMessageAtMs: nowMs,
+    unreadCounts: { [ALICE_UID]: 0, [BOB_UID]: 1 },
+    clearedAtMsBy: { [ALICE_UID]: 0, [BOB_UID]: 0 },
+    lastMessageAt: pastTimestamp(),
+    createdAt: pastTimestamp(),
+    updatedAt: pastTimestamp(),
+  });
+  privBatch.set(privRef.collection("messages").doc("pm_ok_1"), {
+    chatId: privChatId,
+    senderId: ALICE_UID,
+    senderName: "Alice",
+    senderAvatarUrl: "",
+    participantIds: [ALICE_UID, BOB_UID],
+    type: "text",
+    text: "خاص جداً",
+    mediaUrl: "",
+    audioDurationMs: 0,
+    createdAtMs: nowMs,
+    readBy: [ALICE_UID],
+    createdAt: pastTimestamp(),
+  });
+  await assertSucceeds(privBatch.commit());
+
+  // Bob cannot inject Charlie into participantIds of pm_inject_1 inside vyora_private_chats
+  await assertFails(
+    bob.collection("vyora_private_chats").doc(privChatId).collection("messages").doc("pm_inject_1").set({
+      chatId: privChatId,
+      senderId: BOB_UID,
+      senderName: "Bob",
+      senderAvatarUrl: "",
+      participantIds: [BOB_UID, "charlie_789"],
+      type: "text",
+      text: "Leaked message",
+      mediaUrl: "",
+      audioDurationMs: 0,
+      createdAtMs: nowMs + 1,
+      readBy: [BOB_UID],
+      createdAt: pastTimestamp(),
+    })
+  );
+
+  // Charlie & Moderator cannot get/list/delete vyora_private_chats or its messages
+  await assertFails(charlie.collection("vyora_private_chats").doc(privChatId).get());
+  await assertFails(charlie.collection("vyora_private_chats").doc(privChatId).collection("messages").get());
+  await assertFails(moderator.collection("vyora_private_chats").doc(privChatId).get());
+  await assertFails(moderator.collection("vyora_private_chats").doc(privChatId).delete());
+  await assertFails(moderator.collection("vyora_private_chats").doc(privChatId).collection("messages").doc("pm_ok_1").delete());
+
+  // Bob marks pm_ok_1 read validly; invalid readBy shrink fails
+  await assertFails(
+    bob.collection("vyora_private_chats").doc(privChatId).collection("messages").doc("pm_ok_1").update({
+      readBy: [BOB_UID],
+    })
+  );
+  await assertSucceeds(
+    bob.collection("vyora_private_chats").doc(privChatId).collection("messages").doc("pm_ok_1").update({
+      readBy: [ALICE_UID, BOB_UID],
+    })
+  );
+});
+
 
 
 

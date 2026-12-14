@@ -2091,7 +2091,12 @@ class VyoraAppViewModel(
                 country = country,
                 avatarUri = avatarUri,
                 selectedRoomId = selectedRoomId
-            )
+            ).onSuccess {
+                _toastMessage.value = appContext?.getString(R.string.vyora_chat_profile_saved_toast)
+                    ?: "تم حفظ بيانات ملفك الشخصي في شات فيورا ✓"
+            }.onFailure { err ->
+                _toastMessage.value = err.localizedMessage ?: "تعذر حفظ الملف الشخصي"
+            }
         }
     }
 

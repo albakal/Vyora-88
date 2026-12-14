@@ -27,6 +27,7 @@ import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteSweep
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Flag
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Stars
@@ -204,6 +205,8 @@ fun VyoraChatUserProfileDialog(
     isArabic: Boolean,
     isBlocked: Boolean,
     canChat: Boolean,
+    isSelf: Boolean = false,
+    onEditOwnProfile: (() -> Unit)? = null,
     onToggleBlock: () -> Unit,
     onReportMember: () -> Unit,
     onChatReply: () -> Unit,
@@ -223,17 +226,21 @@ fun VyoraChatUserProfileDialog(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    IconButton(
-                        onClick = onReportMember,
-                        modifier = Modifier
-                            .size(48.dp)
-                            .testTag("vyora_profile_report_flag_btn")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.Flag,
-                            contentDescription = vString(R.string.vyora_chat_report_flag_cd),
-                            tint = RedRosePrimary
-                        )
+                    if (!isSelf) {
+                        IconButton(
+                            onClick = onReportMember,
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("vyora_profile_report_flag_btn")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Flag,
+                                contentDescription = vString(R.string.vyora_chat_report_flag_cd),
+                                tint = RedRosePrimary
+                            )
+                        }
+                    } else {
+                        Spacer(modifier = Modifier.size(48.dp))
                     }
                     IconButton(
                         onClick = onDismiss,
@@ -348,51 +355,69 @@ fun VyoraChatUserProfileDialog(
 
 
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    OutlinedButton(
-                        onClick = onToggleBlock,
-                        border = BorderStroke(1.dp, RedRosePrimary.copy(alpha = 0.5f)),
+                if (isSelf && onEditOwnProfile != null) {
+                    Button(
+                        onClick = onEditOwnProfile,
+                        colors = ButtonDefaults.buttonColors(containerColor = RedRosePrimary, contentColor = Color.White),
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier
-                            .weight(1f)
+                            .fillMaxWidth()
                             .heightIn(min = 48.dp)
-                            .testTag("vyora_profile_block_toggle_btn")
+                            .testTag("vyora_profile_edit_self_btn")
                     ) {
-                        Icon(
-                            imageVector = if (isBlocked) Icons.Filled.CheckCircle else Icons.Filled.Block,
-                            contentDescription = null,
-                            tint = RedRosePrimary,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text(
-                            text = if (isBlocked) vString(R.string.unblock_user) else vString(R.string.block_user),
-                            color = RedRosePrimary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
+                        Icon(Icons.Filled.Edit, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(vString(R.string.vyora_chat_edit_profile), fontWeight = FontWeight.Bold)
                     }
-                    if (onClearChat != null) {
+                }
+
+                if (!isSelf) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
                         OutlinedButton(
-                            onClick = onClearChat,
-                            border = BorderStroke(1.dp, RedRoseCardBorder),
+                            onClick = onToggleBlock,
+                            border = BorderStroke(1.dp, RedRosePrimary.copy(alpha = 0.5f)),
                             shape = RoundedCornerShape(12.dp),
                             modifier = Modifier
                                 .weight(1f)
                                 .heightIn(min = 48.dp)
-                                .testTag("vyora_profile_clear_chat_btn")
+                                .testTag("vyora_profile_block_toggle_btn")
                         ) {
-                            Icon(Icons.Filled.DeleteSweep, contentDescription = null, tint = RedRoseInk, modifier = Modifier.size(16.dp))
+                            Icon(
+                                imageVector = if (isBlocked) Icons.Filled.CheckCircle else Icons.Filled.Block,
+                                contentDescription = null,
+                                tint = RedRosePrimary,
+                                modifier = Modifier.size(16.dp)
+                            )
                             Spacer(modifier = Modifier.width(4.dp))
                             Text(
-                                text = vString(R.string.vyora_chat_clear_chat_btn),
-                                color = RedRoseInk,
+                                text = if (isBlocked) vString(R.string.unblock_user) else vString(R.string.block_user),
+                                color = RedRosePrimary,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
+                        }
+                        if (onClearChat != null) {
+                            OutlinedButton(
+                                onClick = onClearChat,
+                                border = BorderStroke(1.dp, RedRoseCardBorder),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .testTag("vyora_profile_clear_chat_btn")
+                            ) {
+                                Icon(Icons.Filled.DeleteSweep, contentDescription = null, tint = RedRoseInk, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(
+                                    text = vString(R.string.vyora_chat_clear_chat_btn),
+                                    color = RedRoseInk,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                         }
                     }
                 }

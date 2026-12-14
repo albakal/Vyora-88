@@ -4,10 +4,12 @@ import android.app.DatePickerDialog
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -28,10 +30,12 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Chat
@@ -43,6 +47,7 @@ import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Done
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Favorite
@@ -53,9 +58,11 @@ import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.Mood
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PeopleAlt
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Stars
 import androidx.compose.material.icons.filled.SwapHoriz
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -91,9 +98,11 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -163,9 +172,9 @@ fun VyoraChatRegistrationDialog(
         VyoraRankDefaults.resolvePermissions(userRank, rankConfigs)
     }
     val isEditingExisting = existingProfile?.isRegistered == true
-    val allowPseudonymEdit = !isEditingExisting || rankPerm.canChangePseudonym
+    val allowDisplayNameEdit = !isEditingExisting || rankPerm.canChangeDisplayName
     val allowAvatarEdit = !isEditingExisting || rankPerm.canChangeAvatar
-    val unlockPseudonymRank = remember(rankConfigs) { VyoraRankDefaults.firstUnlockRankForPseudonym(rankConfigs) }
+    val unlockDisplayNameRank = remember(rankConfigs) { VyoraRankDefaults.firstUnlockRankForDisplayName(rankConfigs) }
     val unlockAvatarRank = remember(rankConfigs) { VyoraRankDefaults.firstUnlockRankForAvatar(rankConfigs) }
 
     var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
@@ -249,8 +258,10 @@ fun VyoraChatRegistrationDialog(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp, vertical = 14.dp)
-                .navigationBarsPadding(),
+                .navigationBarsPadding()
+                .imePadding(),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             Text(
@@ -347,9 +358,14 @@ fun VyoraChatRegistrationDialog(
             OutlinedTextField(
                 value = name,
                 onValueChange = { name = it },
-                enabled = !isSaving,
-                label = { Text(vString(R.string.vyora_chat_full_name_hint)) },
-                modifier = Modifier.fillMaxWidth(),
+                enabled = !isSaving && allowDisplayNameEdit,
+                label = { Text(vString(R.string.vyora_chat_display_name_hint)) },
+                supportingText = if (!allowDisplayNameEdit) {
+                    { Text(vString(R.string.vyora_chat_rank_unlock_display_name_hint, unlockDisplayNameRank), color = RoseMuted) }
+                } else null,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("vyora_chat_display_name_input"),
                 singleLine = true
             )
             Spacer(modifier = Modifier.height(8.dp))
@@ -357,11 +373,8 @@ fun VyoraChatRegistrationDialog(
             OutlinedTextField(
                 value = pseudonym,
                 onValueChange = { pseudonym = it },
-                enabled = !isSaving && allowPseudonymEdit,
+                enabled = !isSaving,
                 label = { Text(vString(R.string.vyora_chat_pseudonym_hint)) },
-                supportingText = if (!allowPseudonymEdit) {
-                    { Text(vString(R.string.vyora_chat_rank_unlock_pseudonym_hint, unlockPseudonymRank), color = RoseMuted) }
-                } else null,
                 modifier = Modifier.fillMaxWidth(),
                 singleLine = true
             )
@@ -493,7 +506,7 @@ fun VyoraChatRegistrationDialog(
             Spacer(modifier = Modifier.height(12.dp))
             Button(
                 onClick = {
-                    if (name.isNotBlank() && pseudonym.isNotBlank() && !isSaving) {
+                    if (name.isNotBlank() && !isSaving) {
                         scope.launch {
                             isSaving = true
                             val resolvedAvatar = if (allowAvatarEdit) {
@@ -502,9 +515,14 @@ fun VyoraChatRegistrationDialog(
                                 existingProfile?.avatarUri ?: avatarUri
                             }
                             val parsedAge = ageText.toIntOrNull()?.coerceIn(0, 120) ?: 0
-                            val finalPseudonym = if (allowPseudonymEdit) pseudonym.trim() else existingProfile?.pseudonym.orEmpty().ifBlank { pseudonym.trim() }
+                            val finalDisplayName = if (allowDisplayNameEdit) {
+                                name.trim()
+                            } else {
+                                existingProfile?.name.orEmpty().ifBlank { name.trim() }
+                            }
+                            val finalPseudonym = pseudonym.trim()
                             val profile = VyoraChatProfile(
-                                name = name.trim(),
+                                name = finalDisplayName,
                                 pseudonym = finalPseudonym,
                                 birthdate = birthdate.trim(),
                                 age = parsedAge,
@@ -529,7 +547,7 @@ fun VyoraChatRegistrationDialog(
                         }
                     }
                 },
-                enabled = name.isNotBlank() && pseudonym.isNotBlank() && !isSaving,
+                enabled = name.isNotBlank() && !isSaving,
                 colors = ButtonDefaults.buttonColors(containerColor = RoseAccentDark, contentColor = Color.White),
                 modifier = Modifier
                     .fillMaxWidth()
@@ -610,6 +628,28 @@ fun VyoraChatHubScreen(
     val chatProfilesMap by viewModel.vyoraChatProfilesMap.collectAsStateWithLifecycle()
     val vyoraPrivateChats by viewModel.vyoraPrivateChats.collectAsStateWithLifecycle()
     val vyoraChatUnreadCount by viewModel.vyoraChatUnreadCount.collectAsStateWithLifecycle()
+    val adminSettings by viewModel.adminSettings.collectAsStateWithLifecycle()
+
+    LaunchedEffect(chatProfilesMap[currentUserId], showEditProfileSheet) {
+        val cloud = chatProfilesMap[currentUserId]
+        if (cloud != null && !showEditProfileSheet) {
+            val merged = chatProfile.copy(
+                name = cloud.name.ifBlank { chatProfile.name },
+                pseudonym = cloud.pseudonym.ifBlank { chatProfile.pseudonym },
+                birthdate = cloud.birthdate.ifBlank { chatProfile.birthdate },
+                age = if (cloud.age > 0) cloud.age else chatProfile.age,
+                country = cloud.country.ifBlank { chatProfile.country },
+                avatarUri = cloud.avatarUri.ifBlank { chatProfile.avatarUri },
+                selectedRoomId = cloud.selectedRoomId.ifBlank { chatProfile.selectedRoomId },
+                vyoraRank = cloud.rank.coerceIn(1, 20),
+                isRegistered = true
+            )
+            if (merged != chatProfile) {
+                chatProfile = merged
+                VyoraChatPrefs.saveProfile(context, merged)
+            }
+        }
+    }
 
     val activeUsersMap = remember(activeUsers) {
         activeUsers.associateBy { it.resolvedUserId() }
@@ -620,7 +660,7 @@ fun VyoraChatHubScreen(
     val resolveMemberInfo: (String, String, String) -> Triple<String, String, Int> = { uid, fallbackName, fallbackAvatar ->
         val cp = chatProfilesMap[uid]
         val up = activeUsersMap[uid]
-        val resolvedName = cp?.pseudonym?.ifBlank { cp.name }
+        val resolvedName = cp?.name?.ifBlank { cp.pseudonym }
             ?: fallbackName.ifBlank { up?.displayName?.ifBlank { up.username }.orEmpty() }
             .ifBlank { "عضو فيورا" }
         val resolvedAvatar = cp?.avatarUri?.ifBlank { fallbackAvatar }
@@ -638,7 +678,7 @@ fun VyoraChatHubScreen(
     }
 
     val effectiveChatDisplayName = remember(chatProfile, currentUserProfile) {
-        chatProfile.pseudonym.ifBlank { chatProfile.name }
+        chatProfile.name.ifBlank { chatProfile.pseudonym }
             .ifBlank { currentUserProfile?.displayName.orEmpty() }
             .ifBlank { currentUserProfile?.username.orEmpty() }
             .ifBlank { "عضو فيورا" }
@@ -1000,11 +1040,11 @@ fun VyoraChatHubScreen(
                                         onDismissRequest = { showOverflowMenu = false }
                                     ) {
                                         DropdownMenuItem(
-                                            text = { Text(vString(R.string.vyora_chat_switch_room)) },
-                                            leadingIcon = { Icon(Icons.Filled.SwapHoriz, contentDescription = null) },
+                                            text = { Text(vString(R.string.vyora_chat_my_profile_btn)) },
+                                            leadingIcon = { Icon(Icons.Filled.Person, contentDescription = null) },
                                             onClick = {
                                                 showOverflowMenu = false
-                                                showSwitchRoomSheet = true
+                                                profilePreviewTarget = Triple(currentUserId, effectiveChatDisplayName, effectiveChatAvatar) to null
                                             }
                                         )
                                         DropdownMenuItem(
@@ -1013,6 +1053,14 @@ fun VyoraChatHubScreen(
                                             onClick = {
                                                 showOverflowMenu = false
                                                 showEditProfileSheet = true
+                                            }
+                                        )
+                                        DropdownMenuItem(
+                                            text = { Text(vString(R.string.vyora_chat_switch_room)) },
+                                            leadingIcon = { Icon(Icons.Filled.SwapHoriz, contentDescription = null) },
+                                            onClick = {
+                                                showOverflowMenu = false
+                                                showSwitchRoomSheet = true
                                             }
                                         )
                                     }
@@ -1269,6 +1317,7 @@ fun VyoraChatHubScreen(
                                                 isLikedByMe = currentUserId in msg.likedBy,
                                                 repliesCount = repliesCountByMessageId[msg.id] ?: 0,
                                                 isHighlighted = highlightedMessageId == msg.id,
+                                                allowedEditWindowMinutes = adminSettings.chatMessageEditWindowMin.coerceIn(5L, 30L),
                                                 onMemberTap = {
                                                     if (msg.senderId.isNotBlank() && msg.senderId != currentUserId) {
                                                         memberChoiceTarget = Triple(
@@ -1276,6 +1325,8 @@ fun VyoraChatHubScreen(
                                                             msg.senderName,
                                                             msg.senderAvatarUrl
                                                         )
+                                                    } else if (msg.senderId == currentUserId) {
+                                                        profilePreviewTarget = Triple(currentUserId, effectiveChatDisplayName, effectiveChatAvatar) to null
                                                     }
                                                 },
                                                 onReplyTap = {
@@ -1294,6 +1345,17 @@ fun VyoraChatHubScreen(
                                                     if (msg.replyToMessageId.isNotBlank()) {
                                                         jumpToRoomMessage(msg.replyToMessageId)
                                                     }
+                                                },
+                                                onEditMessage = { newText ->
+                                                    viewModel.editPublicRoomMessage(
+                                                        roomId = effectiveRoomId,
+                                                        messageId = msg.id,
+                                                        newText = newText,
+                                                        allowedWindowMinutes = adminSettings.chatMessageEditWindowMin
+                                                    )
+                                                },
+                                                onCopiedToast = {
+                                                    viewModel.showToast(context.getString(R.string.vyora_chat_text_copied_toast))
                                                 },
                                                 onReportMessage = {
                                                     if (msg.senderId.isNotBlank() && msg.senderId != currentUserId) {
@@ -1718,18 +1780,21 @@ fun VyoraChatHubScreen(
 
     profilePreviewTarget?.let { (memberTriple, existingChat) ->
         val (uid, rawName, rawAvatar) = memberTriple
+        val isSelfProfile = uid == currentUserId
         val (resolvedName, resolvedAvatar, resolvedRank) = resolveMemberInfo(uid, rawName, rawAvatar)
         val cp = chatProfilesMap[uid]
         val up = activeUsersMap[uid]
-        val pseudonym = cp?.pseudonym.orEmpty().ifBlank { up?.username.orEmpty() }
-        val age = cp?.age ?: 0
-        val country = cp?.country.orEmpty()
-        val birthdate = cp?.birthdate.orEmpty()
+        val finalName = if (isSelfProfile) effectiveChatDisplayName else resolvedName
+        val finalAvatar = if (isSelfProfile) effectiveChatAvatar.ifBlank { resolvedAvatar } else resolvedAvatar
+        val pseudonym = if (isSelfProfile) chatProfile.pseudonym else cp?.pseudonym.orEmpty().ifBlank { up?.username.orEmpty() }
+        val age = if (isSelfProfile) (cp?.age?.takeIf { it > 0 } ?: chatProfile.age) else (cp?.age ?: 0)
+        val country = if (isSelfProfile) cp?.country.orEmpty().ifBlank { chatProfile.country } else cp?.country.orEmpty()
+        val birthdate = if (isSelfProfile) cp?.birthdate.orEmpty().ifBlank { chatProfile.birthdate } else cp?.birthdate.orEmpty()
         val isBlocked = uid in blockedIds
         VyoraChatUserProfileDialog(
-            memberName = resolvedName,
+            memberName = finalName,
             memberPseudonym = pseudonym,
-            memberAvatarUrl = resolvedAvatar,
+            memberAvatarUrl = finalAvatar,
             memberAge = age,
             memberCountry = country,
             memberBirthdate = birthdate,
@@ -1737,15 +1802,22 @@ fun VyoraChatHubScreen(
             rankConfigs = rankConfigs,
             isArabic = isArabic,
             isBlocked = isBlocked,
-            canChat = uid != currentUserId,
+            canChat = !isSelfProfile,
+            isSelf = isSelfProfile,
+            onEditOwnProfile = if (isSelfProfile) {
+                {
+                    profilePreviewTarget = null
+                    showEditProfileSheet = true
+                }
+            } else null,
             onToggleBlock = { viewModel.toggleBlockUser(uid) },
             onReportMember = {
                 profilePreviewTarget = null
-                reportTarget = Triple(uid, resolvedName, existingChat?.id.orEmpty())
+                reportTarget = Triple(uid, finalName, existingChat?.id.orEmpty())
             },
             onChatReply = {
                 profilePreviewTarget = null
-                openIsolatedPrivatePopup(uid, resolvedName, resolvedAvatar)
+                openIsolatedPrivatePopup(uid, finalName, finalAvatar)
             },
             onClearChat = if (existingChat != null) {
                 {
@@ -1873,6 +1945,7 @@ private fun VyoraBottomNavItem(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun PublicRoseMessageCard(
     message: VyoraPublicRoomMessage,
@@ -1881,16 +1954,25 @@ private fun PublicRoseMessageCard(
     isLikedByMe: Boolean,
     repliesCount: Int,
     isHighlighted: Boolean,
+    allowedEditWindowMinutes: Long,
     onMemberTap: () -> Unit,
     onReplyTap: () -> Unit,
     onLikeTap: () -> Unit,
     onLikesCountTap: () -> Unit,
     onRepliesCountTap: () -> Unit,
     onReplyQuoteTap: () -> Unit,
+    onEditMessage: (String) -> Unit,
+    onCopiedToast: () -> Unit,
     onReportMessage: () -> Unit
 ) {
-    val timeLabel = remember(message.createdAt) {
-        val date: Date? = message.createdAt?.toDate()
+    val clipboardManager = LocalClipboardManager.current
+    var showMessageMenu by remember { mutableStateOf(false) }
+    var menuOpenedAtMs by remember { mutableLongStateOf(0L) }
+    var showEditDialog by remember { mutableStateOf(false) }
+    var editDraft by remember(message.id, message.text) { mutableStateOf(message.text) }
+
+    val timeLabel = remember(message.createdAt, message.createdAtMs) {
+        val date: Date? = message.createdAt?.toDate() ?: message.createdAtMs.takeIf { it > 0L }?.let { Date(it) }
         if (date != null) {
             SimpleDateFormat("h:mm a", Locale.getDefault()).format(date)
         } else {
@@ -1899,6 +1981,14 @@ private fun PublicRoseMessageCard(
     }
     val senderTitle = message.senderName.ifBlank { "عضو فيورا" }
     val canStartPrivateChat = !isMine && message.senderId.isNotBlank()
+    val safeWindowMinutes = allowedEditWindowMinutes.coerceIn(5L, 30L)
+    val createdMs = message.createdAtMs.takeIf { it > 0L } ?: (message.createdAt?.toDate()?.time ?: 0L)
+    val effectiveNowMs = if (menuOpenedAtMs > 0L) menuOpenedAtMs else System.currentTimeMillis()
+    val isWithinEditWindow = createdMs <= 0L || (effectiveNowMs - createdMs) <= safeWindowMinutes * 60_000L
+    val openContextMenu = {
+        menuOpenedAtMs = System.currentTimeMillis()
+        showMessageMenu = true
+    }
 
     Surface(
         shape = RoundedCornerShape(16.dp),
@@ -1918,6 +2008,10 @@ private fun PublicRoseMessageCard(
         shadowElevation = if (isHighlighted) 4.dp else 1.dp,
         modifier = Modifier
             .fillMaxWidth()
+            .combinedClickable(
+                onClick = {},
+                onLongClick = openContextMenu
+            )
             .testTag("vyora_public_msg_card_${message.id}")
     ) {
         Column(
@@ -1935,10 +2029,7 @@ private fun PublicRoseMessageCard(
                     modifier = Modifier
                         .weight(1f)
                         .clip(RoundedCornerShape(10.dp))
-                        .then(
-                            if (canStartPrivateChat) Modifier.clickable(onClick = onMemberTap)
-                            else Modifier
-                        )
+                        .clickable(enabled = message.senderId.isNotBlank(), onClick = onMemberTap)
                         .padding(vertical = 2.dp)
                 ) {
                     VyoraAvatar(
@@ -1977,10 +2068,16 @@ private fun PublicRoseMessageCard(
                     }
                 }
 
-                if (timeLabel.isNotBlank()) {
+                if (timeLabel.isNotBlank() || message.isEdited) {
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
-                        text = timeLabel,
+                        text = buildString {
+                            if (message.isEdited) {
+                                append(vString(R.string.vyora_chat_edited_badge))
+                                if (timeLabel.isNotBlank()) append(" • ")
+                            }
+                            append(timeLabel)
+                        },
                         style = MaterialTheme.typography.labelSmall,
                         color = RoseMuted
                     )
@@ -2027,12 +2124,78 @@ private fun PublicRoseMessageCard(
                 )
             }
 
-            Text(
-                text = styledBody,
-                style = MaterialTheme.typography.bodyLarge,
-                color = RoseInk,
-                modifier = Modifier.padding(start = 50.dp)
-            )
+            Box(
+                modifier = Modifier
+                    .padding(start = 50.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .combinedClickable(
+                        onClick = openContextMenu,
+                        onLongClick = openContextMenu
+                    )
+                    .padding(vertical = 2.dp, horizontal = 2.dp)
+                    .testTag("vyora_public_msg_text_${message.id}")
+            ) {
+                Text(
+                    text = styledBody,
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = RoseInk
+                )
+                DropdownMenu(
+                    expanded = showMessageMenu,
+                    onDismissRequest = { showMessageMenu = false }
+                ) {
+                    if (isMine && message.type == "text" && message.id.isNotBlank()) {
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    text = if (isWithinEditWindow) {
+                                        vString(R.string.vyora_chat_edit_text_action)
+                                    } else {
+                                        vString(R.string.vyora_chat_edit_window_expired, safeWindowMinutes.toInt())
+                                    }
+                                )
+                            },
+                            leadingIcon = { Icon(Icons.Filled.Edit, contentDescription = null) },
+                            enabled = isWithinEditWindow,
+                            onClick = {
+                                showMessageMenu = false
+                                editDraft = message.text
+                                showEditDialog = true
+                            },
+                            modifier = Modifier.testTag("vyora_public_msg_edit_menu_${message.id}")
+                        )
+                    }
+                    DropdownMenuItem(
+                        text = { Text(vString(R.string.vyora_chat_reply_action)) },
+                        leadingIcon = { Icon(Icons.AutoMirrored.Filled.Reply, contentDescription = null) },
+                        onClick = {
+                            showMessageMenu = false
+                            onReplyTap()
+                        }
+                    )
+                    if (message.text.isNotBlank()) {
+                        DropdownMenuItem(
+                            text = { Text(vString(R.string.vyora_chat_copy_text_action)) },
+                            leadingIcon = { Icon(Icons.Filled.ContentCopy, contentDescription = null) },
+                            onClick = {
+                                showMessageMenu = false
+                                clipboardManager.setText(AnnotatedString(message.text))
+                                onCopiedToast()
+                            }
+                        )
+                    }
+                    if (canStartPrivateChat) {
+                        DropdownMenuItem(
+                            text = { Text(vString(R.string.vyora_chat_report_flag_cd)) },
+                            leadingIcon = { Icon(Icons.Filled.Flag, contentDescription = null) },
+                            onClick = {
+                                showMessageMenu = false
+                                onReportMessage()
+                            }
+                        )
+                    }
+                }
+            }
 
             // Interactive Actions Row: Like/Unlike, Reply, Replies & Likes List Badges
             Spacer(modifier = Modifier.height(4.dp))
@@ -2135,6 +2298,52 @@ private fun PublicRoseMessageCard(
                 }
             }
         }
+    }
+
+    if (showEditDialog) {
+        AlertDialog(
+            onDismissRequest = { showEditDialog = false },
+            containerColor = RoseCardBg,
+            title = {
+                Text(
+                    text = vString(R.string.vyora_chat_edit_message_title),
+                    fontWeight = FontWeight.Bold,
+                    color = RoseInk
+                )
+            },
+            text = {
+                OutlinedTextField(
+                    value = editDraft,
+                    onValueChange = { editDraft = it.take(2000) },
+                    label = { Text(vString(R.string.vyora_chat_edit_message_hint)) },
+                    maxLines = 5,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("vyora_public_edit_dialog_input")
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val trimmed = editDraft.trim()
+                        if (trimmed.isNotEmpty() && trimmed != message.text.trim()) {
+                            onEditMessage(trimmed)
+                        }
+                        showEditDialog = false
+                    },
+                    enabled = editDraft.trim().isNotEmpty() && editDraft.trim() != message.text.trim(),
+                    colors = ButtonDefaults.buttonColors(containerColor = RoseAccentDark, contentColor = Color.White),
+                    modifier = Modifier.testTag("vyora_public_edit_dialog_save")
+                ) {
+                    Text(vString(R.string.save))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showEditDialog = false }) {
+                    Text(vString(R.string.cancel_action), color = RoseMuted)
+                }
+            }
+        )
     }
 }
 

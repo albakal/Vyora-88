@@ -22,6 +22,7 @@ import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
+import com.google.firebase.firestore.Query
 import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
@@ -76,12 +77,16 @@ class ChatRepository(
     fun observePublicRoomMessages(roomId: String): Flow<List<VyoraPublicRoomMessage>> {
         val cleanRoomId = roomId.trim().ifBlank { "room_global" }
         return db.collection("vyora_chat_rooms").document(cleanRoomId).collection("messages")
+            .orderBy("createdAt", Query.Direction.DESCENDING)
             .limit(200)
             .snapshots()
             .map { snap ->
                 snap.documents.mapNotNull { doc ->
                     doc.toObject(VyoraPublicRoomMessage::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-                }.sortedBy { it.createdAt ?: Timestamp(0, 0) }
+                }.sortedBy {
+                    it.createdAtMs.takeIf { ms -> ms > 0L }
+                        ?: (it.createdAt?.toDate()?.time ?: 0L)
+                }
             }
             .catch { err ->
                 if (err is CancellationException) throw err

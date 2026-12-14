@@ -22,6 +22,7 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Flag
 import androidx.compose.material.icons.filled.Save
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Stars
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -323,9 +324,12 @@ fun AdminVyoraRanksAndReportsSection(
         }
 
         val adminSettings by viewModel.adminSettings.collectAsStateWithLifecycle()
+        val activeUsers by viewModel.activeUsers.collectAsStateWithLifecycle()
         var editWindowMinutesText by remember(adminSettings.chatMessageEditWindowMin) {
             mutableStateOf(adminSettings.chatMessageEditWindowMin.toString())
         }
+        var userSearchQuery by remember { mutableStateOf("") }
+        var rankAssignTarget by remember { mutableStateOf<UserProfile?>(null) }
 
         Card(
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
@@ -348,6 +352,21 @@ fun AdminVyoraRanksAndReportsSection(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    listOf(5L, 10L, 15L, 20L, 30L).forEach { preset ->
+                        FilterChip(
+                            selected = editWindowMinutesText.toLongOrNull() == preset,
+                            onClick = { editWindowMinutesText = preset.toString() },
+                            label = {
+                                Text(if (isArabic) "$preset د" else "${preset}m")
+                            },
+                            modifier = Modifier.testTag("admin_edit_window_chip_$preset")
+                        )
+                    }
+                }
                 OutlinedTextField(
                     value = editWindowMinutesText,
                     onValueChange = { input ->
@@ -355,20 +374,136 @@ fun AdminVyoraRanksAndReportsSection(
                     },
                     label = { Text(if (isArabic) "الدقائق (5 - 30)" else "Minutes (5 - 30)") },
                     singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("admin_edit_window_input")
                 )
                 Button(
                     onClick = {
-                        val mins = editWindowMinutesText.toLongOrNull() ?: 15L
+                        val mins = (editWindowMinutesText.toLongOrNull() ?: 15L).coerceIn(5L, 30L)
+                        editWindowMinutesText = mins.toString()
                         viewModel.adminUpdateChatMessageEditWindow(mins)
                     },
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("admin_save_edit_window_btn")
                 ) {
                     Icon(Icons.Filled.Save, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(if (isArabic) "حفظ مهلة التعديل" else "Save Edit Window")
                 }
             }
+        }
+
+        Card(
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+            shape = RoundedCornerShape(14.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(Icons.Filled.Stars, contentDescription = null, tint = AmberGold)
+                    Text(
+                        text = if (isArabic) "إضافة وتعديل رتب الأعضاء (1 – 20)" else "Assign & Edit Member Ranks (1 – 20)",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+                OutlinedTextField(
+                    value = userSearchQuery,
+                    onValueChange = { userSearchQuery = it },
+                    placeholder = {
+                        Text(if (isArabic) "ابحث بالاسم أو اسم المستخدم…" else "Search by name or @username…")
+                    },
+                    leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("admin_rank_user_search_input")
+                )
+                val matchingUsers = remember(activeUsers, userSearchQuery) {
+                    val q = userSearchQuery.trim()
+                    val base = activeUsers.filter { !it.isHiddenFromPlatform() }
+                    val filtered = if (q.isBlank()) base else base.filter {
+                        it.displayName.contains(q, ignoreCase = true) ||
+                            it.username.contains(q, ignoreCase = true) ||
+                            it.userId.contains(q, ignoreCase = true)
+                    }
+                    filtered.take(8)
+                }
+                if (matchingUsers.isEmpty()) {
+                    Text(
+                        text = if (isArabic) "لا يوجد أعضاء مطابقون للبحث" else "No matching users found",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                } else {
+                    matchingUsers.forEach { member ->
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.surface,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { rankAssignTarget = member }
+                                .testTag("admin_quick_rank_user_${member.resolvedUserId()}")
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = member.displayName.ifBlank { member.username }.ifBlank { member.resolvedUserId().take(8) },
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    if (member.username.isNotBlank()) {
+                                        Text(
+                                            text = "@${member.username}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                                OutlinedButton(
+                                    onClick = { rankAssignTarget = member },
+                                    modifier = Modifier.testTag("admin_quick_set_rank_btn_${member.resolvedUserId()}")
+                                ) {
+                                    Icon(Icons.Filled.Stars, contentDescription = null, tint = AmberGold, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text(vString(R.string.admin_set_rank_btn, VyoraRankDefaults.normalizeRank(member.vyoraRank)))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        rankAssignTarget?.let { target ->
+            AdminAssignUserRankDialog(
+                user = target,
+                rankConfigs = rankConfigs,
+                isArabic = isArabic,
+                onAssign = { chosenRank ->
+                    viewModel.adminSetUserVyoraRank(target.resolvedUserId(), chosenRank)
+                    rankAssignTarget = null
+                },
+                onDismiss = { rankAssignTarget = null }
+            )
         }
 
         HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))

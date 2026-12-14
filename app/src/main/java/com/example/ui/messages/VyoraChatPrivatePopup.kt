@@ -10,8 +10,10 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -41,7 +43,9 @@ import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DeleteSweep
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.Flag
@@ -53,6 +57,8 @@ import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -79,8 +85,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -129,6 +137,7 @@ fun VyoraRedRosePrivateChatDialog(
     val activeUsers by viewModel.activeUsers.collectAsStateWithLifecycle()
     val chatPresences by viewModel.vyoraChatPresences.collectAsStateWithLifecycle()
     val chatProfilesMap by viewModel.vyoraChatProfilesMap.collectAsStateWithLifecycle()
+    val adminSettings by viewModel.adminSettings.collectAsStateWithLifecycle()
     val allMessages by viewModel.observeVyoraPrivateMessages(chatId)
         .collectAsStateWithLifecycle(initialValue = emptyList())
 
@@ -566,6 +575,7 @@ fun VyoraRedRosePrivateChatDialog(
                                             cleanText = viewModel.filterProfanity(msg.text),
                                             isLikedByMe = currentUserId in msg.likedBy,
                                             isHighlighted = highlightedMessageId == msg.id,
+                                            allowedEditWindowMinutes = adminSettings.chatMessageEditWindowMin.coerceIn(5L, 30L),
                                             onReplyTap = {
                                                 activeReplyDraft = VyoraChatInteractionHelper.toReplyDraft(msg, peerName, isArabic)
                                             },
@@ -578,6 +588,17 @@ fun VyoraRedRosePrivateChatDialog(
                                                 if (msg.replyToMessageId.isNotBlank()) {
                                                     jumpToPrivateMessage(msg.replyToMessageId)
                                                 }
+                                            },
+                                            onEditMessage = { newText ->
+                                                viewModel.editVyoraPrivateMessage(
+                                                    chatId = chatId,
+                                                    messageId = msg.id,
+                                                    newText = newText,
+                                                    allowedWindowMinutes = adminSettings.chatMessageEditWindowMin
+                                                )
+                                            },
+                                            onCopiedToast = {
+                                                viewModel.showToast(context.getString(R.string.vyora_chat_text_copied_toast))
                                             }
                                         )
                                     }
@@ -869,6 +890,7 @@ fun VyoraRedRosePrivateChatDialog(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun VyoraPrivateRoseBubble(
     message: VyoraPrivateMessage,
@@ -876,16 +898,24 @@ private fun VyoraPrivateRoseBubble(
     cleanText: String,
     isLikedByMe: Boolean,
     isHighlighted: Boolean,
+    allowedEditWindowMinutes: Long,
     onReplyTap: () -> Unit,
     onLikeTap: () -> Unit,
     onLikesCountTap: () -> Unit,
-    onReplyQuoteTap: () -> Unit
+    onReplyQuoteTap: () -> Unit,
+    onEditMessage: (String) -> Unit,
+    onCopiedToast: () -> Unit
 ) {
     val context = LocalContext.current
+    val clipboardManager = LocalClipboardManager.current
     var isPlayingVoice by remember { mutableStateOf(false) }
     var activePlayer by remember { mutableStateOf<MediaPlayer?>(null) }
     var showImagePreview by remember { mutableStateOf(false) }
     var showVideoPreview by remember { mutableStateOf(false) }
+    var showMessageMenu by remember { mutableStateOf(false) }
+    var menuOpenedAtMs by remember { mutableLongStateOf(0L) }
+    var showEditDialog by remember { mutableStateOf(false) }
+    var editDraft by remember(message.id, message.text) { mutableStateOf(message.text) }
 
     DisposableEffect(Unit) {
         onDispose {
@@ -897,6 +927,13 @@ private fun VyoraPrivateRoseBubble(
 
     val timeStr = remember(message.createdAtMs) {
         if (message.createdAtMs > 0L) SimpleDateFormat("h:mm a", Locale.getDefault()).format(Date(message.createdAtMs)) else ""
+    }
+    val safeWindowMinutes = allowedEditWindowMinutes.coerceIn(5L, 30L)
+    val effectiveNowMs = if (menuOpenedAtMs > 0L) menuOpenedAtMs else System.currentTimeMillis()
+    val isWithinEditWindow = message.createdAtMs <= 0L || (effectiveNowMs - message.createdAtMs) <= safeWindowMinutes * 60_000L
+    val openContextMenu = {
+        menuOpenedAtMs = System.currentTimeMillis()
+        showMessageMenu = true
     }
 
     Column(
@@ -918,6 +955,10 @@ private fun VyoraPrivateRoseBubble(
             },
             modifier = Modifier
                 .widthIn(max = 270.dp)
+                .combinedClickable(
+                    onClick = { if (message.type == "text") openContextMenu() },
+                    onLongClick = openContextMenu
+                )
                 .testTag("vyora_private_msg_bubble_${message.id}")
         ) {
             Column(modifier = Modifier.padding(10.dp)) {
@@ -1023,10 +1064,65 @@ private fun VyoraPrivateRoseBubble(
                                 developerColor = if (isMine) Color(0xFFFFD54F) else Color(0xFFB26A00)
                             )
                         }
-                        Text(
-                            text = styledText,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = if (isMine) Color.White else RedRoseInk
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .combinedClickable(
+                                    onClick = openContextMenu,
+                                    onLongClick = openContextMenu
+                                )
+                                .testTag("vyora_private_msg_text_${message.id}")
+                        ) {
+                            Text(
+                                text = styledText,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = if (isMine) Color.White else RedRoseInk
+                            )
+                        }
+                    }
+                }
+                DropdownMenu(
+                    expanded = showMessageMenu,
+                    onDismissRequest = { showMessageMenu = false }
+                ) {
+                    if (isMine && message.type == "text" && message.id.isNotBlank()) {
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    text = if (isWithinEditWindow) {
+                                        vString(R.string.vyora_chat_edit_text_action)
+                                    } else {
+                                        vString(R.string.vyora_chat_edit_window_expired, safeWindowMinutes.toInt())
+                                    }
+                                )
+                            },
+                            leadingIcon = { Icon(Icons.Filled.Edit, contentDescription = null) },
+                            enabled = isWithinEditWindow,
+                            onClick = {
+                                showMessageMenu = false
+                                editDraft = message.text
+                                showEditDialog = true
+                            },
+                            modifier = Modifier.testTag("vyora_private_msg_edit_menu_${message.id}")
+                        )
+                    }
+                    DropdownMenuItem(
+                        text = { Text(vString(R.string.vyora_chat_reply_action)) },
+                        leadingIcon = { Icon(Icons.AutoMirrored.Filled.Reply, contentDescription = null) },
+                        onClick = {
+                            showMessageMenu = false
+                            onReplyTap()
+                        }
+                    )
+                    if (cleanText.isNotBlank()) {
+                        DropdownMenuItem(
+                            text = { Text(vString(R.string.vyora_chat_copy_text_action)) },
+                            leadingIcon = { Icon(Icons.Filled.ContentCopy, contentDescription = null) },
+                            onClick = {
+                                showMessageMenu = false
+                                clipboardManager.setText(AnnotatedString(message.text.ifBlank { cleanText }))
+                                onCopiedToast()
+                            }
                         )
                     }
                 }
@@ -1099,9 +1195,15 @@ private fun VyoraPrivateRoseBubble(
                         }
                     }
 
-                    if (timeStr.isNotBlank()) {
+                    if (timeStr.isNotBlank() || message.isEdited) {
                         Text(
-                            text = timeStr,
+                            text = buildString {
+                                if (message.isEdited) {
+                                    append(vString(R.string.vyora_chat_edited_badge))
+                                    if (timeStr.isNotBlank()) append(" • ")
+                                }
+                                append(timeStr)
+                            },
                             fontSize = 10.sp,
                             color = if (isMine) Color.White.copy(alpha = 0.78f) else RedRoseMuted
                         )
@@ -1109,6 +1211,52 @@ private fun VyoraPrivateRoseBubble(
                 }
             }
         }
+    }
+
+    if (showEditDialog) {
+        AlertDialog(
+            onDismissRequest = { showEditDialog = false },
+            containerColor = RedRoseSoftBg,
+            title = {
+                Text(
+                    text = vString(R.string.vyora_chat_edit_message_title),
+                    fontWeight = FontWeight.Bold,
+                    color = RedRoseInk
+                )
+            },
+            text = {
+                OutlinedTextField(
+                    value = editDraft,
+                    onValueChange = { editDraft = it.take(2000) },
+                    label = { Text(vString(R.string.vyora_chat_edit_message_hint)) },
+                    maxLines = 5,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("vyora_private_edit_dialog_input")
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val trimmed = editDraft.trim()
+                        if (trimmed.isNotEmpty() && trimmed != message.text.trim()) {
+                            onEditMessage(trimmed)
+                        }
+                        showEditDialog = false
+                    },
+                    enabled = editDraft.trim().isNotEmpty() && editDraft.trim() != message.text.trim(),
+                    colors = ButtonDefaults.buttonColors(containerColor = RedRosePrimary, contentColor = Color.White),
+                    modifier = Modifier.testTag("vyora_private_edit_dialog_save")
+                ) {
+                    Text(vString(R.string.save))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showEditDialog = false }) {
+                    Text(vString(R.string.cancel_action), color = RedRoseMuted)
+                }
+            }
+        )
     }
 
     if (showImagePreview && message.mediaUrl.isNotBlank()) {

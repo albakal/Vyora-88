@@ -114,10 +114,29 @@ service cloud.firestore {
       return !exists(p) && existsAfter(p) && isMatchingAppRevGift(getAfter(p).data, inc);
     }
     function isValidStreamGiftCreate(streamId, cost, hostId) {
-      return data is map;
+      let sPath = /databases/$(database)/documents/live_streams/$(streamId);
+      let wPath = /databases/$(database)/documents/wallets/$(request.auth.uid);
+      return exists(sPath) &&
+             get(sPath).data.get('hostId', '') == hostId &&
+             get(sPath).data.get('isActive', false) == true &&
+             cost is int && cost >= 1 &&
+             exists(wPath) &&
+             get(wPath).data.points >= cost &&
+             getAfter(wPath).data.points == get(wPath).data.points - cost &&
+             getAfter(wPath).data.points >= 0;
     }
     function isValidChannelGiftCreate(channelId, cost, hostId) {
-      return data is map;
+      let cPath = /databases/$(database)/documents/vyora_channels/$(channelId);
+      let wPath = /databases/$(database)/documents/wallets/$(request.auth.uid);
+      return exists(cPath) &&
+             get(cPath).data.get('ownerUserId', '') == hostId &&
+             get(cPath).data.get('isActive', true) == true &&
+             get(cPath).data.get('isQuranRadio', false) == false &&
+             cost is int && cost >= 1 &&
+             exists(wPath) &&
+             get(wPath).data.points >= cost &&
+             getAfter(wPath).data.points == get(wPath).data.points - cost &&
+             getAfter(wPath).data.points >= 0;
     }
     function isStreamHost(streamId) {
       return get(/databases/$(database)/documents/live_streams/$(streamId)).data.hostId == request.auth.uid;
@@ -199,11 +218,29 @@ service cloud.firestore {
       let p = /databases/$(database)/documents/conversations/$(convId);
       return exists(p) && request.auth.uid in get(p).data.participantIds;
     }
+    function isConvParticipantWrite(convId) {
+      let p = /databases/$(database)/documents/conversations/$(convId);
+      return exists(p)
+        ? (request.auth.uid in get(p).data.participantIds)
+        : (existsAfter(p) && request.auth.uid in getAfter(p).data.participantIds);
+    }
+    function convParticipants(convId) {
+      let p = /databases/$(database)/documents/conversations/$(convId);
+      return exists(p) ? get(p).data.participantIds : getAfter(p).data.participantIds;
+    }
+    function isVyoraPrivateParticipantRead(chatId) {
+      let p = /databases/$(database)/documents/vyora_private_chats/$(chatId);
+      return exists(p) && request.auth.uid in get(p).data.participantIds;
+    }
     function isVyoraPrivateParticipant(chatId) {
       let p = /databases/$(database)/documents/vyora_private_chats/$(chatId);
       return exists(p)
         ? (request.auth.uid in get(p).data.participantIds)
         : (existsAfter(p) && request.auth.uid in getAfter(p).data.participantIds);
+    }
+    function vyoraPrivateChatParticipants(chatId) {
+      let p = /databases/$(database)/documents/vyora_private_chats/$(chatId);
+      return exists(p) ? get(p).data.participantIds : getAfter(p).data.participantIds;
     }
     function isValidPeerHostOrCoHost(streamId, inc) {
       let p = /databases/$(database)/documents/live_streams/$(streamId);
@@ -305,16 +342,32 @@ service cloud.firestore {
         : 500;
     }
     function isValidUserProfile(data) {
-      return data is map;
+      return data is map &&
+             data.get('username', '') is string && data.get('username', '').size() >= 1 && data.get('username', '').size() <= 80 &&
+             data.get('displayName', '') is string && data.get('displayName', '').size() <= 120 &&
+             data.get('bio', '') is string && data.get('bio', '').size() <= 500 &&
+             data.get('avatarUrl', '') is string && data.get('avatarUrl', '').size() <= 2000 &&
+             (!('followersCount' in data) || (data.followersCount is int && data.followersCount >= 0)) &&
+             (!('followingCount' in data) || (data.followingCount is int && data.followingCount >= 0)) &&
+             (!('likesCount' in data) || (data.likesCount is int && data.likesCount >= 0));
     }
     function isValidPrivateInfo(data) {
-      return data is map;
+      return data is map &&
+             data.get('email', '') is string && data.get('email', '').size() <= 200 &&
+             data.get('displayName', '') is string && data.get('displayName', '').size() <= 120;
     }
     function isValidFollowEdge(data) {
-      return data is map;
+      return data is map &&
+             data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             (!('username' in data) || (data.username is string && data.username.size() <= 80)) &&
+             (!('avatarUrl' in data) || (data.avatarUrl is string && data.avatarUrl.size() <= 2000));
     }
     function isValidFollowRequest(data) {
-      return data is map;
+      return data is map &&
+             data.requesterId is string && data.requesterId.size() >= 1 && data.requesterId.size() <= 128 &&
+             data.targetId is string && data.targetId.size() >= 1 && data.targetId.size() <= 128 &&
+             data.requesterId != data.targetId &&
+             data.status in ['pending', 'accepted', 'rejected'];
     }
     function isValidFriendEdge(data) {
       return data is map &&
@@ -340,19 +393,47 @@ service cloud.firestore {
              (!('targetAvatarUrl' in data) || (data.targetAvatarUrl is string && data.targetAvatarUrl.size() <= 2000));
     }
     function isValidBlocked(data) {
-      return data is map;
+      return data is map &&
+             data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.targetId is string && data.targetId.size() >= 1 && data.targetId.size() <= 128 &&
+             data.userId != data.targetId;
     }
     function isValidBookmark(data) {
-      return data is map;
+      return data is map &&
+             data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.videoId is string && data.videoId.size() >= 1 && data.videoId.size() <= 128;
     }
     function isValidVideo(data) {
-      return data is map;
+      return data is map &&
+             data.get('creatorUsername', '') is string && data.get('creatorUsername', '').size() >= 1 && data.get('creatorUsername', '').size() <= 80 &&
+             data.get('videoUrl', '') is string && data.get('videoUrl', '').size() >= 5 && data.get('videoUrl', '').size() <= 2000 &&
+             data.get('caption', '') is string && data.get('caption', '').size() <= 1000 &&
+             data.get('durationSec', 1) is int && data.get('durationSec', 1) >= 1 && data.get('durationSec', 1) <= 3600 &&
+             data.get('viewsCount', 0) is int && data.get('viewsCount', 0) >= 0 &&
+             data.get('likesCount', 0) is int && data.get('likesCount', 0) >= 0 &&
+             data.get('commentsCount', 0) is int && data.get('commentsCount', 0) >= 0 &&
+             data.get('sharesCount', 0) is int && data.get('sharesCount', 0) >= 0 &&
+             data.get('bookmarksCount', 0) is int && data.get('bookmarksCount', 0) >= 0 &&
+             (!('repostsCount' in data) || (data.repostsCount is int && data.repostsCount >= 0));
     }
     function isValidVideoLike(data) {
-      return data is map;
+      return data is map &&
+             data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.videoId is string && data.videoId.size() >= 1 && data.videoId.size() <= 128;
     }
     function isValidVideoComment(data) {
-      return data is map;
+      return data is map &&
+             data.videoId is string && data.videoId.size() >= 1 && data.videoId.size() <= 128 &&
+             data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.username is string && data.username.size() >= 1 && data.username.size() <= 80 &&
+             data.text is string && data.text.size() >= 1 && data.text.size() <= 500 &&
+             (!('avatarUrl' in data) || (data.avatarUrl is string && data.avatarUrl.size() <= 2000)) &&
+             (!('parentCommentId' in data) || (data.parentCommentId is string && data.parentCommentId.size() <= 128)) &&
+             (!('replyToUsername' in data) || (data.replyToUsername is string && data.replyToUsername.size() <= 50)) &&
+             (!('likeCount' in data) || (data.likeCount is int && data.likeCount >= 0)) &&
+             (!('heartCount' in data) || (data.heartCount is int && data.heartCount >= 0)) &&
+             (!('angryCount' in data) || (data.angryCount is int && data.angryCount >= 0)) &&
+             (!('supportCount' in data) || (data.supportCount is int && data.supportCount >= 0));
     }
     function isValidCommentReaction(data) {
       return data is map && data.type in ['like', 'heart', 'angry', 'support'];
@@ -372,43 +453,98 @@ service cloud.firestore {
              dSupport >= -1 && dSupport <= 1;
     }
     function isValidHashtag(data) {
-      return data is map;
+      return data is map && data.get('videosCount', 0) is int && data.get('videosCount', 0) >= 0;
     }
     function isValidSound(data) {
-      return data is map;
+      return data is map && data.get('usesCount', 0) is int && data.get('usesCount', 0) >= 0;
     }
     function isValidConversation(data) {
-      return data is map;
+      return data is map &&
+             data.participantIds is list &&
+             data.participantIds.size() == 2 &&
+             data.participantIds[0] is string && data.participantIds[0].size() >= 1 && data.participantIds[0].size() <= 128 &&
+             data.participantIds[1] is string && data.participantIds[1].size() >= 1 && data.participantIds[1].size() <= 128 &&
+             data.participantIds[0] != data.participantIds[1] &&
+             data.get('lastMessage', '') is string && data.get('lastMessage', '').size() <= 500 &&
+             data.get('lastMessageType', 'text') in ['text', 'image', 'video', 'audio'];
     }
     function isValidChatMessage(data) {
-      return data is map;
+      return data is map &&
+             data.senderId is string && data.senderId.size() >= 1 && data.senderId.size() <= 128 &&
+             data.participantIds is list &&
+             data.participantIds.size() == 2 &&
+             data.participantIds[0] is string && data.participantIds[0].size() >= 1 && data.participantIds[0].size() <= 128 &&
+             data.participantIds[1] is string && data.participantIds[1].size() >= 1 && data.participantIds[1].size() <= 128 &&
+             data.participantIds[0] != data.participantIds[1] &&
+             data.type in ['text', 'image', 'video', 'audio'] &&
+             data.get('text', '') is string && data.get('text', '').size() <= 2000 &&
+             data.get('mediaUrl', '') is string && data.get('mediaUrl', '').size() <= 2000 &&
+             data.get('audioDurationMs', 0) is int && data.get('audioDurationMs', 0) >= 0 && data.get('audioDurationMs', 0) <= 600000 &&
+             data.readBy is list && data.readBy.size() <= 2;
     }
     function isValidNotification(data) {
-      return data is map;
+      return data is map &&
+             data.recipientId is string && data.recipientId.size() >= 1 && data.recipientId.size() <= 128 &&
+             data.actorId is string && data.actorId.size() >= 1 && data.actorId.size() <= 128 &&
+             data.type is string && data.type.size() >= 1 && data.type.size() <= 40 &&
+             data.message is string && data.message.size() <= 300 &&
+             data.isRead is bool;
     }
     function isValidLiveStream(data) {
-      return data is map;
+      return data is map &&
+             data.hostId is string && data.hostId.size() >= 1 && data.hostId.size() <= 128 &&
+             data.title is string && data.title.size() <= 200 &&
+             data.isActive is bool &&
+             data.viewerCount is int && data.viewerCount >= 0 &&
+             data.likesCount is int && data.likesCount >= 0;
     }
     function isValidLiveComment(data) {
-      return data is map;
+      return data is map &&
+             data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.streamId is string && data.streamId.size() >= 1 && data.streamId.size() <= 128 &&
+             data.get('text', '') is string && data.get('text', '').size() >= 1 && data.get('text', '').size() <= 500;
     }
     function isValidLiveGift(data) {
-      return data is map;
+      return data is map &&
+             data.streamId is string && data.streamId.size() >= 1 &&
+             data.giftId is string && data.giftId.size() >= 1 &&
+             data.pointsCost is int && data.pointsCost >= 1 && data.pointsCost <= 100000 &&
+             data.hostPointsEarned is int && data.hostPointsEarned >= 0 &&
+             data.appPointsEarned is int && data.appPointsEarned >= 0 &&
+             data.hostPointsEarned + data.appPointsEarned == data.pointsCost;
     }
     function isValidLivePeer(data) {
-      return data is map;
+      return data is map &&
+             data.viewerId is string && data.viewerId.size() >= 1 && data.viewerId.size() <= 128 &&
+             data.status in ['waiting', 'offered', 'connected', 'closed', 'failed'] &&
+             data.get('offerSdp', '') is string && data.get('offerSdp', '').size() <= 30000 &&
+             data.get('answerSdp', '') is string && data.get('answerSdp', '').size() <= 30000 &&
+             (!('hostCandidates' in data) || (data.hostCandidates is list && data.hostCandidates.size() <= 200)) &&
+             (!('viewerCandidates' in data) || (data.viewerCandidates is list && data.viewerCandidates.size() <= 200));
     }
     function isValidReport(data) {
-      return data is map;
+      return data is map &&
+             data.reporterId is string && data.reporterId.size() >= 1 && data.reporterId.size() <= 128 &&
+             data.status in ['pending', 'approved', 'dismissed'];
     }
     function isValidWallet(data) {
-      return data is map;
+      return data is map &&
+             data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.points is int && data.points >= 0 &&
+             data.balanceUsd is number && data.balanceUsd >= 0 &&
+             (!('totalEarnedUsd' in data) || (data.totalEarnedUsd is number && data.totalEarnedUsd >= 0));
     }
     function isValidWalletTransaction(data) {
-      return data is map;
+      return data is map &&
+             data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.type is string && data.type.size() >= 1 && data.type.size() <= 60 &&
+             data.pointsDelta is int &&
+             data.amountDelta is number;
     }
     function isValidWithdrawal(data) {
-      return data is map;
+      return data is map &&
+             data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.status in ['pending', 'approved', 'rejected'];
     }
     function isValidAdminCoreSettings(data) {
       return data is map;
@@ -420,7 +556,23 @@ service cloud.firestore {
       return data is map;
     }
     function isValidAdminSettings(data) {
-      return data is map;
+      return data is map &&
+             isHttpsOrBlank(data.get('r2SignerBaseUrl', '')) &&
+             isHttpsOrBlank(data.get('apkDownloadUrl', '')) &&
+             isHttpsOrBlank(data.get('instaPayPaymentLink', '')) &&
+             isHttpsOrBlank(data.get('autoPaymentGatewayUrl', '')) &&
+             isHttpsOrBlank(data.get('paymentGatewayWorkerBaseUrl', '')) &&
+             isHttpsOrBlank(data.get('quranRadioStreamUrl', '')) &&
+             (!('storageBackend' in data) || data.storageBackend in ['worker_s3', 'cloudinary', 'firebase', 'vyora_backup']) &&
+             (!('activeThemeId' in data) || (data.activeThemeId is string && data.activeThemeId.matches('^[a-z0-9_]{1,40}$'))) &&
+             (!('chatMessageEditWindowMin' in data) || (data.chatMessageEditWindowMin is int && data.chatMessageEditWindowMin >= 5 && data.chatMessageEditWindowMin <= 30)) &&
+             (!('pointValueUsd' in data) || (data.pointValueUsd is number && data.pointValueUsd > 0 && data.pointValueUsd <= 1.0)) &&
+             (!('minWithdrawalUsd' in data) || (data.minWithdrawalUsd is number && data.minWithdrawalUsd >= 1.0)) &&
+             (!('hostGiftSharePercent' in data) || (data.hostGiftSharePercent is int && data.hostGiftSharePercent >= 0 && data.hostGiftSharePercent <= 100)) &&
+             (!('maxVideoDurationSec' in data) || (data.maxVideoDurationSec is int && data.maxVideoDurationSec >= 15 && data.maxVideoDurationSec <= 300)) &&
+             (!('watchWheelCycleSec' in data) || (data.watchWheelCycleSec is int && data.watchWheelCycleSec >= 10 && data.watchWheelCycleSec <= 180)) &&
+             (!('watchWheelPointsPerCycle' in data) || (data.watchWheelPointsPerCycle is int && data.watchWheelPointsPerCycle >= 1 && data.watchWheelPointsPerCycle <= 500)) &&
+             (!('watchWheelDailyCapCycles' in data) || (data.watchWheelDailyCapCycles is int && data.watchWheelDailyCapCycles >= 1 && data.watchWheelDailyCapCycles <= 500));
     }
     function isValidStoragePool(data) {
       return data is map;
@@ -483,7 +635,21 @@ service cloud.firestore {
       return data is map;
     }
     function isValidAdCampaign(data) {
-      return data is map;
+      return data is map &&
+             data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 120 &&
+             data.mediaType in ['video', 'image', 'template_image'] &&
+             (
+               isHttpsOrBlank(data.get('mediaUrl', '')) ||
+               (data.mediaType == 'template_image' && data.get('mediaUrl', '') is string && data.get('mediaUrl', '').matches('^template://[a-zA-Z0-9_\\-]{1,80}$'))
+             ) &&
+             data.adType in ['banner', 'interstitial'] &&
+             data.get('ctaUrl', '') is string && data.get('ctaUrl', '').size() <= 500 &&
+             (data.get('ctaUrl', '') == '' || data.get('ctaUrl', '').matches('^https?://.*')) &&
+             data.pointsCost is int && data.pointsCost >= 1 &&
+             data.impressionsCount is int && data.impressionsCount >= 0 &&
+             data.clicksCount is int && data.clicksCount >= 0 &&
+             data.status in ['active', 'paused', 'depleted', 'rejected', 'pending', 'expired'];
     }
     function isValidAgency(data) {
       return data is map;
@@ -534,10 +700,18 @@ service cloud.firestore {
       return data is map;
     }
     function isValidVyoraChannel(data) {
-      return data is map;
+      return data is map &&
+             data.name is string && data.name.size() >= 1 && data.name.size() <= 100 &&
+             isHttpsOrBlank(data.get('streamUrl', '')) &&
+             isHttpsOrBlank(data.get('logoUrl', '')) &&
+             isHttpsOrBlank(data.get('smartLinkUrl', ''));
     }
     function isValidVyoraChannelUpdate(data) {
-      return data is map;
+      return data is map &&
+             isHttpsOrBlank(data.get('streamUrl', '')) &&
+             isHttpsOrBlank(data.get('logoUrl', '')) &&
+             isHttpsOrBlank(data.get('smartLinkUrl', '')) &&
+             (!('bumperDurationSec' in data) || (data.bumperDurationSec is int && data.bumperDurationSec >= 3 && data.bumperDurationSec <= 60));
     }
     function channelDocData(channelId) {
       return get(/databases/$(database)/documents/vyora_channels/$(channelId)).data;
@@ -556,6 +730,13 @@ service cloud.firestore {
       return exists(/databases/$(database)/documents/vyora_channels/$(channelId)) &&
              channelDocData(channelId).get('isEncrypted', false) == true;
     }
+    function isOwnerTickerAllowed(channelId) {
+      return isValidId(channelId) &&
+             isChannelOwner(channelId) &&
+             !isChannelSuspended(channelId) &&
+             channelDocData(channelId).get('canManageNewsTicker', true) == true &&
+             channelDocData(channelId).get('tickerBlockedByAdmin', false) == false;
+    }
     function hasActiveChannelSubscription(channelId) {
       return isSignedIn() &&
              exists(/databases/$(database)/documents/vyora_channels/$(channelId)/subscriptions/$(request.auth.uid)) &&
@@ -566,7 +747,9 @@ service cloud.firestore {
       return v is string && v.size() <= 2000 && (v == '' || v.matches('^https://.*'));
     }
     function isValidChannelProducer(data, channelId, producerId) {
-      return data is map;
+      return data is map &&
+             data.userId == producerId &&
+             data.channelId == channelId;
     }
     function isValidChannelContentDraft(data, channelId) {
       return data.channelId == channelId &&
@@ -587,31 +770,68 @@ service cloud.firestore {
              data.status in ['saved', 'broadcast_queued'];
     }
     function isValidChannelProtectedConfig(data, channelId) {
-      return data is map;
+      return data is map &&
+             data.channelId == channelId &&
+             isHttpsOrBlank(data.get('streamUrl', '')) &&
+             isHttpsOrBlank(data.get('backupStreamUrl', ''));
     }
     function isValidChannelMovie(data, channelId) {
-      return data is map;
+      return data is map &&
+             data.channelId == channelId &&
+             data.ownerUserId is string && data.ownerUserId.size() >= 1 && data.ownerUserId.size() <= 128 &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 150 &&
+             data.sourceType in ['short_video', 'cloud_uploaded', 'external_licensed', 'program', 'live_stream_link', 'live_inapp', 'live_stream', 'youtube_embed', 'assembled_montage'] &&
+             data.durationSec is int && data.durationSec >= 1 && data.durationSec <= 86400 &&
+             (data.sourceType != 'short_video' || data.durationSec <= 1200) &&
+             isHttpsOrBlank(data.get('mediaUrl', '')) &&
+             isHttpsOrBlank(data.get('posterUrl', '')) &&
+             isHttpsOrBlank(data.get('backupMediaUrl', '')) &&
+             data.scheduledStartAtMs is int && data.scheduledStartAtMs >= 0 &&
+             data.scheduledEndAtMs is int && data.scheduledEndAtMs >= data.scheduledStartAtMs &&
+             data.status in ['scheduled', 'playing', 'completed', 'stopped_for_live', 'cancelled'];
     }
     function isValidChannelAd(data, channelId) {
-      return data is map;
+      return data is map &&
+             data.channelId == channelId &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 120 &&
+             isHttpsOrBlank(data.get('mediaUrl', '')) &&
+             data.get('ctaUrl', '') is string && data.get('ctaUrl', '').size() <= 500 &&
+             (data.get('ctaUrl', '') == '' || data.get('ctaUrl', '').matches('^https?://.*'));
     }
     function isValidChannelNewsItem(data) {
-      return data is map;
+      return data is map &&
+             data.channelId is string && data.channelId.size() >= 1 && data.channelId.size() <= 128 &&
+             data.text is string && data.text.size() >= 1 && data.text.size() <= 300 &&
+             data.isActive is bool;
     }
     function isValidChannelSubscription(data, channelId, subId) {
-      return data is map;
+      return data is map &&
+             data.channelId == channelId &&
+             data.userId == subId &&
+             data.pricePointsPaid is int && data.pricePointsPaid >= 1;
     }
     function isValidChannelLedgerEntry(data, channelId) {
-      return data is map;
+      return data is map &&
+             data.channelId == channelId &&
+             data.type is string && data.type.size() >= 1;
     }
     function isValidChannelPayoutRequest(data, channelId) {
-      return data is map;
+      return data is map &&
+             data.channelId == channelId &&
+             data.pointsRequested is int && data.pointsRequested >= 1;
     }
     function isValidChannelPackage(data) {
-      return data is map;
+      return data is map &&
+             data.pricePoints is int && data.pricePoints >= 1;
     }
     function isValidChannelGift(data) {
-      return data is map;
+      return data is map &&
+             data.channelId is string && data.channelId.size() >= 1 &&
+             data.giftId is string && data.giftId.size() >= 1 &&
+             data.pointsCost is int && data.pointsCost >= 1 && data.pointsCost <= 100000 &&
+             data.hostPointsEarned is int && data.hostPointsEarned >= 0 &&
+             data.appPointsEarned is int && data.appPointsEarned >= 0 &&
+             data.hostPointsEarned + data.appPointsEarned == data.pointsCost;
     }
     match /profiles/{userId} {
       allow get: if isSignedIn() && isValidId(userId);
@@ -1065,7 +1285,7 @@ service cloud.firestore {
     }
     match /conversations/{convId} {
       allow get: if isSignedIn() && isValidId(convId) && (
-        (resource != null && (request.auth.uid in existing().participantIds || isAdmin())) ||
+        (resource != null && (request.auth.uid in existing().participantIds || isVerifiedAdminEmail())) ||
         (resource == null && (convId.matches('^' + request.auth.uid + '_[a-zA-Z0-9_\\-]+$') || convId.matches('^[a-zA-Z0-9_\\-]+_' + request.auth.uid + '$')))
       );
       allow list: if isSignedIn() && (request.auth.uid in existing().participantIds || isVerifiedAdminEmail());
@@ -1074,6 +1294,10 @@ service cloud.firestore {
                                  (
                                    resource == null &&
                                    request.auth.uid in incoming().participantIds &&
+                                   (
+                                     convId == (incoming().participantIds[0] + '_' + incoming().participantIds[1]) ||
+                                     convId == (incoming().participantIds[1] + '_' + incoming().participantIds[0])
+                                   ) &&
                                    incoming().lastSenderId == request.auth.uid &&
                                    incoming().keys().hasAll(['participantIds', 'lastSenderId', 'createdAt']) &&
                                    incoming().keys().hasOnly(['participantIds', 'lastMessage', 'lastMessageType', 'lastSenderId', 'lastMessageAt', 'createdAt', 'updatedAt']) &&
@@ -1088,19 +1312,26 @@ service cloud.firestore {
                                  )
                                );
       allow delete: if isSignedIn() && isValidId(convId) &&
-                       (request.auth.uid in existing().participantIds || isAdmin());
+                       (request.auth.uid in existing().participantIds || isVerifiedAdminEmail());
       match /messages/{messageId} {
-        allow get, list: if isSignedIn() && (request.auth.uid in existing().participantIds || isVerifiedAdminEmail());
+        allow get, list: if isSignedIn() && (
+          (isConvParticipant(convId) && request.auth.uid in existing().participantIds) ||
+          isVerifiedAdminEmail()
+        );
         allow create, update: if isSignedIn() && isValidId(convId) && isValidId(messageId) &&
                                  isValidChatMessage(incoming()) && (
                                    (
                                      resource == null &&
+                                     isConvParticipantWrite(convId) &&
                                      incoming().senderId == request.auth.uid &&
                                      request.auth.uid in incoming().participantIds &&
+                                     incoming().participantIds == convParticipants(convId) &&
+                                     incoming().readBy.size() <= 1 &&
+                                     (incoming().readBy.size() == 0 || incoming().readBy[0] == request.auth.uid) &&
+                                     isHttpsOrBlank(incoming().get('mediaUrl', '')) &&
                                      incoming().keys().hasAll(['senderId', 'participantIds', 'type', 'readBy', 'createdAt']) &&
                                      incoming().keys().hasOnly(['senderId', 'participantIds', 'type', 'text', 'mediaUrl', 'audioDurationMs', 'readBy', 'createdAt']) &&
-                                     isValidTimestamp(incoming().createdAt) &&
-                                     isConvParticipant(convId)
+                                     isValidTimestamp(incoming().createdAt)
                                    ) ||
                                    (
                                      resource != null &&
@@ -1108,11 +1339,14 @@ service cloud.firestore {
                                      incoming().senderId == existing().senderId &&
                                      incoming().participantIds == existing().participantIds &&
                                      incoming().createdAt == existing().createdAt &&
-                                     incoming().diff(existing()).affectedKeys().hasOnly(['readBy'])
+                                     incoming().diff(existing()).affectedKeys().hasOnly(['readBy']) &&
+                                     incoming().readBy.hasAll(existing().get('readBy', [])) &&
+                                     request.auth.uid in incoming().readBy &&
+                                     existing().participantIds.hasAll(incoming().readBy)
                                    )
                                  );
         allow delete: if isSignedIn() && isValidId(convId) && isValidId(messageId) &&
-                         (request.auth.uid in existing().participantIds || isAdmin());
+                         (request.auth.uid in existing().participantIds || isVerifiedAdminEmail());
       }
     }
     match /notifications/{notificationId} {
@@ -1309,17 +1543,29 @@ service cloud.firestore {
                          );
       }
       match /peers/{peerId} {
-        allow get: if isSignedIn() && isValidId(streamId) && isValidId(peerId) &&
-                      (resource == null ||
-                       isOwner(peerId) ||
-                       existing().viewerId == request.auth.uid ||
-                       existing().broadcasterId == request.auth.uid ||
-                       get(/databases/$(database)/documents/live_streams/$(streamId)).data.hostId == request.auth.uid);
-        allow list: if isSignedIn() && isValidId(streamId) &&
-                       (isOwner(peerId) ||
-                        existing().viewerId == request.auth.uid ||
-                        existing().broadcasterId == request.auth.uid ||
-                        get(/databases/$(database)/documents/live_streams/$(streamId)).data.hostId == request.auth.uid);
+        allow get: if isSignedIn() && isValidId(streamId) && isValidId(peerId) && (
+          (
+            resource != null && (
+              isOwner(peerId) ||
+              existing().viewerId == request.auth.uid ||
+              existing().broadcasterId == request.auth.uid ||
+              get(/databases/$(database)/documents/live_streams/$(streamId)).data.hostId == request.auth.uid
+            )
+          ) ||
+          (
+            resource == null && (
+              isOwner(peerId) ||
+              peerId.matches('^.+__' + request.auth.uid + '$') ||
+              get(/databases/$(database)/documents/live_streams/$(streamId)).data.hostId == request.auth.uid ||
+              request.auth.uid in get(/databases/$(database)/documents/live_streams/$(streamId)).data.get('coHostIds', [])
+            )
+          )
+        );
+        allow list: if isSignedIn() && isValidId(streamId) && (
+          existing().viewerId == request.auth.uid ||
+          existing().broadcasterId == request.auth.uid ||
+          get(/databases/$(database)/documents/live_streams/$(streamId)).data.hostId == request.auth.uid
+        );
         allow create: if isSignedIn() && isValidId(streamId) && isValidId(peerId) &&
                          incoming().viewerId == request.auth.uid &&
                          incoming().status == 'waiting' &&
@@ -2589,8 +2835,7 @@ service cloud.firestore {
                          incoming().senderName is string &&
                          incoming().senderName.size() >= 1 &&
                          incoming().senderName.size() <= 80 &&
-                         incoming().get('senderAvatarUrl', '') is string &&
-                         incoming().get('senderAvatarUrl', '').size() <= 2000 &&
+                         isHttpsOrBlank(incoming().get('senderAvatarUrl', '')) &&
                          incoming().type == 'text' &&
                          incoming().text is string &&
                          incoming().text.size() >= 1 &&
@@ -2605,11 +2850,12 @@ service cloud.firestore {
                          (!('mentionedUserIds' in incoming()) || (incoming().mentionedUserIds is list && incoming().mentionedUserIds.size() <= 30)) &&
                          (!('mentionedNames' in incoming()) || (incoming().mentionedNames is list && incoming().mentionedNames.size() <= 30)) &&
                          (!('likedBy' in incoming()) || (incoming().likedBy is list && incoming().likedBy.size() == 0)) &&
+                         (!('createdAtMs' in incoming()) || (incoming().createdAtMs is int && incoming().createdAtMs >= 0)) &&
                          incoming().keys().hasAll(['roomId', 'senderId', 'senderName', 'type', 'text', 'createdAt']) &&
                          incoming().keys().hasOnly([
                            'roomId', 'senderId', 'senderName', 'senderAvatarUrl', 'type', 'text',
                            'replyToMessageId', 'replyToSenderName', 'replyToText', 'replyToType',
-                           'mentionedUserIds', 'mentionedNames', 'likedBy', 'createdAt'
+                           'mentionedUserIds', 'mentionedNames', 'likedBy', 'createdAtMs', 'createdAt'
                          ]) &&
                          isValidTimestamp(incoming().createdAt);
         allow update: if isSignedIn() && isValidId(roomId) && isValidId(messageId) &&
@@ -2618,12 +2864,27 @@ service cloud.firestore {
                          incoming().senderId == existing().senderId &&
                          incoming().senderName == existing().senderName &&
                          incoming().type == existing().type &&
-                         incoming().text == existing().text &&
-                         incoming().createdAt == existing().createdAt &&
-                         incoming().diff(existing()).affectedKeys().hasOnly(['likedBy']) &&
-                         incoming().likedBy is list &&
-                         incoming().likedBy.size() <= 5000 &&
-                         isValidUidToggleList(existing().get('likedBy', []), incoming().likedBy);
+                         incoming().createdAt == existing().createdAt && (
+                           (
+                             incoming().text == existing().text &&
+                             incoming().diff(existing()).affectedKeys().hasOnly(['likedBy']) &&
+                             incoming().likedBy is list &&
+                             incoming().likedBy.size() <= 5000 &&
+                             isValidUidToggleList(existing().get('likedBy', []), incoming().likedBy)
+                           ) ||
+                           (
+                             existing().senderId == request.auth.uid &&
+                             existing().type == 'text' &&
+                             incoming().text is string &&
+                             incoming().text.size() >= 1 &&
+                             incoming().text.size() <= 2000 &&
+                             incoming().isEdited == true &&
+                             incoming().editedAtMs is int &&
+                             incoming().editedAtMs >= 0 &&
+                             incoming().diff(existing()).affectedKeys().hasOnly(['text', 'isEdited', 'editedAtMs', 'updatedAt']) &&
+                             isValidTimestamp(incoming().updatedAt)
+                           )
+                         );
         allow delete: if isSignedIn() && isValidId(roomId) && isValidId(messageId) &&
                          (existing().senderId == request.auth.uid || isAdmin());
       }
@@ -2666,13 +2927,15 @@ service cloud.firestore {
                        incoming().get('age', 0) is int &&
                        incoming().get('age', 0) >= 0 &&
                        incoming().get('age', 0) <= 120 &&
+                       incoming().get('country', '') is string &&
+                       incoming().get('country', '').size() <= 64 &&
                        incoming().get('avatarUri', '') is string &&
                        incoming().get('avatarUri', '').size() <= 2000 &&
                        incoming().get('selectedRoomId', 'room_global') is string &&
                        incoming().get('selectedRoomId', 'room_global').size() <= 128 &&
                        (!('rank' in incoming()) || incoming().rank == 1) &&
                        incoming().keys().hasAll(['userId', 'name', 'updatedAt']) &&
-                       incoming().keys().hasOnly(['userId', 'name', 'pseudonym', 'birthdate', 'age', 'avatarUri', 'selectedRoomId', 'rank', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'name', 'pseudonym', 'birthdate', 'age', 'country', 'avatarUri', 'selectedRoomId', 'rank', 'updatedAt']) &&
                        isValidTimestamp(incoming().updatedAt);
       allow update: if isSignedIn() && isValidId(userId) &&
                        incoming() is map &&
@@ -2690,11 +2953,13 @@ service cloud.firestore {
                            incoming().get('age', 0) is int &&
                            incoming().get('age', 0) >= 0 &&
                            incoming().get('age', 0) <= 120 &&
+                           incoming().get('country', '') is string &&
+                           incoming().get('country', '').size() <= 64 &&
                            incoming().get('avatarUri', '') is string &&
                            incoming().get('avatarUri', '').size() <= 2000 &&
                            incoming().get('selectedRoomId', 'room_global') is string &&
                            incoming().get('selectedRoomId', 'room_global').size() <= 128 &&
-                           incoming().diff(existing()).affectedKeys().hasOnly(['userId', 'name', 'pseudonym', 'birthdate', 'age', 'avatarUri', 'selectedRoomId', 'updatedAt']) &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['userId', 'name', 'pseudonym', 'birthdate', 'age', 'country', 'avatarUri', 'selectedRoomId', 'updatedAt']) &&
                            isValidTimestamp(incoming().updatedAt)
                          ) ||
                          (
@@ -2710,7 +2975,7 @@ service cloud.firestore {
     }
     match /vyora_private_chats/{chatId} {
       allow get: if isSignedIn() && isValidId(chatId) && (
-        (resource != null && (request.auth.uid in existing().participantIds || isAdmin())) ||
+        (resource != null && (request.auth.uid in existing().participantIds || isVerifiedAdminEmail())) ||
         (resource == null && (chatId.matches('^' + request.auth.uid + '_[a-zA-Z0-9_\\-]+$') || chatId.matches('^[a-zA-Z0-9_\\-]+_' + request.auth.uid + '$')))
       );
       allow list: if isSignedIn() && (request.auth.uid in existing().participantIds || isVerifiedAdminEmail());
@@ -2720,7 +2985,14 @@ service cloud.firestore {
                                    resource == null &&
                                    incoming().participantIds is list &&
                                    incoming().participantIds.size() == 2 &&
+                                   incoming().participantIds[0] is string && incoming().participantIds[0].size() >= 1 && incoming().participantIds[0].size() <= 128 &&
+                                   incoming().participantIds[1] is string && incoming().participantIds[1].size() >= 1 && incoming().participantIds[1].size() <= 128 &&
+                                   incoming().participantIds[0] != incoming().participantIds[1] &&
                                    request.auth.uid in incoming().participantIds &&
+                                   (
+                                     chatId == (incoming().participantIds[0] + '_' + incoming().participantIds[1]) ||
+                                     chatId == (incoming().participantIds[1] + '_' + incoming().participantIds[0])
+                                   ) &&
                                    (incoming().get('lastSenderId', '') == '' || incoming().get('lastSenderId', '') == request.auth.uid) &&
                                    incoming().keys().hasAll(['participantIds', 'createdAt']) &&
                                    incoming().keys().hasOnly([
@@ -2749,19 +3021,29 @@ service cloud.firestore {
                                    ])
                                  )
                                );
-      allow delete: if isSignedIn() && isValidId(chatId) && isAdmin();
+      allow delete: if isSignedIn() && isValidId(chatId) && isVerifiedAdminEmail();
       match /messages/{messageId} {
-        allow get, list: if isSignedIn() && (request.auth.uid in existing().participantIds || isVerifiedAdminEmail());
+        allow get, list: if isSignedIn() && (
+          (isVyoraPrivateParticipantRead(chatId) && request.auth.uid in existing().participantIds) ||
+          isVerifiedAdminEmail()
+        );
         allow create, update: if isSignedIn() && isValidId(chatId) && isValidId(messageId) &&
                                  incoming() is map && (
                                    (
                                      resource == null &&
+                                     isVyoraPrivateParticipant(chatId) &&
                                      incoming().chatId == chatId &&
                                      incoming().senderId == request.auth.uid &&
                                      incoming().participantIds is list &&
                                      incoming().participantIds.size() == 2 &&
+                                     incoming().participantIds[0] != incoming().participantIds[1] &&
                                      request.auth.uid in incoming().participantIds &&
+                                     incoming().participantIds == vyoraPrivateChatParticipants(chatId) &&
                                      incoming().type in ['text', 'image', 'video', 'audio'] &&
+                                     incoming().get('text', '') is string && incoming().get('text', '').size() <= 2000 &&
+                                     isHttpsOrBlank(incoming().get('mediaUrl', '')) &&
+                                     isHttpsOrBlank(incoming().get('senderAvatarUrl', '')) &&
+                                     incoming().get('audioDurationMs', 0) is int && incoming().get('audioDurationMs', 0) >= 0 && incoming().get('audioDurationMs', 0) <= 600000 &&
                                      incoming().get('replyToMessageId', '') is string &&
                                      incoming().get('replyToMessageId', '').size() <= 128 &&
                                      incoming().get('replyToSenderName', '') is string &&
@@ -2772,6 +3054,9 @@ service cloud.firestore {
                                      (!('mentionedUserIds' in incoming()) || (incoming().mentionedUserIds is list && incoming().mentionedUserIds.size() <= 30)) &&
                                      (!('mentionedNames' in incoming()) || (incoming().mentionedNames is list && incoming().mentionedNames.size() <= 30)) &&
                                      (!('likedBy' in incoming()) || (incoming().likedBy is list && incoming().likedBy.size() == 0)) &&
+                                     incoming().readBy is list &&
+                                     incoming().readBy.size() <= 1 &&
+                                     (incoming().readBy.size() == 0 || incoming().readBy[0] == request.auth.uid) &&
                                      incoming().keys().hasAll(['chatId', 'senderId', 'participantIds', 'type', 'readBy', 'createdAtMs', 'createdAt']) &&
                                      incoming().keys().hasOnly([
                                        'chatId', 'senderId', 'senderName', 'senderAvatarUrl', 'participantIds',
@@ -2780,27 +3065,50 @@ service cloud.firestore {
                                        'mentionedUserIds', 'mentionedNames', 'likedBy',
                                        'createdAtMs', 'readBy', 'createdAt'
                                      ]) &&
-                                     isValidTimestamp(incoming().createdAt) &&
-                                     isVyoraPrivateParticipant(chatId)
+                                     isValidTimestamp(incoming().createdAt)
                                    ) ||
                                    (
                                      resource != null &&
                                      request.auth.uid in existing().participantIds &&
+                                     incoming().chatId == existing().chatId &&
                                      incoming().senderId == existing().senderId &&
                                      incoming().participantIds == existing().participantIds &&
+                                     incoming().type == existing().type &&
                                      incoming().createdAt == existing().createdAt &&
+                                     incoming().createdAtMs == existing().createdAtMs &&
                                      (
-                                       incoming().diff(existing()).affectedKeys().hasOnly(['readBy']) ||
                                        (
+                                         incoming().text == existing().text &&
+                                         incoming().diff(existing()).affectedKeys().hasOnly(['readBy']) &&
+                                         incoming().readBy is list &&
+                                         incoming().readBy.size() <= 2 &&
+                                         incoming().readBy.hasAll(existing().get('readBy', [])) &&
+                                         request.auth.uid in incoming().readBy &&
+                                         existing().participantIds.hasAll(incoming().readBy)
+                                       ) ||
+                                       (
+                                         incoming().text == existing().text &&
                                          incoming().diff(existing()).affectedKeys().hasOnly(['likedBy']) &&
                                          incoming().likedBy is list &&
                                          incoming().likedBy.size() <= 10 &&
                                          isValidUidToggleList(existing().get('likedBy', []), incoming().likedBy)
+                                       ) ||
+                                       (
+                                         existing().senderId == request.auth.uid &&
+                                         existing().type == 'text' &&
+                                         incoming().text is string &&
+                                         incoming().text.size() >= 1 &&
+                                         incoming().text.size() <= 2000 &&
+                                         incoming().isEdited == true &&
+                                         incoming().editedAtMs is int &&
+                                         incoming().editedAtMs >= 0 &&
+                                         incoming().diff(existing()).affectedKeys().hasOnly(['text', 'isEdited', 'editedAtMs', 'updatedAt']) &&
+                                         isValidTimestamp(incoming().updatedAt)
                                        )
                                      )
                                    )
                                  );
-        allow delete: if isSignedIn() && isValidId(chatId) && isValidId(messageId) && isAdmin();
+        allow delete: if isSignedIn() && isValidId(chatId) && isValidId(messageId) && isVerifiedAdminEmail();
       }
     }
     match /vyora_chat_reports/{reportId} {
