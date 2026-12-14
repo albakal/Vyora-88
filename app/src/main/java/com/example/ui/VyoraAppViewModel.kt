@@ -2278,6 +2278,42 @@ class VyoraAppViewModel(
         }
     }
 
+    fun adminUpdateChatMessageEditWindow(minutes: Long) {
+        viewModelScope.launch {
+            walletAdminRepo.adminUpdateChatMessageEditWindow(minutes)
+                .onSuccess {
+                    _toastMessage.value = "تم تحديث مهلة تعديل رسائل الشات إلى $minutes دقيقة ✓"
+                }
+                .onFailure { err ->
+                    _toastMessage.value = err.localizedMessage
+                }
+        }
+    }
+
+    fun editPublicRoomMessage(roomId: String, messageId: String, newText: String, allowedWindowMinutes: Long = 15L) {
+        viewModelScope.launch {
+            chatRepo.editPublicRoomMessage(roomId, messageId, newText, allowedWindowMinutes)
+                .onSuccess {
+                    _toastMessage.value = "تم تعديل الرسالة بنجاح ✓"
+                }
+                .onFailure { err ->
+                    _toastMessage.value = err.localizedMessage ?: "فشل تعديل الرسالة"
+                }
+        }
+    }
+
+    fun editVyoraPrivateMessage(chatId: String, messageId: String, newText: String, allowedWindowMinutes: Long = 15L) {
+        viewModelScope.launch {
+            chatRepo.editVyoraPrivateMessage(chatId, messageId, newText, allowedWindowMinutes)
+                .onSuccess {
+                    _toastMessage.value = "تم تعديل الرسالة الخاصة بنجاح ✓"
+                }
+                .onFailure { err ->
+                    _toastMessage.value = err.localizedMessage ?: "فشل تعديل الرسالة"
+                }
+        }
+    }
+
     fun adminResolveVyoraChatReport(
         reportId: String,
         newStatus: String,

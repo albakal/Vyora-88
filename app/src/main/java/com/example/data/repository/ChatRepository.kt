@@ -135,6 +135,7 @@ class ChatRepository(
                     "mentionedUserIds" to cleanMentionIds,
                     "mentionedNames" to cleanMentionNames,
                     "likedBy" to emptyList<String>(),
+                    "createdAtMs" to System.currentTimeMillis(),
                     "createdAt" to FieldValue.serverTimestamp()
                 )
             )
@@ -143,6 +144,53 @@ class ChatRepository(
     }.onFailure { err ->
         if (err is CancellationException) throw err
         FirestoreErrorHandler.handleFirestoreError(err as Exception, OperationType.WRITE, "vyora_chat_rooms/$roomId/messages", auth)
+    }
+
+    suspend fun editPublicRoomMessage(
+        roomId: String,
+        messageId: String,
+        newText: String,
+        allowedWindowMinutes: Long = 15L
+    ): Result<Unit> = runCatching {
+        val uid = requireUid()
+        val cleanRoomId = roomId.trim().ifBlank { "room_global" }.take(128)
+        val cleanMsgId = messageId.trim().take(128)
+        val cleanText = newText.trim().take(2000)
+        require(cleanMsgId.isNotEmpty()) { "Invalid message id." }
+        require(cleanText.isNotEmpty()) { "Message text cannot be empty." }
+
+        val msgRef = db.collection("vyora_chat_rooms").document(cleanRoomId)
+            .collection("messages").document(cleanMsgId)
+
+        db.runTransaction { tx ->
+            val snap = tx.get(msgRef)
+            require(snap.exists()) { "Message does not exist." }
+            val senderId = snap.getString("senderId").orEmpty()
+            require(senderId == uid) { "You can only edit your own messages." }
+
+            val createdAtMs = snap.getLong("createdAtMs")
+                ?: (snap.getTimestamp("createdAt")?.toDate()?.time ?: 0L)
+            val now = System.currentTimeMillis()
+            val windowMs = allowedWindowMinutes.coerceIn(5L, 30L) * 60_000L
+            if (createdAtMs > 0L) {
+                val ageMs = now - createdAtMs
+                require(ageMs <= windowMs) { "انتهت مهلة تعديل الرسالة" }
+            }
+
+            tx.update(
+                msgRef,
+                mapOf(
+                    "text" to cleanText,
+                    "isEdited" to true,
+                    "editedAtMs" to now,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            )
+        }.await()
+        Unit
+    }.onFailure { err ->
+        if (err is CancellationException) throw err
+        FirestoreErrorHandler.handleFirestoreError(err as Exception, OperationType.UPDATE, "vyora_chat_rooms/$roomId/messages/$messageId", auth)
     }
 
     suspend fun togglePublicRoomMessageLike(
@@ -814,6 +862,65 @@ class ChatRepository(
     }.onFailure { err ->
         if (err is CancellationException) throw err
         FirestoreErrorHandler.handleFirestoreError(err as Exception, OperationType.WRITE, "vyora_private_chats/$chatId/messages", auth)
+    }
+
+    suspend fun editVyoraPrivateMessage(
+        chatId: String,
+        messageId: String,
+        newText: String,
+        allowedWindowMinutes: Long = 15L
+    ): Result<Unit> = runCatching {
+        val uid = requireUid()
+        val cleanChatId = chatId.trim().take(128)
+        val cleanMsgId = messageId.trim().take(128)
+        val cleanText = newText.trim().take(2000)
+        require(cleanChatId.isNotEmpty()) { "Invalid chat id." }
+        require(cleanMsgId.isNotEmpty()) { "Invalid message id." }
+        require(cleanText.isNotEmpty()) { "Message text cannot be empty." }
+
+        val chatRef = db.collection("vyora_private_chats").document(cleanChatId)
+        val msgRef = chatRef.collection("messages").document(cleanMsgId)
+
+        db.runTransaction { tx ->
+            val snap = tx.get(msgRef)
+            require(snap.exists()) { "Message does not exist." }
+            val senderId = snap.getString("senderId").orEmpty()
+            require(senderId == uid) { "You can only edit your own messages." }
+
+            val createdAtMs = snap.getLong("createdAtMs")
+                ?: (snap.getTimestamp("createdAt")?.toDate()?.time ?: 0L)
+            val now = System.currentTimeMillis()
+            val windowMs = allowedWindowMinutes.coerceIn(5L, 30L) * 60_000L
+            if (createdAtMs > 0L) {
+                val ageMs = now - createdAtMs
+                require(ageMs <= windowMs) { "انتهت مهلة تعديل الرسالة" }
+            }
+
+            tx.update(
+                msgRef,
+                mapOf(
+                    "text" to cleanText,
+                    "isEdited" to true,
+                    "editedAtMs" to now,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            )
+
+            val chatSnap = tx.get(chatRef)
+            if (chatSnap.exists() && chatSnap.getString("lastMessageId") == cleanMsgId) {
+                tx.update(
+                    chatRef,
+                    mapOf(
+                        "lastMessage" to cleanText.take(200),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            }
+        }.await()
+        Unit
+    }.onFailure { err ->
+        if (err is CancellationException) throw err
+        FirestoreErrorHandler.handleFirestoreError(err as Exception, OperationType.UPDATE, "vyora_private_chats/$chatId/messages/$messageId", auth)
     }
 
     suspend fun toggleVyoraPrivateMessageLike(

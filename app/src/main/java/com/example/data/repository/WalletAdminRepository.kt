@@ -499,6 +499,7 @@ class WalletAdminRepository(
         "globalNewsTickerSpeed" to com.example.data.model.NewsTickerSpeed.fromKey(settings.globalNewsTickerSpeed).key,
         "contentSafetyFilterEnabled" to settings.contentSafetyFilterEnabled,
         "allowSwimwearMode" to settings.allowSwimwearMode,
+        "chatMessageEditWindowMin" to settings.chatMessageEditWindowMin.coerceIn(5L, 30L),
         "updatedBy" to adminUid,
         "updatedAt" to FieldValue.serverTimestamp()
     )
@@ -2344,6 +2345,20 @@ class WalletAdminRepository(
             globalNewsTickerSpeed = com.example.data.model.NewsTickerSpeed.fromKey(
                 globalNewsTickerSpeed ?: current.globalNewsTickerSpeed
             ).key
+        )
+        db.collection("admin_settings").document("global")
+            .set(buildSettingsMap(updated, adminUid)).await()
+        Unit
+    }.onFailure { err ->
+        if (err is CancellationException) throw err
+        FirestoreErrorHandler.handleFirestoreError(err as Exception, OperationType.UPDATE, "admin_settings/global", auth)
+    }
+
+    suspend fun adminUpdateChatMessageEditWindow(minutes: Long): Result<Unit> = runCatching {
+        val adminUid = requireUid()
+        val current = getCurrentGlobalSettings()
+        val updated = current.copy(
+            chatMessageEditWindowMin = minutes.coerceIn(5L, 30L)
         )
         db.collection("admin_settings").document("global")
             .set(buildSettingsMap(updated, adminUid)).await()

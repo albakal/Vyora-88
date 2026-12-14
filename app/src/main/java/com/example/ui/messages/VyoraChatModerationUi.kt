@@ -208,7 +208,6 @@ fun VyoraChatUserProfileDialog(
     onReportMember: () -> Unit,
     onChatReply: () -> Unit,
     onClearChat: (() -> Unit)? = null,
-    onOpenPlatformProfile: () -> Unit,
     onDismiss: () -> Unit
 ) {
     AlertDialog(
@@ -347,19 +346,7 @@ fun VyoraChatUserProfileDialog(
                     }
                 }
 
-                OutlinedButton(
-                    onClick = onOpenPlatformProfile,
-                    border = BorderStroke(1.dp, RedRoseCardBorder),
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 48.dp)
-                        .testTag("vyora_profile_open_platform_btn")
-                ) {
-                    Icon(Icons.Filled.Person, contentDescription = null, tint = RedRoseInk, modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(vString(R.string.vyora_chat_open_platform_profile_btn), color = RedRoseInk)
-                }
+
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),

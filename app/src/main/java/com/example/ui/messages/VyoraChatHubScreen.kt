@@ -1753,10 +1753,6 @@ fun VyoraChatHubScreen(
                     profilePreviewTarget = null
                 }
             } else null,
-            onOpenPlatformProfile = {
-                profilePreviewTarget = null
-                onOpenUserProfile(uid)
-            },
             onDismiss = { profilePreviewTarget = null }
         )
     }

@@ -322,6 +322,55 @@ fun AdminVyoraRanksAndReportsSection(
             }
         }
 
+        val adminSettings by viewModel.adminSettings.collectAsStateWithLifecycle()
+        var editWindowMinutesText by remember(adminSettings.chatMessageEditWindowMin) {
+            mutableStateOf(adminSettings.chatMessageEditWindowMin.toString())
+        }
+
+        Card(
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+            shape = RoundedCornerShape(14.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    text = if (isArabic) "مهلة تعديل الرسائل (5 إلى 30 دقيقة)" else "Message Edit Window (5 to 30 mins)",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = if (isArabic) "تحديد المدة المسموحة للمستخدم لتعديل رسالته بعد إرسالها (من 5 دقائق إلى نصف ساعة)" else "Set allowed time window for users to edit messages after sending (5m to 30m)",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                OutlinedTextField(
+                    value = editWindowMinutesText,
+                    onValueChange = { input ->
+                        editWindowMinutesText = input.filter { it.isDigit() }.take(2)
+                    },
+                    label = { Text(if (isArabic) "الدقائق (5 - 30)" else "Minutes (5 - 30)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Button(
+                    onClick = {
+                        val mins = editWindowMinutesText.toLongOrNull() ?: 15L
+                        viewModel.adminUpdateChatMessageEditWindow(mins)
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Icon(Icons.Filled.Save, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(if (isArabic) "حفظ مهلة التعديل" else "Save Edit Window")
+                }
+            }
+        }
+
         HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
 
         Row(

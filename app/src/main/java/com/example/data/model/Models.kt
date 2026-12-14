@@ -1019,6 +1019,7 @@ data class AdminSettings(
     val globalNewsTickerSpeed: String = "medium",
     @get:PropertyName("contentSafetyFilterEnabled") val contentSafetyFilterEnabled: Boolean = false,
     @get:PropertyName("allowSwimwearMode") val allowSwimwearMode: Boolean = true,
+    val chatMessageEditWindowMin: Long = 15L,
     val updatedBy: String = "",
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
@@ -1580,6 +1581,9 @@ data class VyoraPublicRoomMessage(
     val mentionedUserIds: List<String> = emptyList(),
     val mentionedNames: List<String> = emptyList(),
     val likedBy: List<String> = emptyList(),
+    @get:PropertyName("isEdited") val isEdited: Boolean = false,
+    val editedAtMs: Long = 0L,
+    val createdAtMs: Long = 0L,
     @ServerTimestamp val createdAt: Timestamp? = null
 )
 
@@ -1697,6 +1701,8 @@ data class VyoraPrivateMessage(
     val likedBy: List<String> = emptyList(),
     val createdAtMs: Long = 0L,
     val readBy: List<String> = emptyList(),
+    @get:PropertyName("isEdited") val isEdited: Boolean = false,
+    val editedAtMs: Long = 0L,
     @ServerTimestamp val createdAt: Timestamp? = null
 )
 
@@ -1724,7 +1730,9 @@ data class VyoraRankConfig(
     val canChangeAvatar: Boolean = false,
     val canSendPrivateChat: Boolean = true,
     val canEnterVipRooms: Boolean = false
-)
+) {
+    val canChangeDisplayName: Boolean get() = canChangePseudonym
+}
 
 object VyoraRankDefaults {
     const val MIN_RANK = 1
@@ -1808,6 +1816,9 @@ object VyoraRankDefaults {
 
     fun firstUnlockRankForPseudonym(configs: List<VyoraRankConfig>): Int =
         configs.sortedBy { it.rank }.firstOrNull { it.canChangePseudonym }?.rank ?: DEFAULT_PSEUDONYM_UNLOCK_RANK
+
+    fun firstUnlockRankForDisplayName(configs: List<VyoraRankConfig>): Int =
+        firstUnlockRankForPseudonym(configs)
 
     fun firstUnlockRankForAvatar(configs: List<VyoraRankConfig>): Int =
         configs.sortedBy { it.rank }.firstOrNull { it.canChangeAvatar }?.rank ?: DEFAULT_AVATAR_UNLOCK_RANK
