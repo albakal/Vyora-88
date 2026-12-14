@@ -483,6 +483,18 @@ class VyoraAppViewModel(
         _pendingSharedChannelTarget.value = null
     }
 
+    private val _pendingSharedChatRoomTarget = MutableStateFlow<String?>(null)
+    val pendingSharedChatRoomTarget: StateFlow<String?> =
+        _pendingSharedChatRoomTarget.asStateFlow()
+
+    fun setPendingSharedChatRoomTarget(roomId: String) {
+        _pendingSharedChatRoomTarget.value = roomId.trim()
+    }
+
+    fun consumePendingSharedChatRoomTarget() {
+        _pendingSharedChatRoomTarget.value = null
+    }
+
     private val shareProbeClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
             .connectTimeout(2500, TimeUnit.MILLISECONDS)

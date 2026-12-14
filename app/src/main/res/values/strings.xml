@@ -1625,6 +1625,13 @@
     <string name="channel_smart_link_copied_toast">Channel smart link copied ✓</string>
     <string name="channel_smart_link_share_cd">Share channel smart link</string>
 
+    <!-- Vyora Chat Room Direct Smart Links -->
+    <string name="chat_room_smart_link_title">رابط غرفة الشات المباشر</string>
+    <string name="chat_room_copy_link_btn">نسخ رابط الغرفة</string>
+    <string name="chat_room_share_btn">مشاركة الغرفة</string>
+    <string name="chat_room_copied_toast">تم نسخ رابط الغرفة المباشر ✓</string>
+    <string name="chat_room_share_cd">مشاركة رابط غرفة الشات المباشر</string>
+
     <!-- Vyora Chat Interactions: Reply, Swipe-to-Reply, @Mentions, Likes, and Interaction Lists -->
     <string name="vyora_chat_reply_action">Reply</string>
     <string name="vyora_chat_replying_to">Replying to %1$s</string>

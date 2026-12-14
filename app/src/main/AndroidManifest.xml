@@ -204,6 +204,38 @@
                     android:host="*.workers.dev"
                     android:pathPrefix="/live" />
             </intent-filter>
+
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data
+                    android:scheme="vyora"
+                    android:host="chat" />
+                <data
+                    android:scheme="vyora"
+                    android:host="chatroom" />
+            </intent-filter>
+
+            <intent-filter android:autoVerify="true">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data
+                    android:scheme="https"
+                    android:host="vyora.app"
+                    android:pathPrefix="/chat" />
+            </intent-filter>
+
+            <intent-filter android:autoVerify="true">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data
+                    android:scheme="https"
+                    android:host="*.workers.dev"
+                    android:pathPrefix="/chat" />
+            </intent-filter>
         </activity>
 
         <service

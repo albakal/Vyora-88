@@ -206,6 +206,7 @@ class MainActivity : ComponentActivity() {
     private val pendingWalletOrderReturn = MutableStateFlow<String?>(null)
     private val pendingWatchDeepLink = MutableStateFlow<SharedVideoDeepLink?>(null)
     private val pendingChannelDeepLink = MutableStateFlow<SharedChannelDeepLink?>(null)
+    private val pendingChatRoomDeepLink = MutableStateFlow<String?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -218,6 +219,7 @@ class MainActivity : ComponentActivity() {
         runCatching { captureWalletReturnIntent(intent) }
         runCatching { captureWatchIntent(intent) }
         runCatching { captureChannelIntent(intent) }
+        runCatching { captureChatRoomIntent(intent) }
 
         setContent {
             val context = LocalContext.current
@@ -244,6 +246,7 @@ class MainActivity : ComponentActivity() {
             val incomingWalletOrder by pendingWalletOrderReturn.collectAsStateWithLifecycle()
             val incomingWatchLink by pendingWatchDeepLink.collectAsStateWithLifecycle()
             val incomingChannelLink by pendingChannelDeepLink.collectAsStateWithLifecycle()
+            val incomingChatRoomLink by pendingChatRoomDeepLink.collectAsStateWithLifecycle()
 
             LaunchedEffect(incomingReferral) {
                 val code = incomingReferral
@@ -268,6 +271,12 @@ class MainActivity : ComponentActivity() {
                         val clipChannel = ChannelShareLinkBuilder.extractChannelIdFromClipboardText(clipText)
                         if (clipChannel != null) {
                             pendingChannelDeepLink.value = clipChannel
+                        }
+                    }
+                    if (pendingChatRoomDeepLink.value == null) {
+                        val clipRoom = com.example.util.ChatRoomShareLinkBuilder.extractRoomIdFromClipboardText(clipText)
+                        if (clipRoom != null) {
+                            pendingChatRoomDeepLink.value = clipRoom
                         }
                     }
                     prefsRepo.setClipboardInviteChecked()
@@ -407,6 +416,14 @@ class MainActivity : ComponentActivity() {
                             }
                         }
 
+                        LaunchedEffect(incomingChatRoomLink) {
+                            val target = incomingChatRoomLink
+                            if (!target.isNullOrBlank()) {
+                                pendingChatRoomDeepLink.value = null
+                                vm.setPendingSharedChatRoomTarget(target)
+                            }
+                        }
+
                         VyoraAuthenticatedApp(
                             viewModel = vm,
                             prefs = prefs,
@@ -450,6 +467,7 @@ class MainActivity : ComponentActivity() {
         captureWalletReturnIntent(intent)
         captureWatchIntent(intent)
         captureChannelIntent(intent)
+        captureChatRoomIntent(intent)
     }
 
     private fun captureInviteReferralIntent(intent: Intent?) {
@@ -489,6 +507,13 @@ class MainActivity : ComponentActivity() {
             pendingChannelDeepLink.value = parsed
         }
     }
+
+    private fun captureChatRoomIntent(intent: Intent?) {
+        val parsed = com.example.util.ChatRoomShareLinkBuilder.extractRoomIdFromUri(intent?.data?.toString())
+        if (!parsed.isNullOrBlank()) {
+            pendingChatRoomDeepLink.value = parsed
+        }
+    }
 }
 
 @Composable
@@ -522,6 +547,7 @@ private fun VyoraAuthenticatedApp(
     val hasDismissedUpdatePrompt by viewModel.hasDismissedUpdatePromptThisLaunch.collectAsStateWithLifecycle()
     val pendingSharedWatchTarget by viewModel.pendingSharedWatchTarget.collectAsStateWithLifecycle()
     val pendingSharedChannelTarget by viewModel.pendingSharedChannelTarget.collectAsStateWithLifecycle()
+    val pendingSharedChatRoomTarget by viewModel.pendingSharedChatRoomTarget.collectAsStateWithLifecycle()
     val loadedChannels by viewModel.channels.collectAsStateWithLifecycle()
     val isAdmin by viewModel.isAdmin.collectAsStateWithLifecycle()
     val adminSettingsLoaded by viewModel.adminSettingsLoaded.collectAsStateWithLifecycle()
@@ -566,6 +592,14 @@ private fun VyoraAuthenticatedApp(
             navController.navigate(VyoraRoutes.CHANNELS) {
                 launchSingleTop = true
             }
+        }
+    }
+
+    LaunchedEffect(pendingSharedChatRoomTarget) {
+        val targetRoomId = pendingSharedChatRoomTarget ?: return@LaunchedEffect
+        viewModel.consumePendingSharedChatRoomTarget()
+        navController.navigate(VyoraRoutes.vyoraChat(roomId = targetRoomId)) {
+            launchSingleTop = true
         }
     }
 

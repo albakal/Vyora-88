@@ -1,6 +1,7 @@
 package com.example.ui.messages
 
 import android.app.DatePickerDialog
+import android.content.Intent
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
@@ -55,11 +56,13 @@ import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.Flag
 import androidx.compose.material.icons.filled.Forum
 import androidx.compose.material.icons.filled.Groups
+import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Mood
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PeopleAlt
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Stars
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material3.AlertDialog
@@ -584,8 +587,31 @@ fun VyoraChatHubScreen(
     onOpenUserProfile: (String) -> Unit = {}
 ) {
     val context = LocalContext.current
+    val clipboardManager = LocalClipboardManager.current
     val scope = rememberCoroutineScope()
     val isArabic = Locale.getDefault().language.startsWith("ar", ignoreCase = true)
+
+    val shareRoomLink: (String, String) -> Unit = { roomId, roomName ->
+        val roomLink = com.example.util.ChatRoomShareLinkBuilder.buildRoomDirectLink(roomId, roomName)
+        val shareText = com.example.util.ChatRoomShareLinkBuilder.buildRoomShareMessage(roomId, roomName, roomLink)
+        val sendIntent = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_SUBJECT, "غرفة شات VYORA: $roomName")
+            putExtra(Intent.EXTRA_TEXT, shareText)
+        }
+        runCatching {
+            context.startActivity(Intent.createChooser(sendIntent, context.getString(R.string.chat_room_share_btn)))
+        }.onFailure {
+            clipboardManager.setText(AnnotatedString(roomLink))
+            viewModel.showToast(context.getString(R.string.chat_room_copied_toast))
+        }
+    }
+
+    val copyRoomLink: (String, String) -> Unit = { roomId, roomName ->
+        val roomLink = com.example.util.ChatRoomShareLinkBuilder.buildRoomDirectLink(roomId, roomName)
+        clipboardManager.setText(AnnotatedString(roomLink))
+        viewModel.showToast(context.getString(R.string.chat_room_copied_toast))
+    }
 
     var chatProfile by remember { mutableStateOf(VyoraChatPrefs.getProfile(context)) }
     var currentTab by remember { mutableStateOf(VyoraChatSectionTab.ROOMS) }
@@ -1024,6 +1050,17 @@ fun VyoraChatHubScreen(
                                     )
                                 }
 
+                                IconButton(
+                                    onClick = { shareRoomLink(effectiveRoomId, activeRoomName) },
+                                    modifier = Modifier.testTag("vyora_chat_share_room_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Share,
+                                        contentDescription = vString(R.string.chat_room_share_cd),
+                                        tint = RoseInk
+                                    )
+                                }
+
                                 Box {
                                     IconButton(
                                         onClick = { showOverflowMenu = true },
@@ -1039,6 +1076,22 @@ fun VyoraChatHubScreen(
                                         expanded = showOverflowMenu,
                                         onDismissRequest = { showOverflowMenu = false }
                                     ) {
+                                        DropdownMenuItem(
+                                            text = { Text(vString(R.string.chat_room_share_btn)) },
+                                            leadingIcon = { Icon(Icons.Filled.Share, contentDescription = null) },
+                                            onClick = {
+                                                showOverflowMenu = false
+                                                shareRoomLink(effectiveRoomId, activeRoomName)
+                                            }
+                                        )
+                                        DropdownMenuItem(
+                                            text = { Text(vString(R.string.chat_room_copy_link_btn)) },
+                                            leadingIcon = { Icon(Icons.Filled.Link, contentDescription = null) },
+                                            onClick = {
+                                                showOverflowMenu = false
+                                                copyRoomLink(effectiveRoomId, activeRoomName)
+                                            }
+                                        )
                                         DropdownMenuItem(
                                             text = { Text(vString(R.string.vyora_chat_my_profile_btn)) },
                                             leadingIcon = { Icon(Icons.Filled.Person, contentDescription = null) },
@@ -1707,9 +1760,21 @@ fun VyoraChatHubScreen(
                                         showLabel = true,
                                         label = count.toString()
                                     )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                }
+                                IconButton(
+                                    onClick = { shareRoomLink(room.id, room.name) },
+                                    modifier = Modifier.size(36.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Share,
+                                        contentDescription = vString(R.string.chat_room_share_btn),
+                                        tint = RoseMuted,
+                                        modifier = Modifier.size(18.dp)
+                                    )
                                 }
                                 if (isSelected) {
-                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Spacer(modifier = Modifier.width(4.dp))
                                     Icon(Icons.Filled.Done, contentDescription = "Selected", tint = RoseAccentDark)
                                 }
                             }
