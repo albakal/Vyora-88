@@ -215,12 +215,28 @@
                 <data
                     android:scheme="vyora"
                     android:host="chatroom" />
+                <data
+                    android:scheme="vyora"
+                    android:host="chat"
+                    android:pathPrefix="/room" />
             </intent-filter>
 
             <intent-filter android:autoVerify="true">
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
+                <data
+                    android:scheme="https"
+                    android:host="vyora.app"
+                    android:pathPrefix="/chat/room" />
+                <data
+                    android:scheme="https"
+                    android:host="vyora.app"
+                    android:pathPrefix="/chat/rooms" />
+                <data
+                    android:scheme="https"
+                    android:host="vyora.app"
+                    android:pathPrefix="/chatroom" />
                 <data
                     android:scheme="https"
                     android:host="vyora.app"
@@ -231,6 +247,18 @@
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
+                <data
+                    android:scheme="https"
+                    android:host="*.workers.dev"
+                    android:pathPrefix="/chat/room" />
+                <data
+                    android:scheme="https"
+                    android:host="*.workers.dev"
+                    android:pathPrefix="/chat/rooms" />
+                <data
+                    android:scheme="https"
+                    android:host="*.workers.dev"
+                    android:pathPrefix="/chatroom" />
                 <data
                     android:scheme="https"
                     android:host="*.workers.dev"

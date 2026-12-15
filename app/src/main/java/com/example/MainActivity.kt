@@ -597,6 +597,7 @@ private fun VyoraAuthenticatedApp(
 
     LaunchedEffect(pendingSharedChatRoomTarget) {
         val targetRoomId = pendingSharedChatRoomTarget ?: return@LaunchedEffect
+        kotlinx.coroutines.delay(80L)
         viewModel.consumePendingSharedChatRoomTarget()
         navController.navigate(VyoraRoutes.vyoraChat(roomId = targetRoomId)) {
             launchSingleTop = true
