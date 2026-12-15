@@ -591,9 +591,48 @@ fun VyoraChatHubScreen(
     val scope = rememberCoroutineScope()
     val isArabic = Locale.getDefault().language.startsWith("ar", ignoreCase = true)
 
+    val currentUserId = viewModel.currentUserId
+    val isAdmin by viewModel.isAdmin.collectAsStateWithLifecycle()
+    val currentUserProfile by viewModel.currentUserProfile.collectAsStateWithLifecycle()
+    val activeUsers by viewModel.activeUsers.collectAsStateWithLifecycle()
+    val followingIds by viewModel.followingIds.collectAsStateWithLifecycle()
+    val friendIds by viewModel.friendIds.collectAsStateWithLifecycle()
+    val blockedIds by viewModel.blockedIds.collectAsStateWithLifecycle()
+    val verifiedUserIds by viewModel.verifiedUserIds.collectAsStateWithLifecycle()
+    val chatPresences by viewModel.vyoraChatPresences.collectAsStateWithLifecycle()
+    val rankConfigs by viewModel.vyoraRankConfigs.collectAsStateWithLifecycle()
+    val chatProfilesMap by viewModel.vyoraChatProfilesMap.collectAsStateWithLifecycle()
+    val vyoraPrivateChats by viewModel.vyoraPrivateChats.collectAsStateWithLifecycle()
+    val vyoraChatUnreadCount by viewModel.vyoraChatUnreadCount.collectAsStateWithLifecycle()
+    val adminSettings by viewModel.adminSettings.collectAsStateWithLifecycle()
+    val storagePools by viewModel.storagePools.collectAsStateWithLifecycle()
+
+    val resourceWorkerUrl = remember(context) {
+        runCatching { context.getString(R.string.r2_signer_base_url).trim() }.getOrDefault("")
+    }
+
+    val buildResolvedRoomLink: (String, String) -> String = { roomId, roomName ->
+        val origin = com.example.util.ChatRoomShareLinkBuilder.resolveRoomOrigin(
+            settings = adminSettings,
+            storagePools = storagePools,
+            fallbackWorkerUrl = resourceWorkerUrl
+        )
+        com.example.util.ChatRoomShareLinkBuilder.buildRoomDirectLink(
+            roomId = roomId,
+            roomName = roomName,
+            baseUrl = origin,
+            fallbackDownloadUrl = adminSettings.resolvedApkDownloadUrl()
+        )
+    }
+
     val shareRoomLink: (String, String) -> Unit = { roomId, roomName ->
-        val roomLink = com.example.util.ChatRoomShareLinkBuilder.buildRoomDirectLink(roomId, roomName)
-        val shareText = com.example.util.ChatRoomShareLinkBuilder.buildRoomShareMessage(roomId, roomName, roomLink)
+        val roomLink = buildResolvedRoomLink(roomId, roomName)
+        val shareText = com.example.util.ChatRoomShareLinkBuilder.buildRoomShareMessage(
+            roomId = roomId,
+            roomName = roomName,
+            directLink = roomLink,
+            fallbackDownloadUrl = adminSettings.resolvedApkDownloadUrl()
+        )
         val sendIntent = Intent(Intent.ACTION_SEND).apply {
             type = "text/plain"
             putExtra(Intent.EXTRA_SUBJECT, "غرفة شات VYORA: $roomName")
@@ -608,7 +647,7 @@ fun VyoraChatHubScreen(
     }
 
     val copyRoomLink: (String, String) -> Unit = { roomId, roomName ->
-        val roomLink = com.example.util.ChatRoomShareLinkBuilder.buildRoomDirectLink(roomId, roomName)
+        val roomLink = buildResolvedRoomLink(roomId, roomName)
         clipboardManager.setText(AnnotatedString(roomLink))
         viewModel.showToast(context.getString(R.string.chat_room_copied_toast))
     }
@@ -620,6 +659,13 @@ fun VyoraChatHubScreen(
         mutableStateOf(
             initialRoomId.ifBlank { chatProfile.selectedRoomId }.ifBlank { "room_global" }
         )
+    }
+    LaunchedEffect(initialRoomId) {
+        val cleanInitial = initialRoomId.trim()
+        if (cleanInitial.isNotBlank() && cleanInitial != activeRoomId) {
+            activeRoomId = cleanInitial
+            currentTab = VyoraChatSectionTab.ROOMS
+        }
     }
     var showSwitchRoomSheet by remember { mutableStateOf(false) }
     var showEditProfileSheet by remember { mutableStateOf(false) }
@@ -640,21 +686,6 @@ fun VyoraChatHubScreen(
     }
     val effectiveRoomId = activeRoom?.id ?: activeRoomId.ifBlank { "room_global" }
     val activeRoomName = activeRoom?.name ?: vString(R.string.vyora_chat_tab_rooms)
-
-    val currentUserId = viewModel.currentUserId
-    val isAdmin by viewModel.isAdmin.collectAsStateWithLifecycle()
-    val currentUserProfile by viewModel.currentUserProfile.collectAsStateWithLifecycle()
-    val activeUsers by viewModel.activeUsers.collectAsStateWithLifecycle()
-    val followingIds by viewModel.followingIds.collectAsStateWithLifecycle()
-    val friendIds by viewModel.friendIds.collectAsStateWithLifecycle()
-    val blockedIds by viewModel.blockedIds.collectAsStateWithLifecycle()
-    val verifiedUserIds by viewModel.verifiedUserIds.collectAsStateWithLifecycle()
-    val chatPresences by viewModel.vyoraChatPresences.collectAsStateWithLifecycle()
-    val rankConfigs by viewModel.vyoraRankConfigs.collectAsStateWithLifecycle()
-    val chatProfilesMap by viewModel.vyoraChatProfilesMap.collectAsStateWithLifecycle()
-    val vyoraPrivateChats by viewModel.vyoraPrivateChats.collectAsStateWithLifecycle()
-    val vyoraChatUnreadCount by viewModel.vyoraChatUnreadCount.collectAsStateWithLifecycle()
-    val adminSettings by viewModel.adminSettings.collectAsStateWithLifecycle()
 
     LaunchedEffect(chatProfilesMap[currentUserId], showEditProfileSheet) {
         val cloud = chatProfilesMap[currentUserId]

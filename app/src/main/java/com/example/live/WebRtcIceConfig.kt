@@ -1,7 +1,7 @@
 package com.example.live
 
 import com.example.BuildConfig
-import org.webrtc.PeerConnection
+import livekit.org.webrtc.PeerConnection
 
 data class TurnServerSpec(
     val urls: List<String>,

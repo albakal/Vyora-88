@@ -71,6 +71,8 @@
 -dontwarn com.google.android.play.core.**
 -dontwarn com.google.android.gms.ads.**
 -dontwarn org.webrtc.**
+-dontwarn livekit.org.webrtc.**
+-dontwarn io.livekit.**
 -dontwarn io.getstream.webrtc.**
 -dontwarn com.google.mlkit.**
 -dontwarn androidx.media3.**

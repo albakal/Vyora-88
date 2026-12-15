@@ -2234,10 +2234,33 @@ test("expanded direct links (/c, /ch, /stream, /v1/channel, /v1/watch, /v1/invit
       assert.equal(html.includes("Missing Bearer Firebase ID token"), false, `${label}: ${path} must not require auth`);
     }
   }
+});test("chat room direct links (/chat, /chat/room/:id, /chatroom/:id) serve 200 with deep link on both editions", async () => {
+  const workers = [
+    ["modular", createWorkerHandler()],
+    ["single-file", createSingleFileWorkerHandler()],
+  ];
+  const env = { FIREBASE_PROJECT_ID: "tikto-514706-13d4b" };
+
+  for (const [label, worker] of workers) {
+    for (const path of [
+      "/chat/room/room_egypt?name=" + encodeURIComponent("غرفة مصر 🇪🇬"),
+      "/chat/rooms/room_gulf",
+      "/chatroom/room_vip",
+      "/chat",
+      "/?vyora_room=room_special",
+    ]) {
+      const res = await worker.fetch(new Request(`https://omranyehya210.workers.dev${path}`), env, {
+        waitUntil() {},
+      });
+      assert.equal(res.status, 200, `${label}: ${path} must return HTTP 200`);
+      const html = await res.text();
+      assert.ok(html.includes("vyora://chat/room/"), `${label}: must include deep link`);
+      assert.ok(html.includes("intent://chat/room/"), `${label}: must include intent link`);
+      assert.ok(!html.includes("Missing Bearer Firebase ID token"), `${label}: must not require auth`);
+      assert.ok(!html.includes("Route not found"), `${label}: must not 404`);
+    }
+  }
 });
-
-
-
 
 
 

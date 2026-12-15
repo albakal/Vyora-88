@@ -7,6 +7,7 @@ import com.example.data.model.AdminSettings
 import com.example.data.model.WatchWheelClaimResult
 import com.example.data.model.WatchWheelStatus
 import com.example.earn.EarnLogic
+import com.example.live.SupabaseLiveClient
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
@@ -49,8 +50,9 @@ class FirebaseBackendRepository(
         require(appId.isNotBlank() && !appId.contains("YOUR_", ignoreCase = true)) {
             "AGORA_APP_ID is not configured in Secrets"
         }
-        val streamSnap = db.collection("live_streams").document(streamId).get().await()
-        val channelName = streamSnap.getString("channelName")
+        val channelName = runCatching { SupabaseLiveClient().fetchStream(streamId) }
+            .getOrNull()
+            ?.channelName
             ?.takeIf { it.isNotBlank() }
             ?: "vyora_$streamId"
         val rtcUid = (uid.hashCode() and 0x7FFFFFFF).coerceAtLeast(1)
@@ -62,9 +64,6 @@ class FirebaseBackendRepository(
         )
     }.onFailure { err ->
         if (err is CancellationException) throw err
-        if (err !is IllegalArgumentException) {
-            FirestoreErrorHandler.handleFirestoreError(err as Exception, OperationType.GET, "live_streams/$streamId", auth)
-        }
     }
 
     suspend fun fetchWalletAccountingSummary(): Result<FirebaseCloudSummary> = runCatching {

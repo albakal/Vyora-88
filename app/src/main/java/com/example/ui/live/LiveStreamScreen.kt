@@ -110,7 +110,6 @@ import com.example.data.model.LiveGiftCatalog
 import com.example.data.model.LiveGiftItem
 import com.example.data.model.LiveStream
 import com.example.data.model.LiveBattle
-import com.example.data.repository.LivePeerSignaling
 import com.example.live.WebRtcConnectionState
 import com.example.live.WebRtcLiveManager
 import com.example.media.FaceFilterPreset
@@ -640,32 +639,11 @@ fun LiveRoomScreen(
 
     val hasExited = remember(streamId) { AtomicBoolean(false) }
 
-    // Free multi-host WebRTC P2P manager supporting 1 host + up to 3 co-hosts (4 split-screen speakers)
+    // Open-source LiveKit SFU manager supporting 1 host + up to 3 co-hosts (4 split-screen speakers)
     val webRtcManager = remember(streamId, isHost) {
         WebRtcLiveManager(
             context = context,
-            isPrimaryHost = isHost,
-            onLocalOfferReady = { peerDocId, nonce, sdp ->
-                scope.launch { viewModel.publishLiveHostOffer(streamId, peerDocId, sdp, nonce) }
-            },
-            onLocalAnswerReady = { peerDocId, nonce, sdp ->
-                scope.launch { viewModel.publishLiveViewerAnswer(streamId, peerDocId, sdp, nonce) }
-            },
-            onLocalIceCandidate = { peerDocId, fromBroadcaster, _, candidate ->
-                scope.launch { viewModel.appendLiveIceCandidate(streamId, peerDocId, fromBroadcaster, candidate) }
-            },
-            onPeerConnectionFailed = { failedPeerId, isOutbound ->
-                scope.launch {
-                    if (!isOutbound && !hasExited.get()) {
-                        viewModel.removeLivePeerSlot(streamId, failedPeerId)
-                        delay(500L)
-                        val spkId = failedPeerId.substringBefore("__")
-                        if (spkId.isNotBlank() && spkId != myUid && !hasExited.get()) {
-                            viewModel.ensureLiveSpeakerReceiverSlot(streamId, spkId, forceReset = true)
-                        }
-                    }
-                }
-            }
+            isPrimaryHost = isHost
         )
     }
 
@@ -726,7 +704,6 @@ fun LiveRoomScreen(
                     viewModel.cancelLiveSpeakerRequest(streamId)
                 }
                 viewModel.joinOrLeaveLiveViewer(streamId, -1L)
-                viewModel.removeAllInboundLivePeersForMe(streamId)
             }
             navigateAction()
         }
@@ -765,8 +742,6 @@ fun LiveRoomScreen(
                 if (isCoHost) {
                     viewModel.removeLiveCoHost(streamId, myUid)
                 }
-                viewModel.removeAllInboundLivePeersForMe(streamId)
-                viewModel.removeAllOutboundLivePeersForMe(streamId)
             }
             webRtcManager.release()
         }
@@ -782,42 +757,40 @@ fun LiveRoomScreen(
             }
         } else if (!isHost && !isCoHost) {
             webRtcManager.stopLocalMediaForDemotion()
-            viewModel.removeAllOutboundLivePeersForMe(streamId)
         }
     }
 
-    // Track which remote speakers were reset once for this LiveRoomScreen session
-    val initializedReceiverSpeakers = remember(streamId) { HashSet<String>() }
-    LaunchedEffect(streamId, activeSpeakerIds, myUid) {
-        val remoteSpeakers = activeSpeakerIds.filter { it != myUid && it.isNotBlank() }
-        remoteSpeakers.forEach { spkId ->
-            val firstTimeInRoom = initializedReceiverSpeakers.add(spkId)
-            viewModel.ensureLiveSpeakerReceiverSlot(
-                streamId = streamId,
-                broadcasterId = spkId,
-                forceReset = firstTimeInRoom
-            )
+    var liveKitReconnectNonce by remember(streamId) { mutableIntStateOf(0) }
+    var handledReconnectNonce by remember(streamId) { mutableIntStateOf(0) }
+
+    // Connect to LiveKit SFU room and refresh grants smoothly if user role changes
+    LaunchedEffect(streamId, isHost, isSpeaker, isAudioOnlyRole, liveKitReconnectNonce) {
+        if (hasExited.get()) return@LaunchedEffect
+        val wsUrl = viewModel.resolveLiveKitWsUrl()
+        if (wsUrl.isBlank()) return@LaunchedEffect
+
+        val force = liveKitReconnectNonce != handledReconnectNonce
+        handledReconnectNonce = liveKitReconnectNonce
+
+        var attempt = 0
+        while (attempt < 3 && !hasExited.get()) {
+            val tokenRes = viewModel.fetchLiveKitToken(streamId)
+            val session = tokenRes.getOrNull()
+            if (session != null && session.token.isNotBlank()) {
+                webRtcManager.connectToLiveKitRoom(
+                    wsUrl = wsUrl,
+                    token = session.token,
+                    forceReconnect = force || attempt > 0
+                )
+                break
+            }
+            attempt++
+            if (attempt < 3) delay(500L * attempt)
         }
     }
 
     val reconnectAllInboundSpeakers: () -> Unit = {
-        scope.launch {
-            val remoteSpeakers = activeSpeakerIds.filter { it != myUid && it.isNotBlank() }
-            remoteSpeakers.forEach { spkId ->
-                webRtcManager.removeSpeakerInboundConnections(spkId)
-            }
-            viewModel.removeAllInboundLivePeersForMe(streamId)
-            delay(300L)
-            remoteSpeakers.forEach { spkId ->
-                if (!hasExited.get()) {
-                    viewModel.ensureLiveSpeakerReceiverSlot(
-                        streamId = streamId,
-                        broadcasterId = spkId,
-                        forceReset = true
-                    )
-                }
-            }
-        }
+        liveKitReconnectNonce++
     }
 
     val hasAnyRemoteMedia = renderedVideoSpeakerIds.isNotEmpty() ||
@@ -825,7 +798,7 @@ fun LiveRoomScreen(
         (remoteVideoSpeakerIds.isNotEmpty() && connState == WebRtcConnectionState.CONNECTED)
     var isStalledConnection by remember(streamId, connState, hasAnyRemoteMedia) { mutableStateOf(false) }
 
-    // Automatic ICE stall recovery watchdog for viewers (retries cleanly up to 3 times if ICE stalls)
+    // Automatic SFU stall recovery watchdog for viewers
     LaunchedEffect(streamId, isHost, activeSpeakerIds, connState, hasAnyRemoteMedia) {
         val hasRemoteSpeakers = activeSpeakerIds.any { it.isNotBlank() && it != myUid }
         if (!isHost && hasRemoteSpeakers && !hasAnyRemoteMedia && connState != WebRtcConnectionState.CONNECTED) {
@@ -839,79 +812,13 @@ fun LiveRoomScreen(
                 if (currentlyConnected) break
                 isStalledConnection = true
                 retries++
-                val remoteSpeakers = activeSpeakerIds.filter { it != myUid && it.isNotBlank() }
-                remoteSpeakers.forEach { spkId -> webRtcManager.removeSpeakerInboundConnections(spkId) }
-                remoteSpeakers.forEach { spkId ->
-                    viewModel.ensureLiveSpeakerReceiverSlot(streamId, spkId, forceReset = true)
-                }
+                liveKitReconnectNonce++
             }
             isStalledConnection = webRtcManager.connectionState.value != WebRtcConnectionState.CONNECTED &&
                 webRtcManager.renderedVideoSpeakerIds.value.isEmpty() &&
                 webRtcManager.remoteAudioSpeakerIds.value.isEmpty()
         } else {
             isStalledConnection = false
-        }
-    }
-
-    // Outbound broadcaster signaling (Host, Co-Hosts & Audio Callers publish WebRTC offers to receivers)
-    LaunchedEffect(streamId, isSpeaker, hasRequiredSpeakerPermissions, myUid) {
-        if (isSpeaker && hasRequiredSpeakerPermissions) {
-            viewModel.observeOutboundLivePeers(streamId, myUid).collect { outboundPeers ->
-                val diff = com.example.live.LiveSignalingCoordinator.reconcileOutboundPeers(
-                    myUid = myUid,
-                    activeOutboundPeerIds = webRtcManager.snapshotOutboundPeerIds(),
-                    snapshotPeers = outboundPeers
-                )
-                diff.departedPeerIds.forEach { departedPeerId ->
-                    webRtcManager.removePeer(departedPeerId)
-                }
-                diff.peersNeedingOffer.forEach { peer ->
-                    webRtcManager.createOfferForReceiver(peer.id, peer.sessionNonce)
-                }
-                diff.peersWithAnswer.forEach { peer ->
-                    webRtcManager.applyReceiverAnswer(peer.id, peer.answerSdp, peer.sessionNonce)
-                }
-                diff.peersWithViewerIce.forEach { peer ->
-                    webRtcManager.applyRemoteIceCandidates(peer.id, peer.parsedViewerCandidates(), peer.sessionNonce)
-                }
-            }
-        }
-    }
-
-    // Inbound receiver signaling (All viewers & co-hosts receive video/audio from all remote speakers)
-    val latestActiveSpeakers by androidx.compose.runtime.rememberUpdatedState(activeSpeakerIds)
-    LaunchedEffect(streamId, myUid, stream?.hostId) {
-        val defaultHost = stream?.hostId.orEmpty()
-        viewModel.observeInboundLivePeers(streamId, myUid).collect { inboundPeers ->
-            val diff = com.example.live.LiveSignalingCoordinator.reconcileInboundPeers(
-                myUid = myUid,
-                defaultHostId = defaultHost,
-                currentSpeakers = latestActiveSpeakers,
-                activeRemoteVideoSpeakerIds = webRtcManager.remoteVideoSpeakerIds.value,
-                snapshotPeers = inboundPeers
-            )
-            diff.obsoletePeerIds.forEach { obsoleteId ->
-                webRtcManager.removePeer(obsoleteId)
-                viewModel.removeLivePeerSlot(streamId, obsoleteId)
-            }
-            diff.peersNeedingAnswer.forEach { peer ->
-                webRtcManager.applySpeakerOfferAndCreateAnswer(
-                    peerDocId = peer.id,
-                    speakerId = peer.broadcasterId,
-                    offerSdp = peer.offerSdp,
-                    sessionNonce = peer.sessionNonce
-                )
-            }
-            diff.peersWithHostIce.forEach { peer ->
-                webRtcManager.applyRemoteIceCandidates(
-                    peerDocId = peer.id,
-                    candidates = peer.parsedHostCandidates(),
-                    sessionNonce = peer.sessionNonce
-                )
-            }
-            diff.staleSpeakersToClean.forEach { departedId ->
-                webRtcManager.removeSpeakerInboundConnections(departedId)
-            }
         }
     }
 

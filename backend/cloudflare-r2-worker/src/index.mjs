@@ -604,6 +604,149 @@ async function renderChannelPageResponse(request, url, env, { status = 200, forc
   });
 }
 
+function extractChatRoomPathTail(pathname) {
+  const lower = pathname.toLowerCase();
+  const prefixes = [
+    "/chat/room/",
+    "/chat/rooms/",
+    "/chatroom/room/",
+    "/chatrooms/room/",
+    "/v1/chat/room/",
+    "/api/chat/room/",
+    "/chat/",
+    "/chatroom/",
+    "/chatrooms/",
+    "/v1/chat/",
+    "/api/chat/",
+  ];
+  for (const prefix of prefixes) {
+    if (lower.startsWith(prefix)) {
+      const seg = pathname.slice(prefix.length).split("/")[0].split("?")[0];
+      try {
+        return decodeURIComponent(seg);
+      } catch {
+        return seg;
+      }
+    }
+  }
+  return "";
+}
+
+async function renderChatRoomPageResponse(request, url, env, { status = 200 } = {}) {
+  const pathTail = extractChatRoomPathTail(url.pathname);
+  const rawRoomId = String(
+    url.searchParams.get("roomId") ||
+      url.searchParams.get("room") ||
+      url.searchParams.get("id") ||
+      url.searchParams.get("vyora_room") ||
+      pathTail ||
+      "room_global"
+  )
+    .trim()
+    .slice(0, 128) || "room_global";
+
+  const rawName = String(
+    url.searchParams.get("name") ||
+      url.searchParams.get("n") ||
+      url.searchParams.get("roomName") ||
+      ""
+  )
+    .trim()
+    .slice(0, 100) || "غرفة شات فيورا";
+
+  const paramDownloadUrl = normalizeHttpsUrl(url.searchParams.get("dl") || "", 500);
+  const downloadUrl = paramDownloadUrl || await resolveApkDownloadUrl(env);
+  const deepParams = new URLSearchParams();
+  deepParams.set("roomId", rawRoomId);
+  if (rawName && rawName !== "غرفة شات فيورا") {
+    deepParams.set("name", rawName);
+  }
+  const queryString = deepParams.toString();
+  const hostPath = "chat/room/" + encodeURIComponent(rawRoomId);
+  const deepLink = `vyora://chat/room/${encodeURIComponent(rawRoomId)}`;
+  const fallbackUrl = buildFallbackUrlWithAttempted(url);
+  const intentUrl = buildAndroidChromeIntentUrl({
+    hostPath,
+    queryString,
+    fallbackUrl,
+  });
+  const clipboardToken = `vyora-chatroom:${rawRoomId}`;
+
+  const safeName = escapeHtml(rawName);
+  const safeRoomId = escapeHtml(rawRoomId);
+  const safeDownloadUrl = escapeHtml(downloadUrl);
+  const safeDeepLink = escapeHtml(deepLink);
+  const safeIntentUrl = escapeHtml(intentUrl);
+
+  const html = `<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>${safeName} — شات VYORA</title>
+  <meta property="og:type" content="website" />
+  <meta property="og:title" content="${safeName} — شات VYORA" />
+  <meta property="og:description" content="انضم إلى غرفة ${safeName} الآن مباشرة في تطبيق VYORA" />
+  <style>
+    body{margin:0;font-family:system-ui,-apple-system,sans-serif;background:linear-gradient(160deg,#120912,#2d1028);color:#fff;min-height:100vh;display:flex;align-items:center;justify-content:center;padding:20px}
+    .card{max-width:440px;width:100%;background:rgba(28,18,32,.95);border:1px solid rgba(244,114,182,.38);border-radius:24px;padding:28px 24px;text-align:center;box-shadow:0 24px 64px rgba(0,0,0,.6)}
+    .logo{font-size:28px;font-weight:900;letter-spacing:3px;background:linear-gradient(90deg,#f472b6,#ec4899,#a855f7);-webkit-background-clip:text;-webkit-text-fill-color:transparent;margin-bottom:8px}
+    .badge{display:inline-flex;align-items:center;gap:6px;padding:6px 14px;border-radius:999px;background:rgba(244,114,182,.18);color:#f472b6;font-size:13px;font-weight:700;margin:10px 0}
+    .pulse{width:8px;height:8px;border-radius:50%;background:#10b981;box-shadow:0 0 8px #10b981}
+    h1{font-size:22px;line-height:1.4;margin:12px 0 6px;color:#fdf2f8}
+    .room-id{font-size:12px;color:#cbd5e1;margin-bottom:18px;direction:ltr;background:rgba(255,255,255,.06);padding:4px 10px;border-radius:8px;display:inline-block}
+    .btn{display:block;width:100%;box-sizing:border-box;padding:15px 18px;border-radius:14px;text-decoration:none;font-weight:800;font-size:15px;margin-top:12px;cursor:pointer;border:0}
+    .primary{background:linear-gradient(90deg,#ec4899,#a855f7);color:#fff;box-shadow:0 6px 20px rgba(236,72,153,.35)}
+    .secondary{background:rgba(255,255,255,.08);color:#f472b6;border:1px solid rgba(244,114,182,.4)}
+    .direct{display:inline-block;margin-top:14px;font-size:13px;color:#fbcfe8;text-decoration:underline}
+    .hint{font-size:13px;color:#e2e8f0;line-height:1.6;margin-top:16px}
+  </style>
+</head>
+<body>
+  <main class="card">
+    <div class="logo">VYORA CHAT 🌸</div>
+    <div class="badge"><span class="pulse"></span> غرفة شات مباشرة</div>
+    <h1>${safeName}</h1>
+    <div class="room-id">ID: ${safeRoomId}</div>
+    <a class="btn primary" id="openRoomBtn" href="${safeIntentUrl}">دخول الغرفة في تطبيق VYORA</a>
+    <a class="btn secondary" id="dlRoomApkBtn" href="${safeDownloadUrl}">تنزيل تطبيق VYORA الآن (APK)</a>
+    <a class="direct" id="openRoomDirectBtn" href="${safeDeepLink}">الفتح المباشر عبر رابط التطبيق</a>
+    <p class="hint">يتم توجيهك الآن تلقائياً إلى الغرفة داخل تطبيق فيورا، أو حمّل التطبيق للانضمام والتواصل مع الأعضاء فوراً.</p>
+  </main>
+  <script>
+    (function(){
+      var token = ${JSON.stringify(clipboardToken)};
+      var dlBtn = document.getElementById("dlRoomApkBtn");
+      var openBtn = document.getElementById("openRoomBtn");
+      function copyRoomToken(){
+        if (token && navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(token).catch(function(){});
+        }
+      }
+      if (dlBtn) dlBtn.addEventListener("click", copyRoomToken);
+      if (openBtn) openBtn.addEventListener("click", copyRoomToken);
+      var intentUrl = ${JSON.stringify(intentUrl)};
+      var alreadyAttempted = /[?&]attempted=1(?:&|$)/.test(window.location.search || "");
+      if (!alreadyAttempted && /Android/i.test(navigator.userAgent || "")) {
+        copyRoomToken();
+        setTimeout(function(){
+          window.location.replace(intentUrl);
+        }, 80);
+      }
+    })();
+  </script>
+</body>
+</html>`;
+  return new Response(request.method === "HEAD" ? null : html, {
+    status,
+    headers: {
+      "Content-Type": "text/html; charset=utf-8",
+      "Cache-Control": "no-store",
+      "X-Content-Type-Options": "nosniff",
+    },
+  });
+}
+
 function buildPublicCdnUrl(env, requestUrl, objectKey) {
   const configured = (env.CDN_BASE_URL || "").trim().replace(/\/+$/, "");
   if (configured) {
@@ -942,7 +1085,26 @@ export function createWorkerHandler(deps = {}) {
         return renderChannelPageResponse(request, url, env, { status: 200 });
       }
 
+      if (
+        (request.method === "GET" || request.method === "HEAD") &&
+        (lowerPath === "/chat" ||
+          lowerPath.startsWith("/chat/") ||
+          lowerPath === "/chatroom" ||
+          lowerPath.startsWith("/chatroom/") ||
+          lowerPath === "/chatrooms" ||
+          lowerPath.startsWith("/chatrooms/") ||
+          lowerPath === "/v1/chat" ||
+          lowerPath.startsWith("/v1/chat/") ||
+          lowerPath === "/api/chat" ||
+          lowerPath.startsWith("/api/chat/"))
+      ) {
+        return renderChatRoomPageResponse(request, url, env, { status: 200 });
+      }
+
       if ((request.method === "GET" || request.method === "HEAD") && (lowerPath === "" || lowerPath === "/")) {
+        if (url.searchParams.has("roomId") || url.searchParams.has("vyora_room") || url.searchParams.has("room")) {
+          return renderChatRoomPageResponse(request, url, env, { status: 200 });
+        }
         if (url.searchParams.has("cid") || url.searchParams.has("channelId") || url.searchParams.has("vyora_ch")) {
           return renderChannelPageResponse(request, url, env, { status: 200 });
         }
@@ -1094,6 +1256,9 @@ export function createWorkerHandler(deps = {}) {
           const acceptHeader = (request.headers.get("Accept") || "").toLowerCase();
           if (acceptHeader.includes("application/json") && !acceptHeader.includes("text/html")) {
             return jsonResponse(404, { code: "NOT_FOUND", error: "Route not found" });
+          }
+          if (lowerPath.includes("chat") || lowerPath.includes("room")) {
+            return renderChatRoomPageResponse(request, url, env, { status: 200 });
           }
           return renderChannelPageResponse(request, url, env, { status: 404, forceDirectory: true });
         }

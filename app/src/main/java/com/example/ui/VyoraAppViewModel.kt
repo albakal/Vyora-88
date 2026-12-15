@@ -118,7 +118,6 @@ import com.example.data.repository.AppVersionRepository
 import com.example.data.repository.ChannelRepository
 import com.example.data.repository.ChatRepository
 import com.example.data.repository.InsufficientWalletBalanceException
-import com.example.data.repository.LivePeerSignaling
 import com.example.data.repository.LiveRepository
 import com.example.data.repository.NotificationRepository
 import com.example.data.repository.SmartCloudStorageRepository
@@ -126,7 +125,8 @@ import com.example.data.repository.UserRepository
 import com.example.data.repository.VideoRepository
 import com.example.data.repository.WalletAdminRepository
 import com.example.earn.EarnLogic
-import com.example.live.IceCandidatePayload
+import com.example.live.LiveBackendConfig
+import com.example.live.LiveKitTokenSession
 import com.example.media.ChannelMontageRenderer
 import com.example.media.CloudAudioRepository
 import com.example.media.CloudSongCategory
@@ -989,7 +989,7 @@ class VyoraAppViewModel(
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
 
     val adminLiveStreams: StateFlow<List<LiveStream>> = _isAdmin
-        .flatMapLatest { admin -> if (admin) walletAdminRepo.observeLiveStreamsAdmin() else flowOf(emptyList()) }
+        .flatMapLatest { admin -> if (admin) liveRepo.observeLiveStreamsAdmin() else flowOf(emptyList()) }
         .catch { e -> if (e is CancellationException) throw e }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
 
@@ -2803,80 +2803,12 @@ class VyoraAppViewModel(
     suspend fun fetchAgoraLiveSession(streamId: String): Result<AgoraLiveSession> =
         backendRepo.fetchAgoraLiveSession(streamId)
 
-    fun observeOutboundLivePeers(streamId: String, broadcasterId: String): Flow<List<LivePeerSignaling>> =
-        liveRepo.observeOutboundPeers(streamId, broadcasterId)
+    fun resolveLiveKitWsUrl(): String =
+        LiveBackendConfig.resolveEndpoints()?.livekitWsUrl.orEmpty()
 
-    fun observeInboundLivePeers(streamId: String, receiverId: String): Flow<List<LivePeerSignaling>> =
-        liveRepo.observeInboundPeers(streamId, receiverId)
-
-    suspend fun ensureLiveSpeakerReceiverSlot(
-        streamId: String,
-        broadcasterId: String,
-        forceReset: Boolean = false
-    ) {
-        val uname = resolveCurrentProfile()?.username ?: "viewer_${currentUserId.take(6)}"
-        val first = liveRepo.ensureSpeakerReceiverSlot(streamId, broadcasterId, uname, forceReset = forceReset)
-        if (first.isFailure) {
-            kotlinx.coroutines.delay(300L)
-            liveRepo.ensureSpeakerReceiverSlot(streamId, broadcasterId, uname, forceReset = forceReset)
-        }
-    }
-
-    suspend fun publishLiveHostOffer(
-        streamId: String,
-        peerDocId: String,
-        offerSdp: String,
-        sessionNonce: String = ""
-    ) {
-        val first = liveRepo.publishHostOffer(streamId, peerDocId, offerSdp, sessionNonce)
-        if (first.isFailure) {
-            kotlinx.coroutines.delay(250L)
-            liveRepo.publishHostOffer(streamId, peerDocId, offerSdp, sessionNonce)
-        }
-    }
-
-    suspend fun publishLiveViewerAnswer(
-        streamId: String,
-        peerDocId: String,
-        answerSdp: String,
-        sessionNonce: String = ""
-    ) {
-        val first = liveRepo.publishViewerAnswer(streamId, peerDocId, answerSdp, sessionNonce)
-        if (first.isFailure) {
-            kotlinx.coroutines.delay(250L)
-            liveRepo.publishViewerAnswer(streamId, peerDocId, answerSdp, sessionNonce)
-        }
-    }
-
-    suspend fun appendLiveIceCandidate(
-        streamId: String,
-        peerDocId: String,
-        fromHost: Boolean,
-        candidate: IceCandidatePayload
-    ) {
-        val first = liveRepo.appendIceCandidate(streamId, peerDocId, fromHost, candidate)
-        if (first.isFailure) {
-            kotlinx.coroutines.delay(200L)
-            liveRepo.appendIceCandidate(streamId, peerDocId, fromHost, candidate)
-        }
-    }
-
-    fun removeLivePeerSlot(streamId: String, peerDocId: String) {
-        viewModelScope.launch {
-            liveRepo.removePeerSlot(streamId, peerDocId)
-        }
-    }
-
-    fun removeAllInboundLivePeersForMe(streamId: String) {
-        viewModelScope.launch {
-            liveRepo.removeAllInboundPeersForReceiver(streamId, currentUserId)
-        }
-    }
-
-    fun removeAllOutboundLivePeersForMe(streamId: String) {
-        viewModelScope.launch {
-            liveRepo.removeAllOutboundPeersForBroadcaster(streamId, currentUserId)
-        }
+    suspend fun fetchLiveKitToken(streamId: String): Result<LiveKitTokenSession> {
+        val uname = resolveCurrentProfile()?.username ?: "user_${currentUserId.take(6)}"
+        return liveRepo.fetchLiveKitToken(streamId, uname)
     }
 
     fun requestJoinLiveAsSpeaker(streamId: String) {

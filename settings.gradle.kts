@@ -28,6 +28,10 @@ dependencyResolutionManagement {
     }
     mavenCentral()
     maven {
+      name = "JitPack"
+      url = uri("https://jitpack.io")
+    }
+    maven {
       name = "AgoraMaven"
       url = uri("https://download.agora.io/maven/")
       content {

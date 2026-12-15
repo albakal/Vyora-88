@@ -60,8 +60,8 @@ import com.example.ui.components.VyoraAvatar
 import com.example.ui.theme.EmeraldLive
 import com.example.ui.theme.VyoraTheme
 import com.example.ui.theme.vString
-import org.webrtc.RendererCommon
-import org.webrtc.SurfaceViewRenderer
+import io.livekit.android.renderer.SurfaceViewRenderer
+import livekit.org.webrtc.RendererCommon
 
 /**
  * Pure row-based split-screen matrix calculator for 1 to 4 simultaneous LIVE speakers.

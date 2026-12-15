@@ -25,6 +25,7 @@ import com.example.data.model.WithdrawalRequest
 import com.example.data.remote.FirestoreErrorHandler
 import com.example.data.remote.OperationType
 import com.example.data.remote.StorageOperationEvent
+import com.example.live.SupabaseLiveClient
 import com.example.util.StorageCredentialCipher
 import com.google.firebase.Timestamp
 import com.google.firebase.auth.FirebaseAuth
@@ -263,20 +264,18 @@ class WalletAdminRepository(
                 emit(emptyList())
             }
 
-    fun observeLiveStreamsAdmin(): Flow<List<LiveStream>> =
-        db.collection("live_streams")
-            .limit(50)
-            .snapshots()
-            .map { snap ->
-                snap.documents.mapNotNull { doc ->
-                    doc.toObject(LiveStream::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-                }.sortedByDescending { it.startedAt ?: Timestamp(0, 0) }
-            }
-            .catch { err ->
-                if (err is CancellationException) throw err
-                FirestoreErrorHandler.handleFirestoreError(err as Exception, OperationType.LIST, "live_streams", auth)
-                emit(emptyList())
-            }
+    fun observeLiveStreamsAdmin(): Flow<List<LiveStream>> {
+        val supabaseClient = SupabaseLiveClient()
+        return supabaseClient.observeRealtimeTable(
+            table = "live_streams",
+            pollFallbackMs = 6_000L
+        ) {
+            supabaseClient.fetchAdminLiveStreams(50)
+        }.catch { err ->
+            if (err is CancellationException) throw err
+            emit(emptyList())
+        }
+    }
 
     suspend fun setUserBanned(targetUid: String, banned: Boolean): Result<Unit> = runCatching {
         requireUid()

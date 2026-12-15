@@ -2,6 +2,7 @@ package com.example.ads
 
 import android.app.Activity
 import android.content.Context
+import android.os.Build
 import android.util.Log
 import com.example.R
 import com.google.android.gms.ads.AdError
@@ -36,6 +37,37 @@ object AdMobManager {
     private val _isInterstitialReady = MutableStateFlow(false)
     val isInterstitialReady: StateFlow<Boolean> = _isInterstitialReady.asStateFlow()
 
+    internal fun isEmulatorBuild(
+        fingerprint: String = Build.FINGERPRINT,
+        model: String = Build.MODEL,
+        manufacturer: String = Build.MANUFACTURER,
+        hardware: String = Build.HARDWARE,
+        product: String = Build.PRODUCT
+    ): Boolean {
+        return fingerprint.startsWith("generic", ignoreCase = true) ||
+            fingerprint.startsWith("unknown", ignoreCase = true) ||
+            fingerprint.contains("emulator", ignoreCase = true) ||
+            model.contains("google_sdk", ignoreCase = true) ||
+            model.contains("Emulator", ignoreCase = true) ||
+            model.contains("Android SDK built for", ignoreCase = true) ||
+            manufacturer.contains("Genymotion", ignoreCase = true) ||
+            hardware.contains("goldfish", ignoreCase = true) ||
+            hardware.contains("ranchu", ignoreCase = true) ||
+            hardware.contains("vsoc", ignoreCase = true) ||
+            product.contains("sdk_gphone", ignoreCase = true) ||
+            product.contains("emulator", ignoreCase = true) ||
+            product.contains("vbox86p", ignoreCase = true)
+    }
+
+    private fun shouldUseMobileAds(context: Context): Boolean {
+        if (isEmulatorBuild()) return false
+        return runCatching {
+            @Suppress("DEPRECATION")
+            context.packageManager.getPackageInfo("com.android.vending", 0)
+            true
+        }.getOrDefault(false)
+    }
+
     fun resolveInterstitialUnitId(context: Context): String {
         return runCatching {
             context.getString(R.string.admob_interstitial_unit_id).trim()
@@ -46,6 +78,10 @@ object AdMobManager {
 
     fun initialize(context: Context) {
         val appCtx = context.applicationContext
+        if (!shouldUseMobileAds(appCtx)) {
+            Log.d(TAG, "Skipping MobileAds WebView initialization in emulator/non-Play environment.")
+            return
+        }
         if (initialized.compareAndSet(false, true)) {
             runCatching {
                 MobileAds.initialize(appCtx) {
@@ -61,8 +97,9 @@ object AdMobManager {
     }
 
     fun preloadInterstitial(context: Context, adUnitId: String = resolveInterstitialUnitId(context)) {
-        if (cachedInterstitial != null || !isLoading.compareAndSet(false, true)) return
         val appCtx = context.applicationContext
+        if (!shouldUseMobileAds(appCtx)) return
+        if (cachedInterstitial != null || !isLoading.compareAndSet(false, true)) return
         val loadRunnable = Runnable {
             runCatching {
                 val request = AdRequest.Builder().build()

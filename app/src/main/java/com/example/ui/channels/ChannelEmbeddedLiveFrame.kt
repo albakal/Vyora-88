@@ -57,6 +57,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -83,8 +84,6 @@ import com.example.R
 import com.example.data.model.LiveGift
 import com.example.data.model.LiveStream
 import com.example.data.model.VyoraChannel
-import com.example.data.repository.LivePeerSignaling
-import com.example.live.LiveSignalingCoordinator
 import com.example.live.WebRtcConnectionState
 import com.example.live.WebRtcLiveManager
 import com.example.ui.VyoraAppViewModel
@@ -182,28 +181,7 @@ fun ChannelEmbeddedLivePlayerCard(
     val webRtcManager = remember(streamId) {
         WebRtcLiveManager(
             context = context,
-            isPrimaryHost = false,
-            onLocalOfferReady = { peerDocId, nonce, sdp ->
-                scope.launch { viewModel.publishLiveHostOffer(streamId, peerDocId, sdp, nonce) }
-            },
-            onLocalAnswerReady = { peerDocId, nonce, sdp ->
-                scope.launch { viewModel.publishLiveViewerAnswer(streamId, peerDocId, sdp, nonce) }
-            },
-            onLocalIceCandidate = { peerDocId, fromBroadcaster, _, cand ->
-                scope.launch { viewModel.appendLiveIceCandidate(streamId, peerDocId, fromBroadcaster, cand) }
-            },
-            onPeerConnectionFailed = { failedPeerId, isOutbound ->
-                scope.launch {
-                    if (!isOutbound && !isDisposed.get() && activeLifecycleRef && !broadcasterSelfRef) {
-                        viewModel.removeLivePeerSlot(streamId, failedPeerId)
-                        delay(500L)
-                        val spkId = failedPeerId.substringBefore("__")
-                        if (spkId.isNotBlank() && spkId != myUid && !isDisposed.get() && activeLifecycleRef && !broadcasterSelfRef) {
-                            viewModel.ensureLiveSpeakerReceiverSlot(streamId, spkId, forceReset = true)
-                        }
-                    }
-                }
-            }
+            isPrimaryHost = false
         )
     }
 
@@ -261,8 +239,6 @@ fun ChannelEmbeddedLivePlayerCard(
             isDisposed.set(true)
             if (countedViewerPresence && !broadcasterSelfRef) {
                 viewModel.joinOrLeaveLiveViewer(streamId, -1L)
-                viewModel.removeAllInboundLivePeersForMe(streamId)
-                viewModel.removeAllOutboundLivePeersForMe(streamId)
             }
             webRtcManager.release()
         }
@@ -277,95 +253,49 @@ fun ChannelEmbeddedLivePlayerCard(
             }
         } else {
             webRtcManager.stopLocalMediaForDemotion()
-            if (!isBroadcasterSelf) {
-                viewModel.removeAllOutboundLivePeersForMe(streamId)
-            }
         }
     }
 
-    LaunchedEffect(streamId, isLifecycleActive, isBroadcasterSelf, isLocalCoHost, hasRequiredPerms, myUid) {
-        if (isLifecycleActive && !isBroadcasterSelf && isLocalCoHost && hasRequiredPerms) {
-            viewModel.observeOutboundLivePeers(streamId, myUid).collect { outboundPeers ->
-                val diff = LiveSignalingCoordinator.reconcileOutboundPeers(
-                    myUid = myUid,
-                    activeOutboundPeerIds = webRtcManager.snapshotOutboundPeerIds(),
-                    snapshotPeers = outboundPeers
-                )
-                diff.departedPeerIds.forEach { departedPeerId ->
-                    webRtcManager.removePeer(departedPeerId)
-                }
-                diff.peersNeedingOffer.forEach { peer ->
-                    webRtcManager.createOfferForReceiver(peer.id, peer.sessionNonce)
-                }
-                diff.peersWithAnswer.forEach { peer ->
-                    webRtcManager.applyReceiverAnswer(peer.id, peer.answerSdp, peer.sessionNonce)
-                }
-                diff.peersWithViewerIce.forEach { peer ->
-                    webRtcManager.applyRemoteIceCandidates(peer.id, peer.parsedViewerCandidates(), peer.sessionNonce)
-                }
-            }
-        }
-    }
-
-    // Wait for actual LiveStream doc so we know the real hostId (owner or producer) before creating peer slots.
     val activeSpeakerIds = remember(stream) {
         stream?.activeSpeakerIds(LiveStream.MAX_LIVE_SPEAKERS)
             ?.ifEmpty { listOfNotNull(stream?.hostId?.ifBlank { null }) }
             ?: emptyList()
     }
 
-    val initializedEmbeddedSpeakers = remember(streamId, isLifecycleActive) { HashSet<String>() }
-    LaunchedEffect(streamId, isLifecycleActive, isBroadcasterSelf, activeSpeakerIds, myUid) {
-        if (!isLifecycleActive || isBroadcasterSelf) {
-            activeSpeakerIds.forEach { spkId -> webRtcManager.removeSpeakerInboundConnections(spkId) }
+    var liveKitReconnectNonce by remember(streamId) { mutableIntStateOf(0) }
+    var handledReconnectNonce by remember(streamId) { mutableIntStateOf(0) }
+
+    LaunchedEffect(
+        streamId,
+        stream?.id,
+        isLifecycleActive,
+        isBroadcasterSelf,
+        isLocalCoHost,
+        isLocalAudioOnly,
+        liveKitReconnectNonce
+    ) {
+        if (!isLifecycleActive || isBroadcasterSelf || stream == null || isDisposed.get()) {
             return@LaunchedEffect
         }
-        activeSpeakerIds
-            .filter { it.isNotBlank() && it != myUid }
-            .forEach { spkId ->
-                val firstForSession = initializedEmbeddedSpeakers.add(spkId)
-                viewModel.ensureLiveSpeakerReceiverSlot(
-                    streamId = streamId,
-                    broadcasterId = spkId,
-                    forceReset = firstForSession
-                )
-            }
-    }
+        val wsUrl = viewModel.resolveLiveKitWsUrl()
+        if (wsUrl.isBlank()) return@LaunchedEffect
 
-    val latestSpeakers by rememberUpdatedState(activeSpeakerIds)
-    LaunchedEffect(streamId, isLifecycleActive, isBroadcasterSelf, myUid, stream?.hostId, channel.ownerUserId) {
-        if (!isLifecycleActive || isBroadcasterSelf || stream == null) return@LaunchedEffect
-        val defaultHost = stream?.hostId?.ifBlank { channel.ownerUserId } ?: channel.ownerUserId
-        viewModel.observeInboundLivePeers(streamId, myUid).collect { inboundPeers ->
-            val diff = LiveSignalingCoordinator.reconcileInboundPeers(
-                myUid = myUid,
-                defaultHostId = defaultHost,
-                currentSpeakers = latestSpeakers,
-                activeRemoteVideoSpeakerIds = webRtcManager.remoteVideoSpeakerIds.value,
-                snapshotPeers = inboundPeers
-            )
-            diff.obsoletePeerIds.forEach { obsoleteId ->
-                webRtcManager.removePeer(obsoleteId)
-                viewModel.removeLivePeerSlot(streamId, obsoleteId)
-            }
-            diff.peersNeedingAnswer.forEach { peer ->
-                webRtcManager.applySpeakerOfferAndCreateAnswer(
-                    peerDocId = peer.id,
-                    speakerId = peer.broadcasterId,
-                    offerSdp = peer.offerSdp,
-                    sessionNonce = peer.sessionNonce
+        val force = liveKitReconnectNonce != handledReconnectNonce
+        handledReconnectNonce = liveKitReconnectNonce
+
+        var attempt = 0
+        while (attempt < 3 && !isDisposed.get() && activeLifecycleRef && !broadcasterSelfRef) {
+            val session = viewModel.fetchLiveKitToken(streamId).getOrNull()
+            if (session != null && session.token.isNotBlank()) {
+                webRtcManager.connectToLiveKitRoom(
+                    wsUrl = wsUrl,
+                    token = session.token,
+                    forceReconnect = force || attempt > 0
                 )
+                break
             }
-            diff.peersWithHostIce.forEach { peer ->
-                webRtcManager.applyRemoteIceCandidates(
-                    peerDocId = peer.id,
-                    candidates = peer.parsedHostCandidates(),
-                    sessionNonce = peer.sessionNonce
-                )
-            }
-            diff.staleSpeakersToClean.forEach { departedId ->
-                webRtcManager.removeSpeakerInboundConnections(departedId)
-            }
+            attempt++
+            if (attempt < 3) delay(500L * attempt)
         }
     }
 
@@ -389,11 +319,7 @@ fun ChannelEmbeddedLivePlayerCard(
                 if (connectedNow) break
                 isConnectingLong = true
                 retries++
-                val remoteSpeakers = activeSpeakerIds.filter { it.isNotBlank() && it != myUid }
-                remoteSpeakers.forEach { spkId -> webRtcManager.removeSpeakerInboundConnections(spkId) }
-                remoteSpeakers.forEach { spkId ->
-                    viewModel.ensureLiveSpeakerReceiverSlot(streamId, spkId, forceReset = true)
-                }
+                liveKitReconnectNonce++
             }
             isConnectingLong = webRtcManager.connectionState.value != WebRtcConnectionState.CONNECTED &&
                 webRtcManager.renderedVideoSpeakerIds.value.isEmpty() &&
@@ -404,19 +330,9 @@ fun ChannelEmbeddedLivePlayerCard(
     }
 
     val reconnectEmbeddedLive: () -> Unit = {
-        scope.launch {
-            if (!isBroadcasterSelf) {
-                isConnectingLong = false
-                val remoteSpeakers = activeSpeakerIds.filter { it.isNotBlank() && it != myUid }
-                remoteSpeakers.forEach { spkId -> webRtcManager.removeSpeakerInboundConnections(spkId) }
-                viewModel.removeAllInboundLivePeersForMe(streamId)
-                delay(300L)
-                remoteSpeakers.forEach { spkId ->
-                    if (!isDisposed.get() && activeLifecycleRef) {
-                        viewModel.ensureLiveSpeakerReceiverSlot(streamId, spkId, forceReset = true)
-                    }
-                }
-            }
+        if (!isBroadcasterSelf) {
+            isConnectingLong = false
+            liveKitReconnectNonce++
         }
     }
 

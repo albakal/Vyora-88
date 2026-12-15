@@ -1,6 +1,8 @@
 package com.example.ads
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
 
@@ -22,5 +24,27 @@ class AdMobConfigTest {
         if (publicFile != null) {
             assertEquals(AdMobManager.APP_ADS_TXT_LINE, publicFile.readText().trim())
         }
+    }
+
+    @Test
+    fun `emulator detector identifies cloud emulators without blocking real devices`() {
+        assertTrue(
+            AdMobManager.isEmulatorBuild(
+                fingerprint = "google/sdk_gphone64_x86_64/emu64xa:15/AP31",
+                model = "sdk_gphone64_x86_64",
+                manufacturer = "Google",
+                hardware = "ranchu",
+                product = "sdk_gphone64_x86_64"
+            )
+        )
+        assertFalse(
+            AdMobManager.isEmulatorBuild(
+                fingerprint = "google/panther/panther:15/AP2A",
+                model = "Pixel 7",
+                manufacturer = "Google",
+                hardware = "panther",
+                product = "panther"
+            )
+        )
     }
 }

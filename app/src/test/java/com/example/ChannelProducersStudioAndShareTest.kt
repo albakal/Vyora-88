@@ -429,4 +429,50 @@ class ChannelProducersStudioAndShareTest {
         assertNotNull(rootQueryChannel)
         assertEquals("ch_root_77", rootQueryChannel?.channelId)
     }
+
+    @Test
+    fun chatRoomShareLinkBuilder_workerAndFallbackLinksWithout404() {
+        val workerSettings = AdminSettings(r2SignerBaseUrl = "https://vyora-b2.workers.dev/v1/signer/")
+        val origin = com.example.util.ChatRoomShareLinkBuilder.resolveRoomOrigin(workerSettings)
+        assertEquals("https://vyora-b2.workers.dev", origin)
+
+        val workerRoomUrl = com.example.util.ChatRoomShareLinkBuilder.buildRoomDirectLink(
+            roomId = "room_egypt",
+            roomName = "غرفة مصر",
+            baseUrl = origin
+        )
+        assertTrue(workerRoomUrl.startsWith("https://vyora-b2.workers.dev/chat/room/room_egypt?name="))
+        assertFalse("Room link must never point to dead vyora.app domain", workerRoomUrl.contains("vyora.app"))
+        assertEquals("room_egypt", com.example.util.ChatRoomShareLinkBuilder.extractRoomIdFromUri(workerRoomUrl))
+
+        val noWorkerFallback = com.example.util.ChatRoomShareLinkBuilder.buildRoomDirectLink(
+            roomId = "room_gulf",
+            roomName = "غرفة الخليج",
+            baseUrl = ""
+        )
+        assertTrue(noWorkerFallback.startsWith(AdminSettings.DEFAULT_APK_DOWNLOAD_URL))
+        assertTrue(noWorkerFallback.contains("vyora_room=room_gulf"))
+        assertFalse("Fallback link must never point to 404 vyora.app", noWorkerFallback.contains("vyora.app"))
+        assertEquals("room_gulf", com.example.util.ChatRoomShareLinkBuilder.extractRoomIdFromUri(noWorkerFallback))
+
+        val schemeParsed = com.example.util.ChatRoomShareLinkBuilder.extractRoomIdFromUri("vyora://chat/room/room_vip")
+        assertEquals("room_vip", schemeParsed)
+
+        val shareMsg = com.example.util.ChatRoomShareLinkBuilder.buildRoomShareMessage(
+            roomId = "room_egypt",
+            roomName = "غرفة مصر",
+            directLink = workerRoomUrl
+        )
+        assertEquals("room_egypt", com.example.util.ChatRoomShareLinkBuilder.extractRoomIdFromClipboardText(shareMsg))
+
+        val clipTokenParsed = com.example.util.ChatRoomShareLinkBuilder.extractRoomIdFromClipboardText("vyora-chatroom:room_vip_2")
+        assertEquals("room_vip_2", clipTokenParsed)
+
+        val fallbackMsg = com.example.util.ChatRoomShareLinkBuilder.buildRoomShareMessage(
+            roomId = "room_gulf",
+            roomName = "غرفة الخليج",
+            directLink = noWorkerFallback
+        )
+        assertEquals("room_gulf", com.example.util.ChatRoomShareLinkBuilder.extractRoomIdFromClipboardText(fallbackMsg))
+    }
 }

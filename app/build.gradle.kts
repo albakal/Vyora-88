@@ -128,8 +128,9 @@ dependencies {
   implementation(libs.androidx.media3.transformer)
   implementation(libs.androidx.media3.effect)
 
-  // Cardless free WebRTC SDK for live streaming (replaces Agora)
-  implementation(libs.stream.webrtc)
+  // Open-source LiveKit SFU SDK (Apache 2.0) for scalable live video/audio streaming
+  implementation(libs.livekit.android)
+  // implementation(libs.stream.webrtc)
   // implementation(libs.agora.rtc)
 
   // Device integrity, in-app updates & anti-fraud protection

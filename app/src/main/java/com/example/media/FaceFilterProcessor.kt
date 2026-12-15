@@ -25,8 +25,8 @@ import com.google.mlkit.vision.face.FaceDetector
 import com.google.mlkit.vision.face.FaceDetectorOptions
 import com.google.mlkit.vision.face.FaceLandmark
 import kotlinx.coroutines.tasks.await
-import org.webrtc.JavaI420Buffer
-import org.webrtc.VideoFrame
+import livekit.org.webrtc.JavaI420Buffer
+import livekit.org.webrtc.VideoFrame
 import java.nio.ByteBuffer
 import kotlin.math.PI
 import kotlin.math.abs

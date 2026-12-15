@@ -8,8 +8,8 @@ import android.media.MediaCodecInfo
 import android.media.MediaFormat
 import android.media.MediaMuxer
 import android.util.Log
-import org.webrtc.VideoFrame
-import org.webrtc.audio.JavaAudioDeviceModule
+import livekit.org.webrtc.VideoFrame
+import livekit.org.webrtc.audio.JavaAudioDeviceModule
 import java.io.File
 import java.nio.ByteBuffer
 import java.util.concurrent.Executors
@@ -96,10 +96,11 @@ class LiveBroadcastRecorder(private val outputFile: File) {
     }
 
     fun onAudioSamples(samples: JavaAudioDeviceModule.AudioSamples) {
-        if (stopped.get()) return
-        val pcmCopy = samples.data.copyOf()
-        val sampleRate = samples.sampleRate
-        val channels = samples.channelCount
+        onAudioPcm(samples.data.copyOf(), samples.sampleRate, samples.channelCount)
+    }
+
+    fun onAudioPcm(pcmCopy: ByteArray, sampleRate: Int, channels: Int) {
+        if (stopped.get() || pcmCopy.isEmpty()) return
 
         executor.execute {
             try {

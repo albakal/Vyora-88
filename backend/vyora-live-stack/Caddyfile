@@ -1,0 +1,26 @@
+{$LIVE_DOMAIN:localhost} {
+    encode gzip
+
+    @rest path /rest/v1/*
+    handle @rest {
+        uri strip_prefix /rest/v1
+        reverse_proxy rest:3000
+    }
+
+    @realtime path /realtime/v1/*
+    handle @realtime {
+        uri strip_prefix /realtime/v1
+        reverse_proxy realtime:4000
+    }
+
+    @functions path /functions/v1/* /health
+    handle @functions {
+        reverse_proxy live-bridge:8787
+    }
+
+    @livekit path /livekit/*
+    handle @livekit {
+        uri strip_prefix /livekit
+        reverse_proxy livekit:7880
+    }
+}
