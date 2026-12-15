@@ -190,7 +190,7 @@ object VyoraChatInteractionHelper {
             if (uid.isBlank() || uid == currentUserId) continue
             val cp = chatProfilesMap[uid]
             val up = activeUsersMap[uid]
-            val name = cp?.name?.ifBlank { cp.pseudonym }
+            val name = cp?.pseudonym?.ifBlank { cp.name }
                 ?: p.displayName.ifBlank { up?.displayName.orEmpty() }
                     .ifBlank { p.username }
                     .ifBlank { if (isArabic) "عضو فيورا" else "Member" }
@@ -216,7 +216,7 @@ object VyoraChatInteractionHelper {
             if (uid.isBlank() || uid == currentUserId || byId.containsKey(uid)) continue
             val cp = chatProfilesMap[uid]
             val up = activeUsersMap[uid]
-            val name = cp?.name?.ifBlank { cp.pseudonym }
+            val name = cp?.pseudonym?.ifBlank { cp.name }
                 ?: msg.senderName.ifBlank { up?.displayName.orEmpty() }
                     .ifBlank { up?.username.orEmpty() }
                     .ifBlank { if (isArabic) "عضو فيورا" else "Member" }
@@ -238,7 +238,7 @@ object VyoraChatInteractionHelper {
         for ((uid, cp) in chatProfilesMap) {
             if (uid.isBlank() || uid == currentUserId || byId.containsKey(uid)) continue
             val up = activeUsersMap[uid]
-            val name = cp.name.ifBlank { cp.pseudonym }
+            val name = cp.pseudonym.ifBlank { cp.name }
                 .ifBlank { up?.displayName.orEmpty() }
                 .ifBlank { if (isArabic) "عضو فيورا" else "Member" }
             val username = up?.username.orEmpty()
