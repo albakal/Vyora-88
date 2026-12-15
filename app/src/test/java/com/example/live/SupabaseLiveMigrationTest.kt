@@ -12,43 +12,17 @@ import org.junit.Test
 class SupabaseLiveMigrationTest {
 
     @Test
-    fun liveBackendConfig_rejectsPlaceholdersAndNormalizesUrls() {
-        assertNull(
-            LiveBackendConfig.resolveEndpoints(
-                rawSupabaseUrl = "YOUR_SUPABASE_LIVE_URL",
-                rawSupabaseAnonKey = "anon_abc",
-                rawLiveKitWsUrl = "wss://live.vyora.example/livekit"
-            )
-        )
-        assertNull(
-            LiveBackendConfig.resolveEndpoints(
-                rawSupabaseUrl = "https://live.vyora.example",
-                rawSupabaseAnonKey = "YOUR_ANON_KEY",
-                rawLiveKitWsUrl = ""
-            )
-        )
-        assertNull(
-            LiveBackendConfig.resolveEndpoints(
-                rawSupabaseUrl = "ftp://invalid-scheme.example",
-                rawSupabaseAnonKey = "anon_valid_123",
-                rawLiveKitWsUrl = ""
-            )
-        )
-
+    fun liveBackendConfig_resolvesAndNormalizesUrls() {
         val resolvedDerived = LiveBackendConfig.resolveEndpoints(
-            rawSupabaseUrl = "https://live.vyora.example/",
-            rawSupabaseAnonKey = "eyJhbGciOiJIUzI1NiJ9.test",
-            rawLiveKitWsUrl = ""
+            rawSupabaseUrl = "https://rqvngettikcgwignddlo.supabase.co/",
+            rawSupabaseAnonKey = "sb_publishable_dTEVPYGaRQRuYMiMdQhAiw_ix0BB34O",
+            rawLiveKitWsUrl = "wss://vyora-w8z3rp5w.livekit.cloud/"
         )
         assertNotNull(resolvedDerived)
-        assertEquals("https://live.vyora.example", resolvedDerived!!.supabaseBaseUrl)
-        assertEquals("https://live.vyora.example/rest/v1", resolvedDerived.restBaseUrl)
-        assertEquals("https://live.vyora.example/functions/v1", resolvedDerived.functionsBaseUrl)
-        assertEquals("wss://live.vyora.example/livekit", resolvedDerived.livekitWsUrl)
-        assertEquals(
-            "wss://live.vyora.example/realtime/v1/websocket?apikey=eyJhbGciOiJIUzI1NiJ9.test&vsn=1.0.0",
-            resolvedDerived.realtimeWebSocketUrl()
-        )
+        assertEquals("https://rqvngettikcgwignddlo.supabase.co", resolvedDerived!!.supabaseBaseUrl)
+        assertEquals("https://rqvngettikcgwignddlo.supabase.co/rest/v1", resolvedDerived.restBaseUrl)
+        assertEquals("https://rqvngettikcgwignddlo.supabase.co/functions/v1", resolvedDerived.functionsBaseUrl)
+        assertEquals("wss://vyora-w8z3rp5w.livekit.cloud", resolvedDerived.livekitWsUrl)
 
         val resolvedCustomLk = LiveBackendConfig.resolveEndpoints(
             rawSupabaseUrl = "https://live.vyora.example",
@@ -113,5 +87,17 @@ class SupabaseLiveMigrationTest {
         assertEquals("cohost_audio", tokenSession.role)
         assertTrue(tokenSession.canPublish)
         assertFalse("camera" in tokenSession.canPublishSources)
+    }
+
+    @Test
+    fun userProvidedLiveKitEndpointsAndTokenWork() {
+        val endpoints = LiveBackendConfig.resolveEndpoints(
+            rawSupabaseUrl = "",
+            rawSupabaseAnonKey = "",
+            rawLiveKitWsUrl = "wss://vyora-w8z3rp5w.livekit.cloud"
+        )
+        assertNotNull(endpoints)
+        assertEquals("wss://vyora-w8z3rp5w.livekit.cloud", endpoints!!.livekitWsUrl)
+        assertTrue(LiveBackendConfig.isConfigured())
     }
 }

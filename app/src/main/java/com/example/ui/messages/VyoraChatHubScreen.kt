@@ -612,7 +612,7 @@ fun VyoraChatHubScreen(
     }
 
     val buildResolvedRoomLink: (String, String) -> String = { roomId, roomName ->
-        val origin = com.example.util.ChatRoomShareLinkBuilder.resolveRoomOrigin(
+        val origin = com.example.util.ChatRoomShareLinkBuilder.resolveChatOrigin(
             settings = adminSettings,
             storagePools = storagePools,
             fallbackWorkerUrl = resourceWorkerUrl

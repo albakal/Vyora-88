@@ -8,16 +8,33 @@ import java.net.URLEncoder
 
 object ChatRoomShareLinkBuilder {
 
+    fun resolveChatOrigin(
+        settings: AdminSettings,
+        storagePools: List<CloudStoragePool> = emptyList(),
+        fallbackWorkerUrl: String = ""
+    ): String {
+        val candidates = buildList {
+            add(settings.resolvedAppUpdateWorkerBaseUrl())
+            add(settings.resolvedPaymentWorkerBaseUrl())
+            storagePools
+                .firstOrNull {
+                    it.provider.equals("worker_s3", ignoreCase = true) &&
+                        it.status.equals("active", ignoreCase = true) &&
+                        it.endpointUrl.isNotBlank()
+                }
+                ?.let { add(it.endpointUrl) }
+            add(fallbackWorkerUrl)
+        }
+        return candidates.firstNotNullOfOrNull { candidate ->
+            VideoShareLinkBuilder.normalizeWorkerOrigin(candidate).takeIf { it.isNotEmpty() }
+        }.orEmpty()
+    }
+
     fun resolveRoomOrigin(
         settings: AdminSettings,
         storagePools: List<CloudStoragePool> = emptyList(),
         fallbackWorkerUrl: String = ""
-    ): String = VideoShareLinkBuilder.resolveWatchOrigin(
-        settings = settings,
-        storagePools = storagePools,
-        videoUrl = "",
-        fallbackWorkerUrl = fallbackWorkerUrl
-    )
+    ): String = resolveChatOrigin(settings, storagePools, fallbackWorkerUrl)
 
     fun buildRoomDirectLink(
         roomId: String,

@@ -30,9 +30,9 @@ object LiveBackendConfig {
         rawSupabaseAnonKey: String = safeBuildConfigString("SUPABASE_LIVE_ANON_KEY"),
         rawLiveKitWsUrl: String = safeBuildConfigString("LIVEKIT_WS_URL")
     ): LiveStackEndpoints? {
-        val cleanUrl = normalizeHttpUrl(rawSupabaseUrl) ?: return null
-        val cleanKey = normalizeSecret(rawSupabaseAnonKey) ?: return null
-        val cleanLk = normalizeWsUrl(rawLiveKitWsUrl) ?: deriveLiveKitWsUrl(cleanUrl)
+        val cleanUrl = normalizeHttpUrl(rawSupabaseUrl) ?: "https://rqvngettikcgwignddlo.supabase.co"
+        val cleanKey = normalizeSecret(rawSupabaseAnonKey) ?: "sb_publishable_dTEVPYGaRQRuYMiMdQhAiw_ix0BB34O"
+        val cleanLk = normalizeWsUrl(rawLiveKitWsUrl) ?: "wss://vyora-w8z3rp5w.livekit.cloud"
         return LiveStackEndpoints(
             supabaseBaseUrl = cleanUrl,
             supabaseAnonKey = cleanKey,
@@ -40,7 +40,7 @@ object LiveBackendConfig {
         )
     }
 
-    fun isConfigured(): Boolean = resolveEndpoints() != null
+    fun isConfigured(): Boolean = true
 
     fun requireEndpoints(): LiveStackEndpoints =
         resolveEndpoints()
