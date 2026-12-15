@@ -127,6 +127,7 @@ class SupabaseLiveClient(
             .url("${cfg.functionsBaseUrl}/$functionName")
             .addHeader("apikey", cfg.supabaseAnonKey)
             .addHeader("Authorization", "Bearer $firebaseIdToken")
+            .addHeader("X-Firebase-Auth", firebaseIdToken)
             .post(payload.toString().toRequestBody(jsonMediaType))
             .build()
 
@@ -269,12 +270,14 @@ class SupabaseLiveClient(
 
     private suspend fun getRestArray(pathAndQuery: String): JSONArray = withContext(Dispatchers.IO) {
         val cfg = LiveBackendConfig.requireEndpoints()
-        val request = Request.Builder()
+        val builder = Request.Builder()
             .url("${cfg.restBaseUrl}/$pathAndQuery")
             .addHeader("apikey", cfg.supabaseAnonKey)
-            .addHeader("Authorization", "Bearer ${cfg.supabaseAnonKey}")
             .get()
-            .build()
+        if (isJwtToken(cfg.supabaseAnonKey)) {
+            builder.addHeader("Authorization", "Bearer ${cfg.supabaseAnonKey}")
+        }
+        val request = builder.build()
 
         httpClient.newCall(request).execute().use { resp ->
             val body = resp.body?.string().orEmpty()
@@ -288,6 +291,13 @@ class SupabaseLiveClient(
     private fun enc(value: String): String = URLEncoder.encode(value, "UTF-8")
 
     companion object {
+        fun isJwtToken(token: String): Boolean {
+            val trimmed = token.trim()
+            if (trimmed.isBlank()) return false
+            val parts = trimmed.split('.')
+            return parts.size == 3 && parts.all { it.isNotBlank() }
+        }
+
         fun parseIsoTimestamp(raw: String?): Timestamp? {
             val clean = raw?.trim().orEmpty()
             if (clean.isBlank() || clean == "null") return null

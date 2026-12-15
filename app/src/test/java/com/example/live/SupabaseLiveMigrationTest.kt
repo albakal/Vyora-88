@@ -52,10 +52,12 @@ class SupabaseLiveMigrationTest {
 
         val resolvedCustomLk = LiveBackendConfig.resolveEndpoints(
             rawSupabaseUrl = "https://live.vyora.example",
-            rawSupabaseAnonKey = "anon_key_123",
+            rawSupabaseAnonKey = "sb_publishable_sample_key_12345",
             rawLiveKitWsUrl = "wss://sfu.vyora.example/"
         )
         assertEquals("wss://sfu.vyora.example", resolvedCustomLk?.livekitWsUrl)
+        assertFalse(SupabaseLiveClient.isJwtToken("sb_publishable_sample_key_12345"))
+        assertTrue(SupabaseLiveClient.isJwtToken("eyJhbGciOiJIUzI1NiJ9.eyJyb2xlIjoiYW5vbiJ9.sig"))
     }
 
     @Test
