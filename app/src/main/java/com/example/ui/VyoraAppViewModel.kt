@@ -60,6 +60,7 @@ import com.example.data.model.LiveComment
 import com.example.data.model.LiveGift
 import com.example.data.model.LiveGiftCatalog
 import com.example.data.model.LiveGiftItem
+import com.example.data.model.LiveLikeTapBatcher
 import com.example.data.model.LiveStream
 import com.example.data.model.ModerationReport
 import com.example.data.model.PendingChannelPurchaseDraft
@@ -4279,9 +4280,45 @@ class VyoraAppViewModel(
         }
     }
 
+    private val liveLikeTapBatcher = LiveLikeTapBatcher(minTapGapMs = 35L, maxBatchSize = 50)
+    private val _livePendingLikes = MutableStateFlow<Map<String, Long>>(emptyMap())
+    val livePendingLikes: StateFlow<Map<String, Long>> = _livePendingLikes.asStateFlow()
+    private val liveLikeFlushJobs = java.util.concurrent.ConcurrentHashMap<String, Job>()
+
     fun sendLiveLike(streamId: String) {
-        viewModelScope.launch {
-            liveRepo.sendLiveLike(streamId)
+        if (streamId.isBlank()) return
+        val accepted = liveLikeTapBatcher.recordTap(streamId)
+        if (!accepted) return
+
+        val pendingNow = liveLikeTapBatcher.pendingTotal(streamId)
+        _livePendingLikes.update { current ->
+            current + (streamId to pendingNow)
+        }
+
+        if (liveLikeFlushJobs[streamId]?.isActive != true) {
+            liveLikeFlushJobs[streamId] = viewModelScope.launch {
+                try {
+                    while (true) {
+                        kotlinx.coroutines.delay(220L)
+                        val batch = liveLikeTapBatcher.drainBatch(streamId)
+                        if (batch <= 0L) {
+                            _livePendingLikes.update { it - streamId }
+                            break
+                        }
+                        liveRepo.sendLiveLike(streamId, count = batch)
+                        val rem = liveLikeTapBatcher.pendingTotal(streamId)
+                        _livePendingLikes.update { current ->
+                            if (rem <= 0L) current - streamId
+                            else current + (streamId to rem)
+                        }
+                    }
+                } finally {
+                    val rem = liveLikeTapBatcher.pendingTotal(streamId)
+                    if (rem <= 0L) {
+                        _livePendingLikes.update { it - streamId }
+                    }
+                }
+            }
         }
     }
 

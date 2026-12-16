@@ -602,12 +602,11 @@ class LiveRepository(
         Unit
     }
 
-    suspend fun sendLiveLike(streamId: String): Result<Unit> = runCatching {
+    suspend fun sendLiveLike(streamId: String, count: Long = 1L): Result<Unit> = runCatching {
         val idToken = requireFirebaseIdToken()
-        runCatching {
-            db.collection("live_streams").document(streamId)
-                .update("likesCount", FieldValue.increment(1L)).await()
-        }
+        val safeCount = count.coerceIn(1L, 50L)
+        db.collection("live_streams").document(streamId)
+            .update("likesCount", FieldValue.increment(safeCount)).await()
         runCatching {
             supabaseClient.postFunction(
                 functionName = "live-actions",
@@ -615,6 +614,7 @@ class LiveRepository(
                 payload = JSONObject().apply {
                     put("action", "send_like")
                     put("streamId", streamId)
+                    put("count", safeCount)
                 }
             )
         }

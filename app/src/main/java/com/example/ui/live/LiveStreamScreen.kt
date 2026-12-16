@@ -92,11 +92,17 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -110,6 +116,7 @@ import com.example.data.model.LiveGiftCatalog
 import com.example.data.model.LiveGiftItem
 import com.example.data.model.LiveStream
 import com.example.data.model.LiveBattle
+import com.example.data.model.formatCompactLiveLikes
 import com.example.live.WebRtcConnectionState
 import com.example.live.WebRtcLiveManager
 import com.example.media.FaceFilterPreset
@@ -320,12 +327,22 @@ fun LiveLobbyScreen(
                                         VerifiedBlueBadge(size = 14.dp)
                                     }
                                 }
-                                if (stream.giftsCount > 0L) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
                                     Text(
-                                        text = "🎁 ${vString(R.string.live_gifts_total_pts, stream.giftsCount.toInt(), stream.giftsPointsTotal.toInt())}",
+                                        text = "❤️ ${vString(R.string.live_likes_count_label, formatCompactLiveLikes(stream.likesCount))}",
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = Color(0xFFFACC15)
+                                        color = Color(0xFFFF4D79)
                                     )
+                                    if (stream.giftsCount > 0L) {
+                                        Text(
+                                            text = "🎁 ${vString(R.string.live_gifts_total_pts, stream.giftsCount.toInt(), stream.giftsPointsTotal.toInt())}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = Color(0xFFFACC15)
+                                        )
+                                    }
                                 }
                             }
                             Surface(
@@ -498,6 +515,7 @@ fun LiveRoomScreen(
     var sendingGiftId by remember { mutableStateOf<String?>(null) }
     var kickCandidateComment by remember { mutableStateOf<LiveComment?>(null) }
     val activeLiveStreams by viewModel.activeLiveStreams.collectAsStateWithLifecycle()
+    val livePendingLikes by viewModel.livePendingLikes.collectAsStateWithLifecycle()
     val activeBattleStreamId = stream?.resolvedBattleStreamId()?.ifBlank { streamId } ?: streamId
     val activeBattle by viewModel.observeActiveBattle(activeBattleStreamId).collectAsStateWithLifecycle(initialValue = null)
     val battlePendingTaps by viewModel.battlePendingTaps.collectAsStateWithLifecycle()
@@ -822,6 +840,44 @@ fun LiveRoomScreen(
         }
     }
 
+    val displayedLikesCount = (activeStream?.likesCount ?: 0L) + (livePendingLikes[streamId] ?: 0L)
+    val likeBurstController = remember(streamId) { LiveLikeBurstController() }
+    val hapticFeedback = LocalHapticFeedback.current
+    val heartPalette = remember(tokens.id) {
+        listOf(
+            Color(0xFFFF2E63),
+            tokens.tertiary,
+            tokens.secondary,
+            Color(0xFFFF6B8B),
+            Color(0xFFF59E0B)
+        )
+    }
+    var stagePixelSize by remember { mutableStateOf(IntSize(1, 1)) }
+    val triggerLiveLikeTap: (Float, Float) -> Unit = { fracX, fracY ->
+        hapticFeedback.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        likeBurstController.triggerTap(
+            originFractionX = fracX,
+            originFractionY = fracY,
+            palette = heartPalette
+        )
+        viewModel.sendLiveLike(streamId)
+    }
+
+    var baselineServerLikesCaptured by remember(streamId) { mutableStateOf(false) }
+    var lastObservedServerLikes by remember(streamId) { mutableLongStateOf(0L) }
+    LaunchedEffect(activeStream?.likesCount) {
+        val currentServerLikes = activeStream?.likesCount ?: return@LaunchedEffect
+        if (!baselineServerLikesCaptured) {
+            baselineServerLikesCaptured = true
+            lastObservedServerLikes = currentServerLikes
+            return@LaunchedEffect
+        }
+        if (currentServerLikes > lastObservedServerLikes) {
+            likeBurstController.triggerRemoteLikeEcho(palette = heartPalette)
+        }
+        lastObservedServerLikes = currentServerLikes
+    }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -833,31 +889,49 @@ fun LiveRoomScreen(
             .navigationBarsPadding()
             .imePadding()
     ) {
-        LiveMultiSpeakerGrid(
-            stream = activeStream,
-            fallbackHostId = activeStream?.hostId.orEmpty(),
-            currentUserId = myUid,
-            isPrimaryHost = isHost,
-            isLocalSpeakerActive = isSpeaker,
-            hasLocalPermissions = hasRequiredSpeakerPermissions,
-            hasLocalVideo = hasLocalVideo && !isAudioOnlyRole,
-            remoteVideoSpeakerIds = remoteVideoSpeakerIds,
-            renderedVideoSpeakerIds = renderedVideoSpeakerIds,
-            isRemoteConnected = connState == WebRtcConnectionState.CONNECTED,
-            isConnectionStalledOrFailed = !isHost && (connState == WebRtcConnectionState.FAILED || isStalledConnection),
-            onRetryConnection = reconnectAllInboundSpeakers,
-            verifiedUserIds = verifiedUserIds,
-            webRtcManager = webRtcManager,
-            onRemoveCoHost = { coHostId -> viewModel.removeLiveCoHost(streamId, coHostId) },
-            onRequestPermissions = {
-                if (isAudioOnlyRole) {
-                    speakerPermLauncher.launch(arrayOf(Manifest.permission.RECORD_AUDIO))
-                } else {
-                    speakerPermLauncher.launch(arrayOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO))
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .onSizeChanged { stagePixelSize = it }
+                .pointerInput(streamId, heartPalette) {
+                    detectTapGestures(
+                        onTap = { tapOffset ->
+                            val w = stagePixelSize.width.toFloat().coerceAtLeast(1f)
+                            val h = stagePixelSize.height.toFloat().coerceAtLeast(1f)
+                            triggerLiveLikeTap(
+                                (tapOffset.x / w).coerceIn(0.08f, 0.92f),
+                                (tapOffset.y / h).coerceIn(0.18f, 0.92f)
+                            )
+                        }
+                    )
                 }
-            },
-            modifier = Modifier.fillMaxSize()
-        )
+        ) {
+            LiveMultiSpeakerGrid(
+                stream = activeStream,
+                fallbackHostId = activeStream?.hostId.orEmpty(),
+                currentUserId = myUid,
+                isPrimaryHost = isHost,
+                isLocalSpeakerActive = isSpeaker,
+                hasLocalPermissions = hasRequiredSpeakerPermissions,
+                hasLocalVideo = hasLocalVideo && !isAudioOnlyRole,
+                remoteVideoSpeakerIds = remoteVideoSpeakerIds,
+                renderedVideoSpeakerIds = renderedVideoSpeakerIds,
+                isRemoteConnected = connState == WebRtcConnectionState.CONNECTED,
+                isConnectionStalledOrFailed = !isHost && (connState == WebRtcConnectionState.FAILED || isStalledConnection),
+                onRetryConnection = reconnectAllInboundSpeakers,
+                verifiedUserIds = verifiedUserIds,
+                webRtcManager = webRtcManager,
+                onRemoveCoHost = { coHostId -> viewModel.removeLiveCoHost(streamId, coHostId) },
+                onRequestPermissions = {
+                    if (isAudioOnlyRole) {
+                        speakerPermLauncher.launch(arrayOf(Manifest.permission.RECORD_AUDIO))
+                    } else {
+                        speakerPermLauncher.launch(arrayOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO))
+                    }
+                },
+                modifier = Modifier.fillMaxSize()
+            )
+        }
 
         // Interactive AR / Mini-Games Layer over LIVE Video
         if (activeGame != InteractiveGameType.NONE) {
@@ -1096,6 +1170,10 @@ fun LiveRoomScreen(
                                 text = vString(R.string.live_viewers, (stream?.viewerCount ?: 1L).toInt()),
                                 color = Color.White.copy(alpha = 0.85f),
                                 style = MaterialTheme.typography.labelSmall
+                            )
+                            LiveLikesCounterPill(
+                                likesCount = displayedLikesCount,
+                                onClick = { triggerLiveLikeTap(0.86f, 0.84f) }
                             )
                             Surface(
                                 shape = RoundedCornerShape(8.dp),
@@ -1775,21 +1853,10 @@ fun LiveRoomScreen(
                         )
                     }
                     Spacer(modifier = Modifier.width(6.dp))
-                    IconButton(
-                        onClick = { viewModel.sendLiveLike(streamId) },
-                        modifier = Modifier
-                            .size(48.dp)
-                            .clip(CircleShape)
-                            .background(tokens.tertiary)
-                    ) {
-                        VyoraThemeIcon(
-                            kind = VyoraThemeIconKind.LIKE,
-                            contentDescription = "Like",
-                            size = 24.dp,
-                            isSelected = true,
-                            tintOverride = if (tokens.id == AppThemeCatalog.THEME_DEFAULT) tokens.onTertiary else null
-                        )
-                    }
+                    LiveLikeTapActionButton(
+                        likesCount = displayedLikesCount,
+                        onTapLike = { triggerLiveLikeTap(0.90f, 0.86f) }
+                    )
                 }
             }
 
@@ -1828,6 +1895,11 @@ fun LiveRoomScreen(
                 )
             }
         }
+
+        LiveFloatingHeartsOverlay(
+            controller = likeBurstController,
+            modifier = Modifier.fillMaxSize()
+        )
     }
 
     if (showSpeakersSheet && isHost && activeStream != null) {

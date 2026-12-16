@@ -1445,7 +1445,9 @@ service cloud.firestore {
                          (
                            existing().isActive == true &&
                            incoming().diff(existing()).affectedKeys().hasOnly(['likesCount']) &&
-                           incoming().likesCount == existing().likesCount + 1
+                           incoming().likesCount is int &&
+                           incoming().likesCount > existing().likesCount &&
+                           incoming().likesCount - existing().likesCount <= 50
                          ) ||
                          (
                            existing().isActive == true &&

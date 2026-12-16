@@ -577,6 +577,79 @@ class BattleTapBatcher(
     }
 }
 
+/**
+ * Pure, thread-safe tap micro-batcher for live stream tap-to-like ("التكبيس") across concurrent streams.
+ * Debounces sub-[minTapGapMs] duplicate touch bounce and atomically drains bounded batches up to [maxBatchSize].
+ */
+class LiveLikeTapBatcher(
+    private val minTapGapMs: Long = 35L,
+    private val maxBatchSize: Int = 50
+) {
+    private val lock = Any()
+    private val lastTapAtByStream = mutableMapOf<String, Long>()
+    private val pendingByStream = mutableMapOf<String, Long>()
+
+    fun recordTap(streamId: String, nowMs: Long = System.currentTimeMillis()): Boolean {
+        if (streamId.isBlank()) return false
+        synchronized(lock) {
+            val prevAt = lastTapAtByStream[streamId] ?: 0L
+            if (nowMs - prevAt < minTapGapMs) return false
+            lastTapAtByStream[streamId] = nowMs
+            pendingByStream[streamId] = (pendingByStream[streamId] ?: 0L) + 1L
+            return true
+        }
+    }
+
+    fun drainBatch(streamId: String): Long {
+        if (streamId.isBlank()) return 0L
+        synchronized(lock) {
+            val available = pendingByStream[streamId] ?: 0L
+            if (available <= 0L) return 0L
+            val take = available.coerceAtMost(maxBatchSize.toLong())
+            val remaining = available - take
+            if (remaining <= 0L) {
+                pendingByStream.remove(streamId)
+            } else {
+                pendingByStream[streamId] = remaining
+            }
+            return take
+        }
+    }
+
+    fun pendingTotal(streamId: String): Long = synchronized(lock) {
+        pendingByStream[streamId] ?: 0L
+    }
+
+    fun reset(streamId: String? = null) {
+        synchronized(lock) {
+            if (streamId == null) {
+                pendingByStream.clear()
+                lastTapAtByStream.clear()
+            } else {
+                pendingByStream.remove(streamId)
+                lastTapAtByStream.remove(streamId)
+            }
+        }
+    }
+}
+
+fun formatCompactLiveLikes(count: Long): String {
+    val safe = count.coerceAtLeast(0L)
+    return when {
+        safe >= 1_000_000L -> {
+            val whole = safe / 1_000_000L
+            val tenth = (safe % 1_000_000L) / 100_000L
+            if (tenth == 0L) "${whole}M" else "${whole}.${tenth}M"
+        }
+        safe >= 1_000L -> {
+            val whole = safe / 1_000L
+            val tenth = (safe % 1_000L) / 100L
+            if (tenth == 0L) "${whole}K" else "${whole}.${tenth}K"
+        }
+        else -> safe.toString()
+    }
+}
+
 fun formatVideoDurationMs(durationMs: Long): String {
     val totalSec = (durationMs.coerceAtLeast(0L)) / 1000L
     val hours = totalSec / 3600L

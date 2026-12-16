@@ -67,11 +67,17 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -88,6 +94,10 @@ import com.example.live.WebRtcConnectionState
 import com.example.live.WebRtcLiveManager
 import com.example.ui.VyoraAppViewModel
 import com.example.ui.components.KeepScreenOnEffect
+import com.example.ui.live.LiveFloatingHeartsOverlay
+import com.example.ui.live.LiveLikeBurstController
+import com.example.ui.live.LiveLikeTapActionButton
+import com.example.ui.live.LiveLikesCounterPill
 import com.example.ui.live.LiveMultiSpeakerGrid
 import com.example.ui.theme.AmberGold
 import com.example.ui.theme.CrimsonError
@@ -128,6 +138,31 @@ fun ChannelEmbeddedLivePlayerCard(
         .collectAsStateWithLifecycle(initialValue = null)
     val liveGifts by remember(streamId) { viewModel.observeLiveGifts(streamId) }
         .collectAsStateWithLifecycle(initialValue = emptyList())
+    val livePendingLikes by viewModel.livePendingLikes.collectAsStateWithLifecycle()
+
+    val displayedLikesCount = (stream?.likesCount ?: 0L) + (livePendingLikes[streamId] ?: 0L)
+    val likeBurstController = remember(streamId) { LiveLikeBurstController() }
+    val hapticFeedback = LocalHapticFeedback.current
+    val heartPalette = remember(tokens.id) {
+        listOf(
+            Color(0xFFFF2E63),
+            tokens.tertiary,
+            tokens.secondary,
+            Color(0xFFFF6B8B),
+            AmberGold
+        )
+    }
+    var inlinePlayerSize by remember { mutableStateOf(IntSize(1, 1)) }
+    var fullscreenPlayerSize by remember { mutableStateOf(IntSize(1, 1)) }
+    val triggerChannelLikeTap: (Float, Float) -> Unit = { fracX, fracY ->
+        hapticFeedback.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        likeBurstController.triggerTap(
+            originFractionX = fracX,
+            originFractionY = fracY,
+            palette = heartPalette
+        )
+        viewModel.sendLiveLike(streamId)
+    }
 
     val isDisposed = remember(streamId) { AtomicBoolean(false) }
     var isMuted by remember(streamId) { mutableStateOf(false) }
@@ -377,7 +412,7 @@ fun ChannelEmbeddedLivePlayerCard(
                         )
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             Icon(
                                 imageVector = Icons.Filled.Visibility,
@@ -392,6 +427,10 @@ fun ChannelEmbeddedLivePlayerCard(
                                 ),
                                 style = MaterialTheme.typography.labelSmall,
                                 color = tokens.secondary
+                            )
+                            LiveLikesCounterPill(
+                                likesCount = displayedLikesCount,
+                                onClick = { triggerChannelLikeTap(0.86f, 0.84f) }
                             )
                         }
                     }
@@ -430,7 +469,22 @@ fun ChannelEmbeddedLivePlayerCard(
                     .fillMaxWidth()
                     .aspectRatio(CHANNEL_PLAYER_INLINE_ASPECT_RATIO)
                     .clip(RoundedCornerShape(14.dp))
-                    .background(Color.Black),
+                    .background(Color.Black)
+                    .onSizeChanged { inlinePlayerSize = it }
+                    .pointerInput(streamId, isBroadcasterSelf, heartPalette) {
+                        if (!isBroadcasterSelf) {
+                            detectTapGestures(
+                                onTap = { tapOffset ->
+                                    val w = inlinePlayerSize.width.toFloat().coerceAtLeast(1f)
+                                    val h = inlinePlayerSize.height.toFloat().coerceAtLeast(1f)
+                                    triggerChannelLikeTap(
+                                        (tapOffset.x / w).coerceIn(0.08f, 0.92f),
+                                        (tapOffset.y / h).coerceIn(0.18f, 0.92f)
+                                    )
+                                }
+                            )
+                        }
+                    },
                 contentAlignment = Alignment.Center
             ) {
                 if (isBroadcasterSelf) {
@@ -594,6 +648,11 @@ fun ChannelEmbeddedLivePlayerCard(
 
                 overlayContent()
                 bottomOverlayContent()
+                LiveFloatingHeartsOverlay(
+                    controller = likeBurstController,
+                    showComboAtBottomEnd = false,
+                    modifier = Modifier.fillMaxSize()
+                )
             }
 
             if (stream?.hostAskingAudioInput == true && !isOwnerViewingOwnChannel && !isLocalCoHost && !hasRequestedJoin) {
@@ -743,6 +802,11 @@ fun ChannelEmbeddedLivePlayerCard(
                             modifier = Modifier.size(18.dp)
                         )
                     }
+                    LiveLikeTapActionButton(
+                        likesCount = displayedLikesCount,
+                        onTapLike = { triggerChannelLikeTap(0.88f, 0.84f) },
+                        testTagName = "channel_embedded_live_like_btn"
+                    )
                 }
 
                 OutlinedButton(
@@ -802,7 +866,20 @@ fun ChannelEmbeddedLivePlayerCard(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(Color.Black),
+                    .background(Color.Black)
+                    .onSizeChanged { fullscreenPlayerSize = it }
+                    .pointerInput(streamId, heartPalette) {
+                        detectTapGestures(
+                            onTap = { tapOffset ->
+                                val w = fullscreenPlayerSize.width.toFloat().coerceAtLeast(1f)
+                                val h = fullscreenPlayerSize.height.toFloat().coerceAtLeast(1f)
+                                triggerChannelLikeTap(
+                                    (tapOffset.x / w).coerceIn(0.08f, 0.92f),
+                                    (tapOffset.y / h).coerceIn(0.18f, 0.92f)
+                                )
+                            }
+                        )
+                    },
                 contentAlignment = Alignment.Center
             ) {
                 LiveMultiSpeakerGrid(
@@ -831,6 +908,11 @@ fun ChannelEmbeddedLivePlayerCard(
                     modifier = Modifier.fillMaxSize()
                 )
                 overlayContent()
+                LiveFloatingHeartsOverlay(
+                    controller = likeBurstController,
+                    showComboAtBottomEnd = true,
+                    modifier = Modifier.fillMaxSize()
+                )
                 Column(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)

@@ -115,4 +115,43 @@ class PkBattleAndVideoControlsTest {
         assertEquals("03:05", formatVideoDurationMs(185_000L))
         assertEquals("1:02:05", formatVideoDurationMs(3_725_000L))
     }
+
+    @Test
+    fun liveLikeTapBatcher_isolatesStreamsDebouncesAndDrainsBounded() {
+        val batcher = com.example.data.model.LiveLikeTapBatcher(minTapGapMs = 35L, maxBatchSize = 50)
+        assertFalse(batcher.recordTap("", nowMs = 1_000L))
+
+        assertTrue(batcher.recordTap("s1", nowMs = 1_000L))
+        assertFalse(batcher.recordTap("s1", nowMs = 1_015L)) // debounced
+        assertTrue(batcher.recordTap("s2", nowMs = 1_015L))  // independent stream
+        assertTrue(batcher.recordTap("s1", nowMs = 1_050L))
+
+        assertEquals(2L, batcher.pendingTotal("s1"))
+        assertEquals(1L, batcher.pendingTotal("s2"))
+
+        assertEquals(2L, batcher.drainBatch("s1"))
+        assertEquals(0L, batcher.drainBatch("s1"))
+        assertEquals(1L, batcher.drainBatch("s2"))
+
+        var now = 2_000L
+        repeat(65) {
+            now += 40L
+            assertTrue(batcher.recordTap("s1", nowMs = now))
+        }
+        assertEquals(65L, batcher.pendingTotal("s1"))
+        assertEquals(50L, batcher.drainBatch("s1"))
+        assertEquals(15L, batcher.drainBatch("s1"))
+        assertEquals(0L, batcher.pendingTotal("s1"))
+    }
+
+    @Test
+    fun formatCompactLiveLikes_formatsCompactCounts() {
+        assertEquals("0", com.example.data.model.formatCompactLiveLikes(-5L))
+        assertEquals("0", com.example.data.model.formatCompactLiveLikes(0L))
+        assertEquals("999", com.example.data.model.formatCompactLiveLikes(999L))
+        assertEquals("1K", com.example.data.model.formatCompactLiveLikes(1_000L))
+        assertEquals("1.2K", com.example.data.model.formatCompactLiveLikes(1_250L))
+        assertEquals("10K", com.example.data.model.formatCompactLiveLikes(10_050L))
+        assertEquals("1.5M", com.example.data.model.formatCompactLiveLikes(1_520_000L))
+    }
 }

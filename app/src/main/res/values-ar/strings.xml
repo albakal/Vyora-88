@@ -110,6 +110,9 @@
     <string name="start_live_btn">بدء البث المباشر</string>
     <string name="end_live_btn">إنهاء البث</string>
     <string name="live_viewers">%1$d مشاهد</string>
+    <string name="live_likes_count_label">%1$s لايك</string>
+    <string name="live_tap_like_cd">اضغط للتكبيس وإرسال لايك</string>
+    <string name="live_tap_like_hint">اضغط على الشاشة للتكبيس</string>
     <string name="live_connecting">جاري الاتصال بالصوت والفيديو المباشر…</string>
     <string name="live_connected">بث مباشر متصل بالصوت والصورة</string>
     <string name="live_waiting_host">في انتظار تدفق فيديو المذيع…</string>
