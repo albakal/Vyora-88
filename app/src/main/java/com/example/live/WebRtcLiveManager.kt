@@ -8,12 +8,15 @@ import android.util.Log
 import com.example.media.FaceFilterPreset
 import com.example.media.FaceFilterProcessor
 import com.example.media.NormalizedFaceLandmarks
+import io.livekit.android.ConnectOptions
 import io.livekit.android.LiveKit
+import io.livekit.android.RoomOptions
 import io.livekit.android.audio.AudioBufferCallback
 import io.livekit.android.events.RoomEvent
 import io.livekit.android.events.collect
-import io.livekit.android.renderer.SurfaceViewRenderer
+import io.livekit.android.renderer.TextureViewRenderer
 import io.livekit.android.room.Room
+import io.livekit.android.room.participant.RemoteParticipant
 import io.livekit.android.room.participant.VideoTrackPublishOptions
 import io.livekit.android.room.track.CameraPosition
 import io.livekit.android.room.track.LocalAudioTrack
@@ -21,6 +24,7 @@ import io.livekit.android.room.track.LocalAudioTrackOptions
 import io.livekit.android.room.track.LocalVideoTrack
 import io.livekit.android.room.track.LocalVideoTrackOptions
 import io.livekit.android.room.track.RemoteAudioTrack
+import io.livekit.android.room.track.RemoteTrackPublication
 import io.livekit.android.room.track.RemoteVideoTrack
 import io.livekit.android.room.track.Track
 import io.livekit.android.room.track.VideoEncoding
@@ -71,7 +75,16 @@ class WebRtcLiveManager(
     private val audioManager = appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
     private val managerScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
-    private val room: Room = LiveKit.create(appContext)
+    private val room: Room = run {
+        runCatching { LiveKit.init(appContext) }
+        LiveKit.create(
+            appContext = appContext,
+            options = RoomOptions(
+                adaptiveStream = false,
+                dynacast = false
+            )
+        )
+    }
     private var eventCollectorJob: Job? = null
     private var connectJob: Job? = null
 
@@ -80,12 +93,14 @@ class WebRtcLiveManager(
 
     private val mediaLock = Any()
     private val stateLock = Any()
-    private var localRenderer: SurfaceViewRenderer? = null
-    private val initializedRenderers: MutableSet<SurfaceViewRenderer> =
+    private var localRenderer: TextureViewRenderer? = null
+    private var boundLocalTrack: LocalVideoTrack? = null
+    private val initializedRenderers: MutableSet<TextureViewRenderer> =
         Collections.newSetFromMap(WeakHashMap())
-    private val remoteRenderers = LinkedHashMap<String, SurfaceViewRenderer>()
+    private val remoteRenderers = LinkedHashMap<String, TextureViewRenderer>()
     private val remoteVideoTrackMap = LinkedHashMap<String, RemoteVideoTrack>()
-    private val remoteRenderSinks = LinkedHashMap<String, VideoSink>()
+    private val boundRemoteTrackPairs = LinkedHashMap<String, Pair<RemoteVideoTrack, TextureViewRenderer>>()
+    private val remoteProbeSinks = LinkedHashMap<String, Pair<RemoteVideoTrack, VideoSink>>()
     private val remoteAudioSpeakerMap = LinkedHashMap<String, RemoteAudioTrack>()
 
     @Volatile
@@ -162,12 +177,17 @@ class WebRtcLiveManager(
 
     init {
         configureAudioForLive()
-        _connectionState.value = if (isPrimaryHost) {
-            WebRtcConnectionState.CONNECTING
-        } else {
-            WebRtcConnectionState.CONNECTING
-        }
+        _connectionState.value = WebRtcConnectionState.CONNECTING
         startRoomEventObserver()
+    }
+
+    fun reportConnectionFailure(reason: String) {
+        if (isReleased) return
+        val clean = reason.trim().ifBlank { "LiveKit handshake failed" }
+        Log.w(TAG, "Reported live connection failure: $clean")
+        isRoomConnected = false
+        _lastErrorReason.value = clean
+        _connectionState.value = WebRtcConnectionState.FAILED
     }
 
     private fun startRoomEventObserver() {
@@ -192,13 +212,20 @@ class WebRtcLiveManager(
                         isRoomConnected = true
                         _lastErrorReason.value = null
                         _connectionState.value = WebRtcConnectionState.CONNECTED
+                        syncExistingRemoteParticipants()
                         syncLocalMediaPublishing()
                     }
                     is RoomEvent.Disconnected -> {
                         isRoomConnected = false
                         clearAllRemoteTrackState()
                         if (!isReleased) {
-                            _connectionState.value = WebRtcConnectionState.IDLE
+                            val errMsg = event.error?.localizedMessage
+                            if (!errMsg.isNullOrBlank()) {
+                                _lastErrorReason.value = errMsg
+                                _connectionState.value = WebRtcConnectionState.FAILED
+                            } else {
+                                _connectionState.value = WebRtcConnectionState.IDLE
+                            }
                         }
                     }
                     is RoomEvent.FailedToConnect -> {
@@ -206,12 +233,35 @@ class WebRtcLiveManager(
                         _lastErrorReason.value = event.error.localizedMessage ?: "LiveKit connection failed"
                         _connectionState.value = WebRtcConnectionState.FAILED
                     }
+                    is RoomEvent.ParticipantConnected -> {
+                        syncRemoteParticipant(event.participant)
+                    }
                     is RoomEvent.ParticipantPermissionsChanged -> {
                         if (event.participant == room.localParticipant) {
                             syncLocalMediaPublishing()
                         }
                     }
+                    is RoomEvent.TrackPublished -> {
+                        val pub = event.publication as? RemoteTrackPublication
+                        if (pub != null) {
+                            runCatching {
+                                if (!pub.subscribed) pub.setSubscribed(true)
+                                pub.setEnabled(true)
+                            }
+                            val speakerId = event.participant.identity?.value.orEmpty()
+                            if (speakerId.isNotBlank()) {
+                                when (val track = pub.track) {
+                                    is RemoteVideoTrack -> bindRemoteVideoTrack(speakerId, track)
+                                    is RemoteAudioTrack -> bindRemoteAudioTrack(speakerId, track)
+                                    else -> Unit
+                                }
+                            }
+                        }
+                    }
                     is RoomEvent.TrackSubscribed -> {
+                        (event.publication as? RemoteTrackPublication)?.let { rtp ->
+                            runCatching { rtp.setEnabled(true) }
+                        }
                         val speakerId = event.participant.identity?.value.orEmpty()
                         if (speakerId.isNotBlank()) {
                             when (val track = event.track) {
@@ -220,6 +270,11 @@ class WebRtcLiveManager(
                                 else -> Unit
                             }
                         }
+                    }
+                    is RoomEvent.TrackSubscriptionFailed -> {
+                        val msg = event.exception.localizedMessage ?: "Track subscription failed"
+                        Log.w(TAG, "TrackSubscriptionFailed (${event.sid}): $msg")
+                        _lastErrorReason.value = msg
                     }
                     is RoomEvent.TrackUnsubscribed -> {
                         val speakerId = event.participant.identity?.value.orEmpty()
@@ -246,6 +301,7 @@ class WebRtcLiveManager(
     fun connectToLiveKitRoom(wsUrl: String, token: String, forceReconnect: Boolean = false) {
         if (isReleased || wsUrl.isBlank() || token.isBlank()) return
         if (!forceReconnect && isRoomConnected && wsUrl == activeRoomWsUrl && token == activeRoomToken) {
+            syncExistingRemoteParticipants()
             syncLocalMediaPublishing()
             return
         }
@@ -253,7 +309,8 @@ class WebRtcLiveManager(
         activeRoomToken = token
         connectJob?.cancel()
         connectJob = managerScope.launch {
-            if (!isBroadcasterActive && !isRoomConnected) {
+            if (!isRoomConnected || forceReconnect) {
+                _lastErrorReason.value = null
                 _connectionState.value = WebRtcConnectionState.CONNECTING
             }
             if (forceReconnect) {
@@ -261,8 +318,12 @@ class WebRtcLiveManager(
                 clearAllRemoteTrackState()
                 runCatching { room.disconnect() }
             }
+            val connectOptions = ConnectOptions(
+                autoSubscribe = true,
+                iceServers = WebRtcIceConfig.buildIceServers()
+            )
             runCatching {
-                room.connect(url = wsUrl, token = token)
+                room.connect(url = wsUrl, token = token, options = connectOptions)
             }.onSuccess {
                 isRoomConnected = true
                 _lastErrorReason.value = null
@@ -280,17 +341,32 @@ class WebRtcLiveManager(
 
     private fun syncExistingRemoteParticipants() {
         room.remoteParticipants.values.forEach { participant ->
-            val speakerId = participant.identity?.value.orEmpty()
-            if (speakerId.isNotBlank()) {
-                participant.videoTrackPublications.forEach { (_, track) ->
-                    val rvt = track as? RemoteVideoTrack
-                    if (rvt != null) bindRemoteVideoTrack(speakerId, rvt)
-                }
-                participant.audioTrackPublications.forEach { (_, track) ->
-                    val rat = track as? RemoteAudioTrack
-                    if (rat != null) bindRemoteAudioTrack(speakerId, rat)
+            syncRemoteParticipant(participant)
+        }
+    }
+
+    private fun syncRemoteParticipant(participant: RemoteParticipant) {
+        val speakerId = participant.identity?.value.orEmpty()
+        if (speakerId.isBlank()) return
+        participant.videoTrackPublications.forEach { (pub, track) ->
+            (pub as? RemoteTrackPublication)?.let { rtp ->
+                runCatching {
+                    if (!rtp.subscribed) rtp.setSubscribed(true)
+                    rtp.setEnabled(true)
                 }
             }
+            val rvt = (track as? RemoteVideoTrack) ?: (pub.track as? RemoteVideoTrack)
+            if (rvt != null) bindRemoteVideoTrack(speakerId, rvt)
+        }
+        participant.audioTrackPublications.forEach { (pub, track) ->
+            (pub as? RemoteTrackPublication)?.let { rtp ->
+                runCatching {
+                    if (!rtp.subscribed) rtp.setSubscribed(true)
+                    rtp.setEnabled(true)
+                }
+            }
+            val rat = (track as? RemoteAudioTrack) ?: (pub.track as? RemoteAudioTrack)
+            if (rat != null) bindRemoteAudioTrack(speakerId, rat)
         }
     }
 
@@ -305,12 +381,21 @@ class WebRtcLiveManager(
                 return@launch
             }
             val canPublish = lp.permissions?.canPublish ?: true
-            if (!canPublish) return@launch
+            if (!canPublish) {
+                if (isPrimaryHost) {
+                    _lastErrorReason.value = "Publish permission denied by LiveKit token"
+                    _connectionState.value = WebRtcConnectionState.FAILED
+                }
+                return@launch
+            }
 
             val audioTrack = ensureLocalAudioTrack()
             if (audioTrack != null && lp.getTrackPublication(Track.Source.MICROPHONE) == null) {
                 runCatching { lp.publishAudioTrack(audioTrack) }
-                    .onFailure { Log.w(TAG, "Publish audio failed", it) }
+                    .onFailure { err ->
+                        Log.w(TAG, "Publish audio failed", err)
+                        _lastErrorReason.value = err.localizedMessage ?: "Audio publish failed"
+                    }
             }
 
             if (audioOnly) {
@@ -324,13 +409,17 @@ class WebRtcLiveManager(
                 if (videoTrack != null && lp.getTrackPublication(Track.Source.CAMERA) == null) {
                     val publishOptions = VideoTrackPublishOptions(
                         name = "vyora_video_0",
-                        videoEncoding = VideoEncoding(maxBitrate = 1_200_000, maxFps = 30),
-                        simulcast = true,
-                        degradationPreference = RtpParameters.DegradationPreference.MAINTAIN_FRAMERATE,
+                        videoEncoding = VideoEncoding(maxBitrate = 950_000, maxFps = 24),
+                        simulcast = false,
+                        degradationPreference = RtpParameters.DegradationPreference.BALANCED,
                         videoCodec = "VP8"
                     )
                     runCatching { lp.publishVideoTrack(videoTrack, options = publishOptions) }
-                        .onFailure { Log.w(TAG, "Publish video failed", it) }
+                        .onFailure { err ->
+                            Log.w(TAG, "Publish video failed", err)
+                            _lastErrorReason.value = err.localizedMessage ?: "Video publish failed"
+                            _connectionState.value = WebRtcConnectionState.FAILED
+                        }
                 }
             }
         }
@@ -476,12 +565,25 @@ class WebRtcLiveManager(
             _hasLocalVideo.value = true
             _lastErrorReason.value = null
 
-            val renderer = synchronized(mediaLock) { localRenderer }
+            val renderer = synchronized(mediaLock) {
+                boundLocalTrack = null
+                localRenderer
+            }
             if (renderer != null) {
                 mainHandler.post {
-                    runCatching {
-                        track.removeRenderer(renderer)
-                        track.addRenderer(renderer)
+                    if (!isReleased) {
+                        runCatching {
+                            renderer.setMirror(currentFrontCamera)
+                            renderer.setEnableHardwareScaler(true)
+                            track.enabled = true
+                            track.removeRenderer(renderer)
+                            track.addRenderer(renderer)
+                            synchronized(mediaLock) {
+                                if (localVideoTrack === track && localRenderer === renderer) {
+                                    boundLocalTrack = track
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -629,7 +731,10 @@ class WebRtcLiveManager(
     }
 
     private fun teardownLocalVideoOnly() {
-        val renderer = synchronized(mediaLock) { localRenderer }
+        val renderer = synchronized(mediaLock) {
+            boundLocalTrack = null
+            localRenderer
+        }
         val track = localVideoTrack
         localVideoTrack = null
         if (track != null) {
@@ -669,46 +774,62 @@ class WebRtcLiveManager(
         }
     }
 
-    fun attachLocalRenderer(renderer: SurfaceViewRenderer) {
+    fun attachLocalRenderer(renderer: TextureViewRenderer) {
         if (isReleased) return
-        val needsInit = synchronized(mediaLock) {
+        val currentTrackSnapshot = localVideoTrack
+        val (needsInit, alreadyBound) = synchronized(mediaLock) {
+            val isSame = localRenderer === renderer &&
+                boundLocalTrack === currentTrackSnapshot &&
+                currentTrackSnapshot != null
             localRenderer = renderer
-            initializedRenderers.add(renderer)
+            val initNeeded = initializedRenderers.add(renderer)
+            initNeeded to isSame
         }
         if (needsInit) {
             runCatching { room.initVideoRenderer(renderer) }
                 .onFailure { Log.w(TAG, "Local renderer init failed/already initialized", it) }
         }
+        if (alreadyBound) return
         mainHandler.post {
             if (!isReleased) {
                 runCatching {
                     renderer.setMirror(currentFrontCamera)
                     renderer.setEnableHardwareScaler(true)
-                    renderer.setZOrderMediaOverlay(true)
                     localVideoTrack?.let { track ->
-                        track.enabled = true
-                        track.removeRenderer(renderer)
-                        track.addRenderer(renderer)
+                        val skipDuplicateBind = synchronized(mediaLock) {
+                            localRenderer !== renderer || boundLocalTrack === track
+                        }
+                        if (!skipDuplicateBind) {
+                            track.enabled = true
+                            track.removeRenderer(renderer)
+                            track.addRenderer(renderer)
+                            synchronized(mediaLock) {
+                                if (localRenderer === renderer && localVideoTrack === track) {
+                                    boundLocalTrack = track
+                                }
+                            }
+                        }
                     }
                 }
             }
         }
     }
 
-    fun detachLocalRenderer(renderer: SurfaceViewRenderer) {
+    fun detachLocalRenderer(renderer: TextureViewRenderer) {
         val track = localVideoTrack
         synchronized(mediaLock) {
             if (localRenderer === renderer) {
                 localRenderer = null
+                boundLocalTrack = null
             }
         }
         runCatching { track?.removeRenderer(renderer) }
         runCatching { renderer.clearImage() }
     }
 
-    fun attachRemoteRenderer(speakerId: String, renderer: SurfaceViewRenderer) {
+    fun attachRemoteRenderer(speakerId: String, renderer: TextureViewRenderer) {
         if (isReleased || speakerId.isBlank()) return
-        val (needsInit, track) = synchronized(mediaLock) {
+        val (needsInit, track, alreadyBound) = synchronized(mediaLock) {
             remoteRenderers[speakerId] = renderer
             val initNeeded = initializedRenderers.add(renderer)
             val resolvedTrack = remoteVideoTrackMap[speakerId]
@@ -717,67 +838,101 @@ class WebRtcLiveManager(
                 } else {
                     null
                 }
-            initNeeded to resolvedTrack
+            val prevBound = boundRemoteTrackPairs[speakerId]
+            val sameBinding = resolvedTrack != null &&
+                prevBound != null &&
+                prevBound.first === resolvedTrack &&
+                prevBound.second === renderer
+            Triple(initNeeded, resolvedTrack, sameBinding)
         }
         if (needsInit) {
             runCatching { room.initVideoRenderer(renderer) }
                 .onFailure { Log.w(TAG, "Remote renderer init failed for $speakerId", it) }
         }
+        if (alreadyBound) return
         mainHandler.post {
             if (!isReleased) {
                 runCatching {
                     renderer.setMirror(false)
                     renderer.setEnableHardwareScaler(true)
-                    renderer.setZOrderMediaOverlay(true)
                     track?.let { t -> attachTrackToRemoteRenderer(speakerId, t, renderer) }
                 }
             }
         }
     }
 
-    fun detachRemoteRenderer(speakerId: String, renderer: SurfaceViewRenderer) {
-        val (track, sink) = synchronized(mediaLock) {
+    fun detachRemoteRenderer(speakerId: String, renderer: TextureViewRenderer) {
+        val (track, boundPair, probePair) = synchronized(mediaLock) {
             if (remoteRenderers[speakerId] === renderer) {
                 remoteRenderers.remove(speakerId)
             }
-            remoteVideoTrackMap[speakerId] to remoteRenderSinks.remove(speakerId)
-        }
-        if (track != null) {
-            if (sink != null) {
-                runCatching { track.removeRenderer(sink) }
+            val bound = boundRemoteTrackPairs[speakerId]
+            if (bound?.second === renderer) {
+                boundRemoteTrackPairs.remove(speakerId)
             }
-            runCatching { track.removeRenderer(renderer) }
+            val probe = remoteProbeSinks.remove(speakerId)
+            Triple(remoteVideoTrackMap[speakerId], bound, probe)
         }
+        if (probePair != null) {
+            runCatching { probePair.first.removeRenderer(probePair.second) }
+        }
+        if (boundPair != null && boundPair.second === renderer) {
+            runCatching { boundPair.first.removeRenderer(renderer) }
+        }
+        runCatching { track?.removeRenderer(renderer) }
         runCatching { renderer.clearImage() }
     }
 
     private fun attachTrackToRemoteRenderer(
         speakerId: String,
         track: RemoteVideoTrack,
-        renderer: SurfaceViewRenderer
+        renderer: TextureViewRenderer
     ) {
-        val prevSink = synchronized(mediaLock) { remoteRenderSinks.remove(speakerId) }
-        if (prevSink != null) {
-            runCatching { track.removeRenderer(prevSink) }
+        val (alreadyBound, prevBound, prevProbe) = synchronized(mediaLock) {
+            val cur = boundRemoteTrackPairs[speakerId]
+            if (cur != null && cur.first === track && cur.second === renderer) {
+                Triple(true, null, null)
+            } else {
+                boundRemoteTrackPairs[speakerId] = track to renderer
+                Triple(false, cur, remoteProbeSinks.remove(speakerId))
+            }
         }
-        var reportedFirstFrame = false
-        val sink = VideoSink { frame ->
-            if (!reportedFirstFrame && !isReleased) {
-                reportedFirstFrame = true
-                mainHandler.post {
-                    if (!isReleased) {
-                        _renderedVideoSpeakerIds.value = _renderedVideoSpeakerIds.value + speakerId
-                        _connectionState.value = WebRtcConnectionState.CONNECTED
+        if (alreadyBound) return
+        if (prevProbe != null) {
+            runCatching { prevProbe.first.removeRenderer(prevProbe.second) }
+        }
+        if (prevBound != null) {
+            runCatching { prevBound.first.removeRenderer(prevBound.second) }
+        }
+
+        // Attach TextureViewRenderer directly so LiveKit RemoteVideoTrack sees ViewVisibility
+        runCatching { track.removeRenderer(renderer) }
+        runCatching { track.addRenderer(renderer) }
+
+        if (speakerId !in _renderedVideoSpeakerIds.value) {
+            lateinit var probeSink: VideoSink
+            probeSink = VideoSink {
+                if (!isReleased) {
+                    mainHandler.post {
+                        if (!isReleased) {
+                            _renderedVideoSpeakerIds.value = _renderedVideoSpeakerIds.value + speakerId
+                            _connectionState.value = WebRtcConnectionState.CONNECTED
+                            runCatching { track.removeRenderer(probeSink) }
+                            synchronized(mediaLock) {
+                                val existing = remoteProbeSinks[speakerId]
+                                if (existing?.second === probeSink) {
+                                    remoteProbeSinks.remove(speakerId)
+                                }
+                            }
+                        }
                     }
                 }
             }
-            renderer.onFrame(frame)
+            synchronized(mediaLock) {
+                remoteProbeSinks[speakerId] = track to probeSink
+            }
+            runCatching { track.addRenderer(probeSink) }
         }
-        synchronized(mediaLock) {
-            remoteRenderSinks[speakerId] = sink
-        }
-        runCatching { track.removeRenderer(renderer) }
-        runCatching { track.addRenderer(sink) }
     }
 
     private fun bindRemoteAudioTrack(speakerId: String, track: RemoteAudioTrack) {
@@ -823,20 +978,19 @@ class WebRtcLiveManager(
     }
 
     private fun removeRemoteVideoTrack(speakerId: String) {
-        val (track, renderer, sink) = synchronized(mediaLock) {
+        val (track, renderer, probePair) = synchronized(mediaLock) {
             val t = remoteVideoTrackMap.remove(speakerId)
-            val r = remoteRenderers[speakerId]
-            val s = remoteRenderSinks.remove(speakerId)
+            val bound = boundRemoteTrackPairs.remove(speakerId)
+            val r = bound?.second ?: remoteRenderers[speakerId]
+            val p = remoteProbeSinks.remove(speakerId)
             _remoteVideoSpeakerIds.value = remoteVideoTrackMap.keys.toSet()
             _hasRemoteVideo.value = remoteVideoTrackMap.isNotEmpty()
             _renderedVideoSpeakerIds.value = _renderedVideoSpeakerIds.value - speakerId
-            Triple(t, r, s)
+            Triple(t, r, p)
         }
-        if (track != null) {
-            mainHandler.post {
-                if (sink != null) runCatching { track.removeRenderer(sink) }
-                if (renderer != null) runCatching { track.removeRenderer(renderer) }
-            }
+        mainHandler.post {
+            if (probePair != null) runCatching { probePair.first.removeRenderer(probePair.second) }
+            if (track != null && renderer != null) runCatching { track.removeRenderer(renderer) }
         }
     }
 
@@ -848,23 +1002,27 @@ class WebRtcLiveManager(
     }
 
     private fun clearAllRemoteTrackState() {
-        val pairs = synchronized(mediaLock) {
-            val list = remoteVideoTrackMap.map { (spk, trk) ->
-                Triple(spk, trk, remoteRenderSinks[spk])
+        val (tracksAndRenderers, probes) = synchronized(mediaLock) {
+            val tr = remoteVideoTrackMap.map { (spk, trk) ->
+                trk to (boundRemoteTrackPairs[spk]?.second ?: remoteRenderers[spk])
             }
+            val pr = remoteProbeSinks.values.toList()
             remoteVideoTrackMap.clear()
-            remoteRenderSinks.clear()
+            boundRemoteTrackPairs.clear()
+            remoteProbeSinks.clear()
             remoteAudioSpeakerMap.clear()
             _remoteVideoSpeakerIds.value = emptySet()
             _renderedVideoSpeakerIds.value = emptySet()
             _remoteAudioSpeakerIds.value = emptySet()
             _hasRemoteVideo.value = false
-            list
+            tr to pr
         }
         mainHandler.post {
-            pairs.forEach { (spk, trk, sink) ->
-                if (sink != null) runCatching { trk.removeRenderer(sink) }
-                remoteRenderers[spk]?.let { r -> runCatching { trk.removeRenderer(r) } }
+            probes.forEach { (trk, sink) ->
+                runCatching { trk.removeRenderer(sink) }
+            }
+            tracksAndRenderers.forEach { (trk, renderer) ->
+                if (renderer != null) runCatching { trk.removeRenderer(renderer) }
             }
         }
     }
@@ -905,23 +1063,31 @@ class WebRtcLiveManager(
         connectJob?.cancel()
         eventCollectorJob?.cancel()
 
-        val (locRend, remList, initRenderers) = synchronized(mediaLock) {
+        val (locRend, remBindings, probeList) = synchronized(mediaLock) {
             val lr = localRenderer
             localRenderer = null
+            boundLocalTrack = null
             val rl = remoteRenderers.map { (spk, r) ->
-                Triple(remoteVideoTrackMap[spk], remoteRenderSinks[spk], r)
+                (boundRemoteTrackPairs[spk]?.first ?: remoteVideoTrackMap[spk]) to r
             }
-            val initList = initializedRenderers.toList()
+            val pl = remoteProbeSinks.values.toList()
             remoteRenderers.clear()
             remoteVideoTrackMap.clear()
-            remoteRenderSinks.clear()
+            boundRemoteTrackPairs.clear()
+            remoteProbeSinks.clear()
             remoteAudioSpeakerMap.clear()
+            Triple(lr, rl, pl)
+        }
+        val initRenderers = synchronized(mediaLock) {
+            val list = initializedRenderers.toList()
             initializedRenderers.clear()
-            Triple(lr, rl, initList)
+            list
         }
         runCatching { locRend?.let { localVideoTrack?.removeRenderer(it) } }
-        remList.forEach { (track, sink, renderer) ->
-            if (sink != null) runCatching { track?.removeRenderer(sink) }
+        probeList.forEach { (track, sink) ->
+            runCatching { track.removeRenderer(sink) }
+        }
+        remBindings.forEach { (track, renderer) ->
             runCatching { track?.removeRenderer(renderer) }
         }
         initRenderers.forEach { r ->

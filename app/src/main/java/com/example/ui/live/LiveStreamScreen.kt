@@ -670,6 +670,7 @@ fun LiveRoomScreen(
     val remoteVideoSpeakerIds by webRtcManager.remoteVideoSpeakerIds.collectAsStateWithLifecycle()
     val renderedVideoSpeakerIds by webRtcManager.renderedVideoSpeakerIds.collectAsStateWithLifecycle()
     val remoteAudioSpeakerIds by webRtcManager.remoteAudioSpeakerIds.collectAsStateWithLifecycle()
+    val lastErrorReason by webRtcManager.lastErrorReason.collectAsStateWithLifecycle()
     val activeFilter by webRtcManager.filterPreset.collectAsStateWithLifecycle()
     val beautyIntensity by webRtcManager.beautyIntensityState.collectAsStateWithLifecycle()
     val detectedFaces by webRtcManager.detectedFaces.collectAsStateWithLifecycle()
@@ -785,12 +786,17 @@ fun LiveRoomScreen(
     LaunchedEffect(streamId, isHost, isSpeaker, isAudioOnlyRole, liveKitReconnectNonce) {
         if (hasExited.get()) return@LaunchedEffect
         val wsUrl = viewModel.resolveLiveKitWsUrl()
-        if (wsUrl.isBlank()) return@LaunchedEffect
+        if (wsUrl.isBlank()) {
+            webRtcManager.reportConnectionFailure("Missing LiveKit WebSocket URL")
+            return@LaunchedEffect
+        }
 
         val force = liveKitReconnectNonce != handledReconnectNonce
         handledReconnectNonce = liveKitReconnectNonce
 
         var attempt = 0
+        var connected = false
+        var lastTokenError: Throwable? = null
         while (attempt < 3 && !hasExited.get()) {
             val tokenRes = viewModel.fetchLiveKitToken(streamId)
             val session = tokenRes.getOrNull()
@@ -800,10 +806,17 @@ fun LiveRoomScreen(
                     token = session.token,
                     forceReconnect = force || attempt > 0
                 )
+                connected = true
                 break
             }
+            lastTokenError = tokenRes.exceptionOrNull()
             attempt++
             if (attempt < 3) delay(500L * attempt)
+        }
+        if (!connected && !hasExited.get()) {
+            webRtcManager.reportConnectionFailure(
+                lastTokenError?.localizedMessage ?: "LiveKit token handshake failed"
+            )
         }
     }
 
@@ -812,28 +825,25 @@ fun LiveRoomScreen(
     }
 
     val hasAnyRemoteMedia = renderedVideoSpeakerIds.isNotEmpty() ||
-        remoteAudioSpeakerIds.isNotEmpty() ||
-        (remoteVideoSpeakerIds.isNotEmpty() && connState == WebRtcConnectionState.CONNECTED)
+        remoteAudioSpeakerIds.isNotEmpty()
     var isStalledConnection by remember(streamId, connState, hasAnyRemoteMedia) { mutableStateOf(false) }
 
-    // Automatic SFU stall recovery watchdog for viewers
+    // Automatic SFU stall recovery watchdog for viewers (covers both failed handshake and connected-with-0-frames)
     LaunchedEffect(streamId, isHost, activeSpeakerIds, connState, hasAnyRemoteMedia) {
         val hasRemoteSpeakers = activeSpeakerIds.any { it.isNotBlank() && it != myUid }
-        if (!isHost && hasRemoteSpeakers && !hasAnyRemoteMedia && connState != WebRtcConnectionState.CONNECTED) {
+        if (!isHost && hasRemoteSpeakers && !hasAnyRemoteMedia) {
             var retries = 0
-            while (retries < 3 && !hasExited.get()) {
+            while (retries < 2 && !hasExited.get()) {
                 delay(9_000L)
                 if (hasExited.get()) break
-                val currentlyConnected = webRtcManager.connectionState.value == WebRtcConnectionState.CONNECTED ||
-                    webRtcManager.renderedVideoSpeakerIds.value.isNotEmpty() ||
+                val hasMediaNow = webRtcManager.renderedVideoSpeakerIds.value.isNotEmpty() ||
                     webRtcManager.remoteAudioSpeakerIds.value.isNotEmpty()
-                if (currentlyConnected) break
+                if (hasMediaNow) break
                 isStalledConnection = true
                 retries++
                 liveKitReconnectNonce++
             }
-            isStalledConnection = webRtcManager.connectionState.value != WebRtcConnectionState.CONNECTED &&
-                webRtcManager.renderedVideoSpeakerIds.value.isEmpty() &&
+            isStalledConnection = webRtcManager.renderedVideoSpeakerIds.value.isEmpty() &&
                 webRtcManager.remoteAudioSpeakerIds.value.isEmpty()
         } else {
             isStalledConnection = false
@@ -918,6 +928,7 @@ fun LiveRoomScreen(
                 renderedVideoSpeakerIds = renderedVideoSpeakerIds,
                 isRemoteConnected = connState == WebRtcConnectionState.CONNECTED,
                 isConnectionStalledOrFailed = !isHost && (connState == WebRtcConnectionState.FAILED || isStalledConnection),
+                lastErrorReason = lastErrorReason,
                 onRetryConnection = reconnectAllInboundSpeakers,
                 verifiedUserIds = verifiedUserIds,
                 webRtcManager = webRtcManager,
@@ -1175,14 +1186,32 @@ fun LiveRoomScreen(
                                 likesCount = displayedLikesCount,
                                 onClick = { triggerLiveLikeTap(0.86f, 0.84f) }
                             )
+                            val isFailedBadge = connState == WebRtcConnectionState.FAILED || (!isHost && isStalledConnection)
                             Surface(
                                 shape = RoundedCornerShape(8.dp),
-                                color = if (connState == WebRtcConnectionState.CONNECTED || isHost) EmeraldLive.copy(alpha = 0.25f) else tokens.primary.copy(alpha = 0.35f)
+                                color = when {
+                                    isFailedBadge -> Color(0xFFDC2626).copy(alpha = 0.72f)
+                                    connState == WebRtcConnectionState.CONNECTED -> EmeraldLive.copy(alpha = 0.25f)
+                                    else -> tokens.primary.copy(alpha = 0.35f)
+                                },
+                                modifier = if (isFailedBadge) {
+                                    Modifier
+                                        .clickable { reconnectAllInboundSpeakers() }
+                                        .testTag("live_status_retry_badge")
+                                } else Modifier
                             ) {
                                 Text(
-                                    text = if (isHost) vString(R.string.live_host_broadcasting)
-                                    else if (connState == WebRtcConnectionState.CONNECTED) vString(R.string.live_connected)
-                                    else vString(R.string.live_connecting),
+                                    text = when {
+                                        isHost && connState == WebRtcConnectionState.FAILED ->
+                                            vString(R.string.live_host_connection_failed)
+                                        isHost && connState == WebRtcConnectionState.CONNECTED ->
+                                            vString(R.string.live_host_broadcasting)
+                                        !isHost && (connState == WebRtcConnectionState.FAILED || isStalledConnection) ->
+                                            vString(R.string.live_connection_failed)
+                                        !isHost && connState == WebRtcConnectionState.CONNECTED ->
+                                            vString(R.string.live_connected)
+                                        else -> vString(R.string.live_connecting)
+                                    },
                                     color = Color.White,
                                     style = MaterialTheme.typography.labelSmall,
                                     maxLines = 1,

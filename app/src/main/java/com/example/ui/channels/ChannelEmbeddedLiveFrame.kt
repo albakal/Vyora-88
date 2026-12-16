@@ -225,6 +225,7 @@ fun ChannelEmbeddedLivePlayerCard(
     val remoteVideoSpeakerIds by webRtcManager.remoteVideoSpeakerIds.collectAsStateWithLifecycle()
     val renderedVideoSpeakerIds by webRtcManager.renderedVideoSpeakerIds.collectAsStateWithLifecycle()
     val remoteAudioSpeakerIds by webRtcManager.remoteAudioSpeakerIds.collectAsStateWithLifecycle()
+    val lastErrorReason by webRtcManager.lastErrorReason.collectAsStateWithLifecycle()
 
     val isLocalCoHost = !isBroadcasterSelf && !isOwnerOrAdmin && stream != null && myUid in stream!!.coHostIds
     val isLocalAudioOnly = isLocalCoHost && (stream?.isAudioOnlySpeaker(myUid) == true)
@@ -313,51 +314,61 @@ fun ChannelEmbeddedLivePlayerCard(
             return@LaunchedEffect
         }
         val wsUrl = viewModel.resolveLiveKitWsUrl()
-        if (wsUrl.isBlank()) return@LaunchedEffect
+        if (wsUrl.isBlank()) {
+            webRtcManager.reportConnectionFailure("Missing LiveKit WebSocket URL")
+            return@LaunchedEffect
+        }
 
         val force = liveKitReconnectNonce != handledReconnectNonce
         handledReconnectNonce = liveKitReconnectNonce
 
         var attempt = 0
+        var connected = false
+        var lastTokenError: Throwable? = null
         while (attempt < 3 && !isDisposed.get() && activeLifecycleRef && !broadcasterSelfRef) {
-            val session = viewModel.fetchLiveKitToken(streamId).getOrNull()
+            val tokenRes = viewModel.fetchLiveKitToken(streamId)
+            val session = tokenRes.getOrNull()
             if (session != null && session.token.isNotBlank()) {
                 webRtcManager.connectToLiveKitRoom(
                     wsUrl = wsUrl,
                     token = session.token,
                     forceReconnect = force || attempt > 0
                 )
+                connected = true
                 break
             }
+            lastTokenError = tokenRes.exceptionOrNull()
             attempt++
             if (attempt < 3) delay(500L * attempt)
+        }
+        if (!connected && !isDisposed.get() && activeLifecycleRef && !broadcasterSelfRef) {
+            webRtcManager.reportConnectionFailure(
+                lastTokenError?.localizedMessage ?: "LiveKit token handshake failed"
+            )
         }
     }
 
     val hasAnyRemoteMedia = renderedVideoSpeakerIds.isNotEmpty() ||
-        remoteAudioSpeakerIds.isNotEmpty() ||
-        (remoteVideoSpeakerIds.isNotEmpty() && connState == WebRtcConnectionState.CONNECTED)
+        remoteAudioSpeakerIds.isNotEmpty()
     var isConnectingLong by remember(streamId, connState, hasAnyRemoteMedia) { mutableStateOf(false) }
     LaunchedEffect(streamId, isLifecycleActive, isBroadcasterSelf, activeSpeakerIds, connState, hasAnyRemoteMedia) {
         if (!isLifecycleActive || isBroadcasterSelf || activeSpeakerIds.none { it.isNotBlank() && it != myUid }) {
             isConnectingLong = false
             return@LaunchedEffect
         }
-        if (!hasAnyRemoteMedia && connState != WebRtcConnectionState.CONNECTED) {
+        if (!hasAnyRemoteMedia) {
             var retries = 0
-            while (retries < 3 && !isDisposed.get() && activeLifecycleRef && !broadcasterSelfRef) {
+            while (retries < 2 && !isDisposed.get() && activeLifecycleRef && !broadcasterSelfRef) {
                 delay(9_000L)
                 if (isDisposed.get() || !activeLifecycleRef || broadcasterSelfRef) break
-                val connectedNow = webRtcManager.connectionState.value == WebRtcConnectionState.CONNECTED ||
-                    webRtcManager.renderedVideoSpeakerIds.value.isNotEmpty() ||
+                val hasMediaNow = webRtcManager.renderedVideoSpeakerIds.value.isNotEmpty() ||
                     webRtcManager.remoteAudioSpeakerIds.value.isNotEmpty()
-                if (connectedNow) break
+                if (hasMediaNow) break
                 isConnectingLong = true
                 retries++
                 liveKitReconnectNonce++
             }
-            isConnectingLong = webRtcManager.connectionState.value != WebRtcConnectionState.CONNECTED &&
-                webRtcManager.renderedVideoSpeakerIds.value.isEmpty() &&
+            isConnectingLong = webRtcManager.renderedVideoSpeakerIds.value.isEmpty() &&
                 webRtcManager.remoteAudioSpeakerIds.value.isEmpty()
         } else {
             isConnectingLong = false
@@ -535,6 +546,7 @@ fun ChannelEmbeddedLivePlayerCard(
                             renderedVideoSpeakerIds = renderedVideoSpeakerIds,
                             isRemoteConnected = connState == WebRtcConnectionState.CONNECTED,
                             isConnectionStalledOrFailed = connState == WebRtcConnectionState.FAILED || isConnectingLong,
+                            lastErrorReason = lastErrorReason,
                             onRetryConnection = reconnectEmbeddedLive,
                             verifiedUserIds = verifiedUserIds,
                             webRtcManager = webRtcManager,
@@ -577,6 +589,16 @@ fun ChannelEmbeddedLivePlayerCard(
                                         color = Color.White,
                                         style = MaterialTheme.typography.labelMedium,
                                         textAlign = TextAlign.Center
+                                    )
+                                }
+                                if (!lastErrorReason.isNullOrBlank()) {
+                                    Text(
+                                        text = lastErrorReason!!.take(110),
+                                        color = AmberGold.copy(alpha = 0.9f),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        textAlign = TextAlign.Center,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                 }
                                 OutlinedButton(

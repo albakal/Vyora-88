@@ -60,7 +60,7 @@ import com.example.ui.components.VyoraAvatar
 import com.example.ui.theme.EmeraldLive
 import com.example.ui.theme.VyoraTheme
 import com.example.ui.theme.vString
-import io.livekit.android.renderer.SurfaceViewRenderer
+import io.livekit.android.renderer.TextureViewRenderer
 import livekit.org.webrtc.RendererCommon
 
 /**
@@ -92,6 +92,7 @@ fun LiveMultiSpeakerGrid(
     renderedVideoSpeakerIds: Set<String> = emptySet(),
     isRemoteConnected: Boolean = false,
     isConnectionStalledOrFailed: Boolean = false,
+    lastErrorReason: String? = null,
     onRetryConnection: (() -> Unit)? = null,
     verifiedUserIds: Set<String>,
     webRtcManager: WebRtcLiveManager,
@@ -104,8 +105,8 @@ fun LiveMultiSpeakerGrid(
         ?.ifEmpty { if (fallbackHostId.isNotBlank()) listOf(fallbackHostId) else emptyList() }
         ?: if (isPrimaryHost) listOf(currentUserId) else listOfNotNull(fallbackHostId.ifBlank { null })
 
-    // Keep each speaker's SurfaceViewRenderer alive across 1 -> 2 -> 3 -> 4 grid transitions
-    // so moving a tile between Row slots never disposes/recreates the EGL surface.
+    // Keep each speaker's TextureViewRenderer alive across 1 -> 2 -> 3 -> 4 grid transitions
+    // so moving a tile between Row slots never disposes/recreates the texture surface.
     val speakerSurfaceSlots = activeSpeakers.associateWith { speakerId ->
         remember(speakerId, isLocalSpeakerActive, hasLocalPermissions, webRtcManager) {
             movableContentOf {
@@ -114,15 +115,13 @@ fun LiveMultiSpeakerGrid(
                     if (hasLocalPermissions) {
                         AndroidView(
                             factory = { ctx ->
-                                SurfaceViewRenderer(ctx).apply {
+                                TextureViewRenderer(ctx).apply {
                                     setScalingType(RendererCommon.ScalingType.SCALE_ASPECT_FILL)
                                     setEnableHardwareScaler(true)
-                                    setZOrderMediaOverlay(true)
                                     webRtcManager.attachLocalRenderer(this)
                                 }
                             },
                             update = { renderer ->
-                                renderer.setZOrderMediaOverlay(true)
                                 webRtcManager.attachLocalRenderer(renderer)
                             },
                             onRelease = { renderer ->
@@ -152,15 +151,13 @@ fun LiveMultiSpeakerGrid(
                 } else {
                     AndroidView(
                         factory = { ctx ->
-                            SurfaceViewRenderer(ctx).apply {
+                            TextureViewRenderer(ctx).apply {
                                 setScalingType(RendererCommon.ScalingType.SCALE_ASPECT_FILL)
                                 setEnableHardwareScaler(true)
-                                setZOrderMediaOverlay(true)
                                 webRtcManager.attachRemoteRenderer(speakerId, this)
                             }
                         },
                         update = { renderer ->
-                            renderer.setZOrderMediaOverlay(true)
                             webRtcManager.attachRemoteRenderer(speakerId, renderer)
                         },
                         onRelease = { renderer ->
@@ -201,9 +198,7 @@ fun LiveMultiSpeakerGrid(
                             val hasVideo = if (isAudioOnlyTile) false else if (isSelf) {
                                 hasLocalPermissions && hasLocalVideo
                             } else {
-                                speakerId in renderedVideoSpeakerIds ||
-                                    speakerId in remoteVideoSpeakerIds ||
-                                    (remoteVideoSpeakerIds.isNotEmpty() && isRemoteConnected)
+                                speakerId in renderedVideoSpeakerIds
                             }
 
                             Box(
@@ -272,6 +267,7 @@ fun LiveMultiSpeakerGrid(
                                         }
                                     }
                                 } else if (!hasVideo && (!isSelf || hasLocalPermissions)) {
+                                    val isAwaitingFirstFrame = !isSelf && isRemoteConnected && speakerId in remoteVideoSpeakerIds
                                     Column(
                                         modifier = Modifier
                                             .align(Alignment.Center)
@@ -285,16 +281,31 @@ fun LiveMultiSpeakerGrid(
                                             size = if (isSplit) 46.dp else 64.dp,
                                             isLive = true
                                         )
-                                        CircularProgressIndicator(
-                                            color = tokens.secondary,
-                                            modifier = Modifier.size(if (isSplit) 22.dp else 30.dp),
-                                            strokeWidth = 2.5.dp
-                                        )
+                                        if (!isConnectionStalledOrFailed) {
+                                            CircularProgressIndicator(
+                                                color = tokens.secondary,
+                                                modifier = Modifier.size(if (isSplit) 22.dp else 30.dp),
+                                                strokeWidth = 2.5.dp
+                                            )
+                                        }
                                         Text(
-                                            text = vString(R.string.live_connecting),
+                                            text = when {
+                                                !isSelf && isConnectionStalledOrFailed -> vString(R.string.live_connection_failed)
+                                                isAwaitingFirstFrame -> vString(R.string.live_waiting_host)
+                                                else -> vString(R.string.live_connecting)
+                                            },
                                             color = Color.White.copy(alpha = 0.85f),
                                             style = MaterialTheme.typography.labelSmall
                                         )
+                                        if (!isSelf && isConnectionStalledOrFailed && !lastErrorReason.isNullOrBlank()) {
+                                            Text(
+                                                text = lastErrorReason.take(96),
+                                                color = tokens.secondary.copy(alpha = 0.85f),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
                                         if (!isSelf && isConnectionStalledOrFailed && onRetryConnection != null) {
                                             OutlinedButton(
                                                 onClick = onRetryConnection,

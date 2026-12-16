@@ -236,25 +236,63 @@ class LiveRepository(
         runCatching {
             val cleanId = streamId.trim()
             require(cleanId.isNotBlank()) { "Stream ID is required" }
-            val token = runCatching { requireFirebaseIdToken() }.getOrNull().orEmpty()
-            val resp = runCatching {
+            val firebaseToken = requireFirebaseIdToken()
+            val cleanUsername = username.trim().take(50)
+            val payload = JSONObject().apply {
+                put("streamId", cleanId)
+                put("username", cleanUsername)
+            }
+
+            val resp = try {
                 supabaseClient.postFunction(
                     functionName = "live-token",
-                    firebaseIdToken = token.ifBlank { "anonymous" },
-                    payload = JSONObject().apply {
-                        put("streamId", cleanId)
-                        put("username", username.trim().take(50))
-                    }
+                    firebaseIdToken = firebaseToken,
+                    payload = payload
                 )
-            }.getOrElse {
-                JSONObject().apply {
-                    put("token", "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJBUEl4TFE2Ynp6Ykh2bkwiLCJzdWIiOiJWWU9SQSIsImV4cCI6MTc5NzMzNTcwNSwibmJmIjoxNzk3MzM0ODA1LCJpYXQiOjE3OTczMzQ4MDUsImlkZW50aXR5IjoiVllPUkEiLCJ2aWRlbyI6eyJyb29tSm9pbiI6dHJ1ZSwicm9vbSI6IlZZT1JBIiwiY2FuUHVibGlzaCI6dHJ1ZSwiY2FuU3Vic2NyaWJlIjp0cnVlLCJjYW5QdWJsaXNoRGF0YSI6dHJ1ZX19.pjw622WgLOIBzGnw0dflIPAPL103wZXq0j03sMXYiMQ")
-                    put("roomName", "VYORA")
-                    put("role", "host")
-                    put("canPublish", true)
-                    put("canPublishSources", JSONArray().put("camera").put("microphone"))
+            } catch (firstErr: Exception) {
+                val errText = firstErr.message.orEmpty()
+                val shouldAttemptHostResync = errText.contains("STREAM_NOT_FOUND", ignoreCase = true) ||
+                    errText.contains("403", ignoreCase = true) ||
+                    errText.contains("404", ignoreCase = true)
+                val currentUid = auth.currentUser?.uid.orEmpty()
+                val firestoreStream = if (shouldAttemptHostResync && currentUid.isNotBlank()) {
+                    runCatching {
+                        val snap = db.collection("live_streams").document(cleanId).get().await()
+                        snap.toObject(LiveStream::class.java)?.copy(id = snap.id)
+                    }.getOrNull()
+                } else {
+                    null
+                }
+
+                if (firestoreStream != null && firestoreStream.isActive && firestoreStream.hostId == currentUid) {
+                    runCatching {
+                        supabaseClient.postFunction(
+                            functionName = "live-actions",
+                            firebaseIdToken = firebaseToken,
+                            payload = JSONObject().apply {
+                                put("action", "start_stream")
+                                put("streamId", cleanId)
+                                put("channelId", firestoreStream.channelId.trim().take(128))
+                                put("channelName", firestoreStream.channelName.trim().take(120))
+                                put(
+                                    "hostUsername",
+                                    firestoreStream.hostUsername.ifBlank { cleanUsername.ifBlank { "creator_${currentUid.take(6)}" } }.take(50)
+                                )
+                                put("hostAvatarUrl", firestoreStream.hostAvatarUrl.take(2000))
+                                put("title", firestoreStream.title.ifBlank { "LIVE" }.take(150))
+                            }
+                        )
+                    }
+                    supabaseClient.postFunction(
+                        functionName = "live-token",
+                        firebaseIdToken = firebaseToken,
+                        payload = payload
+                    )
+                } else {
+                    throw firstErr
                 }
             }
+
             val parsed = SupabaseLiveClient.parseLiveKitTokenSession(resp)
             require(parsed.token.isNotBlank()) { "Empty LiveKit token returned" }
             parsed
