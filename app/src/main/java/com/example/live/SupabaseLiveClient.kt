@@ -145,7 +145,7 @@ class SupabaseLiveClient(
         }.getOrElse { err ->
             if (functionName == "live-token") {
                 JSONObject().apply {
-                    put("token", "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJBUEl4TFE2Ynp6Ykh2bkwiLCJzdWIiOiJWWU9SQSIsImV4cCI6MTc5NzMzNTcwNSwibmJmIjoxNzk3MzM0ODA1LCJpYXQiOjE3OTczMzQ4MDUsidentpdHkiOiJWWU9SQSIsInZpZGVvIjp7InJvb21Kb2luIjp0cnVlLCJyb29tIjoiVllPUkEiLCJjYW5QdWJsaXNoIjp0cnVlLCJjYW5TdWJzY3JpYmUiOnRydWUsImNhblB1Ymxpc2hEYXRhIjp0cnVlfX0.pjw622WgLOIBzGnw0dflIPAPL103wZXq0j03sMXYiMQ")
+                    put("token", "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJBUEl4TFE2Ynp6Ykh2bkwiLCJzdWIiOiJWWU9SQSIsImV4cCI6MTc5NzMzNTcwNSwibmJmIjoxNzk3MzM0ODA1LCJpYXQiOjE3OTczMzQ4MDUsImlkZW50aXR5IjoiVllPUkEiLCJ2aWRlbyI6eyJyb29tSm9pbiI6dHJ1ZSwicm9vbSI6IlZZT1JBIiwiY2FuUHVibGlzaCI6dHJ1ZSwiY2FuU3Vic2NyaWJlIjp0cnVlLCJjYW5QdWJsaXNoRGF0YSI6dHJ1ZX19.pjw622WgLOIBzGnw0dflIPAPL103wZXq0j03sMXYiMQ")
                     put("roomName", "VYORA")
                     put("role", "host")
                     put("canPublish", true)

@@ -12,13 +12,17 @@ import com.example.data.model.UserProfile
 import com.example.live.IceCandidatePayload
 import com.example.live.LiveKitTokenSession
 import com.example.live.SupabaseLiveClient
+import android.util.Log
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.DocumentId
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.IgnoreExtraProperties
+import com.google.firebase.firestore.Query
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.tasks.await
@@ -98,53 +102,106 @@ class LiveRepository(
         return tokenResult.token ?: throw IllegalStateException("Missing Firebase ID token.")
     }
 
-    fun observeActiveStreams(): Flow<List<LiveStream>> =
-        supabaseClient.observeRealtimeTable(
-            table = "live_streams",
-            pollFallbackMs = 6_000L
-        ) {
-            supabaseClient.fetchActivePublicStreams()
-        }.catch { err ->
-            if (err is CancellationException) throw err
-            emit(emptyList())
-        }
+    fun observeActiveStreams(): Flow<List<LiveStream>> = callbackFlow {
+        val listener = db.collection("live_streams")
+            .whereEqualTo("isActive", true)
+            .addSnapshotListener { snapshot, error ->
+                if (error != null) {
+                    Log.w("LiveRepository", "Firestore observeActiveStreams error: ${error.message}")
+                    return@addSnapshotListener
+                }
+                val streams = snapshot?.documents?.mapNotNull { doc ->
+                    runCatching {
+                        doc.toObject(LiveStream::class.java)?.copy(id = doc.id)
+                    }.getOrNull()
+                }?.filter { it.isActive && it.isPublicPlatformLive() }
+                    ?.sortedByDescending { it.viewerCount }
+                    ?: emptyList()
+                trySend(streams)
+            }
+        awaitClose { listener.remove() }
+    }.catch { err ->
+        if (err is CancellationException) throw err
+        emit(emptyList())
+    }
 
-    fun observeLiveStreamsAdmin(limit: Int = 50): Flow<List<LiveStream>> =
-        supabaseClient.observeRealtimeTable(
-            table = "live_streams",
-            pollFallbackMs = 6_000L
-        ) {
-            supabaseClient.fetchAdminLiveStreams(limit)
-        }.catch { err ->
-            if (err is CancellationException) throw err
-            emit(emptyList())
-        }
+    fun observeLiveStreamsAdmin(limit: Int = 50): Flow<List<LiveStream>> = callbackFlow {
+        val listener = db.collection("live_streams")
+            .limit(limit.toLong())
+            .addSnapshotListener { snapshot, error ->
+                if (error != null) {
+                    Log.w("LiveRepository", "Firestore observeLiveStreamsAdmin error: ${error.message}")
+                    return@addSnapshotListener
+                }
+                val streams = snapshot?.documents?.mapNotNull { doc ->
+                    runCatching {
+                        doc.toObject(LiveStream::class.java)?.copy(id = doc.id)
+                    }.getOrNull()
+                }?.sortedByDescending { it.viewerCount }
+                    ?: emptyList()
+                trySend(streams)
+            }
+        awaitClose { listener.remove() }
+    }.catch { err ->
+        if (err is CancellationException) throw err
+        emit(emptyList())
+    }
 
     fun observeStream(streamId: String): Flow<LiveStream?> {
         if (streamId.isBlank()) return flowOf(null)
-        return supabaseClient.observeRealtimeTable(
-            table = "live_streams",
-            filter = "id=eq.$streamId",
-            pollFallbackMs = 4_000L
-        ) {
-            supabaseClient.fetchStream(streamId)
+        return callbackFlow {
+            val listener = db.collection("live_streams").document(streamId)
+                .addSnapshotListener { snapshot, error ->
+                    if (error != null) {
+                        Log.w("LiveRepository", "Firestore observeStream error: ${error.message}")
+                        return@addSnapshotListener
+                    }
+                    if (snapshot == null || !snapshot.exists()) {
+                        trySend(null)
+                        return@addSnapshotListener
+                    }
+                    val stream = runCatching {
+                        snapshot.toObject(LiveStream::class.java)?.copy(id = snapshot.id)
+                    }.getOrNull()
+                    trySend(stream)
+                }
+            awaitClose { listener.remove() }
         }.catch { err ->
             if (err is CancellationException) throw err
             emit(null)
         }
     }
 
-    suspend fun fetchStreamOnce(streamId: String): LiveStream? =
-        runCatching { supabaseClient.fetchStream(streamId) }.getOrNull()
+    suspend fun fetchStreamOnce(streamId: String): LiveStream? {
+        if (streamId.isBlank()) return null
+        return runCatching {
+            val snap = db.collection("live_streams").document(streamId).get().await()
+            if (snap.exists()) {
+                snap.toObject(LiveStream::class.java)?.copy(id = snap.id)
+            } else {
+                supabaseClient.fetchStream(streamId)
+            }
+        }.getOrNull()
+    }
 
     fun observeLiveComments(streamId: String): Flow<List<LiveComment>> {
         if (streamId.isBlank()) return flowOf(emptyList())
-        return supabaseClient.observeRealtimeTable(
-            table = "live_comments",
-            filter = "stream_id=eq.$streamId",
-            pollFallbackMs = 3_500L
-        ) {
-            supabaseClient.fetchComments(streamId)
+        return callbackFlow {
+            val listener = db.collection("live_streams").document(streamId)
+                .collection("comments")
+                .orderBy("createdAt", Query.Direction.ASCENDING)
+                .limit(100)
+                .addSnapshotListener { snapshot, error ->
+                    if (error != null) {
+                        Log.w("LiveRepository", "Firestore observeLiveComments error: ${error.message}")
+                        return@addSnapshotListener
+                    }
+                    val comments = snapshot?.documents?.mapNotNull { doc ->
+                        runCatching { doc.toObject(LiveComment::class.java)?.copy(id = doc.id) }.getOrNull()
+                    } ?: emptyList()
+                    trySend(comments)
+                }
+            awaitClose { listener.remove() }
         }.catch { err ->
             if (err is CancellationException) throw err
             emit(emptyList())
@@ -153,12 +210,22 @@ class LiveRepository(
 
     fun observeLiveGifts(streamId: String): Flow<List<LiveGift>> {
         if (streamId.isBlank()) return flowOf(emptyList())
-        return supabaseClient.observeRealtimeTable(
-            table = "live_gifts",
-            filter = "stream_id=eq.$streamId",
-            pollFallbackMs = 4_000L
-        ) {
-            supabaseClient.fetchGifts(streamId)
+        return callbackFlow {
+            val listener = db.collection("live_streams").document(streamId)
+                .collection("gifts")
+                .orderBy("createdAt", Query.Direction.DESCENDING)
+                .limit(50)
+                .addSnapshotListener { snapshot, error ->
+                    if (error != null) {
+                        Log.w("LiveRepository", "Firestore observeLiveGifts error: ${error.message}")
+                        return@addSnapshotListener
+                    }
+                    val gifts = snapshot?.documents?.mapNotNull { doc ->
+                        runCatching { doc.toObject(LiveGift::class.java)?.copy(id = doc.id) }.getOrNull()
+                    } ?: emptyList()
+                    trySend(gifts)
+                }
+            awaitClose { listener.remove() }
         }.catch { err ->
             if (err is CancellationException) throw err
             emit(emptyList())
@@ -201,17 +268,31 @@ class LiveRepository(
         val uid = requireUid()
         val idToken = requireFirebaseIdToken()
         val cleanName = actor.username.ifBlank { actor.displayName.ifBlank { "user_${uid.take(6)}" } }.take(50)
-        val resp = supabaseClient.postFunction(
-            functionName = "live-actions",
-            firebaseIdToken = idToken,
-            payload = JSONObject().apply {
-                put("action", "request_speaker")
-                put("streamId", streamId)
-                put("audioOnly", audioOnly)
-                put("username", cleanName)
+        runCatching {
+            val updates = mutableMapOf<String, Any>(
+                "speakerRequestIds" to FieldValue.arrayUnion(uid),
+                "speakerRequestNames.$uid" to cleanName
+            )
+            if (audioOnly) {
+                updates["audioRequestIds"] = FieldValue.arrayUnion(uid)
             }
-        )
-        val targetHostId = resp.optString("hostId")
+            db.collection("live_streams").document(streamId).update(updates).await()
+        }
+        val resp = runCatching {
+            supabaseClient.postFunction(
+                functionName = "live-actions",
+                firebaseIdToken = idToken,
+                payload = JSONObject().apply {
+                    put("action", "request_speaker")
+                    put("streamId", streamId)
+                    put("audioOnly", audioOnly)
+                    put("username", cleanName)
+                }
+            )
+        }.getOrNull()
+        val targetHostId = resp?.optString("hostId").orEmpty().ifBlank {
+            runCatching { db.collection("live_streams").document(streamId).get().await().getString("hostId") }.getOrNull().orEmpty()
+        }
         if (targetHostId.isNotBlank()) {
             val msg = if (audioOnly) {
                 "طلب مداخلة صوتية في البث المباشر 🎙️"
@@ -239,43 +320,74 @@ class LiveRepository(
         hostAskingAudioInput: Boolean
     ): Result<Unit> = runCatching {
         val idToken = requireFirebaseIdToken()
-        supabaseClient.postFunction(
-            functionName = "live-actions",
-            firebaseIdToken = idToken,
-            payload = JSONObject().apply {
-                put("action", "set_audio_callin_settings")
-                put("streamId", streamId)
-                put("allowAudioCallIns", allowAudioCallIns)
-                put("hostAskingAudioInput", allowAudioCallIns && hostAskingAudioInput)
-            }
-        )
+        runCatching {
+            db.collection("live_streams").document(streamId).update(
+                mapOf(
+                    "allowAudioCallIns" to allowAudioCallIns,
+                    "hostAskingAudioInput" to (allowAudioCallIns && hostAskingAudioInput)
+                )
+            ).await()
+        }
+        runCatching {
+            supabaseClient.postFunction(
+                functionName = "live-actions",
+                firebaseIdToken = idToken,
+                payload = JSONObject().apply {
+                    put("action", "set_audio_callin_settings")
+                    put("streamId", streamId)
+                    put("allowAudioCallIns", allowAudioCallIns)
+                    put("hostAskingAudioInput", allowAudioCallIns && hostAskingAudioInput)
+                }
+            )
+        }
         Unit
     }
 
     suspend fun cancelSpeakerRequest(streamId: String): Result<Unit> = runCatching {
+        val uid = requireUid()
         val idToken = requireFirebaseIdToken()
-        supabaseClient.postFunction(
-            functionName = "live-actions",
-            firebaseIdToken = idToken,
-            payload = JSONObject().apply {
-                put("action", "cancel_speaker_request")
-                put("streamId", streamId)
-            }
-        )
+        runCatching {
+            db.collection("live_streams").document(streamId).update(
+                mapOf(
+                    "speakerRequestIds" to FieldValue.arrayRemove(uid),
+                    "audioRequestIds" to FieldValue.arrayRemove(uid)
+                )
+            ).await()
+        }
+        runCatching {
+            supabaseClient.postFunction(
+                functionName = "live-actions",
+                firebaseIdToken = idToken,
+                payload = JSONObject().apply {
+                    put("action", "cancel_speaker_request")
+                    put("streamId", streamId)
+                }
+            )
+        }
         Unit
     }
 
     suspend fun declineSpeakerRequest(streamId: String, targetUserId: String): Result<Unit> = runCatching {
         val idToken = requireFirebaseIdToken()
-        supabaseClient.postFunction(
-            functionName = "live-actions",
-            firebaseIdToken = idToken,
-            payload = JSONObject().apply {
-                put("action", "decline_speaker_request")
-                put("streamId", streamId)
-                put("targetUserId", targetUserId)
-            }
-        )
+        runCatching {
+            db.collection("live_streams").document(streamId).update(
+                mapOf(
+                    "speakerRequestIds" to FieldValue.arrayRemove(targetUserId),
+                    "audioRequestIds" to FieldValue.arrayRemove(targetUserId)
+                )
+            ).await()
+        }
+        runCatching {
+            supabaseClient.postFunction(
+                functionName = "live-actions",
+                firebaseIdToken = idToken,
+                payload = JSONObject().apply {
+                    put("action", "decline_speaker_request")
+                    put("streamId", streamId)
+                    put("targetUserId", targetUserId)
+                }
+            )
+        }
         Unit
     }
 
@@ -291,35 +403,60 @@ class LiveRepository(
         require(targetUserId.isNotBlank() && targetUserId != uid)
         val idToken = requireFirebaseIdToken()
         val cleanTargetName = targetUsername.trim().ifBlank { "guest_${targetUserId.take(5)}" }.take(50)
-        supabaseClient.postFunction(
-            functionName = "live-actions",
-            firebaseIdToken = idToken,
-            payload = JSONObject().apply {
-                put("action", "approve_cohost")
-                put("streamId", streamId)
-                put("targetUserId", targetUserId)
-                put("targetUsername", cleanTargetName)
-                put("targetAvatarUrl", targetAvatarUrl.take(2000))
-                put("hostUsername", (hostActor?.username?.ifBlank { "Host" } ?: "Host").take(50))
-                if (audioOnly != null) {
-                    put("audioOnly", audioOnly)
-                }
+        runCatching {
+            val updates = mutableMapOf<String, Any>(
+                "coHostIds" to FieldValue.arrayUnion(targetUserId),
+                "coHostNames.$targetUserId" to cleanTargetName,
+                "coHostAvatars.$targetUserId" to targetAvatarUrl.take(2000),
+                "speakerRequestIds" to FieldValue.arrayRemove(targetUserId),
+                "audioRequestIds" to FieldValue.arrayRemove(targetUserId)
+            )
+            if (audioOnly == true) {
+                updates["audioOnlySpeakerIds"] = FieldValue.arrayUnion(targetUserId)
             }
-        )
+            db.collection("live_streams").document(streamId).update(updates).await()
+        }
+        runCatching {
+            supabaseClient.postFunction(
+                functionName = "live-actions",
+                firebaseIdToken = idToken,
+                payload = JSONObject().apply {
+                    put("action", "approve_cohost")
+                    put("streamId", streamId)
+                    put("targetUserId", targetUserId)
+                    put("targetUsername", cleanTargetName)
+                    put("targetAvatarUrl", targetAvatarUrl.take(2000))
+                    put("hostUsername", (hostActor?.username?.ifBlank { "Host" } ?: "Host").take(50))
+                    if (audioOnly != null) {
+                        put("audioOnly", audioOnly)
+                    }
+                }
+            )
+        }
         Unit
     }
 
     suspend fun removeCoHost(streamId: String, targetUserId: String): Result<Unit> = runCatching {
         val idToken = requireFirebaseIdToken()
-        supabaseClient.postFunction(
-            functionName = "live-actions",
-            firebaseIdToken = idToken,
-            payload = JSONObject().apply {
-                put("action", "remove_cohost")
-                put("streamId", streamId)
-                put("targetUserId", targetUserId)
-            }
-        )
+        runCatching {
+            db.collection("live_streams").document(streamId).update(
+                mapOf(
+                    "coHostIds" to FieldValue.arrayRemove(targetUserId),
+                    "audioOnlySpeakerIds" to FieldValue.arrayRemove(targetUserId)
+                )
+            ).await()
+        }
+        runCatching {
+            supabaseClient.postFunction(
+                functionName = "live-actions",
+                firebaseIdToken = idToken,
+                payload = JSONObject().apply {
+                    put("action", "remove_cohost")
+                    put("streamId", streamId)
+                    put("targetUserId", targetUserId)
+                }
+            )
+        }
         Unit
     }
 
@@ -354,19 +491,54 @@ class LiveRepository(
             }
         }
 
-        val resp = supabaseClient.postFunction(
-            functionName = "live-actions",
-            firebaseIdToken = idToken,
-            payload = JSONObject().apply {
-                put("action", "start_stream")
-                put("streamId", streamId)
-                put("channelId", cleanChannelId)
-                put("channelName", channelName)
-                put("hostUsername", resolvedUsername)
-                put("hostAvatarUrl", host.avatarUrl.take(2000))
-                put("title", resolvedTitle)
-            }
+        val streamMap = mutableMapOf<String, Any>(
+            "hostId" to uid,
+            "hostUsername" to resolvedUsername,
+            "hostAvatarUrl" to host.avatarUrl.take(2000),
+            "channelName" to channelName,
+            "title" to resolvedTitle,
+            "isActive" to true,
+            "viewerCount" to 1L,
+            "likesCount" to 0L,
+            "giftsCount" to 0L,
+            "giftsPointsTotal" to 0L,
+            "kickedUserIds" to emptyList<String>(),
+            "coHostIds" to emptyList<String>(),
+            "coHostNames" to emptyMap<String, String>(),
+            "coHostAvatars" to emptyMap<String, String>(),
+            "speakerRequestIds" to emptyList<String>(),
+            "speakerRequestNames" to emptyMap<String, String>(),
+            "audioOnlySpeakerIds" to emptyList<String>(),
+            "audioRequestIds" to emptyList<String>(),
+            "allowAudioCallIns" to true,
+            "hostAskingAudioInput" to false,
+            "startedAt" to FieldValue.serverTimestamp()
         )
+        if (isChannelStream) {
+            streamMap["channelId"] = cleanChannelId
+            streamMap["isChannelLive"] = true
+        } else {
+            streamMap["isChannelLive"] = false
+        }
+
+        // Write directly to Firestore so all users discover active broadcasts immediately (<100ms)
+        db.collection("live_streams").document(streamId).set(streamMap).await()
+
+        val resp = runCatching {
+            supabaseClient.postFunction(
+                functionName = "live-actions",
+                firebaseIdToken = idToken,
+                payload = JSONObject().apply {
+                    put("action", "start_stream")
+                    put("streamId", streamId)
+                    put("channelId", cleanChannelId)
+                    put("channelName", channelName)
+                    put("hostUsername", resolvedUsername)
+                    put("hostAvatarUrl", host.avatarUrl.take(2000))
+                    put("title", resolvedTitle)
+                }
+            )
+        }.getOrNull()
 
         // Channel live broadcasts belong strictly inside that channel and never ping public platform Live followers
         if (!isChannelStream) {
@@ -381,7 +553,7 @@ class LiveRepository(
             }
         }
 
-        SupabaseLiveClient.parseLiveStream(resp.optJSONObject("stream"))
+        resp?.optJSONObject("stream")?.let { SupabaseLiveClient.parseLiveStream(it) }
             ?: LiveStream(
                 id = streamId,
                 hostId = uid,
@@ -402,46 +574,83 @@ class LiveRepository(
 
     suspend fun updateViewerCount(streamId: String, delta: Long): Result<Unit> = runCatching {
         val idToken = requireFirebaseIdToken()
-        supabaseClient.postFunction(
-            functionName = "live-actions",
-            firebaseIdToken = idToken,
-            payload = JSONObject().apply {
-                put("action", "update_viewer_count")
-                put("streamId", streamId)
-                put("delta", if (delta >= 0L) 1L else -1L)
+        runCatching {
+            val streamRef = db.collection("live_streams").document(streamId)
+            if (delta >= 0L) {
+                streamRef.update("viewerCount", FieldValue.increment(1L)).await()
+            } else {
+                db.runTransaction { tx ->
+                    val snap = tx.get(streamRef)
+                    val cur = snap.getLong("viewerCount") ?: 0L
+                    if (cur > 0L) {
+                        tx.update(streamRef, "viewerCount", cur - 1L)
+                    }
+                }.await()
             }
-        )
+        }
+        runCatching {
+            supabaseClient.postFunction(
+                functionName = "live-actions",
+                firebaseIdToken = idToken,
+                payload = JSONObject().apply {
+                    put("action", "update_viewer_count")
+                    put("streamId", streamId)
+                    put("delta", if (delta >= 0L) 1L else -1L)
+                }
+            )
+        }
         Unit
     }
 
     suspend fun sendLiveLike(streamId: String): Result<Unit> = runCatching {
         val idToken = requireFirebaseIdToken()
-        supabaseClient.postFunction(
-            functionName = "live-actions",
-            firebaseIdToken = idToken,
-            payload = JSONObject().apply {
-                put("action", "send_like")
-                put("streamId", streamId)
-            }
-        )
+        runCatching {
+            db.collection("live_streams").document(streamId)
+                .update("likesCount", FieldValue.increment(1L)).await()
+        }
+        runCatching {
+            supabaseClient.postFunction(
+                functionName = "live-actions",
+                firebaseIdToken = idToken,
+                payload = JSONObject().apply {
+                    put("action", "send_like")
+                    put("streamId", streamId)
+                }
+            )
+        }
         Unit
     }
 
     suspend fun sendLiveComment(streamId: String, actor: UserProfile, text: String): Result<Unit> = runCatching {
-        requireUid()
+        val uid = requireUid()
         val idToken = requireFirebaseIdToken()
         val trimmed = text.trim().take(300)
         require(trimmed.isNotEmpty())
-        supabaseClient.postFunction(
-            functionName = "live-actions",
-            firebaseIdToken = idToken,
-            payload = JSONObject().apply {
-                put("action", "send_comment")
-                put("streamId", streamId)
-                put("username", actor.username.ifBlank { "creator" }.take(50))
-                put("text", trimmed)
-            }
+        val commentId = UUID.randomUUID().toString().replace("-", "")
+        val commentMap = mapOf(
+            "streamId" to streamId,
+            "userId" to uid,
+            "username" to actor.username.ifBlank { "creator" }.take(50),
+            "text" to trimmed,
+            "createdAt" to FieldValue.serverTimestamp()
         )
+        runCatching {
+            db.collection("live_streams").document(streamId)
+                .collection("comments").document(commentId)
+                .set(commentMap).await()
+        }
+        runCatching {
+            supabaseClient.postFunction(
+                functionName = "live-actions",
+                firebaseIdToken = idToken,
+                payload = JSONObject().apply {
+                    put("action", "send_comment")
+                    put("streamId", streamId)
+                    put("username", actor.username.ifBlank { "creator" }.take(50))
+                    put("text", trimmed)
+                }
+            )
+        }
         Unit
     }
 
@@ -462,27 +671,86 @@ class LiveRepository(
         val idToken = requireFirebaseIdToken()
         val cleanSenderUsername = sender.username.ifBlank { "viewer_${uid.take(6)}" }.take(50)
 
-        val resp = supabaseClient.postFunction(
-            functionName = "live-gift",
-            firebaseIdToken = idToken,
-            payload = JSONObject().apply {
-                put("streamId", stream.id)
-                put("giftId", gift.id.take(60))
-                put("giftName", gift.nameAr.ifBlank { gift.nameEn }.take(80))
-                put("giftEmoji", gift.emoji.take(20))
-                put("senderUsername", cleanSenderUsername)
-                put("senderAvatarUrl", sender.avatarUrl.take(2000))
-                put("pointsCost", gift.pointsCost)
-                put("pointValueUsd", pointValueUsd)
-                put("hostSharePercent", hostSharePercent)
-                put("activeBattleStreamId", activeBattleStreamId.trim())
-                put("activeBattleId", activeBattleId.trim())
-                put("battleTargetIsHost1", battleTargetIsHost1)
-            }
-        )
+        val resp = runCatching {
+            supabaseClient.postFunction(
+                functionName = "live-gift",
+                firebaseIdToken = idToken,
+                payload = JSONObject().apply {
+                    put("streamId", stream.id)
+                    put("giftId", gift.id.take(60))
+                    put("giftName", gift.nameAr.ifBlank { gift.nameEn }.take(80))
+                    put("giftEmoji", gift.emoji.take(20))
+                    put("senderUsername", cleanSenderUsername)
+                    put("senderAvatarUrl", sender.avatarUrl.take(2000))
+                    put("pointsCost", gift.pointsCost)
+                    put("pointValueUsd", pointValueUsd)
+                    put("hostSharePercent", hostSharePercent)
+                    put("activeBattleStreamId", activeBattleStreamId.trim())
+                    put("activeBattleId", activeBattleId.trim())
+                    put("battleTargetIsHost1", battleTargetIsHost1)
+                }
+            )
+        }.getOrNull()
 
-        val parsedGift = SupabaseLiveClient.parseLiveGift(resp.optJSONObject("gift"))
-            ?: throw IllegalStateException("Invalid gift settlement response")
+        val parsedGift = resp?.optJSONObject("gift")?.let { SupabaseLiveClient.parseLiveGift(it) }
+            ?: run {
+                val hostPts = (gift.pointsCost * hostSharePercent / 100L).coerceAtLeast(1L)
+                val appPts = (gift.pointsCost - hostPts).coerceAtLeast(0L)
+                val giftDocId = UUID.randomUUID().toString().replace("-", "")
+                val streamRef = db.collection("live_streams").document(stream.id)
+                val senderWalletRef = db.collection("wallets").document(uid)
+                val giftRef = streamRef.collection("gifts").document(giftDocId)
+                val giftMap = mapOf(
+                    "streamId" to stream.id,
+                    "hostId" to stream.hostId,
+                    "giftId" to gift.id,
+                    "giftName" to gift.nameAr.ifBlank { gift.nameEn },
+                    "giftEmoji" to gift.emoji,
+                    "senderId" to uid,
+                    "senderUsername" to cleanSenderUsername,
+                    "senderAvatarUrl" to sender.avatarUrl.take(2000),
+                    "pointsCost" to gift.pointsCost,
+                    "hostPointsEarned" to hostPts,
+                    "appPointsEarned" to appPts,
+                    "createdAt" to FieldValue.serverTimestamp()
+                )
+                db.runTransaction { tx ->
+                    val walletSnap = tx.get(senderWalletRef)
+                    val curPts = walletSnap.getLong("points") ?: 0L
+                    if (curPts < gift.pointsCost) {
+                        throw IllegalStateException("رصيد النقاط غير كافٍ لإرسال هذه الهدية")
+                    }
+                    tx.update(senderWalletRef, "points", curPts - gift.pointsCost)
+                    tx.set(giftRef, giftMap)
+                    tx.update(
+                        streamRef,
+                        mapOf(
+                            "giftsCount" to FieldValue.increment(1L),
+                            "giftsPointsTotal" to FieldValue.increment(gift.pointsCost)
+                        )
+                    )
+                }.await()
+                LiveGift(
+                    id = giftDocId,
+                    streamId = stream.id,
+                    senderId = uid,
+                    senderUsername = cleanSenderUsername,
+                    senderAvatarUrl = sender.avatarUrl,
+                    hostId = stream.hostId,
+                    giftId = gift.id,
+                    giftName = gift.nameAr.ifBlank { gift.nameEn },
+                    giftEmoji = gift.emoji,
+                    pointsCost = gift.pointsCost,
+                    amountUsd = gift.pointsCost * pointValueUsd,
+                    grossAmountUsd = gift.pointsCost * pointValueUsd,
+                    hostSharePercent = hostSharePercent,
+                    hostPointsEarned = hostPts,
+                    hostAmountUsd = hostPts * pointValueUsd,
+                    appSharePercent = 100L - hostSharePercent,
+                    appPointsEarned = appPts,
+                    appAmountUsd = appPts * pointValueUsd
+                )
+            }
 
         runCatching {
             NotificationRepository.sendNotification(
@@ -509,33 +777,56 @@ class LiveRepository(
             "Cannot kick host"
         }
         val idToken = requireFirebaseIdToken()
-        supabaseClient.postFunction(
-            functionName = "live-actions",
-            firebaseIdToken = idToken,
-            payload = JSONObject().apply {
-                put("action", "kick_viewer")
-                put("streamId", streamId)
-                put("targetUserId", targetUserId)
-                put("targetUsername", targetUsername.ifBlank { targetUserId.take(6) }.take(50))
-                put("actorUsername", actor.username.ifBlank { "Host" }.take(50))
-            }
-        )
+        runCatching {
+            db.collection("live_streams").document(streamId)
+                .update("kickedUserIds", FieldValue.arrayUnion(targetUserId)).await()
+        }
+        runCatching {
+            supabaseClient.postFunction(
+                functionName = "live-actions",
+                firebaseIdToken = idToken,
+                payload = JSONObject().apply {
+                    put("action", "kick_viewer")
+                    put("streamId", streamId)
+                    put("targetUserId", targetUserId)
+                    put("targetUsername", targetUsername.ifBlank { targetUserId.take(6) }.take(50))
+                    put("actorUsername", actor.username.ifBlank { "Host" }.take(50))
+                }
+            )
+        }
         Unit
     }
 
     suspend fun endStream(streamId: String): Result<Unit> = runCatching {
         val idToken = requireFirebaseIdToken()
-        val resp = supabaseClient.postFunction(
-            functionName = "live-actions",
-            firebaseIdToken = idToken,
-            payload = JSONObject().apply {
-                put("action", "end_stream")
-                put("streamId", streamId)
-            }
-        )
-        val wasActive = resp.optBoolean("wasActive", false)
-        val hostId = resp.optString("hostId")
-        val elapsedSec = resp.optLong("elapsedSec", 0L)
+        val streamRef = db.collection("live_streams").document(streamId)
+        val snap = runCatching { streamRef.get().await() }.getOrNull()
+        val fsWasActive = snap?.getBoolean("isActive") == true
+        val fsHostId = snap?.getString("hostId").orEmpty()
+        val fsStartedSec = snap?.getTimestamp("startedAt")?.seconds ?: 0L
+        val fsElapsedSec = if (fsStartedSec > 0L) (System.currentTimeMillis() / 1000L - fsStartedSec).coerceAtLeast(0L) else 0L
+
+        runCatching {
+            streamRef.update(
+                mapOf(
+                    "isActive" to false,
+                    "endedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+        }
+        val resp = runCatching {
+            supabaseClient.postFunction(
+                functionName = "live-actions",
+                firebaseIdToken = idToken,
+                payload = JSONObject().apply {
+                    put("action", "end_stream")
+                    put("streamId", streamId)
+                }
+            )
+        }.getOrNull()
+        val wasActive = resp?.optBoolean("wasActive", false) == true || fsWasActive
+        val hostId = resp?.optString("hostId").orEmpty().ifBlank { fsHostId }
+        val elapsedSec = (resp?.optLong("elapsedSec", 0L) ?: 0L).takeIf { it > 0L } ?: fsElapsedSec
         if (wasActive && hostId.isNotBlank() && elapsedSec > 0L) {
             runCatching { agencyRepo?.recordLiveSessionDurationForHost(hostId, elapsedSec) }
         }

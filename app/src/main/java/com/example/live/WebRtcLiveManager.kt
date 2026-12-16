@@ -14,6 +14,7 @@ import io.livekit.android.events.RoomEvent
 import io.livekit.android.events.collect
 import io.livekit.android.renderer.SurfaceViewRenderer
 import io.livekit.android.room.Room
+import io.livekit.android.room.participant.VideoTrackPublishOptions
 import io.livekit.android.room.track.CameraPosition
 import io.livekit.android.room.track.LocalAudioTrack
 import io.livekit.android.room.track.LocalAudioTrackOptions
@@ -22,6 +23,9 @@ import io.livekit.android.room.track.LocalVideoTrackOptions
 import io.livekit.android.room.track.RemoteAudioTrack
 import io.livekit.android.room.track.RemoteVideoTrack
 import io.livekit.android.room.track.Track
+import io.livekit.android.room.track.VideoEncoding
+import io.livekit.android.room.track.VideoPreset169
+import livekit.org.webrtc.RtpParameters
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -318,7 +322,14 @@ class WebRtcLiveManager(
             } else {
                 val videoTrack = localVideoTrack
                 if (videoTrack != null && lp.getTrackPublication(Track.Source.CAMERA) == null) {
-                    runCatching { lp.publishVideoTrack(videoTrack) }
+                    val publishOptions = VideoTrackPublishOptions(
+                        name = "vyora_video_0",
+                        videoEncoding = VideoEncoding(maxBitrate = 1_200_000, maxFps = 30),
+                        simulcast = true,
+                        degradationPreference = RtpParameters.DegradationPreference.MAINTAIN_FRAMERATE,
+                        videoCodec = "VP8"
+                    )
+                    runCatching { lp.publishVideoTrack(videoTrack, options = publishOptions) }
                         .onFailure { Log.w(TAG, "Publish video failed", it) }
                 }
             }
@@ -454,7 +465,8 @@ class WebRtcLiveManager(
             val track = room.localParticipant.createVideoTrack(
                 name = "vyora_video_0",
                 options = LocalVideoTrackOptions(
-                    position = if (currentFrontCamera) CameraPosition.FRONT else CameraPosition.BACK
+                    position = if (currentFrontCamera) CameraPosition.FRONT else CameraPosition.BACK,
+                    captureParams = VideoPreset169.H540.capture.copy(adaptOutputToDimensions = true)
                 ),
                 videoProcessor = createFilterVideoProcessor()
             )
@@ -494,6 +506,7 @@ class WebRtcLiveManager(
     private fun createFilterVideoProcessor(): VideoProcessor = object : VideoProcessor {
         @Volatile
         private var videoSink: VideoSink? = null
+        private val filterProcessingInFlight = AtomicBoolean(false)
 
         override fun setSink(sink: VideoSink?) {
             videoSink = sink
@@ -509,28 +522,60 @@ class WebRtcLiveManager(
 
         override fun onFrameCaptured(frame: VideoFrame) {
             val preset = activeFilter
-            val outFrame = if (preset != FaceFilterPreset.NONE) {
-                FaceFilterProcessor.applyPresetToWebRtcFrame(
-                    frame = frame,
-                    preset = preset,
-                    cachedFaces = cachedFaces,
-                    beautyIntensity = beautyIntensity,
-                    requestFaceDetect = { rotatedBmp ->
-                        val now = System.currentTimeMillis()
-                        if (now - lastFaceDetectMs >= 95L && faceDetectInFlight.compareAndSet(false, true)) {
-                            lastFaceDetectMs = now
-                            FaceFilterProcessor.detectFacesAsyncFromBitmap(rotatedBmp, mirrorX = false) { faces ->
-                                cachedFaces = faces
-                                _detectedFaces.value = faces
-                                faceDetectInFlight.set(false)
+            if (preset == FaceFilterPreset.NONE && !faceTrackingEnabled) {
+                videoSink?.onFrame(frame)
+                if (isPrimaryHost) {
+                    liveRecorder?.onVideoFrame(frame)
+                }
+                return
+            }
+
+            if (preset != FaceFilterPreset.NONE) {
+                if (filterProcessingInFlight.compareAndSet(false, true)) {
+                    var outFrame: VideoFrame? = null
+                    try {
+                        outFrame = FaceFilterProcessor.applyPresetToWebRtcFrame(
+                            frame = frame,
+                            preset = preset,
+                            cachedFaces = cachedFaces,
+                            beautyIntensity = beautyIntensity,
+                            requestFaceDetect = { rotatedBmp ->
+                                val now = System.currentTimeMillis()
+                                if (now - lastFaceDetectMs >= 120L && faceDetectInFlight.compareAndSet(false, true)) {
+                                    lastFaceDetectMs = now
+                                    FaceFilterProcessor.detectFacesAsyncFromBitmap(rotatedBmp, mirrorX = false) { faces ->
+                                        cachedFaces = faces
+                                        _detectedFaces.value = faces
+                                        faceDetectInFlight.set(false)
+                                    }
+                                }
                             }
+                        )
+                        videoSink?.onFrame(outFrame)
+                        if (isPrimaryHost) {
+                            liveRecorder?.onVideoFrame(outFrame)
                         }
+                    } catch (e: Exception) {
+                        videoSink?.onFrame(frame)
+                        if (isPrimaryHost) {
+                            liveRecorder?.onVideoFrame(frame)
+                        }
+                    } finally {
+                        if (outFrame != null && outFrame !== frame) {
+                            outFrame.release()
+                        }
+                        filterProcessingInFlight.set(false)
                     }
-                )
+                } else {
+                    videoSink?.onFrame(frame)
+                    if (isPrimaryHost) {
+                        liveRecorder?.onVideoFrame(frame)
+                    }
+                }
             } else {
                 if (faceTrackingEnabled) {
                     val now = System.currentTimeMillis()
-                    if (now - lastFaceDetectMs >= 160L && faceDetectInFlight.compareAndSet(false, true)) {
+                    if (now - lastFaceDetectMs >= 200L && faceDetectInFlight.compareAndSet(false, true)) {
                         lastFaceDetectMs = now
                         FaceFilterProcessor.detectFacesFromWebRtcFrame(frame, mirrorX = true) { faces ->
                             cachedFaces = faces
@@ -539,15 +584,10 @@ class WebRtcLiveManager(
                         }
                     }
                 }
-                frame
-            }
-
-            videoSink?.onFrame(outFrame)
-            if (isPrimaryHost) {
-                liveRecorder?.onVideoFrame(outFrame)
-            }
-            if (outFrame !== frame) {
-                outFrame.release()
+                videoSink?.onFrame(frame)
+                if (isPrimaryHost) {
+                    liveRecorder?.onVideoFrame(frame)
+                }
             }
         }
     }
@@ -671,7 +711,13 @@ class WebRtcLiveManager(
         val (needsInit, track) = synchronized(mediaLock) {
             remoteRenderers[speakerId] = renderer
             val initNeeded = initializedRenderers.add(renderer)
-            initNeeded to remoteVideoTrackMap[speakerId]
+            val resolvedTrack = remoteVideoTrackMap[speakerId]
+                ?: if (remoteVideoTrackMap.size == 1 && remoteRenderers.size == 1) {
+                    remoteVideoTrackMap.values.firstOrNull()
+                } else {
+                    null
+                }
+            initNeeded to resolvedTrack
         }
         if (needsInit) {
             runCatching { room.initVideoRenderer(renderer) }
@@ -753,16 +799,24 @@ class WebRtcLiveManager(
     }
 
     private fun bindRemoteVideoTrack(speakerId: String, track: RemoteVideoTrack) {
-        val renderer = synchronized(mediaLock) {
+        val (targetKey, renderer) = synchronized(mediaLock) {
             remoteVideoTrackMap[speakerId] = track
             _remoteVideoSpeakerIds.value = remoteVideoTrackMap.keys.toSet()
             _hasRemoteVideo.value = true
-            remoteRenderers[speakerId]
+            val directRenderer = remoteRenderers[speakerId]
+            if (directRenderer != null) {
+                speakerId to directRenderer
+            } else if (remoteVideoTrackMap.size == 1 && remoteRenderers.size == 1) {
+                val entry = remoteRenderers.entries.first()
+                entry.key to entry.value
+            } else {
+                speakerId to null
+            }
         }
         if (renderer != null) {
             mainHandler.post {
                 if (!isReleased) {
-                    attachTrackToRemoteRenderer(speakerId, track, renderer)
+                    attachTrackToRemoteRenderer(targetKey, track, renderer)
                 }
             }
         }
